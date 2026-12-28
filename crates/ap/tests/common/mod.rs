@@ -8,6 +8,8 @@ pub mod fake_run;
 pub mod git_server;
 pub mod linted;
 pub mod repo;
+#[cfg(target_os = "linux")]
+pub mod starts;
 
 use std::ffi::CString;
 use std::fs;
@@ -16,7 +18,7 @@ use std::net::TcpListener;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
-use std::process::Output;
+use std::process::{Child, Output};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
@@ -501,6 +503,32 @@ pub fn run_that_waits_once_landed(
     let records = unchanged.join("records");
     mkfifo(&records);
     (run, records)
+}
+
+/// An `ap` the test started, killed if the test ends before it does.
+pub struct Started(pub Option<Child>);
+
+impl Started {
+    pub fn id(&self) -> u32 {
+        self.0.as_ref().unwrap().id()
+    }
+
+    pub fn exited(&mut self) -> bool {
+        self.0.as_mut().unwrap().try_wait().unwrap().is_some()
+    }
+
+    pub fn output(mut self) -> Output {
+        self.0.take().unwrap().wait_with_output().unwrap()
+    }
+}
+
+impl Drop for Started {
+    fn drop(&mut self) {
+        if let Some(child) = &mut self.0 {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
 }
 
 /// Waits until `done` is true, and fails the test after a minute.

@@ -20,12 +20,14 @@ mod common;
 
 use std::fs::{self, File, TryLockError};
 use std::io::{Read, Write};
-use std::os::fd::{AsFd, AsRawFd, FromRawFd};
+use std::os::fd::{AsFd, AsRawFd};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 
-use common::{mkfifo, open_once_read, stderr, stdout, wait_until, waits_for_a_lock};
+#[cfg(target_os = "linux")]
+use common::starts::{Starts, signal_job, stopped};
+use common::{Started, mkfifo, open_once_read, stderr, stdout, wait_until, waits_for_a_lock};
 use store::{Agents, Approvals, Repositories, Runs};
 
 /// A test's own directory, with a home directory in it.
@@ -122,32 +124,6 @@ impl Scratch {
 
     fn has_layer(&self, digest: &str) -> bool {
         self.store().join("zstd-layers").join(digest).exists()
-    }
-}
-
-/// An `ap` the test started, killed if the test ends before it does.
-struct Started(Option<Child>);
-
-impl Started {
-    fn id(&self) -> u32 {
-        self.0.as_ref().unwrap().id()
-    }
-
-    fn exited(&mut self) -> bool {
-        self.0.as_mut().unwrap().try_wait().unwrap().is_some()
-    }
-
-    fn output(mut self) -> Output {
-        self.0.take().unwrap().wait_with_output().unwrap()
-    }
-}
-
-impl Drop for Started {
-    fn drop(&mut self) {
-        if let Some(child) = &mut self.0 {
-            let _ = child.kill();
-            let _ = child.wait();
-        }
     }
 }
 
@@ -584,38 +560,7 @@ fn a_run_suspended_as_it_starts_a_process_stops_and_goes_on() {
     fs::write(plain.join(&scratch.digests("notes")[0]), "").unwrap();
     let (starts, mut run) = Starts::of(|| scratch.spawn(&["run", "notes", "-p", "hi"]));
 
-    let mut held = Vec::new();
-    wait_until("the run", || {
-        let Some(start) = starts.next() else {
-            return run.exited();
-        };
-        // One that stopped with the run asks again once it resumes.
-        if !held.contains(&(start.pid, start.call)) {
-            held.push((start.pid, start.call));
-            signal_job(&run, libc::SIGTSTP);
-            wait_until("the signal to reach the process", || {
-                stopped(start.pid) || blocks(start.pid, libc::SIGTSTP) || !in_job(start.pid, &run)
-            });
-            starts.go_on(&start);
-            // The process stops with it, unless it has left the job.
-            wait_until("the run to stop", || {
-                // The process may have more of these calls to make before its
-                // program starts, and `ap run` can't stop until then.
-                if let Some(start) = starts.next() {
-                    starts.go_on(&start);
-                }
-                run.exited()
-                    || stopped(run.id()) && (stopped(start.pid) || !in_job(start.pid, &run))
-            });
-            if run.exited() {
-                return true;
-            }
-            signal_job(&run, libc::SIGCONT);
-        } else {
-            starts.go_on(&start);
-        }
-        false
-    });
+    let held = starts.suspend_in_each(&mut run, || false);
 
     // It got as far as its boot, which a dynamically linked `ap` refuses.
     let run = run.output();
@@ -626,9 +571,8 @@ fn a_run_suspended_as_it_starts_a_process_stops_and_goes_on() {
     );
     // The cleanup process as it leaves the job, the network process, and the
     // run process.
-    let calls: Vec<_> = held.iter().map(|(_, call)| *call).collect();
     assert_eq!(
-        calls,
+        held,
         [libc::SYS_setpgid, libc::SYS_execve, libc::SYS_execve]
     );
 }
@@ -665,13 +609,6 @@ fn a_run_that_ends_frees_its_home_s_layers_once_no_run_is_starting() {
 
     assert!(Repositories::read(&state).unwrap().left.is_empty());
     assert!(!scratch.has_layer(&left));
-}
-
-/// Sends `signal` to each process in the job of `ap`, as a terminal does.
-fn signal_job(ap: &Started, signal: i32) {
-    // SAFETY: this call takes plain integers, and `ap`, which this test
-    // hasn't reaped, leads a process group of its own.
-    assert_eq!(unsafe { libc::kill(-(ap.id() as i32), signal) }, 0);
 }
 
 #[cfg(target_os = "linux")]
@@ -1150,151 +1087,6 @@ impl Drop for Killed {
     fn drop(&mut self) {
         let _ = self.0.kill();
         let _ = self.0.wait();
-    }
-}
-
-/// Whether the process `pid` is stopped, as `/proc/<pid>/stat` says.
-fn stopped(pid: u32) -> bool {
-    let stat = fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
-    stat.rsplit_once(") ")
-        .is_some_and(|(_, state)| state.starts_with('T'))
-}
-
-/// Whether the process `pid` blocks `signal`, as `/proc/<pid>/status` says.
-#[cfg(target_os = "linux")]
-fn blocks(pid: u32, signal: i32) -> bool {
-    let status = fs::read_to_string(format!("/proc/{pid}/status")).unwrap_or_default();
-    (status.lines())
-        .find_map(|line| line.strip_prefix("SigBlk:"))
-        .is_some_and(|mask| u64::from_str_radix(mask.trim(), 16).unwrap() & 1 << (signal - 1) != 0)
-}
-
-/// Whether the process `pid` is in the job of `ap`.
-#[cfg(target_os = "linux")]
-fn in_job(pid: u32, ap: &Started) -> bool {
-    // SAFETY: this call takes and returns plain integers.
-    unsafe { libc::getpgid(pid as i32) == ap.id() as i32 }
-}
-
-/// Holds each process that an `ap` starts at the calls that begin it:
-/// `setpgid`, by which it leaves the job, and `execve`, by which it starts
-/// its program. Dropped, it fails the calls that it holds.
-#[cfg(target_os = "linux")]
-struct Starts(File);
-
-/// A process that [`Starts`] holds at `call`.
-#[cfg(target_os = "linux")]
-struct Start {
-    id: u64,
-    pid: u32,
-    call: libc::c_long,
-}
-
-#[cfg(target_os = "linux")]
-impl Starts {
-    /// What `start` starts, and each later start by that.
-    fn of(start: impl FnOnce() -> Started + Send) -> (Starts, Started) {
-        let (sender, receiver) = std::sync::mpsc::channel();
-        std::thread::scope(|scope| {
-            // The filter is for a thread and what it starts, so it is on a
-            // thread that does nothing else.
-            let started = scope.spawn(move || {
-                sender.send(Starts::hold()).unwrap();
-                start()
-            });
-            let starts = receiver.recv().unwrap();
-            // The `ap` itself, in a job of its own.
-            for call in [libc::SYS_setpgid, libc::SYS_execve] {
-                wait_until("the start of `ap`", || {
-                    let start = starts.next();
-                    start.is_some_and(|start| {
-                        assert_eq!(start.call, call);
-                        starts.go_on(&start);
-                        true
-                    })
-                });
-            }
-            (starts, started.join().unwrap())
-        })
-    }
-
-    /// Holds the calls of what this thread starts from here on.
-    fn hold() -> Starts {
-        let step = |code: u32, if_true, if_false, value| libc::sock_filter {
-            code: code as u16,
-            jt: if_true,
-            jf: if_false,
-            k: value,
-        };
-        let is = libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K;
-        // The number of the call is the first word of what the filter reads.
-        let mut filter = [
-            step(libc::BPF_LD | libc::BPF_W | libc::BPF_ABS, 0, 0, 0),
-            step(is, 1, 0, libc::SYS_setpgid as u32),
-            step(is, 0, 1, libc::SYS_execve as u32),
-            step(libc::BPF_RET, 0, 0, libc::SECCOMP_RET_USER_NOTIF),
-            step(libc::BPF_RET, 0, 0, libc::SECCOMP_RET_ALLOW),
-        ];
-        let program = libc::sock_fprog {
-            len: filter.len() as u16,
-            filter: filter.as_mut_ptr(),
-        };
-        // SAFETY: `program` and the filter it points at outlive the calls,
-        // and the descriptor is new, so nothing else owns it.
-        unsafe {
-            assert_eq!(libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0), 0);
-            let listener = libc::syscall(
-                libc::SYS_seccomp,
-                libc::SECCOMP_SET_MODE_FILTER,
-                libc::SECCOMP_FILTER_FLAG_NEW_LISTENER,
-                &raw const program,
-            );
-            assert!(listener >= 0, "{}", std::io::Error::last_os_error());
-            Starts(File::from_raw_fd(listener as i32))
-        }
-    }
-
-    /// The next process that it holds, if one waits now.
-    fn next(&self) -> Option<Start> {
-        let mut poll = libc::pollfd {
-            fd: self.0.as_raw_fd(),
-            events: libc::POLLIN,
-            revents: 0,
-        };
-        // SAFETY: `poll` and `held` outlive the calls, and a zeroed
-        // `seccomp_notif` is valid, and what the kernel asks for.
-        unsafe {
-            if libc::poll(&raw mut poll, 1, 0) != 1 || poll.revents & libc::POLLIN == 0 {
-                return None;
-            }
-            let mut held: libc::seccomp_notif = std::mem::zeroed();
-            let fd = self.0.as_raw_fd();
-            // It fails for a process that ended meanwhile.
-            (libc::ioctl(fd, libc::SECCOMP_IOCTL_NOTIF_RECV, &raw mut held) == 0).then(|| Start {
-                id: held.id,
-                pid: held.pid,
-                call: libc::c_long::from(held.data.nr),
-            })
-        }
-    }
-
-    /// Lets a process that it holds make its call. A signal that the process
-    /// took meanwhile ended the call, and then this does nothing.
-    fn go_on(&self, start: &Start) {
-        let mut answer = libc::seccomp_notif_resp {
-            id: start.id,
-            val: 0,
-            error: 0,
-            flags: libc::SECCOMP_USER_NOTIF_FLAG_CONTINUE as u32,
-        };
-        // SAFETY: `answer` outlives the call.
-        unsafe {
-            libc::ioctl(
-                self.0.as_raw_fd(),
-                libc::SECCOMP_IOCTL_NOTIF_SEND,
-                &raw mut answer,
-            )
-        };
     }
 }
 

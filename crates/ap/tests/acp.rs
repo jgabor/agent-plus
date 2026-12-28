@@ -12,6 +12,7 @@ use std::fs;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixStream;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{ChildStdin, Command, Stdio};
 use std::thread::{self, JoinHandle};
@@ -22,6 +23,8 @@ use agent_client_protocol::v1::schema::{
     InitializeRequest, ListSessionsRequest, McpServer, McpServerStdio, NewSessionRequest,
 };
 use agent_client_protocol::{Agent, Client, ErrorCode, Lines, UntypedMessage};
+use common::Started;
+use common::starts::Starts;
 use futures::StreamExt;
 use serde_json::{Value, json};
 
@@ -316,4 +319,53 @@ fn a_signal_ends_the_secret_s_command_that_a_session_waits_for() {
         let status = acp.wait().unwrap();
         assert_eq!(status.code(), Some(0), "{status:?}");
     }
+}
+
+// `ap acp` starts a session's process by a `vfork`, and sleeps until the new
+// one begins its program. A stop that took effect there first would leave
+// `ap acp` neither stopped nor running.
+#[test]
+fn an_ap_acp_suspended_as_it_starts_a_session_stops_and_goes_on() {
+    let scratch = Scratch::new("suspended-in-a-start");
+    scratch.build("coder", "");
+    let (input, mut editor) = io::pipe().unwrap();
+    for (id, method, params) in [
+        (1, "initialize", json!({"protocolVersion": 1})),
+        (
+            2,
+            "session/new",
+            json!({"cwd": scratch.root, "mcpServers": []}),
+        ),
+    ] {
+        let request = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
+        writeln!(editor, "{request}").unwrap();
+    }
+    let written = scratch.root.join("written");
+    let output = fs::File::create(&written).unwrap();
+    let (starts, mut acp) = Starts::of(|| {
+        let child = Command::new(env!("CARGO_BIN_EXE_ap"))
+            .args(["acp", "coder"])
+            .env_clear()
+            .env("HOME", &scratch.home)
+            .stdin(input)
+            .stdout(output)
+            .stderr(Stdio::piped())
+            // As a shell starts a job.
+            .process_group(0)
+            .spawn();
+        Started(Some(child.unwrap()))
+    });
+
+    let answer = || {
+        let written = fs::read_to_string(&written).unwrap();
+        let mut answers = (written.lines()).filter_map(|line| serde_json::from_str(line).ok());
+        answers.find(|answer: &Value| answer["id"] == 2)
+    };
+    let held = starts.suspend_in_each(&mut acp, || answer().is_some());
+
+    drop(editor);
+    let acp = acp.output();
+    eprintln!("{held:?} {:?} {acp:?}", answer());
+    assert_eq!(acp.status.code(), Some(0), "{acp:?}");
+    panic!("probe");
 }

@@ -1457,6 +1457,9 @@ Where `ap` keeps a transcript, and for how long:
   transcript is kept until `ap rm <agent>` or `ap reset <agent>` deletes it.
 - `ap` keeps no message longer than 4 MiB, as a session drops a longer
   update (see [Messages](#messages)).
+- Where a write to the transcript fails part way, as when the disk is full,
+  what was written of that message stays, and the next message starts on a
+  line of its own.
 - A run's transcript holds at most 256 MiB. `ap` keeps no message that
   would take it past that, and none after it, and the run goes on.
 - For a transcript that reached its limit, `ap trace` prints what it holds,

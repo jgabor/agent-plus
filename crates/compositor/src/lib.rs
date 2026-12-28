@@ -2158,19 +2158,20 @@ impl State {
             // An error means XWayland has gone, and its windows with it.
             let _ = xwm.update_stacking_order_downwards(from_top);
         }
-        self.give_keyboard(window);
+        self.give_keyboard(Some(window));
     }
 
-    /// Gives `window` the keyboard, once it has a surface, and dismisses the
-    /// menus of any other. An open menu of its own keeps the keyboard. A menu
-    /// has the keyboard only for a window that was given it here, so this
-    /// also activates `window`, and no other. It does so first, so an app has
+    /// Gives `window` the keyboard, once it has a surface, or takes it from
+    /// the one that has it if that is `None`, and dismisses the menus of any
+    /// other. An open menu of its own keeps the keyboard. A menu has the
+    /// keyboard only for a window that was given it here, so this also
+    /// activates `window`, and no other. It does so first, so an app has
     /// heard whether its window is active when the keyboard comes or goes.
-    fn give_keyboard(&mut self, window: &Window) {
-        if surface_of(window).is_some() {
-            self.dismiss_menus(Some(window));
+    fn give_keyboard(&mut self, window: Option<&Window>) {
+        if window.is_none_or(|window| surface_of(window).is_some()) {
+            self.dismiss_menus(window);
             for other in self.space.elements() {
-                other.set_activated(other == window);
+                other.set_activated(Some(other) == window);
                 // One that has no configure yet learns it with its first.
                 if let Some(toplevel) = other.toplevel()
                     && toplevel.is_initial_configure_sent()
@@ -2178,7 +2179,7 @@ impl State {
                     toplevel.send_pending_configure();
                 }
             }
-            let focus = Some(Focus::Window(window.clone()));
+            let focus = window.cloned().map(Focus::Window);
             (self.keyboard.clone()).set_focus(self, focus, SERIAL_COUNTER.next_serial());
         }
     }
@@ -2211,11 +2212,9 @@ impl State {
         };
         let left = || self.mapped().map(|(_, window)| window);
         let next = left().find(owns).or_else(|| left().last()).cloned();
-        if let Some(next) = next {
-            self.focus_window(&next);
-        } else {
-            self.dismiss_menus(None);
-            (self.keyboard.clone()).set_focus(self, None, SERIAL_COUNTER.next_serial());
+        match next {
+            Some(next) => self.focus_window(&next),
+            None => self.give_keyboard(None),
         }
     }
 
@@ -2272,7 +2271,7 @@ impl State {
         };
         match (shown.0.replace(has), has) {
             (false, true) => {
-                self.give_keyboard(window);
+                self.give_keyboard(Some(window));
                 self.opened(window);
             }
             (true, false) => self.pass_keyboard(window),

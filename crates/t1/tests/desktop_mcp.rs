@@ -729,7 +729,7 @@ fn an_x11_app_that_connects_first_starts_the_desktop_and_opens_its_window() {
     let (x11, rest) = frames(rest, "x11");
     assert_eq!(
         (status, answers.len(), x11.len(), rest),
-        (Some(0), 6, 1, &b""[..]),
+        (Some(0), 7, 1, &b""[..]),
         "{printed}\n{stderr}"
     );
     let results: Vec<Value> = answers.into_iter().map(result).collect();
@@ -756,9 +756,10 @@ fn an_x11_app_that_connects_first_starts_the_desktop_and_opens_its_window() {
     );
 
     // The first window got `a` once the second hid, and `b` once the third,
-    // which was transient for it, closed, though the second was over it. The
-    // probe checks that the hidden window was active no more.
-    for result in &results[3..5] {
+    // which was transient for it, closed, though the second was over it. That
+    // raised the first, so it got the click where both are. The probe checks
+    // that the hidden window was active no more.
+    for result in [&results[3], &results[4], &results[6]] {
         assert_eq!(text(result, &["content", "0", "text"]), SETTLED);
     }
     assert_eq!(
@@ -770,7 +771,7 @@ fn an_x11_app_that_connects_first_starts_the_desktop_and_opens_its_window() {
     );
     assert_eq!(
         String::from_utf8_lossy(x11[0]),
-        "key 30 1 a\nkey 30 0 a\nkey 48 1 b\nkey 48 0 b\n",
+        "key 30 1 a\nkey 30 0 a\nkey 48 1 b\nkey 48 0 b\nclick 10 10\n",
         "{stderr}"
     );
 }

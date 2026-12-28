@@ -1491,7 +1491,7 @@ fn another_window_gets_the_keyboard_once_the_one_that_has_it_closes_or_hides() {
     let clicked = ["enter", "motion", "press", "release"];
     assert_eq!(main.pointed(&compositor), clicked);
 
-    // A window that doesn't have the keyboard closes, over the one that has.
+    // A window that doesn't have the keyboard closes.
     let mut other = Opened::new(&compositor, "other", None);
     other.show(&directory.join("other"), 40, 40, 0);
     let main_again = ask(&compositor, ToCompositor::Focus(1));
@@ -1523,6 +1523,14 @@ fn another_window_gets_the_keyboard_once_the_one_that_has_it_closes_or_hides() {
     let mut next = Opened::new(&compositor, "next", None);
     next.show(&directory.join("next"), 40, 40, 0);
     assert_eq!(next.focus(&compositor), Some(next.surface.clone()));
+
+    // It hides, with no other left to get the keyboard, and is active no
+    // more.
+    assert_eq!(next.activated(&compositor), [true]);
+    next.surface.attach(None, 0, 0);
+    next.surface.commit();
+    assert_eq!(next.focus(&compositor), None);
+    assert_eq!(next.activated(&compositor), [false]);
     compositor.stop();
 }
 

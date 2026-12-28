@@ -64,10 +64,11 @@
 //! focus, calls `launch` for `/x11-client` again. It makes the third window
 //! transient for the first, which is under both, and once the compositor has
 //! read that, destroys the third. Once X's input focus is on the first, it
-//! calls `key` for `b`, and `windows`. It prints the answers to `key` and that
-//! list as above, then `x11`, its length, a newline, and the four lines that
-//! the first client printed for the keys. The clients keep their other windows
-//! until the machine powers off.
+//! calls `key` for `b`, `windows`, and `click` at 10 and 10, where all the
+//! windows were. It prints those four answers as above, then `x11`, its
+//! length, a newline, and what the first client printed after its window's ID,
+//! until the click ended it. The other clients keep their windows until the
+//! machine powers off.
 //!
 //! With `x11-keys` as its argument, it calls `windows`, which starts the
 //! compositor, and waits until XWayland takes a connection. Then it starts
@@ -366,7 +367,7 @@ fn x11() -> Vec<u8> {
     let window = x11_id(&mut said, "window");
     let shown = windows_until(|said| said.contains(r#""title":"x11-client""#));
     let mut stdout = framed("answer", &shown);
-    let (display, _) = x11rb::connect(None).unwrap();
+    let (display, screen) = x11rb::connect(None).unwrap();
     focused(&display, window);
     for answer in [
         ask(&call("launch", r#"{"command":["/x11-client"]}"#)),
@@ -387,6 +388,10 @@ fn x11() -> Vec<u8> {
     focused(&display, window);
     assert!(!active(&display, second), "the unmapped window is active");
     let mut answers = vec![ask(&call("key", r#"{"keys":"a"}"#))];
+    // The window manager gives a window back to the root as it handles the
+    // unmap, and hears that the window maps again only after that.
+    let root = display.setup().roots[screen].root;
+    while display.query_tree(second).unwrap().reply().unwrap().parent != root {}
     display.map_window(second).unwrap().check().unwrap();
     focused(&display, second);
     // The second window is over the first, and the third over both.
@@ -404,18 +409,15 @@ fn x11() -> Vec<u8> {
     focused(&display, window);
     answers.push(ask(&call("key", r#"{"keys":"b"}"#)));
     answers.push(ask(&call("windows", "{}")));
+    answers.push(ask(&call("click", r#"{"x":10,"y":10}"#)));
     for answer in answers {
         stdout.extend(framed("answer", &answer));
     }
-    // A press and a release of each key.
-    let mut keys = String::new();
-    for _ in 0..4 {
-        assert_ne!(said.read_line(&mut keys).unwrap(), 0);
-    }
-    stdout.extend(framed("x11", keys.as_bytes()));
-    // The clients keep their windows until the machine powers off, so
-    // nothing waits for them.
-    drop((x11, said));
+    // The click ends the first client.
+    let mut heard = String::new();
+    said.read_to_string(&mut heard).unwrap();
+    x11.wait().unwrap();
+    stdout.extend(framed("x11", heard.as_bytes()));
     stdout
 }
 

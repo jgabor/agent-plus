@@ -5398,8 +5398,8 @@ struct PassedThrough {
     initialized: bool,
     authenticated: bool,
     new_sessions: usize,
-    /// The ID of the last `session/new`, until the harness answers it with a
-    /// session, and whether it has.
+    /// The ID of the last `session/new`, until the harness answers it, and
+    /// whether that answer named a session.
     new_session: Option<acp::Id>,
     named: bool,
     mode_set: bool,
@@ -5445,14 +5445,11 @@ impl PassedThrough {
                 acp::Refusal::UnknownMethod { id: Some(id), .. }
                 | acp::Refusal::Invalid { id: Some(id), .. },
             ) => self.asked.push(id),
-            Ok(acp::Message::Response {
-                id,
-                result: Ok(result),
-            }) if self.new_session.as_ref() == Some(&id)
-                && acp::Answer::read(acp::Method::NewSession, &result).is_ok() =>
-            {
+            Ok(acp::Message::Response { id, result }) if self.new_session.as_ref() == Some(&id) => {
                 self.new_session = None;
-                self.named = true;
+                self.named = result.is_ok_and(|result| {
+                    acp::Answer::read(acp::Method::NewSession, &result).is_ok()
+                });
             }
             _ => {}
         }

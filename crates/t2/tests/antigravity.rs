@@ -625,7 +625,7 @@ fn acp_command(scratch: &Scratch, upstream: &Path, name: &str) -> Command {
 // spec(Sessions): Its harness starts in its own structured mode, takes one prompt after another, and stays open between turns.
 // spec(ap acp under Antigravity): For Antigravity, `ap acp` runs `agy acp`, which speaks ACP itself.
 // spec(ap acp): Each harness reports the agent's text, a tool call's start, and its result.
-// spec(ap acp across harnesses): Once Antigravity or OpenCode has started its session, each update of a kind that [Turns](#turns) names reaches the client at once, so a client gets the harness's commands without sending a prompt.
+// spec(ap acp across harnesses): Once Antigravity or OpenCode has started its session, the commands that it lists reach the client at once, as `available_commands_update`, whether or not the client has sent a prompt.
 #[test]
 fn antigravity_session_takes_turn_with_tool_call_and_approval() {
     let scratch = Scratch::new("antigravity-session");

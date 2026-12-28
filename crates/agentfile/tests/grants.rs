@@ -527,22 +527,45 @@ fn control_characters_and_bidirectional_overrides_are_escaped() {
     );
 }
 
-/// The oracle is `regex-syntax`, whose tables come from Unicode's own files.
-// spec(Grants): Approval prompts also escape each character that you can't see: whitespace other than a space, the blank braille pattern, and what Unicode calls a format character or default ignorable, such as a zero width space.
-#[test]
-fn every_character_you_cant_see_is_escaped() {
-    let class = r"[\p{Cc}\p{Cf}\p{White_Space}\p{Default_Ignorable_Code_Point}\x{2800}--\x20]";
+/// The characters in the regular expression class `class`, by the tables of
+/// `regex-syntax`, which come from Unicode's own files.
+fn characters(class: &str) -> Vec<char> {
     let class = regex_syntax::parse(class).unwrap();
     let HirKind::Class(Class::Unicode(class)) = class.kind() else {
         panic!("{class:?}");
     };
-    let unseen: Vec<char> = (class.iter())
+    (class.iter())
         .flat_map(|range| range.start()..=range.end())
+        .collect()
+}
+
+/// The characters that `escape` doesn't leave as they are.
+fn escaped(escape: fn(&str) -> String) -> Vec<char> {
+    ('\0'..=char::MAX)
+        .filter(|c| !escape(c.encode_utf8(&mut [0; 4])).contains(*c))
+        .collect()
+}
+
+// spec(Grants): Approval prompts also escape each character that you can't see: whitespace other than a space, the blank braille pattern, and what Unicode calls a format character or default ignorable, such as a zero width space.
+#[test]
+fn every_character_you_cant_see_is_escaped() {
+    let unseen = r"[\p{Cc}\p{Cf}\p{White_Space}\p{Default_Ignorable_Code_Point}\x{2800}--\x20]";
+    assert_eq!(escaped(agentfile::printable), characters(unseen));
+}
+
+#[test]
+fn prose_escapes_only_controls_whitespace_and_what_changes_direction() {
+    let disruptive = r"[\p{Cc}\p{White_Space}\p{Bidi_Control}--\x20]";
+    assert_eq!(escaped(agentfile::printable_prose), characters(disruptive));
+}
+
+#[test]
+fn the_ignorable_characters_are_unicode_s() {
+    let ignorable: Vec<char> = ('\0'..=char::MAX)
+        .filter(|c| agentfile::ignorable(*c))
         .collect();
-    let escaped: Vec<char> = ('\0'..=char::MAX)
-        .filter(|c| !agentfile::printable(c.encode_utf8(&mut [0; 4])).contains(*c))
-        .collect();
-    assert_eq!(escaped, unseen);
+    let unicode_s = characters(r"\p{Default_Ignorable_Code_Point}");
+    assert_eq!(ignorable, unicode_s);
 }
 
 #[test]

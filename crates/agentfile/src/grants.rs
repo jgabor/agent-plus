@@ -22,8 +22,8 @@
 //!
 //! In each argument, `\\` is a backslash, and `\u{<hex>}` is the character
 //! with that code. Printing uses `\u{<hex>}` for control characters,
-//! bidirectional controls, and whitespace other than a space, so a grant
-//! shows as it is.
+//! bidirectional controls, and characters that you can't see but a space, so
+//! a grant shows as it is.
 //!
 //! `AGENT` names the harness, whose hosts stay allowed under `NETWORK -`, and
 //! whose key `AUTH key` reads. It is the Agentfile's own line, without the

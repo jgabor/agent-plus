@@ -419,7 +419,9 @@ How approval works:
   with any other text that a source names in a build's warnings and errors, with
   the reason that it gives a client for a session it refuses to start, and with
   what the processes behind a run's VM, network, and shares write to standard
-  error.
+  error. In `ap logs` and `ap trace`, a prompt and the agent's text escape only
+  bidirectional overrides, and control characters and whitespace other than a
+  space or a newline, so emoji show whole.
 - Options you type on the command line (for example, `ap run --share .`)
   are already your decision and need no approval.
 - Images that weren't built from a local Agentfile (pulled or exported)

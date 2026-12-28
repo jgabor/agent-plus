@@ -1214,11 +1214,14 @@ mod tests {
         assert_eq!(logged, "> Wait.\ntool: wait (in_progress)\n");
     }
 
+    // spec(Grants): In `ap logs` and `ap trace`, a prompt and the agent's text escape only bidirectional overrides, and control characters and whitespace other than a space or a newline, so emoji show whole.
     #[test]
     fn emoji_in_the_agent_s_text_and_a_prompt_stay_whole() {
-        let emoji = "\u{26a0}\u{fe0f} \u{1f469}\u{200d}\u{1f4bb}\n";
-        let logged = log(&[(true, prompt(emoji)), (false, text(emoji))]);
-        assert_eq!(logged, format!("> {emoji}{emoji}"));
+        let emoji = "\u{26a0}\u{fe0f} \u{1f469}\u{200d}\u{1f4bb}";
+        let sent = format!("{emoji}\x07\u{2003}\u{202e}\n");
+        let logged = log(&[(true, prompt(&sent)), (false, text(&sent))]);
+        let shown = format!("{emoji}\\u{{7}}\\u{{2003}}\\u{{202e}}\n");
+        assert_eq!(logged, format!("> {shown}{shown}"));
     }
 
     #[test]

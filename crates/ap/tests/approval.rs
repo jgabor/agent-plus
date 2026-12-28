@@ -621,16 +621,18 @@ fn the_prompt_escapes_what_would_hide() {
 #[test]
 fn the_prompt_tells_two_paths_apart_by_a_character_you_cant_see() {
     let scratch = Scratch::new("unseen");
-    for name in ["notes.txt", "notes\u{200b}.txt"] {
-        fs::write(scratch.root.join(name), "two").unwrap();
+    // APFS takes the two names for one, so each is in its own directory.
+    for (parent, name) in [("a", "notes.txt"), ("b", "notes\u{200b}.txt")] {
+        fs::create_dir(scratch.root.join(parent)).unwrap();
+        fs::write(scratch.root.join(parent).join(name), "two").unwrap();
     }
     let dir = scratch.project(
         "notes",
-        "AGENT claude\nOS minimal\nADD ../notes.txt /x\nADD ../notes\u{200b}.txt /y\nNETWORK -\n",
+        "AGENT claude\nOS minimal\nADD ../a/notes.txt /x\nADD ../b/notes\u{200b}.txt /y\nNETWORK -\n",
     );
     let run = scratch.on_terminal(&dir, &["build"], "n\n");
     assert_eq!(run.code, Some(1), "{}", run.screen);
-    for name in ["notes.txt", "notes\\u{200b}.txt"] {
+    for name in ["a/notes.txt", "b/notes\\u{200b}.txt"] {
         let shown = format!("  PATH {}/{name}\n", scratch.root.display());
         assert!(run.screen.contains(&shown), "{}", run.screen);
     }

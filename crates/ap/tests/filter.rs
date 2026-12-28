@@ -558,6 +558,31 @@ fn an_oversized_sequence_is_dropped_without_holding_it_all() {
 }
 
 #[test]
+fn controls_after_the_esc_do_not_lift_the_limit_on_a_sequence() {
+    // What starts the sequence, what it takes any amount of, and what ends it.
+    for (start, more, end) in [
+        (&b"["[..], b'1', &b"m"[..]),
+        (b"]", b'1', b"\x07"),
+        (b"]1337;", b'\n', b"a=b\x07"),
+        (b"P", b'1', b"q\x1b\\"),
+        (b"%", b'\n', b"G"),
+        (b" ", b'\n', b"F"),
+        (b"_G", b'1', b"\x1b\\"),
+        (b"X", b'1', b"\x1b\\"),
+        (b"^", b'1', b"\x1b\\"),
+    ] {
+        // The last byte of `start` is the first past the limit of 256.
+        let mut input = b"a\x1b".to_vec();
+        input.resize(input.len() + 256 - start.len(), b'\n');
+        input.extend(start);
+        input.resize(input.len() + (1 << 20), more);
+        input.extend(end);
+        input.push(b'b');
+        assert!(filtered(&input) == b"ab", "{}", start.escape_ascii());
+    }
+}
+
+#[test]
 fn state_lives_in_the_filter_so_each_stream_gets_its_own() {
     let mut stdout = Filter::default();
     let mut stderr = Filter::default();

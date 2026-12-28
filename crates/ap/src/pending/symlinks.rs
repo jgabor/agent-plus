@@ -13,7 +13,7 @@ use std::os::unix::ffi::OsStringExt;
 use guest::share::UPPER;
 
 use super::branch::below;
-use super::kept::read_upper;
+use super::kept::{drop_lost, read_upper};
 use super::*;
 
 /// The target of each symlink in a directory of persisted state, by its path
@@ -62,12 +62,29 @@ impl Symlinks {
     /// These, where the agent's entries beneath `root` in the share of kept
     /// state in the directory `state` leave them, and the agent's own.
     fn under(mut self, state: &Path, root: &str) -> io::Result<Symlinks> {
-        let records = read_upper(&records::read(state)?).map_err(io::Error::other)?;
-        self.0.retain(|path, _| {
+        let all = read_upper(&records::read(state)?).map_err(io::Error::other)?;
+        let beneath_root = |path: &[u8]| {
             let mut at = root.as_bytes().to_vec();
             join(&mut at, path);
-            matches!(records.view(&at), View::Yours)
-        });
+            at
+        };
+        // Only the records at and above a symlink say whether it shows. The
+        // tree can hold far more files, and looking each one up is slow.
+        let links = (all.entries.iter())
+            .filter(|(_, entry)| matches!(entry, Entry::Symlink { .. }))
+            .map(|(at, _)| at.clone())
+            .chain(self.0.keys().map(|path| beneath_root(path)));
+        let mut records = Records::default();
+        for link in links {
+            for at in parents(&link).chain([&link[..]]) {
+                if let Some(entry) = all.entries.get(at) {
+                    records.entries.insert(at.to_vec(), entry.clone());
+                }
+            }
+        }
+        drop_lost(&mut records, state)?;
+        self.0
+            .retain(|path, _| matches!(records.view(&beneath_root(path)), View::Yours));
         for (at, entry) in &records.entries {
             let path = match root {
                 "" => Some(&at[..]),
@@ -154,11 +171,23 @@ mod tests {
         Ok(io::Cursor::new(image))
     }
 
+    /// A directory of persisted state with `records`, whose tree holds each
+    /// path that they add.
     fn state(name: &str, records: &str) -> PathBuf {
         let state = std::env::temp_dir().join(format!("ap-links-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&state);
-        fs::create_dir_all(&state).unwrap();
+        let tree = state.join("tree");
+        fs::create_dir_all(&tree).unwrap();
         fs::write(state.join("records"), records).unwrap();
+        for line in records.lines() {
+            let (word, path) = line.split_once(" \"").unwrap();
+            let path = tree.join(path.split('"').next().unwrap());
+            match word {
+                "DIR" => fs::create_dir(path).unwrap(),
+                "FILE" | "SYMLINK" | "CHAR" => fs::write(path, "").unwrap(),
+                _ => {}
+            }
+        }
         state
     }
 
@@ -218,6 +247,98 @@ mod tests {
         assert_eq!(home.at(Path::new("moved")), Some("now".into()));
         assert_eq!(home.at(Path::new("deleted")), None);
         assert_eq!(home.at(Path::new("")), None);
+    }
+
+    // A power loss can take what the agent wrote from the tree, and leave the
+    // records of it. The run then shows what the image has there.
+    // spec(PERMISSIONS): A `-` rule follows the symlinks in persisted state in the same way, both those that an earlier run left and those that come from the image.
+    #[test]
+    fn a_home_shows_the_image_s_symlinks_where_the_tree_lost_what_hid_them() {
+        let state = state(
+            "lost",
+            "DIR \"upper\" 755\nFILE \"upper/filed\" 644\nSYMLINK \"upper/linked\" \"home\"\n\
+             SYMLINK \"upper/new\" \"home\"\nSYMLINK \"upper/stays\" \"home\"\n\
+             CHAR \"upper/deleted\" 0 0 0\nDIR \"upper/dir\" 755\n\
+             XATTR \"upper/dir\" \"trusted.overlay.opaque\" \"y\"\n\
+             SYMLINK \"upper/dir/b\" \"home\"\nCHAR \"upper/dir/c\" 0 0 0\n",
+        );
+        let home = || {
+            let image = image(&[
+                ("filed", Some("image")),
+                ("linked", Some("image")),
+                ("stays", Some("image")),
+                ("deleted", Some("image")),
+                ("dir/a", Some("image")),
+                ("dir/c", Some("image")),
+            ]);
+            Symlinks::home(&state, [image], "/home/agent").unwrap()
+        };
+        assert_eq!(
+            shown(&home()),
+            [
+                ("dir/b", "home"),
+                ("linked", "home"),
+                ("new", "home"),
+                ("stays", "home"),
+            ]
+        );
+        let upper = state.join("tree/upper");
+        // The next server makes the empty file of `deleted` again, because
+        // its directory is there.
+        for lost in ["filed", "linked", "new", "deleted"] {
+            fs::remove_file(upper.join(lost)).unwrap();
+        }
+        fs::remove_dir_all(upper.join("dir")).unwrap();
+        let home = home();
+        fs::remove_dir_all(&state).unwrap();
+        assert_eq!(
+            shown(&home),
+            [
+                ("dir/a", "image"),
+                ("dir/c", "image"),
+                ("filed", "image"),
+                ("linked", "image"),
+                ("stays", "home"),
+            ]
+        );
+    }
+
+    // The guest reaches a path one directory at a time, so the agent can make
+    // one that is too long for the host to look up at once.
+    #[test]
+    fn persisted_state_shows_a_symlink_at_a_path_too_long_to_look_up() {
+        let state = state("long", "");
+        let tree = state.join("tree");
+        let half = |name: &str| vec![name.repeat(100); libc::PATH_MAX as usize / 200 + 1].join("/");
+        let (above, beneath) = (half("a"), half("b"));
+        let (first, last) = ("b".repeat(100), format!("{above}/{beneath}/x"));
+        let mut records = String::new();
+        for dir in parents(last.as_bytes()) {
+            records += &format!("DIR \"{}\" 755\n", str::from_utf8(dir).unwrap());
+        }
+        records += &format!("SYMLINK \"{last}\" \"t\"\n");
+        fs::write(state.join("records"), records).unwrap();
+        fs::create_dir_all(tree.join(&above)).unwrap();
+        fs::create_dir_all(tree.join(&beneath)).unwrap();
+        let (link, moved) = (
+            tree.join(&beneath).join("x"),
+            tree.join(&above).join(&first),
+        );
+        // Each half can be looked up, so the lower one is made, and loses the
+        // symlink, before it moves into place.
+        let mut kept = Vec::new();
+        for lost in [false, true] {
+            match lost {
+                false => fs::write(&link, "").unwrap(),
+                true => fs::remove_file(&link).unwrap(),
+            }
+            fs::rename(tree.join(&first), &moved).unwrap();
+            kept.push(Symlinks::kept(&state).map(|kept| kept.0.into_keys().collect::<Vec<_>>()));
+            fs::rename(&moved, tree.join(&first)).unwrap();
+        }
+        fs::remove_dir_all(&state).unwrap();
+        let kept: Vec<_> = kept.into_iter().map(Result::unwrap).collect();
+        assert_eq!(kept, [vec![last.into_bytes()], vec![]]);
     }
 
     #[test]

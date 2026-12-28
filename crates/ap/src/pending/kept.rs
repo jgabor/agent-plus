@@ -28,6 +28,7 @@ use store::{Layers, Repositories};
 
 use super::branch::{MAX_OBJECT, MAX_OBJECTS, Quarantine, below, read_within};
 use super::*;
+use crate::paths;
 
 /// The attribute that makes an upper directory hide the lower ones.
 const OPAQUE: &[u8] = b"trusted.overlay.opaque";
@@ -171,20 +172,27 @@ fn read_upper_line(read: &mut Records, line: &[u8]) -> Option<()> {
     Some(())
 }
 
-/// Drops from `records` each path that the tree of `home` lacks, as after a
-/// power loss, and returns them, because the next server drops them too. A
-/// whiteout stays while its directory is there, where that server makes its
-/// empty file again.
-fn drop_lost(records: &mut Records, home: &Path) -> io::Result<BTreeSet<Vec<u8>>> {
-    let tree = home.join("tree");
+/// Drops from `records` each path that the tree in the directory `state`
+/// lacks, as after a power loss, and returns them, because the next server
+/// drops them too. A whiteout stays while its directory is there, where that
+/// server makes its empty file again.
+pub(super) fn drop_lost(records: &mut Records, state: &Path) -> io::Result<BTreeSet<Vec<u8>>> {
+    let tree = state.join("tree");
     let mut lost = BTreeSet::new();
     for (path, entry) in &records.entries {
-        let at = match entry {
+        let at = bytes_path(match entry {
             Entry::Deleted => split(path).0,
             _ => path,
+        });
+        let found = match fs::symlink_metadata(tree.join(at)) {
+            // The agent can make a path too long to look up at once.
+            Err(error) if error.kind() == io::ErrorKind::InvalidFilename => {
+                paths::find_beneath(&File::open(&tree)?, at)
+            }
+            found => found.map(drop),
         };
-        match fs::symlink_metadata(tree.join(bytes_path(at))) {
-            Ok(_) => {}
+        match found {
+            Ok(()) => {}
             Err(error)
                 if matches!(
                     error.kind(),

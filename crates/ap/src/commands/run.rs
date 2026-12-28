@@ -6193,6 +6193,10 @@ mod tests {
              SYMLINK \"docs/api\" \"../work/api\"\nDIR \"docs/drafts\" 755\n\
              SYMLINK \"docs/drafts/out\" \"../../secret\"\n";
         fs::write(state.join("records"), records).unwrap();
+        fs::create_dir_all(state.join("tree/docs/drafts")).unwrap();
+        for link in ["notes", "docs/api", "docs/drafts/out"] {
+            fs::write(state.join("tree").join(link), "").unwrap();
+        }
         let symlinks = Symlinks::kept(&state).unwrap();
         fs::remove_dir_all(&state).unwrap();
         let mounts = [

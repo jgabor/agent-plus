@@ -826,11 +826,13 @@ fn an_mcp_server_gets_a_plugin_data_directory() {
             );
             assert!(more.get("args").is_none(), "{file}");
             let env = more.get("env").unwrap().as_object().unwrap();
-            assert_eq!(env.len(), 1, "{file}");
-            assert_eq!(
-                text(more.get("env").unwrap().get("PLUGIN_DATA").unwrap()),
-                MORE_DATA
-            );
+            assert_eq!(env.len(), 2, "{file}");
+            for (key, value) in [
+                ("PLUGIN_DATA", MORE_DATA),
+                ("PLUGIN_ROOT", mcp_dir(1).as_str()),
+            ] {
+                assert_eq!(text(more.get("env").unwrap().get(key).unwrap()), value);
+            }
 
             assert_eq!(text(served.get("command").unwrap()), "/bin/sh", "{file}");
             let args: Vec<String> = (served.get("args").unwrap().as_array().unwrap().iter())
@@ -887,13 +889,18 @@ fn an_mcp_server_gets_a_plugin_data_directory() {
             };
             let more = format!("[\"{}/server.sh\"]", mcp_dir(1));
             assert_eq!(member("more", "command"), more);
-            let more = format!("{{\"PLUGIN_DATA\": \"{MORE_DATA}\"}}");
+            let more = format!(
+                "{{\"PLUGIN_DATA\": \"{MORE_DATA}\", \"PLUGIN_ROOT\": \"{}\"}}",
+                mcp_dir(1)
+            );
             assert_eq!(member("more", "environment"), more);
             let command = format!("[\"{}/server.sh\", \"--data\", \"{notes}\"]", mcp_dir(2));
             assert_eq!(member("notes", "command"), command);
             assert_eq!(member("notes", "cwd"), format!("\"{index}\""));
             let env = format!(
-                "{{\"NOTES_DIR\": \"{SERVERS_DATA}\", \"PLUGIN_DATA\": \"{SERVERS_DATA}\"}}"
+                "{{\"NOTES_DIR\": \"{SERVERS_DATA}\", \"PLUGIN_DATA\": \"{SERVERS_DATA}\", \
+                 \"PLUGIN_ROOT\": \"{}\"}}",
+                mcp_dir(2)
             );
             assert_eq!(member("notes", "environment"), env);
             continue;
@@ -906,7 +913,8 @@ fn an_mcp_server_gets_a_plugin_data_directory() {
             rest[..rest.find("\n[").unwrap_or(rest.len())].to_string()
         };
         let more = format!(
-            "command = \"{}/server.sh\"\nenv = {{ \"PLUGIN_DATA\" = \"{MORE_DATA}\" }}\n",
+            "command = \"{0}/server.sh\"\n\
+             env = {{ \"PLUGIN_DATA\" = \"{MORE_DATA}\", \"PLUGIN_ROOT\" = \"{0}\" }}\n",
             mcp_dir(1)
         );
         assert_eq!(table("more"), more, "{file}");
@@ -914,7 +922,9 @@ fn an_mcp_server_gets_a_plugin_data_directory() {
             format!("args = [\"--data\", \"{notes}\"]\n"),
             format!("cwd = \"{index}\"\n"),
             format!(
-                "env = {{ \"NOTES_DIR\" = \"{SERVERS_DATA}\", \"PLUGIN_DATA\" = \"{SERVERS_DATA}\" }}\n"
+                "env = {{ \"NOTES_DIR\" = \"{SERVERS_DATA}\", \"PLUGIN_DATA\" = \"{SERVERS_DATA}\", \
+                 \"PLUGIN_ROOT\" = \"{}\" }}\n",
+                mcp_dir(2)
             ),
         ];
         let served = table("notes");
@@ -978,9 +988,9 @@ fn an_mcp_server_gets_every_plugin_variable_its_format_defines() {
         let equals = if path == CODEX_MCP { " = " } else { ": " };
         for (key, value) in [
             ("NOTES_DIR", SERVERS_DATA),
-            ("SOURCE", &more),
-            ("PLUGIN_ROOT", &servers),
-            ("PLUGIN_ROOT", &more),
+            ("SOURCE", more.as_str()),
+            ("PLUGIN_ROOT", servers.as_str()),
+            ("PLUGIN_ROOT", more.as_str()),
         ] {
             let entry = format!("\"{key}\"{equals}\"{value}\"");
             assert!(file.contains(&entry), "{harness}: {entry}: {file}");

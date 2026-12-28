@@ -73,6 +73,7 @@ use agentfile::{
     Auth, Error, Files, Grants, GuestPath, Harness, Instruction, Mcp, Network, Policy, Secrets,
     Settings, ShareMode, Source, Sources, State, Text,
 };
+use ap::adapter::plugin::{AGENT_PLUGINS_VARIABLES, CLAUDE_VARIABLES, replaced};
 use ap::add;
 use ap::fetch::{self, Arch, Client, Pin};
 use ap::lock::{self, Lock, Locked};
@@ -3461,14 +3462,14 @@ fn read_text(host: &HostPath, limit: Option<usize>) -> io::Result<Vec<u8>> {
 
 /// `server`, from an `MCP` source captured at `dir`, whose plugin data
 /// directory is `data`, with the paths in it that name either made absolute,
-/// as SPEC.md's MCP section says: `${CLAUDE_PLUGIN_ROOT}` in its stdio
-/// `command`, `args`, and `env`, `${PLUGIN_DATA}` in its `args` and `env`,
-/// a relative `command`, an argument that `has_file` says is a file in the
-/// source, and its `cwd`, with no `.` or `..` part. `PLUGIN_DATA` in its
-/// `env` is `data`. A relative `command` has a `/`, and starts with neither
-/// `/` nor a variable. The reader has kept a `cwd` inside its root, and made
-/// a relative one start with `./`. The error is what is wrong with the
-/// server.
+/// as SPEC.md's MCP section says: [`CLAUDE_VARIABLES`] in its stdio
+/// `command`, `args`, and `env`, [`AGENT_PLUGINS_VARIABLES`] in its `args`
+/// and `env`, a relative `command`, an argument that `has_file` says is a
+/// file in the source, and its `cwd`, with no `.` or `..` part. Its `env`
+/// sets `PLUGIN_ROOT` to `dir`, and `PLUGIN_DATA` to `data`. A relative
+/// `command` has a `/`, and starts with neither `/` nor a variable. The
+/// reader has kept a `cwd` inside its root, and made a relative one start
+/// with `./`. The error is what is wrong with the server.
 fn in_source(
     mut server: Server,
     dir: &str,
@@ -3496,15 +3497,14 @@ fn in_source(
             let parts = ap::adapter::parts(rest);
             *cwd = [&[root], parts.as_slice()].concat().join("/");
         }
-        let values = std::iter::once(&mut *command)
-            .chain(args.iter_mut())
-            .chain(env.values_mut());
-        for value in values {
-            *value = value.replace("${CLAUDE_PLUGIN_ROOT}", dir);
-        }
+        let places = [dir, data];
+        *command = replaced(command, &CLAUDE_VARIABLES, &places);
         for value in args.iter_mut().chain(env.values_mut()) {
-            *value = value.replace("${PLUGIN_DATA}", data);
+            for variables in [&CLAUDE_VARIABLES, &AGENT_PLUGINS_VARIABLES] {
+                *value = replaced(value, variables, &places);
+            }
         }
+        env.insert("PLUGIN_ROOT".to_string(), dir.to_string());
         env.insert("PLUGIN_DATA".to_string(), data.to_string());
         if command.contains('/') && !command.starts_with(['/', '$']) {
             if extensions::mcp::inside(command).is_none() {

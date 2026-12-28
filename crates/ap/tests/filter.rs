@@ -571,14 +571,25 @@ fn controls_after_the_esc_do_not_lift_the_limit_on_a_sequence() {
         (b"X", b'1', b"\x1b\\"),
         (b"^", b'1', b"\x1b\\"),
     ] {
-        // The last byte of `start` is the first past the limit of 256.
+        // The last byte of `start` is the first past the limit of 256. An
+        // image has a limit of its own, which `more` reaches.
         let mut input = b"a\x1b".to_vec();
         input.resize(input.len() + 256 - start.len(), b'\n');
         input.extend(start);
         input.resize(input.len() + (1 << 20), more);
         input.extend(end);
-        input.push(b'b');
-        assert!(filtered(&input) == b"ab", "{}", start.escape_ascii());
+        input.extend(b"\x1b[1mb");
+        let removed = filtered(&input) == b"a\x1b[1mb";
+        assert!(removed, "{}", start.escape_ascii());
+    }
+}
+
+#[test]
+fn a_bel_past_the_limit_still_ends_the_sequence() {
+    for start in [&b"]1337;"[..], b"P"] {
+        let controls = [b'\n'].repeat(256 - start.len());
+        let input = [b"a\x1b", &controls[..], start, b"\x07b"].concat();
+        assert_filters(&input, b"ab");
     }
 }
 

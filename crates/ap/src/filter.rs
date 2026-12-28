@@ -349,7 +349,7 @@ impl Filter {
     /// only a few bytes of a long one are ever held.
     fn osc_key(&mut self, byte: u8, out: &mut Vec<u8>) {
         if !self.hold(byte) {
-            self.remove(out);
+            self.remove_from(byte, out);
             return;
         }
         if byte != BEL && is_ignored_inside(byte) {
@@ -440,7 +440,7 @@ impl Filter {
             }
             _ => {
                 if !self.hold(byte) {
-                    self.remove(out);
+                    self.remove_from(byte, out);
                 }
             }
         }

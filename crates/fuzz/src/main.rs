@@ -5041,6 +5041,7 @@ fn config_crosses(header: &str, config: &PassThroughConfig) {
         absent_files: Vec::new(),
         authority: Vec::new(),
         transcripts: None,
+        servers: None,
         session_files: None,
         replay: None,
         prompt: None,

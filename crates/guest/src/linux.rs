@@ -570,9 +570,11 @@ pub fn wait_readable_or_hung_up(fd: BorrowedFd, socket: BorrowedFd) -> io::Resul
     poll_retrying(&mut [waiting_on(fd), hang_up_of(socket)], FOREVER).map(drop)
 }
 
-/// Waits until `fd` has room for a write, which includes having closed, or
-/// `socket` has [`hung_up`]. Returns whether `fd` has room. A write of more
-/// than the room blocks all the same, unless [`never_block`] is set.
+/// Waits until `fd` has room for a write or has closed, or `socket` has
+/// [`hung_up`]. Returns whether `fd` has room and is open, because Linux
+/// takes some of what is written to a terminal that a program has closed. A
+/// write of more than the room blocks all the same, unless [`never_block`]
+/// is set.
 pub fn has_room_unless_hung_up(fd: BorrowedFd, socket: BorrowedFd) -> io::Result<bool> {
     let room = PollFd {
         events: POLLOUT,
@@ -580,7 +582,7 @@ pub fn has_room_unless_hung_up(fd: BorrowedFd, socket: BorrowedFd) -> io::Result
     };
     let mut fds = [room, hang_up_of(socket)];
     poll_retrying(&mut fds, FOREVER)?;
-    Ok(fds[0].revents != 0)
+    Ok(fds[0].revents == POLLOUT)
 }
 
 /// Makes a read or a write that would block on `fd`, or on a duplicate of

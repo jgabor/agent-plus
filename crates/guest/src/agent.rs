@@ -2392,7 +2392,7 @@ fn run_in_terminal(
     replay: Option<ReplayRun>,
 ) -> Result<(), ProtocolError> {
     let opened = linux::open_terminal(size).and_then(|pair| {
-        // For `type_all`. `forward` reads only what is there.
+        // For `type_all`. `send_some` allows for it.
         linux::never_block(pair.0.as_fd())?;
         Ok(pair)
     });
@@ -2474,8 +2474,9 @@ fn type_into(mut from_host: File, mut terminal: File, hung_up: Option<PipeWriter
     });
 }
 
-/// Types `bytes` as the terminal has room for them. Fails if the host hangs
-/// up while it has none, because the program may never read.
+/// Types `bytes` as the terminal has room for them. Fails if the terminal
+/// closes, or if the host hangs up while there is no room, because the
+/// program may never read.
 fn type_all(mut bytes: &[u8], terminal: &mut File, from_host: BorrowedFd) -> io::Result<()> {
     while !bytes.is_empty() {
         if !linux::has_room_unless_hung_up(terminal.as_fd(), from_host)? {
@@ -2597,8 +2598,9 @@ fn forward(
     });
 }
 
-/// Reads once and sends what arrived. Returns how much that was, or nothing
-/// if the pipe closed or nobody is listening any more.
+/// Reads once and sends what arrived. Returns how much that was, which is 0
+/// if a read would block after all, or nothing if the pipe closed or nobody
+/// is listening any more.
 fn send_some(
     pipe: &mut impl Read,
     buffer: &mut [u8],
@@ -2613,6 +2615,7 @@ fn send_some(
                 return updates.send(Update::Output(output)).ok().map(|()| count);
             }
             Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => return Some(0),
             Err(_) => return None,
         }
     }
@@ -2714,9 +2717,9 @@ mod tests {
         }
         fs::remove_dir_all(&home).unwrap();
     }
-    use std::sync::atomic::AtomicUsize;
     #[cfg(target_os = "linux")]
-    use std::{io::pipe, os::fd::BorrowedFd};
+    use std::io::pipe;
+    use std::sync::atomic::AtomicUsize;
 
     /// A forwarding thread that the scheduler keeps off the CPU before every
     /// read, for longer than a drain could reasonably wait.
@@ -2742,7 +2745,6 @@ mod tests {
         }
     }
 
-    /// A host that has sent these messages, and records the guest's.
     #[test]
     fn a_program_with_pipes_ends_by_sigterm_when_the_host_asks() {
         let mut sent = Vec::new();
@@ -3418,6 +3420,27 @@ mod tests {
             // 128 and the number of `SIGHUP`.
             assert_eq!(last, Some(ToHost::Exited(129)), "{length} typed");
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn typing_ends_when_the_terminal_closes_before_it_takes_all() {
+        let size = Size {
+            rows: 24,
+            columns: 80,
+        };
+        let (mut controller, terminal) = linux::open_terminal(size).unwrap();
+        linux::never_block(controller.as_fd()).unwrap();
+        drop(terminal);
+        // The host is still there, so only the terminal's end ends this.
+        let (_host, keys) = UnixStream::pair().unwrap();
+        let (finished, returned) = mpsc::channel();
+        thread::spawn(move || {
+            let typed = b"typed\n".repeat(10_000);
+            finished.send(type_all(&typed, &mut controller, keys.as_fd()))
+        });
+        let ended = returned.recv_timeout(HANG).expect("it types for ever");
+        assert_eq!(ended.unwrap_err().kind(), io::ErrorKind::BrokenPipe);
     }
 
     #[test]

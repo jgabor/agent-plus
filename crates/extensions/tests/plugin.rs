@@ -1338,7 +1338,9 @@ fn a_plugin_says_which_folders_the_harness_looks_in() {
         let manifest = format!(r#"{{"name": "p"{keys}}}"#);
         let mut source = Source::new(&[(CLAUDE_CODE, &manifest)]);
         for file in files {
-            source = source.with(file, &skill("s"));
+            // A skill is named after its folder.
+            let folder = file.rsplit('/').nth(1).unwrap();
+            source = source.with(file, &skill(folder));
         }
         Vec::from_iter(source.plugin(Harness::Claude).looked_in)
     };

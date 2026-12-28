@@ -74,6 +74,16 @@
 //! that connection while XWayland runs. Smithay's redirect is then
 //! refused, which it only logs.
 //!
+//! Smithay panics when it can't start a thread, which it does to read what
+//! X says as its window manager starts, and to wait for XWayland's end as
+//! XWayland's Wayland connection ends. While no thread can start, no window
+//! manager starts, so XWayland ends, because no X client is left. The
+//! connection never ends, because Smithay would panic with the display's
+//! state locked, and no client could be served after that. So XWayland gets
+//! one end of a connection that the compositor holds too, and
+//! [`start_xwayland`] and [`State::end_xwayland`] say how. What XWayland had
+//! drawn then stays in memory until the compositor ends.
+//!
 //! An X11 app's override-redirect windows, such as its menus and tooltips,
 //! are its popups. Each shows where X has it, over its window, even when
 //! the window is raised, and follows X's moves until it unmaps. They stack
@@ -163,7 +173,7 @@ use std::borrow::Cow;
 use std::cell::Cell;
 use std::collections::BTreeSet;
 use std::fs::{self, File};
-use std::io;
+use std::io::{self, Read as _};
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::os::unix::process::CommandExt;
@@ -173,7 +183,7 @@ use std::sync::mpsc::RecvTimeoutError;
 use std::sync::{Arc, Condvar, Mutex, PoisonError, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use std::{iter, mem, slice};
+use std::{iter, mem, panic, slice};
 use text_input::TextInputs;
 use typing::{Action, Part};
 use vmm::gpu::{
@@ -605,6 +615,7 @@ impl Socket {
         // the compositor has answered one.
         if on_devices && let Err(error) = start_xwayland(&handle, &mut state, x11) {
             eprintln!("compositor: can't start XWayland: {error}");
+            state.end_xwayland();
         }
         let clients = display.backend().poll_fd().try_clone_to_owned()?;
         handle
@@ -693,6 +704,7 @@ impl Socket {
             // Smithay's Rust backend drops a client it can't write to, and
             // reports no error here.
             let _ = state.display.flush_clients();
+            state.drain_xwayland();
         }
         Ok(())
     }
@@ -703,32 +715,42 @@ impl Socket {
 /// Without `x11`, Smithay runs it by the name [`XWAYLAND`], which the
 /// loader's default search finds in `/usr/bin`, because the compositor has
 /// no `PATH`.
+///
+/// Smithay makes XWayland's Wayland connection itself, and its client's data
+/// is what starts a thread as that ends. So Smithay makes it on a display
+/// that serves nothing, and XWayland is told to use another, which is a
+/// client of the compositor's display with the same data.
 fn start_xwayland(
     handle: &calloop::LoopHandle<'static, State>,
     state: &mut State,
     x11: Option<UnixListener>,
 ) -> io::Result<()> {
-    let mut env = Vec::new();
+    let (wayland, xwayland_end) = UnixStream::pair()?;
+    let mut inherited = vec![xwayland_end.as_raw_fd()];
+    // Smithay sets it too, before it takes these.
+    let mut env = vec![("WAYLAND_SOCKET", xwayland_end.as_raw_fd().to_string())];
+    state.xwayland_end = Some(xwayland_end);
     let init = x11.as_ref().map(|_| autobound()).transpose()?;
     // It waits there until XWayland takes it, as XWayland starts.
     let mut early = (init.as_ref())
         .map(|init| UnixStream::connect_addr(&init.local_addr()?))
         .transpose()?;
     if let (Some(x11), Some(init)) = (&x11, &init) {
-        // XWayland inherits them. The compositor's copies go once XWayland
-        // has started, and the compositor starts nothing else meanwhile.
-        for socket in [x11.as_raw_fd(), init.as_raw_fd()] {
-            // SAFETY: `fcntl` with `F_SETFD` takes no pointer.
-            if unsafe { libc::fcntl(socket, libc::F_SETFD, 0) } < 0 {
-                return Err(io::Error::last_os_error());
-            }
-        }
+        inherited.extend([x11.as_raw_fd(), init.as_raw_fd()]);
         env.push(("PATH", XWAYLAND_DIRECTORY.to_owned()));
         env.push((X11_SOCKET, x11.as_raw_fd().to_string()));
         env.push((X11_INIT_SOCKET, init.as_raw_fd().to_string()));
     }
+    // XWayland inherits them, and the compositor starts nothing else.
+    for socket in inherited {
+        // SAFETY: `fcntl` with `F_SETFD` takes no pointer.
+        if unsafe { libc::fcntl(socket, libc::F_SETFD, 0) } < 0 {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    let unserved = Display::<State>::new().map_err(io::Error::other)?.handle();
     let (xwayland, client) = XWayland::spawn(
-        &state.display,
+        &unserved,
         X11_DISPLAY,
         env,
         false,
@@ -742,27 +764,28 @@ fn start_xwayland(
     // ends. Smithay's own source takes a closed pipe for one that isn't
     // ready yet, and wakes the loop without end, so the compositor waits
     // for the pipe itself, once.
-    let ready = xwayland.poll_fd().try_clone_to_owned()?;
+    let ready = xwayland.poll_fd().try_clone_to_owned();
+    // Before anything else can fail, so the caller ends it then.
+    state.xwayland = Some(xwayland);
+    let ready = ready?;
+    let data =
+        (unserved.backend_handle().get_client_data(client.id())).map_err(io::Error::other)?;
+    let client = state.display.insert_client(wayland, data)?;
     let windows = handle.clone();
     handle
         .insert_source(readable(ready), move |_, pipe, state: &mut State| {
             match state.xwayland.as_mut().map(XWayland::take_socket) {
                 Some(Ok(Some(x11_socket))) => {
-                    let redirect = early.take().map(redirect_children).transpose();
-                    let started = redirect.and_then(|redirect| {
-                        let wm = X11Wm::start_wm(windows.clone(), x11_socket, client.clone())?;
-                        Ok((redirect, wm))
-                    });
-                    match started {
+                    let early = early.take();
+                    match manage_windows(&windows, early, x11_socket, &client) {
                         Ok((redirect, wm)) => {
                             state.redirect = redirect;
                             state.xwm = Some(wm);
                         }
-                        // XWayland goes, so nothing it sends reaches a window
-                        // manager that isn't there.
+                        // XWayland ends, with no X client left.
                         Err(error) => {
                             eprintln!("compositor: can't manage XWayland's windows: {error}");
-                            state.xwayland = None;
+                            state.end_xwayland();
                         }
                     }
                 }
@@ -770,16 +793,32 @@ fn start_xwayland(
                 Some(Ok(None)) if !hung_up(pipe.as_fd()) => return Ok(PostAction::Continue),
                 _ => {
                     eprintln!("compositor: XWayland ended as it started");
-                    state.xwayland = None;
+                    state.end_xwayland();
                 }
             }
             Ok(PostAction::Remove)
         })
         .map_err(not_inserted)?;
-    // Only once its pipe is watched, so an XWayland that no window manager
-    // will take ends here.
-    state.xwayland = Some(xwayland);
     Ok(())
+}
+
+/// Starts the window manager on `x11`, its connection to XWayland, which is
+/// `client`, once the root window's children are redirected on `early`, when
+/// given. Returns what [`redirect_children`] does, and the window manager.
+fn manage_windows(
+    handle: &calloop::LoopHandle<'static, State>,
+    early: Option<UnixStream>,
+    x11: UnixStream,
+    client: &Client,
+) -> Result<(Option<RustConnection>, X11Wm), Box<dyn std::error::Error>> {
+    // Before the window manager owns `WM_S0`, so XWayland has taken no app's
+    // connection, which would keep it from ending.
+    thread::Builder::new().spawn(|| {})?;
+    let redirect = early.map(redirect_children).transpose()?;
+    // Something else may have taken the last thread since.
+    let started = panic::AssertUnwindSafe(|| X11Wm::start_wm(handle.clone(), x11, client.clone()));
+    let wm = panic::catch_unwind(started).map_err(|_| "Smithay panicked")??;
+    Ok((redirect, wm))
 }
 
 /// A socket that listens at an abstract address that the kernel picks, so
@@ -1192,9 +1231,14 @@ struct State {
     compositor: CompositorState,
     xdg_shell: XdgShellState,
     xwayland_shell: XWaylandShellState,
-    /// XWayland, while it runs, which ends when this goes.
+    /// XWayland, while it runs, which only [`State::end_xwayland`] drops.
     xwayland: Option<XWayland>,
-    /// What manages XWayland's windows, once XWayland is ready.
+    /// XWayland's end of its Wayland connection, which the compositor holds
+    /// too, so that the connection never ends.
+    xwayland_end: Option<UnixStream>,
+    /// What manages XWayland's windows, once XWayland is ready. It stays
+    /// when XWayland ends, because Smithay asks for it as it handles what
+    /// XWayland had already sent.
     xwm: Option<X11Wm>,
     /// The connection that redirects the root window's children, from
     /// before the window manager starts, as the module says. The redirect
@@ -1306,6 +1350,7 @@ impl State {
             xdg_shell: XdgShellState::new::<Self>(&handle),
             xwayland_shell: XWaylandShellState::new::<Self>(&handle),
             xwayland: None,
+            xwayland_end: None,
             xwm: None,
             redirect: None,
             shm: ShmState::new::<Self>(&handle, []),
@@ -2232,6 +2277,33 @@ impl State {
         }
     }
 
+    /// Lets go of XWayland, which has ended, or does so once no X client is
+    /// left. Its Wayland connection stays, as the module says.
+    fn end_xwayland(&mut self) {
+        let xwayland = panic::AssertUnwindSafe(self.xwayland.take());
+        // Smithay starts a thread that waits for XWayland's end, or panics
+        // with only the display locked that serves nothing. XWayland is then
+        // a zombie until the compositor ends.
+        let _ = panic::catch_unwind(|| drop(xwayland));
+        if let Some(end) = &self.xwayland_end {
+            // It fails only for a descriptor that isn't open.
+            let _ = end.set_nonblocking(true);
+        }
+    }
+
+    /// Throws away what clients of XWayland's connection are told once
+    /// XWayland has ended, such as a new keymap, because Smithay's Rust
+    /// backend drops a client that takes nothing.
+    fn drain_xwayland(&mut self) {
+        if let Some(end) = self
+            .xwayland_end
+            .as_mut()
+            .filter(|_| self.xwayland.is_none())
+        {
+            while matches!(end.read(&mut [0; 4096]), Ok(1..)) {}
+        }
+    }
+
     /// Takes `x11` off the screen.
     fn unmap_x11(&mut self, x11: &X11Surface) {
         if let Some(window) = self.x11_window(x11) {
@@ -2247,8 +2319,7 @@ fn is_on_app(under: Option<&(WlSurface, Point<f64, Logical>)>, app: &WlSurface) 
 }
 
 /// The surface that `target`, a window or what has the keyboard, draws on,
-/// which an X11 window has once XWayland has associated one with it, and
-/// until XWayland ends.
+/// which an X11 window has once XWayland has associated one with it.
 fn surface_of(target: &impl WaylandFocus) -> Option<WlSurface> {
     let surface = target.wl_surface()?.into_owned();
     surface.is_alive().then_some(surface)
@@ -3184,15 +3255,18 @@ impl XwmHandler for State {
 
     /// XWayland has ended, and its windows with it.
     fn disconnected(&mut self, _: XwmId) {
-        self.xwm = None;
         self.redirect = None;
-        self.xwayland = None;
+        self.end_xwayland();
         let x11: Vec<Window> = (self.space.elements())
             .filter(|window| window.is_x11())
             .cloned()
             .collect();
         for window in x11 {
             self.space.unmap_elem(&window);
+        }
+        // Their surfaces stay, and would keep it.
+        if matches!(self.keyboard.current_focus(), Some(Focus::Window(window)) if window.is_x11()) {
+            (self.keyboard.clone()).set_focus(self, None, SERIAL_COUNTER.next_serial());
         }
     }
 }

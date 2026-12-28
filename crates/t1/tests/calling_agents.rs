@@ -22,24 +22,31 @@ use t1::server::{self, answer, ask, post, refused, start};
 /// How long `ap build`, `ap run`, or `ap exec` may take before `timeout`
 /// stops it, and the VM it holds with it. A guard against a hang, far past
 /// the seconds a run takes.
-const TIMEOUT: Duration = Duration::from_secs(180);
+const TIMEOUT: Duration = Duration::from_secs(240);
 
 const LIST: &str = r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#;
 /// A call to `list_agents`.
 const LIST_AGENTS: &str = r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"list_agents","arguments":{}}}"#;
-/// How long a listener on this host waits for a line that a guest sends.
-const HEARING: Duration = Duration::from_secs(30);
+/// How long a listener on this host waits for a line that a guest sends. A
+/// guard against a hang, as long as the guest's own.
+const HEARING: Duration = Duration::from_secs(120);
 
 /// A shell function in the guest, `send <address> <port> <line>`, which
 /// sends the line on a TCP connection, and prints the line that comes back,
-/// or `failed`.
+/// `failed`, or that no answer came. So a hang never passes for a refusal.
+/// The error of one that failed is on standard error.
+///
+/// `LIMIT` is how many seconds it may take: a guard against a hang, and past
+/// the time after which the proxy gives up on a destination.
 const SEND: &str = r#"
+LIMIT=120
 send() {
-  if reply=$(timeout 20 bash -c 'exec 3<>"/dev/tcp/$0/$1" && printf "%s\n" "$2" >&3 && read -r -t 10 reply <&3 && echo "$reply"' "$1" "$2" "$3" 2>/dev/null); then
-    echo "$reply"
-  else
-    echo failed
-  fi
+  reply=$(timeout $LIMIT bash -c 'exec 3<>"/dev/tcp/$0/$1" && printf "%s\n" "$2" >&3 && read -r reply <&3 && echo "$reply"' "$1" "$2" "$3")
+  case $? in
+    0) echo "$reply" ;;
+    124) echo "got no answer in $LIMIT seconds" ;;
+    *) echo failed ;;
+  esac
 }
 "#;
 
@@ -254,15 +261,20 @@ fn a_called_agent_sends_the_caller_s_token_where_the_caller_s_network_can_t() {
     let run = Run::start(&scratch, command.env("CLAUDE_CODE_OAUTH_TOKEN", token));
 
     // Code in `boss` reads the token, as any can, and reaches the host it
-    // may, and its harness's own, and nowhere else.
+    // may, and its harness's own, and nowhere else. The resolver would give
+    // up after 20 seconds, and its lookup would look refused, so
+    // `RES_OPTIONS` makes it wait past `LIMIT`.
     let script = format!(
         "{SEND}token=$(cat /proc/[0-9]*/environ 2>/dev/null | tr '\\0' '\\n' \
          | grep -m1 '^CLAUDE_CODE_OAUTH_TOKEN=')\n\
          send {address} {allowed_port} \"$token\"\n\
          send {address} {beyond_port} \"directly $token\"\n\
+         export RES_OPTIONS='timeout:30 attempts:5'\n\
          for name in api.anthropic.com example.com; do\n\
-         if getent ahostsv4 $name >/dev/null; then echo \"$name resolves\"; \
-         else echo \"$name doesn't\"; fi\n\
+         timeout $LIMIT getent ahostsv4 $name >/dev/null\n\
+         case $? in 0) echo \"$name resolves\" ;; \
+         124) echo \"$name got no answer in $LIMIT seconds\" ;; \
+         *) echo \"$name doesn't\" ;; esac\n\
          done\n"
     );
     let tried = scratch.ap(&["exec", &run.name, "bash", "-c", &script]);
@@ -275,7 +287,8 @@ fn a_called_agent_sends_the_caller_s_token_where_the_caller_s_network_can_t() {
             "failed",
             "api.anthropic.com resolves",
             "example.com doesn't"
-        ]
+        ],
+        "{tried:?}"
     );
     let line = format!("CLAUDE_CODE_OAUTH_TOKEN={token}");
     assert_eq!(allowed.recv_timeout(HEARING).unwrap(), line);

@@ -317,6 +317,14 @@ pub fn called(agent: &str, run: &str) -> String {
     )
 }
 
+/// What `ap` warns of once it denied a called run's question because your
+/// terminal has no room for all of it: how to approve what it asked.
+pub fn too_long(agent: &str, run: &str) -> String {
+    format!(
+        "ap: denied what agent {agent} asked in run {run}, because the question doesn't fit your terminal. To approve it, use a larger terminal, or start the agent yourself with `ap run {agent}`"
+    )
+}
+
 /// The question that `ap` asks you, of which one is open at a time: about a
 /// URL that the guest asked to open, or a called run's question.
 #[derive(Default)]

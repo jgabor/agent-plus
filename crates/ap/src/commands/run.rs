@@ -134,6 +134,7 @@ use std::fs::{DirBuilder, File};
 use std::io::{self, IsTerminal, Read, Write};
 use std::mem::MaybeUninit;
 use std::net::{Shutdown, TcpListener};
+use std::ops::RangeInclusive;
 use std::os::fd::{AsFd, AsRawFd, OwnedFd};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
@@ -1071,6 +1072,9 @@ fn run_agent(
         .transpose()
         .map_err(fail("can't start the run"))?
         .unzip();
+    let warnings = (called_stderr.as_ref().map(io::PipeWriter::try_clone))
+        .transpose()
+        .map_err(fail("can't start the run"))?;
     let raw = match interactive {
         true => {
             // Raw mode comes first, so a signal taken from here on finds the
@@ -1096,7 +1100,7 @@ fn run_agent(
                 root: root.to_owned(),
                 stderr: called_stderr,
             };
-            let asker = asker(asking.as_ref(), turns.client());
+            let asker = asker(asking.as_ref().zip(warnings), turns.client());
             (first, host, Arc::clone(&writer), asker)
         }),
         chain: None,
@@ -1200,14 +1204,20 @@ type Asker = Box<dyn Fn(calls::Question) + Send + Sync>;
 
 /// Who a called run's questions go to, by SPEC.md's `Agents calling
 /// agents`: your terminal, which `asking` asks on, or the session's
-/// `client`. A headless run reads none of your keys, so it drops each one,
-/// which says no.
-fn asker(asking: Option<&Arc<Asking>>, client: Option<&Arc<AskingClient>>) -> Asker {
+/// `client`. What `ap` warns of a question that it denied goes with
+/// `asking`, to what [`HeldBack`] holds. A headless run reads none of your
+/// keys, so it drops each one, which says no.
+fn asker(
+    asking: Option<(&Arc<Asking>, io::PipeWriter)>,
+    client: Option<&Arc<AskingClient>>,
+) -> Asker {
     match (asking, client) {
-        (Some(asking), _) => {
+        (Some((asking, warnings)), _) => {
             let asking = Arc::clone(asking);
             Box::new(move |question| {
-                let _ = asking.ask_called(question, terminal_size());
+                if let Some(warning) = asking.ask_called(question, terminal_size()) {
+                    let _ = writeln!(&warnings, "{warning}");
+                }
             })
         }
         (None, Some(client)) => {
@@ -2226,12 +2236,13 @@ impl LastLines {
 
 /// The question about a URL that the guest asked to open, or a called run's
 /// question, as [`Opening`] decides it, on the bottom line of your
-/// terminal. While it is open, the guest's output is held back, so that
-/// nothing draws over it, and the first key you type answers it and reaches
-/// nothing else, as [`Keys`] tells it from what your terminal sends on its
-/// own, which is dropped. Output past [`HELD`] bytes closes it as a no, so that the
-/// run never waits for you, and so does the end of your keys. Write errors
-/// are ignored, as [`relay`] says.
+/// terminal, and for a called run's, on as many above it as it needs. While
+/// it is open, the guest's output is held back, so that nothing draws over
+/// it, and the first key you type answers it and reaches nothing else, as
+/// [`Keys`] tells it from what your terminal sends on its own, which is
+/// dropped. Output past [`HELD`] bytes closes it as a no, so that the run
+/// never waits for you, and so does the end of your keys. Write errors are
+/// ignored, as [`relay`] says.
 pub(super) struct Asking<O = io::Stdout, E = io::Stderr>(Mutex<Asked<O, E>>);
 
 struct Asked<O, E> {
@@ -2242,8 +2253,8 @@ struct Asked<O, E> {
     forwarding: Option<Arc<runs::Execs>>,
     stdout: O,
     stderr: E,
-    /// The row the open question is on.
-    row: u16,
+    /// The rows the open question is on.
+    rows: RangeInclusive<u16>,
     /// Output held back, in the order it came, and whether each is for
     /// standard error.
     held: Vec<(bool, Vec<u8>)>,
@@ -2260,7 +2271,7 @@ impl<O: Write, E: Write> Asking<O, E> {
             forwarding,
             stdout,
             stderr,
-            row: 0,
+            rows: 0..=0,
             held: Vec::new(),
             held_bytes: 0,
             ended: false,
@@ -2303,29 +2314,38 @@ impl<O: Write, E: Write> Asking<O, E> {
         }
     }
 
-    /// Asks you about `url` on the bottom row of a terminal of `size`, unless
-    /// [`Opening`] refuses it or drops it, or nothing reads your keys.
+    /// Asks you about `url` on the bottom row of a terminal of `size`, with
+    /// as much of it as fits there, unless [`Opening`] refuses it or drops
+    /// it, or nothing reads your keys.
     fn ask(&self, url: &[u8], size: Size) {
         let mut asked = self.open();
         if asked.ended {
             return;
         }
         if let Some(shown) = asked.opening.ask(url) {
-            asked.show_question(&format!("{} [y/N] {shown}", approval::OPEN), size);
+            let question = format!("{} [y/N] {shown}", approval::OPEN);
+            asked.show_question(&wrapped(&question, size.columns)[..1], size.rows);
         }
     }
 
-    /// Asks you a called run's question on the bottom row of a terminal of
+    /// Asks you a called run's question on the bottom rows of a terminal of
     /// `size`, unless one is open, or nothing reads your keys, which drops
-    /// it, so it says no.
+    /// it, so it says no. One that has more lines than the terminal is closed
+    /// as a no, because a yes would approve what you can't see. Then it
+    /// returns a warning that says how to approve it.
     fn ask_called(&self, question: calls::Question, size: Size) -> Option<String> {
         let mut asked = self.open();
         if asked.ended {
             return None;
         }
-        if let Some((asks, what)) = asked.opening.ask_called(question) {
-            asked.show_question(&format!("{asks} [y/N] {what}"), size);
+        let too_long = approval::too_long(&question.agent, &question.run);
+        let (asks, what) = asked.opening.ask_called(question)?;
+        let lines = wrapped(&format!("{asks} [y/N] {what}"), size.columns);
+        if lines.len() > size.rows.into() {
+            asked.opening.close(false);
+            return Some(too_long);
         }
+        asked.show_question(&lines, size.rows);
         None
     }
 
@@ -2380,21 +2400,23 @@ impl<O: Write, E: Write> Asking<O, E> {
 }
 
 impl<O: Write, E: Write> Asked<O, E> {
-    /// Shows the question that was just opened, `question`, on the bottom
-    /// row of a terminal of `size`.
-    fn show_question(&mut self, question: &str, size: Size) {
-        self.row = size.rows;
+    /// Shows the question that was just opened, whose `lines` a terminal of
+    /// `rows` rows has room for, on its bottom rows.
+    fn show_question(&mut self, lines: &[String], rows: u16) {
+        self.rows = rows - (lines.len() - 1) as u16..=rows;
         self.keys.since_asked = false;
-        let line = bottom_line(size.rows, question, size.columns);
-        self.write(false, line.as_bytes());
+        let drawn: String = (self.rows.clone().zip(lines))
+            .map(|(row, line)| line_on(row, line))
+            .collect();
+        self.write(false, drawn.as_bytes());
     }
 
-    /// Closes the open question with `key` as the answer: clears its line,
+    /// Closes the open question with `key` as the answer: clears its lines,
     /// and shows what it held back. Returns the URL to open on yes.
     fn close(&mut self, key: u8) -> Option<String> {
         let url = self.opening.answer(key);
-        let line = bottom_line(self.row, "", 0);
-        self.write(false, line.as_bytes());
+        let cleared: String = self.rows.clone().map(|row| line_on(row, "")).collect();
+        self.write(false, cleared.as_bytes());
         for (stderr, bytes) in std::mem::take(&mut self.held) {
             self.write(stderr, &bytes);
         }
@@ -2521,9 +2543,27 @@ fn open_and_forward(url: &str, forwarding: Option<&Arc<runs::Execs>>) {
     }
 }
 
-/// The row `row` of a terminal, cleared, with as much of `text` as fits
-/// before column `columns`, the last, so that it never wraps or scrolls.
-/// It first ends any string sequence that the guest began, with ST, because
+/// `text` in lines that each end before column `columns`, the last, so that a
+/// terminal never wraps or scrolls them. A character past ASCII counts as 2
+/// columns, the most that a terminal draws one in.
+fn wrapped(text: &str, columns: u16) -> Vec<String> {
+    let most = usize::from(columns.saturating_sub(1));
+    let mut lines = vec![String::new()];
+    let mut used = 0;
+    for c in text.chars() {
+        let width = if c.is_ascii() { 1 } else { 2 };
+        if used > 0 && used + width > most {
+            lines.push(String::new());
+            used = 0;
+        }
+        lines.last_mut().expect("never empty").push(c);
+        used += width;
+    }
+    lines
+}
+
+/// The row `row` of a terminal, cleared, with `line`, from [`wrapped`], on
+/// it. It first ends any string sequence that the guest began, with ST, because
 /// kitty ends one at no other escape and would read this as the rest of it.
 /// Then it ends any synchronized update, in which the terminal would draw
 /// nothing of this until it timed out. Next it saves the cursor and how text
@@ -2535,24 +2575,11 @@ fn open_and_forward(url: &str, forwarding: Option<&Arc<runs::Execs>>) {
 /// with the cursor, so it isn't put back. The colors are exact, because the
 /// guest can redefine your terminal's default colors (OSC 10 and 11) and its
 /// palette (OSC 4), and could make the text one color with what is behind it.
-fn bottom_line(row: u16, text: &str, columns: u16) -> String {
-    let shown: String = text
-        .chars()
-        .take(columns.saturating_sub(1).into())
-        .collect();
+fn line_on(row: u16, line: &str) -> String {
     format!(
         "\x1b\\\x1b[?2026l\x1b7\x1b[?6l\x1b[0;10m\x1b(B\x0f\x1b[{row};1H\x1b[2K\
-         \x1b[38;2;255;255;255;48;2;0;0;0m{shown}\x1b8"
+         \x1b[38;2;255;255;255;48;2;0;0;0m{line}\x1b8"
     )
-}
-
-#[cfg(test)]
-fn wrapped(text: &str, columns: u16) -> Vec<String> {
-    vec![
-        text.chars()
-            .take(columns.saturating_sub(1).into())
-            .collect(),
-    ]
 }
 
 /// Writes output to the run's log, then shows it on `terminal`, so that

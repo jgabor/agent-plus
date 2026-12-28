@@ -934,6 +934,72 @@ mod tests {
         fs::remove_dir_all(&scratch).unwrap();
     }
 
+    // A power loss can take a file or a directory from the tree, and leave
+    // the records of it.
+    // spec(REPO): When a rebuild moves a `REPO` to a new commit, the next run starts from the new commit, unless the agent left work in its copy.
+    #[test]
+    fn a_file_that_the_tree_lost_is_no_work() {
+        let scratch = std::env::temp_dir().join(format!("ap-kept-gone-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&scratch);
+        let (root, repo) = (scratch.join("store"), scratch.join("repo"));
+        fs::create_dir_all(repo.join("src")).unwrap();
+        for name in ["src/a", "src/b"] {
+            fs::write(repo.join(name), name).unwrap();
+        }
+        git(&repo, &["init", "-q"]);
+        git(&repo, &["add", "."]);
+        git(&repo, &["commit", "-q", "-m", "one"]);
+        let old = layer(&root, &repo, PATH);
+        git(&repo, &["commit", "-q", "--allow-empty", "-m", "two"]);
+        let new = layer(&root, &repo, PATH);
+        let kept = crate::store::home(&root, AGENT).unwrap();
+        let tree = kept.join("tree/upper/git/tools");
+
+        // The same file is work while the tree holds it.
+        for lost in [false, true] {
+            home(&root, &old, "new", false);
+            if lost {
+                fs::remove_file(tree.join("new")).unwrap();
+            }
+            settle(&root, AGENT, shown(&new)).unwrap();
+            assert_eq!(recorded(&root).1, (!lost).then_some(true), "{lost}");
+        }
+
+        // The agent changed `src/a`, and deleted `src/b`. With their
+        // directory lost, a copy with other work has the layer's again, with
+        // nothing that the records said of the agent's, wherever `settle`
+        // stops before a later call does the rest.
+        for steps in 0.. {
+            home(&root, &old, "new", true);
+            let mut records = fs::read_to_string(kept.join("records")).unwrap();
+            records += "XATTR \"upper/git/tools/src/a\" \"user.note\" \"y\"\n";
+            fs::write(kept.join("records"), &records).unwrap();
+            fs::remove_dir_all(tree.join("src")).unwrap();
+            STEPS.set(steps);
+            let stopped = settle(&root, AGENT, shown(&new));
+            STEPS.set(usize::MAX);
+            if stopped.is_err() {
+                settle(&root, AGENT, shown(&new)).unwrap();
+            }
+            assert_eq!(recorded(&root).1, Some(true));
+            let held = seen(&root, &new);
+            for path in ["src/a", "src/b", "new"] {
+                // Each one there holds its own path.
+                let holds = Some(path.as_bytes().to_vec());
+                assert_eq!(held.get(path.as_bytes()), Some(&holds), "{steps} {path}");
+            }
+            let after = String::from_utf8(records::read(&kept).unwrap()).unwrap();
+            let after = after.strip_prefix(&records).unwrap();
+            let deleted = after.find("DELETE \"upper/git/tools/src\"\n");
+            let taken = after.find("DIR \"upper/git/tools/src\" ");
+            assert!(deleted.is_some() && deleted < taken, "{steps} {after}");
+            if stopped.is_ok() {
+                break;
+            }
+        }
+        fs::remove_dir_all(&scratch).unwrap();
+    }
+
     // `syncfs` also fails when the disk lost what another program wrote to
     // the same file system, which says nothing of the repository.
     #[cfg(target_os = "linux")]

@@ -776,20 +776,35 @@ fn list_pids(call: impl Fn(*mut libc::c_void, libc::c_int) -> libc::c_int) -> Ve
     }
 }
 
-/// The physical memory footprint of `pid`, in bytes, or `None` when `pid` is
-/// gone or can't be read.
+/// Lists the PIDs in process group `group`.
 #[cfg(target_os = "macos")]
-fn footprint(pid: libc::pid_t) -> Option<u64> {
+fn group_pids(group: libc::pid_t) -> Vec<libc::pid_t> {
+    // SAFETY: `list_pids` passes a valid writable buffer of `bytes` bytes.
+    list_pids(|buf, bytes| unsafe { libc::proc_listpgrppids(group, buf, bytes) })
+}
+
+/// Lists the direct children of `parent`.
+#[cfg(target_os = "macos")]
+fn child_pids(parent: libc::pid_t) -> Vec<libc::pid_t> {
+    // SAFETY: `list_pids` passes a valid writable buffer of `bytes` bytes.
+    list_pids(|buf, bytes| unsafe { libc::proc_listchildpids(parent, buf, bytes) })
+}
+
+/// The physical memory footprint of `pid`, in bytes.
+#[cfg(target_os = "macos")]
+fn footprint(pid: libc::pid_t) -> io::Result<u64> {
     // SAFETY: `rusage_info_v0` is a plain C struct of integers.
     let mut info: libc::rusage_info_v0 = unsafe { std::mem::zeroed() };
     let buffer = (&raw mut info).cast::<libc::rusage_info_t>();
     // SAFETY: `info` matches `RUSAGE_INFO_V0` and outlives the call.
-    let ok = unsafe { libc::proc_pid_rusage(pid, libc::RUSAGE_INFO_V0, buffer) };
-    (ok == 0).then_some(info.ri_phys_footprint)
+    match unsafe { libc::proc_pid_rusage(pid, libc::RUSAGE_INFO_V0, buffer) } {
+        0 => Ok(info.ri_phys_footprint),
+        _ => Err(io::Error::last_os_error()),
+    }
 }
 
-/// `root`, every process in its process group or any group a descendant moved
-/// into, and every descendant started by any of them.
+/// `root`, every descendant started by it, and every member of any process
+/// group a descendant created apart from `own_group`.
 #[cfg(target_os = "macos")]
 fn tracked_pids(
     root: libc::pid_t,
@@ -810,20 +825,13 @@ fn tracked_pids(
     let mut found = Vec::new();
     let mut seen = BTreeSet::new();
     push(&mut found, &mut seen, own_pid, root);
-    let mut empty = Vec::new();
-    for &group in groups.iter() {
-        // SAFETY: `list_pids` passes a valid writable buffer of `bytes` bytes.
-        let members = list_pids(|buf, bytes| unsafe { libc::proc_listpgrppids(group, buf, bytes) });
-        if members.is_empty() && group != root {
-            empty.push(group);
-        }
-        for pid in members {
+    groups.retain(|&group| {
+        let members = group_pids(group);
+        for &pid in &members {
             push(&mut found, &mut seen, own_pid, pid);
         }
-    }
-    for group in empty {
-        groups.remove(&group);
-    }
+        !members.is_empty()
+    });
     let mut index = 0;
     while index < found.len() {
         let parent = found[index];
@@ -831,26 +839,23 @@ fn tracked_pids(
         // SAFETY: `getpgid` takes any pid and returns -1 on error.
         let group = unsafe { libc::getpgid(parent) };
         if group > 0 && group != own_group && groups.insert(group) {
-            // SAFETY: `list_pids` passes a valid writable buffer of `bytes` bytes.
-            for pid in list_pids(|buf, bytes| unsafe { libc::proc_listpgrppids(group, buf, bytes) })
-            {
+            for pid in group_pids(group) {
                 push(&mut found, &mut seen, own_pid, pid);
             }
         }
-        // SAFETY: `list_pids` passes a valid writable buffer of `bytes` bytes.
-        for child in list_pids(|buf, bytes| unsafe { libc::proc_listchildpids(parent, buf, bytes) })
-        {
+        for child in child_pids(parent) {
             push(&mut found, &mut seen, own_pid, child);
         }
     }
     found
 }
 
-/// Stops every process in `groups` and every descendant of `root`.
+/// Stops `root`, every descendant started by it, and every process group in
+/// `groups` (all distinct from `own_group`).
 ///
-/// On macOS, a signal to a process group reaches members one at a time, so
-/// holding each group still with `SIGSTOP` first keeps a shell from seeing a
-/// child die and starting another before its own kill.
+/// Holding every tracked process and group still with `SIGSTOP` first keeps a
+/// shell from seeing a child die and starting another before its own kill,
+/// without ever signaling `own_group`.
 #[cfg(target_os = "macos")]
 fn stop_all(
     root: libc::pid_t,
@@ -858,46 +863,88 @@ fn stop_all(
     own_group: libc::pid_t,
     groups: &mut BTreeSet<libc::pid_t>,
 ) {
-    for &group in groups.iter() {
-        // SAFETY: `group` is positive and never `own_group`.
-        unsafe { libc::killpg(group, libc::SIGSTOP) };
-    }
-    let pids = tracked_pids(root, own_pid, own_group, groups);
-    for &group in groups.iter() {
-        // SAFETY: `group` is positive and never `own_group`.
-        unsafe { libc::killpg(group, libc::SIGSTOP) };
+    let mut stopped = BTreeSet::new();
+    let mut pids = Vec::new();
+    for _ in 0..16 {
+        pids = tracked_pids(root, own_pid, own_group, groups);
+        let mut added = false;
+        for &group in groups.iter() {
+            // SAFETY: `group` is positive and never `own_group`.
+            unsafe { libc::killpg(group, libc::SIGSTOP) };
+        }
+        for &pid in &pids {
+            if stopped.insert(pid) {
+                added = true;
+            }
+            // SAFETY: `pid` is positive and never `own_pid`.
+            unsafe { libc::kill(pid, libc::SIGSTOP) };
+        }
+        if !added {
+            break;
+        }
     }
     for &pid in &pids {
         // SAFETY: `pid` is positive and never `own_pid`.
         unsafe { libc::kill(pid, libc::SIGKILL) };
     }
     for &group in groups.iter() {
-        // SAFETY: `group` is positive and never `own_group`.
-        while unsafe { libc::killpg(group, libc::SIGKILL) } == 0 {
+        for _ in 0..64 {
+            // SAFETY: `group` is positive and never `own_group`.
+            if unsafe { libc::killpg(group, libc::SIGKILL) } != 0 {
+                break;
+            }
             thread::yield_now();
         }
     }
 }
 
-/// Watches the physical memory footprint of `root` and every program it starts,
-/// stopping them all and returning `true` if any goes past `limit`.
+/// What [`watch`] saw while `git` ran on macOS.
 #[cfg(target_os = "macos")]
-fn watch(root: libc::pid_t, limit: u64, stop: std::sync::mpsc::Receiver<()>) -> bool {
+enum WatchOutcome {
+    WithinLimit,
+    Exceeded,
+    Unreadable(io::Error),
+}
+
+/// Watches the physical memory footprint of `root` and every program it starts,
+/// stopping them all if any goes past `limit` or if `root`'s footprint can't
+/// be read.
+///
+/// Checks run every [`WATCH_INTERVAL`], so a process can briefly exceed
+/// `limit` between checks, and a descendant that double-forks between checks
+/// or outlives `root` without holding its pipes open isn't watched.
+#[cfg(target_os = "macos")]
+fn watch(root: libc::pid_t, limit: u64, stop: std::sync::mpsc::Receiver<()>) -> WatchOutcome {
     let own_pid = std::process::id() as libc::pid_t;
     // SAFETY: `getpgrp` has no preconditions.
     let own_group = unsafe { libc::getpgrp() };
-    let mut groups = BTreeSet::from([root]);
+    let mut groups = BTreeSet::new();
     loop {
         let pids = tracked_pids(root, own_pid, own_group, &mut groups);
+        match footprint(root) {
+            Ok(used) if used > limit => {
+                stop_all(root, own_pid, own_group, &mut groups);
+                return WatchOutcome::Exceeded;
+            }
+            Ok(_) => {}
+            Err(error) if error.raw_os_error() == Some(libc::ESRCH) => {}
+            Err(error) => {
+                stop_all(root, own_pid, own_group, &mut groups);
+                return WatchOutcome::Unreadable(error);
+            }
+        }
         if pids
             .iter()
-            .any(|&pid| footprint(pid).is_some_and(|used| used > limit))
+            .filter(|&&pid| pid != root)
+            .any(|&pid| footprint(pid).is_ok_and(|used| used > limit))
         {
             stop_all(root, own_pid, own_group, &mut groups);
-            return true;
+            return WatchOutcome::Exceeded;
         }
         match stop.recv_timeout(WATCH_INTERVAL) {
-            Ok(()) | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return false,
+            Ok(()) | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                return WatchOutcome::WithinLimit;
+            }
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
         }
     }
@@ -919,11 +966,6 @@ fn run_with_limit(mut command: Command, what: &str, limit: u64) -> io::Result<Ve
             "`ap build` needs `git` on your host to fetch a remote source, and there is none",
         ))
     };
-    #[cfg(target_os = "macos")]
-    {
-        use std::os::unix::process::CommandExt;
-        command.process_group(0);
-    }
     command.stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut git = match command.spawn() {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return none(),
@@ -935,31 +977,30 @@ fn run_with_limit(mut command: Command, what: &str, limit: u64) -> io::Result<Ve
     #[cfg(target_os = "macos")]
     let pid = git.id();
     let mut printed = Vec::new();
-    let (read, said, exited, exceeded) = thread::scope(|scope| {
+    let (read, said, exited, watched) = thread::scope(|scope| {
         let said = scope.spawn(|| last(stderr, MAX_SAID));
         #[cfg(target_os = "macos")]
         let (stop_tx, stop_rx) = std::sync::mpsc::channel();
         #[cfg(target_os = "macos")]
-        let watched = scope.spawn(move || watch(pid as libc::pid_t, limit, stop_rx));
+        let watcher = scope.spawn(move || watch(pid as libc::pid_t, limit, stop_rx));
         // This closes the pipe, so a `git` with more to print ends.
         let read = stdout
             .take(MAX_PRINTED as u64 + 1)
             .read_to_end(&mut printed);
         let said = said.join();
         #[cfg(target_os = "macos")]
-        let (exited, exceeded) = {
-            // Wait without reaping so `pid` and its process group stay
-            // reserved until `watch` stops.
+        let (exited, watched) = {
+            // Wait without reaping so `pid` stays reserved until `watch` stops.
             let exited = crate::runs::wait_for_exit(pid, None);
             drop(stop_tx);
-            let exceeded = watched
+            let watched = watcher
                 .join()
                 .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
-            (exited, exceeded)
+            (exited, watched)
         };
         #[cfg(not(target_os = "macos"))]
-        let (exited, exceeded): (io::Result<bool>, bool) = (Ok(true), false);
-        (read, said, exited, exceeded)
+        let (exited, watched): (io::Result<bool>, ()) = (Ok(true), ());
+        (read, said, exited, watched)
     });
     let status = git.wait()?;
     exited?;
@@ -971,12 +1012,23 @@ fn run_with_limit(mut command: Command, what: &str, limit: u64) -> io::Result<Ve
             MAX_PRINTED >> 20
         )));
     }
-    if exceeded {
-        return Err(io::Error::other(format!(
-            "git {what} used more than {} GiB of memory, the most that `ap` allows",
-            MAX_DATA >> 30
-        )));
+    #[cfg(target_os = "macos")]
+    match watched {
+        WatchOutcome::WithinLimit => {}
+        WatchOutcome::Exceeded => {
+            return Err(io::Error::other(format!(
+                "git {what} used more than {} GiB of memory, the most that `ap` allows",
+                MAX_DATA >> 30
+            )));
+        }
+        WatchOutcome::Unreadable(error) => {
+            return Err(io::Error::other(format!(
+                "couldn't read the memory used by git {what}: {error}"
+            )));
+        }
     }
+    #[cfg(not(target_os = "macos"))]
+    let () = watched;
     if !status.success() {
         let said = String::from_utf8_lossy(&said);
         // [`without_stored_logins`] starts what says this on macOS, and it
@@ -2993,14 +3045,17 @@ mod tests {
     }
 
     /// On macOS, [`run_with_limit`] stops a process that goes past the memory
-    /// limit, stops a descendant that moved into its own session, and lets a
-    /// process within the limit finish.
+    /// limit, stops a descendant that moved into its own session, lets a
+    /// process within the limit finish, and keeps the child in the caller's
+    /// process group so a group interrupt stops both.
     #[cfg(target_os = "macos")]
     #[test]
     fn watch_stops_processes_past_the_memory_limit() {
-        use std::os::unix::process::CommandExt;
+        use std::os::unix::net::{UnixListener, UnixStream};
+        use std::os::unix::process::{CommandExt, ExitStatusExt};
 
         const MODE: &str = "AP_SOURCE_WATCH_MODE";
+        const SURVIVED: &str = "AP_SOURCE_WATCH_SURVIVED";
         const TEST: &str = "source::tests::watch_stops_processes_past_the_memory_limit";
         let exe = std::env::current_exe().unwrap();
         if let Ok(mode) = std::env::var(MODE) {
@@ -3008,9 +3063,13 @@ mod tests {
                 "hold" => {
                     let mut held = vec![1u8; 48 << 20];
                     std::hint::black_box(&mut held);
-                    // Guard against a hang if the watcher didn't stop us.
+                    // Guard against a hang if the watcher didn't stop us, and
+                    // mark survival so the test fails if we weren't killed.
                     let (_keep, wait) = std::sync::mpsc::channel::<()>();
                     let _ = wait.recv_timeout(std::time::Duration::from_secs(60));
+                    if let Some(path) = std::env::var_os(SURVIVED) {
+                        let _ = fs::write(path, "survived");
+                    }
                 }
                 "fit" => {
                     let mut held = vec![1u8; 8 << 20];
@@ -3035,36 +3094,101 @@ mod tests {
                     let mut spawned = child.spawn().unwrap();
                     let _ = spawned.wait();
                 }
+                "interrupt-parent" => {
+                    let mut child = Command::new(&exe);
+                    child
+                        .args(["--exact", "--nocapture", TEST])
+                        .env(MODE, "interrupt-child")
+                        .stdin(Stdio::null());
+                    let _ = run_with_limit(child, "ls-remote", MAX_DATA);
+                }
+                "interrupt-child" => {
+                    // Connect to the outer test's socket and hold it open so
+                    // the outer test knows we are running and sees EOF only
+                    // once this process itself has died.
+                    let _conn = UnixStream::connect(std::env::var_os(SURVIVED).unwrap()).unwrap();
+                    let (_keep, wait) = std::sync::mpsc::channel::<()>();
+                    let _ = wait.recv_timeout(std::time::Duration::from_secs(60));
+                }
                 other => panic!("unexpected mode {other}"),
             }
             return;
         }
 
-        let helper = |mode: &str| {
+        let dir = std::env::temp_dir().join(format!("ap-watch-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let helper = |mode: &str, marker: &Path| {
             let mut command = Command::new(&exe);
             command
                 .args(["--exact", "--nocapture", TEST])
                 .env(MODE, mode)
+                .env(SURVIVED, marker)
                 .stdin(Stdio::null());
             command
         };
 
         let expected = "git ls-remote used more than 3 GiB of memory, the most that `ap` allows";
         // Direct child past the limit.
-        let error = run_with_limit(helper("hold"), "ls-remote", 32 << 20).unwrap_err();
+        let direct_marker = dir.join("direct");
+        let error =
+            run_with_limit(helper("hold", &direct_marker), "ls-remote", 32 << 20).unwrap_err();
         assert_eq!(error.to_string(), expected);
+        assert!(
+            !direct_marker.exists(),
+            "watcher did not stop direct child before hang guard"
+        );
 
-        // Descendant in a new session past the limit; it inherits stderr, so
-        // `run_with_limit` returning proves it was stopped too.
-        let error = run_with_limit(helper("setsid-child"), "ls-remote", 32 << 20).unwrap_err();
+        // Descendant in a new session past the limit.
+        let setsid_marker = dir.join("setsid");
+        let error = run_with_limit(
+            helper("setsid-child", &setsid_marker),
+            "ls-remote",
+            32 << 20,
+        )
+        .unwrap_err();
         assert_eq!(error.to_string(), expected);
+        assert!(
+            !setsid_marker.exists(),
+            "watcher did not stop setsid descendant before hang guard"
+        );
 
         // Within the limit succeeds.
-        let out = run_with_limit(helper("fit"), "ls-remote", 64 << 20).unwrap();
+        let fit_marker = dir.join("fit");
+        let out = run_with_limit(helper("fit", &fit_marker), "ls-remote", 64 << 20).unwrap();
         assert!(
             String::from_utf8_lossy(&out).contains("ok"),
             "{}",
             String::from_utf8_lossy(&out)
         );
+
+        // A group SIGINT (as from Ctrl-C) stops both the caller and its child.
+        let sock = dir.join("interrupt.sock");
+        let listener = UnixListener::bind(&sock).unwrap();
+        let mut parent = Command::new(&exe);
+        parent
+            .args(["--exact", "--nocapture", TEST])
+            .env(MODE, "interrupt-parent")
+            .env(SURVIVED, &sock)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .process_group(0);
+        let mut parent = parent.spawn().unwrap();
+        let (mut conn, _) = listener.accept().unwrap();
+        conn.set_read_timeout(Some(std::time::Duration::from_secs(10)))
+            .unwrap();
+        // SAFETY: `parent` runs in its own process group (`process_group(0)`).
+        unsafe { libc::killpg(parent.id() as libc::pid_t, libc::SIGINT) };
+        let status = parent.wait().unwrap();
+        assert_eq!(status.signal(), Some(libc::SIGINT));
+        // Only the child holds the peer end; EOF proves SIGINT stopped it too.
+        let mut buf = Vec::new();
+        assert_eq!(
+            conn.read_to_end(&mut buf).unwrap(),
+            0,
+            "child survived group SIGINT"
+        );
+        let _ = fs::remove_dir_all(&dir);
     }
 }

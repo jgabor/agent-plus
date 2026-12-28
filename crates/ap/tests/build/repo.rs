@@ -364,34 +364,45 @@ fn stream_refs(
     Ok(())
 }
 
+/// Binds a loopback TCP listener and handles each connection on its own thread.
+#[cfg(target_os = "macos")]
+fn serve_tcp(handle: impl Fn(std::net::TcpStream) + Send + Sync + 'static) -> u16 {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let handle = std::sync::Arc::new(handle);
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(stream) = stream else { continue };
+            let handle = handle.clone();
+            std::thread::spawn(move || handle(stream));
+        }
+    });
+    port
+}
+
 /// Serves `remote` over HTTPS with git's protocol v2, streaming `refs`
 /// synthetic refs on `ls-refs` and answering `fetch` from `remote.bare`.
+/// Sets the returned flag once `ls-refs` finishes streaming every ref.
 #[cfg(target_os = "macos")]
-fn many_refs_https(remote: &Remote, refs: u32) -> String {
-    use std::net::TcpListener;
-    use std::thread;
-
+fn many_refs_https(
+    remote: &Remote,
+    refs: u32,
+) -> (String, std::sync::Arc<std::sync::atomic::AtomicBool>) {
     use rustls::{ServerConnection, StreamOwned};
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicBool;
 
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = listener.local_addr().unwrap().port();
     let bare = remote.bare.clone();
     let head = remote.head().to_string();
     let config = common::tls_config();
-    thread::spawn(move || {
-        for stream in listener.incoming() {
-            let Ok(stream) = stream else { continue };
-            let config = config.clone();
-            let bare = bare.clone();
-            let head = head.clone();
-            thread::spawn(move || {
-                let connection = ServerConnection::new(config).unwrap();
-                let mut tls = StreamOwned::new(connection, stream);
-                let _ = serve_many_refs_https(&mut tls, &bare, &head, refs);
-            });
-        }
+    let finished = Arc::new(AtomicBool::new(false));
+    let done = finished.clone();
+    let port = serve_tcp(move |stream| {
+        let connection = ServerConnection::new(config.clone()).unwrap();
+        let mut tls = StreamOwned::new(connection, stream);
+        let _ = serve_many_refs_https(&mut tls, &bare, &head, refs, &done);
     });
-    format!("https://localhost:{port}/tools.git")
+    (format!("https://localhost:{port}/tools.git"), finished)
 }
 
 #[cfg(target_os = "macos")]
@@ -400,6 +411,7 @@ fn serve_many_refs_https(
     bare: &Path,
     head: &str,
     refs: u32,
+    finished: &std::sync::atomic::AtomicBool,
 ) -> std::io::Result<()> {
     use std::io::{BufRead, BufReader, Read, Write};
     use std::process::Stdio;
@@ -490,6 +502,7 @@ fn serve_many_refs_https(
             send_chunk(b"0000")?;
             stream.write_all(b"0\r\n\r\n")?;
             stream.flush()?;
+            finished.store(true, Ordering::Relaxed);
         } else {
             let mut child = Command::new("git")
                 .args(["upload-pack", "--stateless-rpc"])
@@ -519,40 +532,41 @@ fn serve_many_refs_https(
 }
 
 /// Streams `refs` synthetic refs in git's first protocol over loopback TCP,
-/// for `git fetch` via a fake `ssh`.
+/// for `git fetch` via a fake `ssh`. Sets the returned flag once every ref
+/// has been written.
 #[cfg(target_os = "macos")]
-fn many_refs_ssh_v0(head: &str, refs: u32) -> u16 {
+fn many_refs_ssh_v0(head: &str, refs: u32) -> (u16, std::sync::Arc<std::sync::atomic::AtomicBool>) {
     use std::io::Write;
-    use std::net::TcpListener;
-    use std::thread;
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicBool;
 
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = listener.local_addr().unwrap().port();
     let head = head.to_string();
-    thread::spawn(move || {
-        for stream in listener.incoming() {
-            let Ok(mut stream) = stream else { continue };
-            let head = head.clone();
-            thread::spawn(move || {
-                let first = format!(
-                    "{head} HEAD\0multi_ack thin-pack side-band side-band-64k ofs-delta \
-                     shallow deepen-since deepen-not deepen-relative no-progress include-tag \
-                     multi_ack_detailed allow-tip-sha1-in-want allow-reachable-sha1-in-want \
-                     symref=HEAD:refs/heads/main\n"
-                );
-                if stream.write_all(&pkt_line(first.as_bytes())).is_err() {
-                    return;
-                }
-                if stream_refs(&head, refs, |batch| stream.write_all(batch)).is_err() {
-                    return;
-                }
-                let _ = stream.write_all(&pkt_line(format!("{head} refs/heads/main\n").as_bytes()));
-                let _ = stream.write_all(b"0000");
-                let _ = stream.flush();
-            });
+    let finished = Arc::new(AtomicBool::new(false));
+    let done = finished.clone();
+    let port = serve_tcp(move |mut stream| {
+        let first = format!(
+            "{head} HEAD\0multi_ack thin-pack side-band side-band-64k ofs-delta \
+             shallow deepen-since deepen-not deepen-relative no-progress include-tag \
+             multi_ack_detailed allow-tip-sha1-in-want allow-reachable-sha1-in-want \
+             symref=HEAD:refs/heads/main\n"
+        );
+        if stream.write_all(&pkt_line(first.as_bytes())).is_err() {
+            return;
+        }
+        if stream_refs(&head, refs, |batch| stream.write_all(batch)).is_err() {
+            return;
+        }
+        if stream
+            .write_all(&pkt_line(format!("{head} refs/heads/main\n").as_bytes()))
+            .is_err()
+        {
+            return;
+        }
+        if stream.write_all(b"0000").is_ok() && stream.flush().is_ok() {
+            done.store(true, Ordering::Relaxed);
         }
     });
-    port
+    (port, finished)
 }
 
 /// A remote lists more refs than the 3 GiB limit allows to a `git` that asks
@@ -569,9 +583,13 @@ fn the_refs_a_source_lists_can_t_use_up_the_memory() {
     {
         let mut held = vec![1u8; bytes];
         std::hint::black_box(&mut held);
-        // Guard against a hang if the limit didn't stop this process.
+        // Guard against a hang if the limit didn't stop this process, and
+        // record survival so the test fails if it wasn't stopped.
         let (_keep, wait) = std::sync::mpsc::channel::<()>();
         let _ = wait.recv_timeout(std::time::Duration::from_secs(60));
+        if let Some(path) = std::env::var_os("AP_HOLD_SURVIVED") {
+            let _ = fs::write(path, "survived");
+        }
         return;
     }
 
@@ -620,8 +638,8 @@ fn the_refs_a_source_lists_can_t_use_up_the_memory() {
         let _guard = REFS_MEMORY.lock().unwrap_or_else(|e| e.into_inner());
         let scratch = Scratch::new("repo-refs-too-many");
         let remote = Remote::new(&scratch, "tools");
-        let https = many_refs_https(&remote, 18_000_000);
-        let port = many_refs_ssh_v0(remote.head(), 9_000_000);
+        let (https, https_finished) = many_refs_https(&remote, 18_000_000);
+        let (port, ssh_finished) = many_refs_ssh_v0(remote.head(), 18_000_000);
         let ssh = scratch.root.join("bin/ssh");
         fs::write(
             &ssh,
@@ -631,7 +649,10 @@ fn the_refs_a_source_lists_can_t_use_up_the_memory() {
         fs::set_permissions(&ssh, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
         let first = "ssh://localhost/tools.git".to_string();
         let pinned = format!("{first}@{}", remote.head());
-        for (url, source, what) in [(&https, &https, "ls-remote"), (&first, &pinned, "fetch")] {
+        for (url, source, what, finished) in [
+            (&https, &https, "ls-remote", &https_finished),
+            (&first, &pinned, "fetch", &ssh_finished),
+        ] {
             let dir = scratch.project("notes", &with_repo(&format!("REPO {source}\n")));
             let output = scratch.ap_granting(&dir, &["build"], &[], "");
             let message = stderr(&output);
@@ -641,6 +662,10 @@ fn the_refs_a_source_lists_can_t_use_up_the_memory() {
             );
             assert_eq!(message, expected);
             assert!(source_lines(&dir).is_empty());
+            assert!(
+                !finished.load(Ordering::Relaxed),
+                "git {what} was not stopped before reading every ref"
+            );
         }
 
         // A program that `git` starts is stopped past the same 3 GiB limit.
@@ -648,11 +673,13 @@ fn the_refs_a_source_lists_can_t_use_up_the_memory() {
         // ending `git fetch` with a protocol error while the shell holds the
         // pipe open.
         let exe = std::env::current_exe().unwrap();
+        let survived = scratch.root.join("survived");
         fs::write(
             &ssh,
             format!(
-                "#!/bin/sh\nAP_HOLD_MEMORY={} '{}' --exact the_refs_a_source_lists_can_t_use_up_the_memory --nocapture >/dev/null\n",
+                "#!/bin/sh\nAP_HOLD_MEMORY={} AP_HOLD_SURVIVED='{}' '{}' --exact the_refs_a_source_lists_can_t_use_up_the_memory --nocapture >/dev/null\n",
                 (3usize << 30) + (128 << 20),
+                survived.display(),
                 exe.display()
             ),
         )
@@ -667,6 +694,10 @@ fn the_refs_a_source_lists_can_t_use_up_the_memory() {
         );
         assert_eq!(message, expected);
         assert!(source_lines(&dir).is_empty());
+        assert!(
+            !survived.exists(),
+            "child process was not stopped before the hang guard expired"
+        );
     }
 }
 
@@ -684,7 +715,7 @@ fn a_source_with_as_many_refs_as_the_largest_still_builds() {
         remote.url.clone()
     };
     #[cfg(target_os = "macos")]
-    let url = many_refs_https(&remote, 10_500_000);
+    let (url, _) = many_refs_https(&remote, 10_500_000);
     let dir = scratch.project("notes", &with_repo(&format!("REPO {url}\n")));
     let output = scratch.ap_granting(&dir, &["build"], &[], "");
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));

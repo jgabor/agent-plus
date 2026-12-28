@@ -13,7 +13,7 @@ use std::os::unix::ffi::OsStringExt;
 use guest::share::UPPER;
 
 use super::branch::below;
-use super::kept::read_upper;
+use super::kept::{drop_lost, read_upper};
 use super::*;
 
 /// The target of each symlink in a directory of persisted state, by its path
@@ -62,12 +62,29 @@ impl Symlinks {
     /// These, where the agent's entries beneath `root` in the share of kept
     /// state in the directory `state` leave them, and the agent's own.
     fn under(mut self, state: &Path, root: &str) -> io::Result<Symlinks> {
-        let records = read_upper(&records::read(state)?).map_err(io::Error::other)?;
-        self.0.retain(|path, _| {
+        let all = read_upper(&records::read(state)?).map_err(io::Error::other)?;
+        let beneath_root = |path: &[u8]| {
             let mut at = root.as_bytes().to_vec();
             join(&mut at, path);
-            matches!(records.view(&at), View::Yours)
-        });
+            at
+        };
+        // Only the records at and above a symlink say whether it shows. The
+        // tree can hold far more files, and looking each one up is slow.
+        let links = (all.entries.iter())
+            .filter(|(_, entry)| matches!(entry, Entry::Symlink { .. }))
+            .map(|(at, _)| at.clone())
+            .chain(self.0.keys().map(|path| beneath_root(path)));
+        let mut records = Records::default();
+        for link in links {
+            for at in parents(&link).chain([&link[..]]) {
+                if let Some(entry) = all.entries.get(at) {
+                    records.entries.insert(at.to_vec(), entry.clone());
+                }
+            }
+        }
+        drop_lost(&mut records, state)?;
+        self.0
+            .retain(|path, _| matches!(records.view(&beneath_root(path)), View::Yours));
         for (at, entry) in &records.entries {
             let path = match root {
                 "" => Some(&at[..]),

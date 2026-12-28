@@ -171,29 +171,30 @@ fn read_upper_line(read: &mut Records, line: &[u8]) -> Option<()> {
     Some(())
 }
 
-/// Drops from `records` each path that the tree of `home` lacks, as after a
-/// power loss, and returns them, because the next server drops them too. A
-/// whiteout stays while its directory is there, where that server makes its
-/// empty file again.
-fn drop_lost(records: &mut Records, home: &Path) -> io::Result<BTreeSet<Vec<u8>>> {
-    let tree = home.join("tree");
+/// Drops from `records` each path that the tree in the directory `state`
+/// lacks, as after a power loss, and returns them, because the next server
+/// drops them too. A whiteout stays while its directory is there, where that
+/// server makes its empty file again. So does a path that is too long to look
+/// up at once, unless the tree lost a directory above it.
+pub(super) fn drop_lost(records: &mut Records, state: &Path) -> io::Result<BTreeSet<Vec<u8>>> {
+    let tree = state.join("tree");
     let mut lost = BTreeSet::new();
     for (path, entry) in &records.entries {
         let at = match entry {
             Entry::Deleted => split(path).0,
             _ => path,
         };
-        match fs::symlink_metadata(tree.join(bytes_path(at))) {
-            Ok(_) => {}
-            Err(error)
-                if matches!(
-                    error.kind(),
-                    io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
-                ) =>
-            {
-                lost.insert(path.clone());
-            }
-            Err(error) => return Err(error),
+        let gone = match fs::symlink_metadata(tree.join(bytes_path(at))) {
+            Ok(_) => false,
+            Err(error) => match error.kind() {
+                io::ErrorKind::NotFound | io::ErrorKind::NotADirectory => true,
+                // The directories above it came first.
+                io::ErrorKind::InvalidFilename => parents(path).any(|above| lost.contains(above)),
+                _ => return Err(error),
+            },
+        };
+        if gone {
+            lost.insert(path.clone());
         }
     }
     records.entries.retain(|path, _| !lost.contains(path));

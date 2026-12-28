@@ -277,6 +277,9 @@ fn it_says_whether_the_path_is_one_of_a_list() {
         "/upload/batch",
         "/upload//%62atch",
         "\\upload\\batch",
+        "/batch%2F",
+        "/upload%2Fbatch",
+        "/upload%5Cbatch",
     ] {
         assert!(has(target), "{target}");
     }

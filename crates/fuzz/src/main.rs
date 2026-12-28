@@ -3808,6 +3808,24 @@ const TARGETS: [Target; 57] = [
                 "\n",
                 r#"{"method":"turn/completed","params":{"threadId":"t","turn":{"id":"v","status":"completed"}}}"#,
             ),
+            // The same, where the first turn fails to start.
+            concat!(
+                r#"{"id":0,"result":{}}"#,
+                "\n",
+                r#"{"id":1,"result":{"thread":{"id":"t"}}}"#,
+                "\n",
+                r#">{"jsonrpc":"2.0","id":7,"method":"session/prompt","params":{"sessionId":"run","prompt":[{"type":"text","text":"hi"}]}}"#,
+                "\n",
+                r#">{"jsonrpc":"2.0","id":8,"method":"session/prompt","params":{"sessionId":"run","prompt":[{"type":"text","text":"hi"}]}}"#,
+                "\n",
+                r#"{"method":"item/started","params":{"threadId":"t","item":{"type":"commandExecution","id":"c1","command":"ls","status":"inProgress"}}}"#,
+                "\n",
+                r#"{"id":2,"error":{"message":"no"}}"#,
+                "\n",
+                r#"{"method":"item/completed","params":{"threadId":"t","item":{"type":"commandExecution","id":"c1","aggregatedOutput":"%"}}}"#,
+                "\n",
+                r#"{"method":"turn/completed","params":{"threadId":"t","turn":{"id":"v","status":"completed"}}}"#,
+            ),
             // The end of a call that never started, and an ID that is too long.
             r#"{"method":"item/completed","params":{"threadId":"t","item":{"type":"mcpToolCall","id":"c3","result":"%"}}}"#,
             r#"{"method":"item/completed","params":{"threadId":"t","item":{"type":"mcpToolCall","id":"%"}}}"#,
@@ -6013,10 +6031,10 @@ impl Coded {
         let id = message.get("id");
         // With an ID, it is a request.
         if let Some(item) = self.item(&message).filter(|_| id.is_none()) {
-            let call = text(item.get("id")).unwrap_or_default();
             let kind = text(item.get("type"));
             if text(message.get("method")) == Some("item/completed")
                 && !matches!(kind, None | Some("agentMessage" | "reasoning"))
+                && let Some(call) = text(item.get("id"))
             {
                 self.open.remove(call);
             }
@@ -11389,8 +11407,11 @@ mod tests {
             .map(|input| codex_input(input))
             .collect();
         // Two calls that start and end, and the turn's end. Then a call that
-        // starts, and two turns' ends.
-        assert_eq!(codex, [(5, true), (3, true), (0, false), (0, false)]);
+        // starts, and two turns' ends, whether or not the first turn starts.
+        assert_eq!(
+            codex,
+            [(5, true), (3, true), (3, true), (0, false), (0, false)]
+        );
     }
 
     #[test]

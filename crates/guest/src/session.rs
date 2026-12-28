@@ -1157,8 +1157,8 @@ impl Outline {
                 b'}' | b']' if self.left_out > 0 => self.left_out -= 1,
                 b'}' | b']' => {
                     self.end_value();
-                    // One that ends nothing is left out, so what is kept of
-                    // these has the limit of what they end.
+                    // One that ends nothing is left out: `keep` counts only
+                    // what is open.
                     if self.open.pop().is_some() && !self.over {
                         self.kept.push(byte);
                     }
@@ -1201,11 +1201,6 @@ impl Outline {
 
     /// Adds `value`, or the start of one, to the outline, after its name.
     fn keep(&mut self, value: &[u8]) {
-        if self.kept.len() + value.len() > MAX_OUTLINE {
-            self.over = true;
-            self.kept = Vec::new();
-            return;
-        }
         if !matches!(self.kept.last(), None | Some(b'{' | b'[')) {
             self.kept.push(b',');
         }
@@ -1213,6 +1208,11 @@ impl Outline {
             self.kept.extend(format!("\"{member}\":").bytes());
         }
         self.kept.extend(value);
+        // What is open still has to end, and `value` may open one more.
+        if self.kept.len() + self.open.len() >= MAX_OUTLINE {
+            self.over = true;
+            self.kept = Vec::new();
+        }
     }
 
     /// Ends the value that the last byte was in, if it was in one that isn't
@@ -1537,7 +1537,14 @@ mod tests {
 
     #[test]
     fn an_outline_has_a_limit_whatever_a_harness_writes() {
-        for (start, repeated) in [("", "}"), ("", "["), ("[", "[],"), ("{\"id\":[", "1,")] {
+        let nested = "[".repeat(MAX_OUTLINE - 1);
+        for (start, repeated) in [
+            ("", "}"),
+            ("", "["),
+            (&nested, "]"),
+            ("[", "[],"),
+            ("{\"id\":[", "1,"),
+        ] {
             let mut outline = Outline::new(&["id"]);
             outline.read(start.as_bytes());
             let part = repeated.repeat(4096 / repeated.len());
@@ -1545,7 +1552,7 @@ mod tests {
                 outline.read(part.as_bytes());
             }
             let kept = outline.end().len();
-            assert!(kept <= MAX_OUTLINE, "{kept} of {start}{repeated}");
+            assert!(kept <= MAX_OUTLINE, "{kept} of {repeated}");
         }
     }
 

@@ -143,6 +143,10 @@ const IGNORED_TYPES: &[&str] = &[
 /// guest's memory. They take 9 MiB, and 13 MiB while the set last grows.
 const MOST_KEPT: usize = 1 << 18;
 
+/// How many seconds the clocks can be apart that a run's start, an older
+/// session's entries, and its file's time come from.
+const APART: i64 = 60;
+
 /// What tells an entry that Claude Code copied from another session from one
 /// that the run added. The readers of a run's files share it.
 ///
@@ -152,8 +156,8 @@ const MOST_KEPT: usize = 1 << 18;
 pub struct Copies {
     /// When the run started, in seconds and nanoseconds since 1970.
     start: (i64, u32),
-    /// The `uuid` of each entry that the run's files had so far, up to
-    /// [`MOST_KEPT`].
+    /// The `uuid` of each entry that the run's files had so far, and of each
+    /// that [`Older`] read, up to [`MOST_KEPT`].
     had: Arc<Mutex<HashSet<u128>>>,
 }
 
@@ -171,6 +175,14 @@ impl Copies {
         }
     }
 
+    /// Whether a session file that isn't the run's, last written at `modified`,
+    /// can hold an entry whose `timestamp` doesn't say that it is older than
+    /// the run, because a clock was behind or stepped back.
+    pub fn can_be_in(&self, modified: SystemTime) -> bool {
+        let since = modified.duration_since(UNIX_EPOCH).unwrap_or_default();
+        since.as_secs().cast_signed() >= self.start.0 - APART
+    }
+
     /// Whether `entry` is a copy. It notes the `uuid`, so that the same entry
     /// is a copy when it comes again.
     fn is_copy(&self, entry: &Value) -> bool {
@@ -185,6 +197,23 @@ impl Copies {
                 true => !had.insert(uuid),
                 false => had.contains(&uuid),
             })
+    }
+}
+
+/// Reads the entries that a session file held before the run wrote there. It
+/// gives none, and notes each, so that one that the run copies is known.
+pub struct Older(pub Copies);
+
+impl crate::transcript::Reader for Older {
+    fn feed(&mut self, line: &[u8], _: &mut i64) -> Vec<Event> {
+        if let Ok(entry) = json::object(line, MAX_MESSAGE) {
+            self.0.is_copy(&entry);
+        }
+        Vec::new()
+    }
+
+    fn finish(&mut self) -> Vec<Event> {
+        Vec::new()
     }
 }
 

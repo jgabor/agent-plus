@@ -16,6 +16,13 @@
 //! harness has read it, until the harness writes there, and reads on from
 //! there.
 //!
+//! Claude Code can copy a session into a new one, and only an entry's time and
+//! `uuid` say that it is a copy. The clock that gave the time can have been
+//! ahead of this run's. So once the run makes a session, the guest reads what
+//! each older one held that was written to about when the run started, or
+//! later. A run that makes none, or that has no such session, reads nothing
+//! more.
+//!
 //! Codex keeps its files in a directory for each day, below the one that the
 //! host names, so each of those is watched too, and one that the harness makes
 //! is watched as soon as it is there. The kernel doesn't tell of one that
@@ -67,6 +74,11 @@ const PART: usize = 64 << 10;
 /// hold up the run's end or fill the guest's memory. A directory, which holds
 /// a name here and a watch in the kernel, isn't counted.
 const MOST_READ: u64 = 512 << 20;
+
+/// How much of the older sessions a run can have read, counted as
+/// [`MOST_READ`] is. It is apart from that, so that they never end a
+/// transcript.
+const MOST_OLDER: u64 = MOST_READ / 2;
 
 /// One item that a [`Reader`] gives.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -193,6 +205,13 @@ pub struct Follower {
     next_id: i64,
     /// What Claude Code's readers share, so that no turn is given twice.
     copies: Copies,
+    /// The sessions that can hold an entry whose time doesn't say that it is
+    /// older than the run, and how long each was before the run wrote there.
+    older: BTreeMap<PathBuf, (Followed, u64)>,
+    /// How much more of them can be read.
+    older_left: u64,
+    /// Whether the run made a session, which can hold copies.
+    made: bool,
     /// How much more can be read.
     left: u64,
 }
@@ -299,18 +318,23 @@ impl Follower {
             starts,
             next_id: 0,
             copies: Copies::since(SystemTime::now()),
+            older: BTreeMap::new(),
+            older_left: MOST_OLDER,
+            made: false,
             left: MOST_READ,
         };
-        for (path, length) in follower.look(PathBuf::new())? {
-            let file = Followed::new(length, reader(name_of(&path), format, &follower.copies));
+        for (path, metadata) in follower.look(PathBuf::new())? {
+            follower.note_older(&path, &metadata);
+            let reader = reader(name_of(&path), format, &follower.copies);
+            let file = Followed::new(metadata.len(), reader);
             follower.files.insert(path, file);
         }
         Ok(follower)
     }
 
     /// Watches the directory at `path`, and each one below it that can hold a
-    /// session file. Returns the session files there, and their lengths.
-    fn look(&mut self, path: PathBuf) -> io::Result<BTreeMap<PathBuf, u64>> {
+    /// session file. Returns the session files there.
+    fn look(&mut self, path: PathBuf) -> io::Result<BTreeMap<PathBuf, fs::Metadata>> {
         let mut found = BTreeMap::new();
         let above = path.components().count() < depth(self.format);
         let directory = self.open(&path)?;
@@ -338,7 +362,7 @@ impl Follower {
                     deeper => found.extend(deeper?),
                 }
             } else if metadata.is_file() && self.is_followed(&below) {
-                found.insert(below, metadata.len());
+                found.insert(below, metadata);
             }
         }
         Ok(found)
@@ -378,31 +402,77 @@ impl Follower {
     /// already, and how long each of those is gets noted. If nothing says which
     /// sessions the harness started, each can be the run's, unless the harness
     /// `listed` the directory and didn't make it.
-    fn ours(&mut self, found: BTreeMap<PathBuf, u64>, listed: bool) -> BTreeSet<PathBuf> {
+    fn ours(&mut self, found: BTreeMap<PathBuf, fs::Metadata>, listed: bool) -> BTreeSet<PathBuf> {
         let any = !listed && self.started().is_none();
         let mut ours = BTreeSet::new();
-        for (path, length) in found {
+        for (path, metadata) in found {
             let starts = self.starts.as_mut();
             if any || starts.is_some_and(|starts| starts.found_mut(&path).is_some()) {
                 ours.insert(path);
             } else {
-                self.note(path, length);
+                self.note(path, &metadata);
             }
         }
         ours
     }
 
-    /// Notes that the file at `path`, which isn't the run's yet, is `length`
-    /// long, so that only what comes after is read.
-    fn note(&mut self, path: PathBuf, length: u64) {
+    /// Notes how long the file at `path` is, which isn't the run's yet, so that
+    /// only what comes after is read.
+    fn note(&mut self, path: PathBuf, metadata: &fs::Metadata) {
         self.find(&path);
+        if self.left == 0 && !self.files.contains_key(&path) {
+            return;
+        }
+        let length = metadata.len();
+        self.note_older(&path, metadata);
         if let Some(file) = self.files.get_mut(&path) {
             file.read = length;
-        } else if self.left > 0 {
+        } else {
             self.left = self.left.saturating_sub(PART as u64);
             let reader = reader(name_of(&path), self.format, &self.copies);
             self.files.insert(path, Followed::new(length, reader));
         }
+    }
+
+    /// Keeps the session at `path`, which isn't the run's yet, in `older` if it
+    /// belongs there.
+    fn note_older(&mut self, path: &Path, metadata: &fs::Metadata) {
+        if self.format == SessionFormat::Claude
+            && (metadata.modified()).is_ok_and(|modified| self.copies.can_be_in(modified))
+        {
+            let (_, length) = self.older.entry(path.to_owned()).or_insert_with(|| {
+                let reader = claude_trace::Older(self.copies.clone());
+                (Followed::new(0, Some(Box::new(reader))), 0)
+            });
+            *length = metadata.len();
+        }
+    }
+
+    /// Reads on in each older session, so that what the run copies from there
+    /// is known.
+    fn read_older(&mut self) {
+        let mut older = mem::take(&mut self.older);
+        for (path, (file, length)) in &mut older {
+            // What comes after in a file that shrank is the run's. The kernel
+            // tells of this read too, which mustn't look for the rest again.
+            if let Some(followed) = self.files.get(path) {
+                *length = followed.read.min(*length);
+            }
+            let most = length.saturating_sub(file.read).min(self.older_left);
+            if most == 0 {
+                continue;
+            }
+            let mut left = most;
+            if let Ok(opened) = self.open(path) {
+                let mut nobody = Taker {
+                    send: |_| true,
+                    said: true,
+                };
+                let _ = file.read(opened, &mut left, &mut 0, &mut nobody);
+            }
+            self.older_left = (self.older_left - (most - left)).saturating_sub(PART as u64);
+        }
+        self.older = older;
     }
 
     /// Keeps that the file at `path` is found, if a lock says that it is the
@@ -414,13 +484,13 @@ impl Follower {
         }
     }
 
-    /// How long the file at `path` is, if it is one. This doesn't open it,
-    /// because the kernel would tell of that as it does of the harness's
-    /// reads.
-    fn length(&self, path: &Path) -> Option<u64> {
+    /// What says how long the file at `path` is, if it is one. This doesn't
+    /// open it, because the kernel would tell of that as it does of the
+    /// harness's reads.
+    fn metadata(&self, path: &Path) -> Option<fs::Metadata> {
         let directory = self.open(path.parent()?).ok()?;
         let metadata = fs::symlink_metadata(path_of(&directory).join(name_of(path))).ok()?;
-        metadata.is_file().then_some(metadata.len())
+        metadata.is_file().then_some(metadata)
     }
 
     /// Opens what is at `path` below the directory held open, through no
@@ -533,10 +603,11 @@ impl Follower {
                 let known = self.files.get(&path);
                 let noted = known.map(|file| file.read);
                 if !known.map_or(made, |file| file.ours)
-                    && let Some(length) = self.length(&path)
+                    && let Some(metadata) = self.metadata(&path)
                 {
+                    let length = metadata.len();
                     if noted.is_none() || !made && !written {
-                        self.note(path.clone(), length);
+                        self.note(path.clone(), &metadata);
                     }
                     if written && length > 0 && noted.is_none_or(|noted| noted == length) {
                         // Nothing says how long it was before.
@@ -599,6 +670,10 @@ impl Follower {
         // A new file can hold copies of what a known one has yet to give.
         let (known, new): (Vec<_>, Vec<_>) =
             (paths.into_iter()).partition(|path| self.files.contains_key(path));
+        self.made |= !new.is_empty();
+        if self.made {
+            self.read_older();
+        }
         for path in known.into_iter().chain(new) {
             self.find(&path);
             let opened = self.open(&path);
@@ -799,10 +874,18 @@ mod tests {
     use std::io::{PipeWriter, Write};
     use std::os::unix::fs::symlink;
     use std::sync::mpsc::{Receiver, channel};
+    use std::time::Duration;
 
     const PROMPT: &str = r#"{"jsonrpc":"2.0","id":1,"method":"session/prompt","params":{"sessionId":"s","prompt":[{"type":"text","text":"Go."}]}}"#;
     const SAID: &str = r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Gone."}}}}"#;
     const ANSWER: &str = r#"{"jsonrpc":"2.0","id":1,"result":{"stopReason":"end_turn"}}"#;
+
+    /// Longer than any test takes.
+    const DAY: Duration = Duration::from_secs(24 * 60 * 60);
+    /// A prompt that Claude Code keeps.
+    const ASKED: &str = r#"{"type":"user","message":{"role":"user","content":"Go."},"uuid":"a0000000-0000-4000-8000-000000000001"}"#;
+    /// Its answer.
+    const DONE: &str = r#"{"type":"assistant","message":{"model":"m","content":[{"type":"text","text":"Gone."}],"stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":1}},"uuid":"a0000000-0000-4000-8000-000000000002"}"#;
 
     /// The directory that a harness keeps its sessions in, for a test.
     struct Sessions(PathBuf);
@@ -831,6 +914,14 @@ mod tests {
             (fs::File::options().append(true).create(true))
                 .open(self.0.join(name))
                 .and_then(|mut file| file.write_all(text.as_ref()))
+                .unwrap();
+        }
+
+        /// Makes `time` the one that the file `name` was last written at.
+        fn date(&self, name: &str, time: SystemTime) {
+            (fs::File::options().append(true))
+                .open(self.0.join(name))
+                .and_then(|file| file.set_modified(time))
                 .unwrap();
         }
 
@@ -1244,8 +1335,6 @@ mod tests {
 
     #[test]
     fn a_session_is_read_before_a_new_one_that_holds_copies_of_it() {
-        const ASKED: &str = r#"{"type":"user","message":{"role":"user","content":"Go."},"uuid":"a0000000-0000-4000-8000-000000000001"}"#;
-        const DONE: &str = r#"{"type":"assistant","message":{"model":"m","content":[{"type":"text","text":"Gone."}],"stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":1}},"uuid":"a0000000-0000-4000-8000-000000000002"}"#;
         let sessions = Sessions::new("forked");
         let mut follower = Follower::before_run(&sessions.0, SessionFormat::Claude).unwrap();
         let forked = "ffffffff-0000-4000-8000-000000000000.jsonl";
@@ -1259,6 +1348,62 @@ mod tests {
         let got = sent(&mut follower);
         assert!(matches!(&got[..], [ToHost::Acp(_)]), "{got:?}");
         assert!(follower.files[Path::new(fork)].written);
+    }
+
+    // The entries have no time, as if each were newer than the run's start.
+    #[test]
+    fn a_fork_of_a_session_that_another_run_adds_to_gives_only_what_the_run_added() {
+        const NAME: &str = "ffffffff-0000-4000-8000-000000000000.jsonl";
+        let sessions = Sessions::new("forked-other");
+        sessions.add(NAME, "");
+        sessions.date(NAME, SystemTime::now() - DAY);
+        let mut follower = Follower::before_run(&sessions.0, SessionFormat::Claude).unwrap();
+        assert!(follower.older.is_empty(), "its time says that it is older");
+        another_run_adds(&sessions, &mut follower, NAME, ASKED);
+        fs::read(sessions.0.join(NAME)).unwrap();
+        let changes = closed(&mut follower, &[NAME]);
+        assert_eq!(sent_of(&mut follower, changes), []);
+        let read = |follower: &Follower| follower.older[Path::new(NAME)].0.read;
+        assert_eq!(read(&follower), 0, "the run made no session yet");
+        let fork = "00000000-0000-4000-8000-000000000000.jsonl";
+        let new = ASKED.replace("a0000000", "b0000000").replace("Go.", "On.");
+        sessions.add(fork, format!("{ASKED}\n{new}\n"));
+        let got = sent(&mut follower);
+        let [ToHost::Acp(asked)] = &got[..] else {
+            panic!("{got:?}");
+        };
+        assert!(str::from_utf8(asked).unwrap().contains("On."), "{got:?}");
+        assert_eq!(read(&follower), ASKED.len() as u64 + 1);
+    }
+
+    // The kernel tells the guest of its own reads too.
+    #[test]
+    fn an_older_session_is_read_once_and_only_up_to_what_the_run_adds() {
+        const NAME: &str = "ffffffff-0000-4000-8000-000000000000.jsonl";
+        for shrinks in [true, false] {
+            let sessions = Sessions::new("forked-once");
+            sessions.add(NAME, format!("{ASKED}\n{DONE}\n"));
+            sessions.date(NAME, SystemTime::now() + DAY);
+            let mut follower = Follower::before_run(&sessions.0, SessionFormat::Claude).unwrap();
+            if shrinks {
+                (fs::File::options().write(true))
+                    .open(sessions.0.join(NAME))
+                    .and_then(|file| file.set_len(ASKED.len() as u64 + 1))
+                    .unwrap();
+                assert_eq!(sent(&mut follower), [ToHost::LeftOut]);
+            } else {
+                follower.older_left = 1;
+            }
+            // The guest looks once both are there.
+            let new = ASKED.replace("a0000000", "b0000000");
+            sessions.add(NAME, format!("{new}\n"));
+            let fork = "00000000-0000-4000-8000-000000000000.jsonl";
+            sessions.add(fork, "{\"type\":\"mode\"}\n");
+            let got = sent(&mut follower);
+            assert!(matches!(&got[..], [ToHost::Acp(_)]), "{shrinks}: {got:?}");
+            assert!(follower.older[Path::new(NAME)].0.read > 0, "{shrinks}");
+            settles(&mut follower, &sessions, &[NAME]);
+        }
     }
 
     #[test]

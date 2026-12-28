@@ -339,26 +339,39 @@ fn a_session_file_that_claude_code_moves_away_is_left_out() {
     fs::remove_dir_all(&dir).unwrap();
 }
 
-// The lines have the shape that Claude Code 2.1.323 gives them.
+/// A turn of Claude Code's from `year`, whose answer has `number` tokens. The
+/// lines have the shape that Claude Code 2.1.323 gives them.
+#[cfg(target_os = "linux")]
+fn turn(number: u8, year: u16) -> String {
+    format!(
+        r#"{{"type":"user","message":{{"role":"user","content":"Turn {number}."}},"uuid":"{number}0000000-0000-4000-8000-000000000000","timestamp":"{year}-12-26T18:02:47.870Z"}}
+{{"type":"assistant","requestRef":"r{number}","message":{{"model":"m","content":[{{"type":"text","text":"Answer {number}."}}],"stop_reason":"end_turn","usage":{{"input_tokens":1,"output_tokens":{number}}}}},"uuid":"{number}0000000-0000-4000-8000-000000000001","timestamp":"{year}-12-26T18:02:48.003Z"}}
+"#
+    )
+}
+
+/// The session that a test forks another into.
+#[cfg(target_os = "linux")]
+const FORK: &str = "7aa3545f-22b1-4eb8-b859-0b591c8bbfab.jsonl";
+
+/// The output tokens of each answer in `lines`.
+#[cfg(target_os = "linux")]
+fn output_tokens(lines: &[Vec<u8>]) -> Vec<Option<u64>> {
+    let answers = answers(lines).into_iter();
+    answers.map(|(_, meta)| meta.usage?.output_tokens).collect()
+}
+
 // spec(ap trace under Claude Code): A conversation that Claude Code copies into a new session, as `/branch` does, isn't in the transcript a second time.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_session_that_claude_code_forks_is_in_the_transcript_once() {
     use guest::protocol::ToHost;
-    let turn = |number: u8, year: u16| {
-        format!(
-            r#"{{"type":"user","message":{{"role":"user","content":"Turn {number}."}},"uuid":"{number}0000000-0000-4000-8000-000000000000","timestamp":"{year}-12-26T18:02:47.870Z"}}
-{{"type":"assistant","requestRef":"r{number}","message":{{"model":"m","content":[{{"type":"text","text":"Answer {number}."}}],"stop_reason":"end_turn","usage":{{"input_tokens":1,"output_tokens":{number}}}}},"uuid":"{number}0000000-0000-4000-8000-000000000001","timestamp":"{year}-12-26T18:02:48.003Z"}}
-"#
-        )
-    };
     let cost = "{\"type\":\"cost-state\",\"totalCostUSD\":0.05}\n";
     let (dir, running, received) = followed("claude-forked", SessionFormat::Claude);
     let watched = dir.join("watched");
 
     // A turn from before the run is only in the copies. The run adds the
     // second to one session, and the third to a fork of that one.
-    let fork = "7aa3545f-22b1-4eb8-b859-0b591c8bbfab.jsonl";
     let copied = turn(1, 2020) + &turn(2, 9999);
     fs::write(watched.join(FILE), format!("{copied}{cost}")).unwrap();
     let mut lines = Vec::new();
@@ -369,17 +382,57 @@ fn a_session_that_claude_code_forks_is_in_the_transcript_once() {
     // The prompt, the text, the answer, and the cost.
     (0..4).for_each(|_| take(received.recv().unwrap()));
     let third = turn(3, 9999);
-    fs::write(watched.join(fork), format!("{copied}{third}{cost}")).unwrap();
+    fs::write(watched.join(FORK), format!("{copied}{third}{cost}")).unwrap();
     drop(running);
     received.iter().for_each(&mut take);
 
     assert_valid_acp_messages(&lines);
-    let got = answers(&lines);
-    let output = |(_, meta): &(_, acp::TranscriptMeta)| meta.usage?.output_tokens;
-    assert_eq!(
-        got.iter().map(output).collect::<Vec<_>>(),
-        [Some(2), Some(3)]
-    );
+    assert_eq!(output_tokens(&lines), [Some(2), Some(3)]);
     assert_eq!(lines.len(), 8);
     fs::remove_dir_all(&dir).unwrap();
+}
+
+// The guest's clock can be behind that of the run before, so a turn from before
+// the run can be newer than the run's start.
+// spec(ap trace under Claude Code): A conversation that Claude Code copies into a new session, as `/branch` does, isn't in the transcript a second time.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_fork_of_a_session_from_before_the_run_gives_only_what_the_run_added() {
+    use guest::protocol::ToHost;
+    use std::io::Write;
+    // The run forks the session as it was, or adds a turn to it first.
+    for resumed in [false, true] {
+        let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+            .join(format!("claude-behind-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let session = dir.join(FILE);
+        fs::write(&session, turn(1, 9999)).unwrap();
+        // However slow the test is, the file is newer than the run too.
+        let later = std::time::SystemTime::now() + std::time::Duration::from_secs(24 * 60 * 60);
+        (fs::File::options().append(true).open(&session))
+            .and_then(|file| file.set_modified(later))
+            .unwrap();
+        let (running, received) = follow(&dir, SessionFormat::Claude);
+
+        let mut expected = Vec::new();
+        if resumed {
+            let mut file = fs::File::options().append(true).open(&session).unwrap();
+            file.write_all(turn(2, 9999).as_bytes()).unwrap();
+            expected.push(Some(2));
+        }
+        let copied = fs::read_to_string(&session).unwrap();
+        fs::write(dir.join(FORK), copied + &turn(3, 9999)).unwrap();
+        expected.push(Some(3));
+        drop(running);
+        let lines: Vec<Vec<u8>> = (received.iter())
+            .map(|message| match message {
+                ToHost::Acp(line) => line,
+                other => panic!("unexpected {other:?}"),
+            })
+            .collect();
+        assert_valid_acp_messages(&lines);
+        assert_eq!(output_tokens(&lines), expected, "resumed: {resumed}");
+        fs::remove_dir_all(&dir).unwrap();
+    }
 }

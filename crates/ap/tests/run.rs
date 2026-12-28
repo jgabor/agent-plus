@@ -1712,7 +1712,7 @@ fn each_kind_of_work_keeps_the_agent_s_repository() {
 }
 
 // spec(REPO): Commits that the agent only fetched count as new commits.
-// spec(REPO): A repository that `ap` can't read within [SHARE](#share)'s limits counts as one with work, and so does one with files in a submodule or with a linked worktree.
+// spec(REPO): A repository that `ap` can't read within its limits counts as one with work, and so does one with files in a submodule or with a linked worktree.
 // spec(REPO): What git ignores here is what the repository's `.gitignore` and `.git/info/exclude` files name, and a `~/.config/git/ignore` that the agent wrote, because `ap` reads no git config.
 #[cfg(target_os = "linux")]
 #[test]

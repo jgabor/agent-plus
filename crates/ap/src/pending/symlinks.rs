@@ -154,11 +154,23 @@ mod tests {
         Ok(io::Cursor::new(image))
     }
 
+    /// A directory of persisted state with `records`, whose tree holds each
+    /// path that they add.
     fn state(name: &str, records: &str) -> PathBuf {
         let state = std::env::temp_dir().join(format!("ap-links-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&state);
-        fs::create_dir_all(&state).unwrap();
+        let tree = state.join("tree");
+        fs::create_dir_all(&tree).unwrap();
         fs::write(state.join("records"), records).unwrap();
+        for line in records.lines() {
+            let (word, path) = line.split_once(" \"").unwrap();
+            let path = tree.join(path.split('"').next().unwrap());
+            match word {
+                "DIR" => fs::create_dir(path).unwrap(),
+                "FILE" | "SYMLINK" | "CHAR" => fs::write(path, "").unwrap(),
+                _ => {}
+            }
+        }
         state
     }
 
@@ -218,6 +230,88 @@ mod tests {
         assert_eq!(home.at(Path::new("moved")), Some("now".into()));
         assert_eq!(home.at(Path::new("deleted")), None);
         assert_eq!(home.at(Path::new("")), None);
+    }
+
+    // A power loss can take what the agent wrote from the tree, and leave the
+    // records of it. The run then shows what the image has there.
+    // spec(PERMISSIONS): A `-` rule follows the symlinks in persisted state in the same way, both those that an earlier run left and those that come from the image.
+    #[test]
+    fn a_home_shows_the_image_s_symlinks_where_the_tree_lost_what_hid_them() {
+        let state = state(
+            "lost",
+            "DIR \"upper\" 755\nFILE \"upper/filed\" 644\nSYMLINK \"upper/linked\" \"home\"\n\
+             SYMLINK \"upper/new\" \"home\"\nSYMLINK \"upper/stays\" \"home\"\n\
+             CHAR \"upper/deleted\" 0 0 0\nDIR \"upper/dir\" 755\n\
+             XATTR \"upper/dir\" \"trusted.overlay.opaque\" \"y\"\n\
+             SYMLINK \"upper/dir/b\" \"home\"\nCHAR \"upper/dir/c\" 0 0 0\n",
+        );
+        let home = || {
+            let image = image(&[
+                ("filed", Some("image")),
+                ("linked", Some("image")),
+                ("stays", Some("image")),
+                ("deleted", Some("image")),
+                ("dir/a", Some("image")),
+                ("dir/c", Some("image")),
+            ]);
+            Symlinks::home(&state, [image], "/home/agent").unwrap()
+        };
+        assert_eq!(
+            shown(&home()),
+            [
+                ("dir/b", "home"),
+                ("linked", "home"),
+                ("new", "home"),
+                ("stays", "home"),
+            ]
+        );
+        let upper = state.join("tree/upper");
+        // The next server makes the empty file of `deleted` again, because
+        // its directory is there.
+        for lost in ["filed", "linked", "new", "deleted"] {
+            fs::remove_file(upper.join(lost)).unwrap();
+        }
+        fs::remove_dir_all(upper.join("dir")).unwrap();
+        let home = home();
+        fs::remove_dir_all(&state).unwrap();
+        assert_eq!(
+            shown(&home),
+            [
+                ("dir/a", "image"),
+                ("dir/c", "image"),
+                ("filed", "image"),
+                ("linked", "image"),
+                ("stays", "home"),
+            ]
+        );
+    }
+
+    // The guest reaches a path one directory at a time, so the agent can make
+    // one that is too long for the host to look up at once.
+    #[test]
+    fn persisted_state_shows_a_symlink_at_a_path_too_long_to_look_up() {
+        let state = state("long", "");
+        let tree = state.join("tree");
+        let half = |name: &str| vec![name.repeat(100); libc::PATH_MAX as usize / 200 + 1].join("/");
+        let (above, beneath) = (half("a"), half("b"));
+        let (first, last) = ("b".repeat(100), format!("{above}/{beneath}/x"));
+        let mut records = String::new();
+        for dir in parents(last.as_bytes()) {
+            records += &format!("DIR \"{}\" 755\n", str::from_utf8(dir).unwrap());
+        }
+        records += &format!("SYMLINK \"{last}\" \"t\"\n");
+        fs::write(state.join("records"), records).unwrap();
+        fs::create_dir_all(tree.join(&above)).unwrap();
+        fs::create_dir_all(tree.join(&beneath)).unwrap();
+        fs::write(tree.join(&beneath).join("x"), "").unwrap();
+        fs::rename(tree.join(&first), tree.join(&above).join(&first)).unwrap();
+        let kept = Symlinks::kept(&state).map(|kept| kept.0.into_keys().collect::<Vec<_>>());
+        // It goes with a directory above it.
+        fs::remove_dir_all(tree.join(&above)).unwrap();
+        let lost = Symlinks::kept(&state).map(|kept| kept.0.len());
+        fs::remove_dir_all(&state).unwrap();
+        assert_eq!(kept.unwrap(), [last.into_bytes()]);
+        assert_eq!(lost.unwrap(), 0);
     }
 
     #[test]

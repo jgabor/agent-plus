@@ -3207,6 +3207,11 @@ How it works:
 - In an `ro` or `rw` share, `fstat` on a file the agent holds open fails
   once the name the agent last reached the file by is removed, unless the
   file has no name left and the agent removed its last name in that share.
+- In a copy-on-write share, a file or a directory keeps its inode number,
+  even once the agent changes or renames it.
+- In a copy-on-write share, when the agent changes or renames a file that has
+  other hard links, the file keeps its inode number, and the other links get a
+  new one.
 - In an `ro` or `rw` share, files on different filesystems or btrfs
   subvolumes of your host never have the same inode number.
 - In an `ro` or `rw` share, a file with the same device number on your host

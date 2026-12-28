@@ -1,4 +1,4 @@
-//! The inode numbers an `ro` or `rw` share shows. The guest sees a share as
+//! The inode numbers a share of your files shows. The guest sees a share as
 //! one device, but a share can hold more than one of the host's
 //! filesystems, such as a btrfs subvolume or a mount, and each one numbers
 //! its files on its own.
@@ -9,6 +9,11 @@
 //! numbers have, in the order the guest reaches them. The lower bits stay,
 //! because git compares the lower 32 with the ones in an index, which the
 //! host's git and the guest's can share.
+//!
+//! In a copy-on-write share, the agent's copy of a file takes the file's
+//! number, and the file takes the copy's. So the guest sees one number before
+//! and after the copy is made, and no two files ever have the same one, even
+//! when the file still shows at another name.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -31,6 +36,9 @@ pub struct Inodes {
     given: BTreeMap<(u64, u64), u64>,
     /// Each upper part below this, but for 0, is in `own` or was given.
     next: u64,
+    /// The file whose number each file has in place of its own, each by
+    /// filesystem and inode. Each file here has exactly one other's.
+    traded: BTreeMap<(u64, u64), (u64, u64)>,
 }
 
 impl Inodes {
@@ -41,14 +49,29 @@ impl Inodes {
             own: BTreeSet::new(),
             given: BTreeMap::new(),
             next: 1,
+            traded: BTreeMap::new(),
         }
     }
 
+    /// Has the files `one` and `other`, each a filesystem and an inode, trade
+    /// numbers.
+    pub fn trade(&mut self, one: (u64, u64), other: (u64, u64)) {
+        let numbers = [one, other].map(|file| self.numbered_as(file));
+        self.traded.insert(one, numbers[1]);
+        self.traded.insert(other, numbers[0]);
+    }
+
+    /// The file whose number `file` has.
+    fn numbered_as(&self, file: (u64, u64)) -> (u64, u64) {
+        self.traded.get(&file).copied().unwrap_or(file)
+    }
+
     /// The number the guest sees for the file `inode` on the filesystem
-    /// `device`, which is the same each time. It fails with `EOVERFLOW`, as
-    /// `stat` does for a number that doesn't fit, once no upper part is
-    /// left.
+    /// `device`, which is the same each time, unless the file trades it. It
+    /// fails with `EOVERFLOW`, as `stat` does for a number that doesn't fit,
+    /// once no upper part is left.
     pub fn shown(&mut self, device: u64, inode: u64) -> Result<u64, i32> {
+        let (device, inode) = self.numbered_as((device, inode));
         let upper = inode >> KEPT;
         if device == self.root {
             if upper == 0 || self.own.contains(&upper) {
@@ -122,5 +145,22 @@ mod tests {
         assert_eq!(inodes.shown(9, 1), Err(libc::EOVERFLOW));
         assert_eq!(inodes.shown(8, 2), Ok(last << KEPT | 2));
         assert_eq!(inodes.shown(ROOT, 1), Ok(1));
+    }
+
+    #[test]
+    fn a_copy_has_the_number_of_its_file_and_no_other_file_does() {
+        let mut inodes = Inodes::new(ROOT);
+        let [first, second, copy] = [(ROOT, 1), (ROOT, 2), (8, 3)];
+        let mut trade = |file| {
+            let before = inodes.shown(ROOT, file).unwrap();
+            inodes.trade(copy, (ROOT, file));
+            assert_eq!(inodes.shown(copy.0, copy.1), Ok(before));
+            let files = [first, second, copy];
+            let shown = files.map(|(device, inode)| inodes.shown(device, inode).unwrap());
+            assert_eq!(BTreeSet::from(shown).len(), files.len(), "{shown:x?}");
+        };
+        trade(1);
+        // The first copy is gone, and the copy of another file has its inode.
+        trade(2);
     }
 }

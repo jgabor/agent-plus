@@ -10,7 +10,7 @@ use acp::{
     Content, Message, OptionKind, PlanEntry, PlanStatus, Priority, Request, SessionUpdate,
     StopReason, ToolContent, ToolStatus, Value,
 };
-use driven::{answers, path, text, updates};
+use driven::{answers, calls, path, text, updates};
 use guest::claude::Claude;
 use guest::session::{Drive, Out};
 use std::fs;
@@ -112,6 +112,22 @@ fn a_tool_call_is_reported_when_it_starts_and_when_it_ends() {
             "end toolu_5 completed",
         ]
     );
+}
+
+// spec(ap acp across harnesses): Where the line in which Claude Code or Codex ends a tool call is longer than 4 MiB, `ap` sends only the call's status, so what the call already showed stays.
+#[test]
+fn a_call_ends_when_claude_codes_line_that_ends_it_is_too_long() {
+    let sent = golden("long");
+    assert_eq!(
+        calls(&sent),
+        [
+            ("toolu_1".to_owned(), ToolStatus::Pending, Some(1)),
+            ("toolu_1".to_owned(), ToolStatus::Completed, None),
+            ("toolu_2".to_owned(), ToolStatus::Pending, Some(0)),
+            ("toolu_2".to_owned(), ToolStatus::Failed, None),
+        ]
+    );
+    assert_eq!(answers(&sent), [Ok(StopReason::EndTurn)]);
 }
 
 // spec(ap acp across harnesses): | A file that a tool call changed, as a `diff` | Only from `Edit`, `Write`, and `NotebookEdit` | Only from `apply_patch` | Only from `write_file` and `edit_file` | Only from `edit` and `patch` |

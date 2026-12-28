@@ -134,7 +134,7 @@ macro_rules! longest_data {
     };
 }
 
-const TARGETS: [Target; 55] = [
+const TARGETS: [Target; 57] = [
     Target {
         name: "agentfile",
         check: |input| {
@@ -3716,6 +3716,141 @@ const TARGETS: [Target; 55] = [
             "\"result\":{}",
         ],
     },
+    // The driver of `claude` with lines too long for a message, as
+    // `pass-through-long` is of `pass-through`.
+    Target {
+        name: "claude-driver-long",
+        check: |input| {
+            claude_input(input);
+        },
+        corpus: &[
+            // An edit, a call that fails, and a plan, whose results are too
+            // long, and the turn's end.
+            concat!(
+                r#">{"jsonrpc":"2.0","id":7,"method":"session/prompt","params":{"sessionId":"run","prompt":[{"type":"text","text":"hi"}]}}"#,
+                "\n",
+                r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"Edit","input":{"file_path":"/w/a","old_string":"a","new_string":"b"}},{"type":"tool_use","id":"t2","name":"mcp__n__find","input":{}},{"type":"tool_use","id":"t3","name":"TodoWrite","input":{"todos":[{"content":"c","status":"pending"}]}}]},"parent_tool_use_id":null}"#,
+                "\n",
+                r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"ok"}]},"tool_use_result":{"originalFile":"%"}}"#,
+                "\n",
+                r#"{"tool_use_result":{"id":["%",{"type":"no"}]},"message":{"content":[{"content":[{"type":"text","text":"x"}],"is_error":true,"tool_use_id":"t2","type":"tool_result"},{"type":"tool_result","tool_use_id":"t3"}]},"type":"user"}"#,
+                "\n",
+                r#"{"type":"result","subtype":"success","is_error":false,"stop_reason":"end_turn"}"#,
+            ),
+            // An ID that is too long, and text that is.
+            r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"%"}]}}"#,
+            r#"{"type":"assistant","message":{"content":[{"type":"text","text":"%"}]}}"#,
+        ],
+        words: &[
+            "%",
+            "{",
+            "}",
+            "[",
+            "]",
+            ",",
+            ":",
+            "\"",
+            "\\\"",
+            "\\u0074",
+            "\n",
+            "\"t1\"",
+            "\"t3\"",
+            "\"type\":\"user\",",
+            "\"message\":",
+            "\"content\":",
+            "\"is_error\":true,",
+            "{\"type\":\"tool_result\",\"tool_use_id\":\"t1\"}",
+        ],
+    },
+    // The driver of `codex` with lines too long for a message, likewise.
+    Target {
+        name: "codex-driver-long",
+        check: |input| {
+            codex_input(input);
+        },
+        corpus: &[
+            // A command that ends, and a patch that starts, asks, and ends,
+            // each in a line that is too long, and the turn's end.
+            concat!(
+                r#"{"id":0,"result":{}}"#,
+                "\n",
+                r#"{"id":1,"result":{"thread":{"id":"t"}}}"#,
+                "\n",
+                r#">{"jsonrpc":"2.0","id":7,"method":"session/prompt","params":{"sessionId":"run","prompt":[{"type":"text","text":"hi"}]}}"#,
+                "\n",
+                r#"{"method":"item/started","params":{"threadId":"t","item":{"type":"commandExecution","id":"c1","command":"ls","status":"inProgress"}}}"#,
+                "\n",
+                r#"{"method":"item/completed","params":{"threadId":"t","item":{"type":"commandExecution","id":"c1","command":"ls","status":"completed","aggregatedOutput":"%"}}}"#,
+                "\n",
+                r#"{"method":"item/started","params":{"item":{"type":"fileChange","id":"c2","changes":[{"diff":"%","path":"/w/a","kind":{"type":"delete"}}],"status":"inProgress"},"threadId":"t"}}"#,
+                "\n",
+                r#"{"method":"item/fileChange/requestApproval","id":5,"params":{"threadId":"t","itemId":"c2"}}"#,
+                "\n",
+                r#"{"params":{"item":{"changes":[{"diff":"%"}],"status":"declined","id":"c2","type":"fileChange"},"threadId":"t"},"method":"item/completed"}"#,
+                "\n",
+                r#"{"method":"turn/completed","params":{"threadId":"t","turn":{"id":"u","status":"completed"}}}"#,
+            ),
+            // A call that its turn left open, and that ends in the next.
+            concat!(
+                r#"{"id":0,"result":{}}"#,
+                "\n",
+                r#"{"id":1,"result":{"thread":{"id":"t"}}}"#,
+                "\n",
+                r#">{"jsonrpc":"2.0","id":7,"method":"session/prompt","params":{"sessionId":"run","prompt":[{"type":"text","text":"hi"}]}}"#,
+                "\n",
+                r#">{"jsonrpc":"2.0","id":8,"method":"session/prompt","params":{"sessionId":"run","prompt":[{"type":"text","text":"hi"}]}}"#,
+                "\n",
+                r#"{"method":"item/started","params":{"threadId":"t","item":{"type":"commandExecution","id":"c1","command":"ls","status":"inProgress"}}}"#,
+                "\n",
+                r#"{"method":"turn/completed","params":{"threadId":"t","turn":{"id":"u","status":"completed"}}}"#,
+                "\n",
+                r#"{"method":"item/completed","params":{"threadId":"t","item":{"type":"commandExecution","id":"c1","aggregatedOutput":"%"}}}"#,
+                "\n",
+                r#"{"method":"turn/completed","params":{"threadId":"t","turn":{"id":"v","status":"completed"}}}"#,
+            ),
+            // The same, where the first turn fails to start.
+            concat!(
+                r#"{"id":0,"result":{}}"#,
+                "\n",
+                r#"{"id":1,"result":{"thread":{"id":"t"}}}"#,
+                "\n",
+                r#">{"jsonrpc":"2.0","id":7,"method":"session/prompt","params":{"sessionId":"run","prompt":[{"type":"text","text":"hi"}]}}"#,
+                "\n",
+                r#">{"jsonrpc":"2.0","id":8,"method":"session/prompt","params":{"sessionId":"run","prompt":[{"type":"text","text":"hi"}]}}"#,
+                "\n",
+                r#"{"method":"item/started","params":{"threadId":"t","item":{"type":"commandExecution","id":"c1","command":"ls","status":"inProgress"}}}"#,
+                "\n",
+                r#"{"id":2,"error":{"message":"no"}}"#,
+                "\n",
+                r#"{"method":"item/completed","params":{"threadId":"t","item":{"type":"commandExecution","id":"c1","aggregatedOutput":"%"}}}"#,
+                "\n",
+                r#"{"method":"turn/completed","params":{"threadId":"t","turn":{"id":"v","status":"completed"}}}"#,
+            ),
+            // The end of a call that never started, and an ID that is too long.
+            r#"{"method":"item/completed","params":{"threadId":"t","item":{"type":"mcpToolCall","id":"c3","result":"%"}}}"#,
+            r#"{"method":"item/completed","params":{"threadId":"t","item":{"type":"mcpToolCall","id":"%"}}}"#,
+        ],
+        words: &[
+            "%",
+            "{",
+            "}",
+            "[",
+            "]",
+            ",",
+            ":",
+            "\"",
+            "\\\"",
+            "\\u0069",
+            "\n",
+            "\"c1\"",
+            "\"c2\"",
+            "\"id\":\"c1\",",
+            "\"type\":\"fileChange\",",
+            "\"threadId\":\"t\",",
+            "\"method\":\"item/started\",",
+            "\"method\":\"item/completed\",",
+        ],
+    },
 ];
 
 /// The files beside the manifest in the plugin check's source, which the
@@ -5164,14 +5299,59 @@ fn pass_through_input(input: &str) -> (usize, bool) {
     (passed.reached, passed.failed)
 }
 
-/// Gives the pass-through driver `line` from the harness, with as many
-/// spaces as a message may have bytes for its first `%`. Only the harness
-/// gets anything for it: the one answer to a request, a no to a permission
-/// request and an error to any other, unless its ID leaves an answer no
-/// room, and nothing for any other message. The driver doesn't check that
-/// all of a line this long is JSON, so one that isn't may get an answer too.
+/// `line`, with as many spaces as a message may have bytes for its first `%`.
+fn lengthened(line: &str) -> String {
+    match line.split_once('%') {
+        Some((before, after)) => [before, &" ".repeat(acp::MAX_MESSAGE), after].concat(),
+        None => line.to_owned(),
+    }
+}
+
+/// `line`, which is too long for a message, as a reader with no limit reads
+/// it, unless it names a member twice.
+fn unlimited(line: &str) -> Option<acp::Value> {
+    let message = extensions::json::object(line.as_bytes(), usize::MAX).ok()?;
+    message.repeated().is_none().then_some(message)
+}
+
+/// The ID of each tool call that `sent` gives a status, and that status, where
+/// `sent` is what a translating driver sent for a line that is too long. It
+/// says nothing else of the call, whose start showed more.
+fn statuses(sent: &[guest::session::Out]) -> Vec<(String, acp::ToolStatus)> {
+    let status = |out: &guest::session::Out| {
+        let guest::session::Out::Host(message) = out else {
+            panic!("{out:?} for a line that is too long");
+        };
+        let Ok(acp::Message::Notification(acp::Notification::Update { update, .. })) =
+            acp::read(message)
+        else {
+            panic!("{out:?} for a line that is too long");
+        };
+        match update {
+            acp::SessionUpdate::ToolCallUpdate(call) => {
+                let status = call.status.unwrap();
+                let only = acp::ToolCallUpdate {
+                    id: call.id.clone(),
+                    status: Some(status),
+                    ..acp::ToolCallUpdate::default()
+                };
+                assert_eq!(call, only);
+                Some((call.id, status))
+            }
+            _ => None,
+        }
+    };
+    sent.iter().filter_map(status).collect()
+}
+
+/// Gives the pass-through driver `line` from the harness, [`lengthened`].
+/// Only the harness gets anything for it: the one answer to a request, a no
+/// to a permission request and an error to any other, unless its ID leaves an
+/// answer no room, and nothing for any other message. The driver doesn't
+/// check that all of a line this long is JSON, so one that isn't may get an
+/// answer too.
 fn pass_through_long(driver: &mut guest::session::PassThrough, line: &str) {
-    let long = line.replacen('%', &" ".repeat(acp::MAX_MESSAGE), 1);
+    let long = lengthened(line);
     let (first, second) = long.as_bytes().split_at(long.len() / 2);
     let mut sent = driver.harness_output(first);
     sent.extend(driver.harness_output(&[second, b"\n"].concat()));
@@ -5407,8 +5587,8 @@ impl PassedThrough {
 
 /// Plays `input` through Claude Code's driver, as [`pass_through_input`]
 /// plays it through the pass-through driver, where each line that isn't
-/// the host's is Claude Code's. Returns how many messages reached the host,
-/// and whether Claude Code's input ended.
+/// the host's is Claude Code's, [`lengthened`]. Returns how many messages
+/// reached the host, and whether Claude Code's input ended.
 fn claude_input(input: &str) -> (usize, bool) {
     let (mut driver, sent) = guest::session::start(Driver::Claude, "/work");
     let mut drove = Drove::default();
@@ -5425,10 +5605,14 @@ fn claude_input(input: &str) -> (usize, bool) {
                 driver.host_message(message.as_bytes())
             }
             None => {
-                drove.claude_says(line);
+                let line = lengthened(line);
+                drove.claude_says(&line);
                 let (first, second) = line.as_bytes().split_at(line.len() / 2);
                 let mut sent = driver.harness_output(first);
                 sent.extend(driver.harness_output(&[second, b"\n"].concat()));
+                if line.len() > acp::MAX_MESSAGE {
+                    drove.long_line(input, &line, &sent);
+                }
                 sent
             }
         };
@@ -5470,9 +5654,47 @@ struct Drove {
     ended: bool,
     /// Whether the driver has reported a model.
     model_reported: bool,
+    /// The IDs of the calls that make a plan, which are no tool calls.
+    plans: Vec<String>,
 }
 
 impl Drove {
+    /// Checks what the driver `sent` for `line`, which is too long for a
+    /// message: the status of each tool call that it ends, in order.
+    fn long_line(&self, input: &str, line: &str, sent: &[guest::session::Out]) {
+        let ended = statuses(sent);
+        let Some(line) = unlimited(line) else {
+            return;
+        };
+        let line = Some(&line).filter(|line| text(line.get("type")) == Some("user"));
+        let message = line.and_then(|line| line.get("message"));
+        let content = message.and_then(|message| message.get("content"));
+        let ends = (content
+            .and_then(acp::Value::as_array)
+            .unwrap_or_default()
+            .iter())
+        .filter(|block| text(block.get("type")) == Some("tool_result"))
+        .filter_map(|block| {
+            let id = text(block.get("tool_use_id"))?;
+            let status = match block.get("is_error") {
+                Some(acp::Value::Bool(true)) => acp::ToolStatus::Failed,
+                _ => acp::ToolStatus::Completed,
+            };
+            Some((id.to_owned(), status))
+        })
+        .filter(|(id, _)| id.len() < acp::MAX_MESSAGE);
+        let mut ended = ended.into_iter().peekable();
+        for end in ends {
+            if ended.next_if_eq(&end).is_none() {
+                assert!(
+                    self.plans.contains(&end.0),
+                    "{end:?} is missing in {input:?}"
+                );
+            }
+        }
+        assert_eq!(ended.next(), None, "{input:?}");
+    }
+
     fn host_sends(&mut self, message: &str) {
         match acp::read(message.as_bytes()) {
             Ok(acp::Message::Request {
@@ -5499,6 +5721,17 @@ impl Drove {
         let of_turn = |uuid| self.turn.is_some() && text(uuid) == self.turn.as_deref();
         match message.get("type").and_then(acp::Value::as_str) {
             Some("result") => self.ends = self.turn.is_some() && (self.started || !self.reports),
+            Some("assistant") => {
+                let content = message.get("message").and_then(|m| m.get("content"));
+                let blocks = content.and_then(acp::Value::as_array).unwrap_or_default();
+                let plans = (blocks.iter())
+                    .filter(|block| {
+                        let name = text(block.get("name"));
+                        matches!(name, Some("TodoWrite" | "TaskCreate" | "TaskUpdate"))
+                    })
+                    .filter_map(|block| text(block.get("id")));
+                self.plans.extend(plans.map(str::to_owned));
+            }
             Some("command_lifecycle") => {
                 self.reports = true;
                 let of_turn = of_turn(message.get("command_uuid"));
@@ -5639,9 +5872,9 @@ fn answered(asked: &mut Vec<acp::Id>, id: &acp::Id, input: &str) {
 }
 
 /// Plays `input` through Codex's driver, as [`pass_through_input`] does
-/// through the pass-through driver, with lines of Codex's app server for
-/// the harness's. Returns how many messages reached the host, and whether
-/// Codex's input ended.
+/// through the pass-through driver, with lines of Codex's app server,
+/// [`lengthened`], for the harness's. Returns how many messages reached the
+/// host, and whether Codex's input ended.
 fn codex_input(input: &str) -> (usize, bool) {
     let (mut driver, sent) = guest::session::start(Driver::Codex, "/work");
     let mut coded = Coded::default();
@@ -5658,10 +5891,14 @@ fn codex_input(input: &str) -> (usize, bool) {
                 driver.host_message(message.as_bytes())
             }
             None => {
-                coded.codex_says(line);
+                let line = lengthened(line);
+                coded.codex_says(&line);
                 let (first, second) = line.as_bytes().split_at(line.len() / 2);
                 let mut sent = driver.harness_output(first);
                 sent.extend(driver.harness_output(&[second, b"\n"].concat()));
+                if line.len() > acp::MAX_MESSAGE {
+                    coded.long_line(input, &line, &sent);
+                }
                 sent
             }
         };
@@ -5704,9 +5941,63 @@ struct Coded {
     failed: bool,
     /// Whether the driver has reported a model.
     model_reported: bool,
+    /// The ID of the thread, once it has started.
+    thread: Option<String>,
+    /// The turn's tool calls that the host saw start, and that haven't ended,
+    /// by ID. Each says whether it started in a line that was too long, so
+    /// that the host can't see what a question about it would allow.
+    open: BTreeMap<String, bool>,
+    /// Whether the line that Codex wrote last was too long.
+    long: bool,
 }
 
 impl Coded {
+    /// The item that `message` is about, if it is about the thread while a
+    /// turn runs.
+    fn item<'a>(&self, message: &'a acp::Value) -> Option<&'a acp::Value> {
+        let params = message.get("params")?;
+        let ours = self.running.is_some() && text(params.get("threadId")) == self.thread.as_deref();
+        params.get("item").filter(|_| ours)
+    }
+
+    /// Checks what the driver `sent` for `line`, which is too long for a
+    /// message: the status of the tool call that it ends, if the host saw that
+    /// start.
+    fn long_line(&mut self, input: &str, line: &str, sent: &[guest::session::Out]) {
+        let ended = statuses(sent);
+        let Some(line) = unlimited(line) else {
+            // The driver can't tell that a line isn't JSON, or names a member
+            // twice, in what it leaves out.
+            self.open
+                .retain(|open, _| ended.iter().all(|(id, _)| id != open));
+            return;
+        };
+        let item = self.item(&line);
+        let short = |text: &&str| text.len() < acp::MAX_MESSAGE;
+        let kind = item.and_then(|item| text(item.get("type"))).filter(short);
+        let id = item.and_then(|item| text(item.get("id"))).filter(short);
+        let (Some(item), Some(kind), Some(id)) = (item, kind, id) else {
+            assert_eq!(ended, [], "{input:?}");
+            return;
+        };
+        let method = text(line.get("method"));
+        if (method, kind) == (Some("item/started"), "fileChange") {
+            assert_eq!(sent.len(), 1, "a patch that didn't start in {input:?}");
+        }
+        let succeeded = matches!(item.get("success"), None | Some(acp::Value::Bool(true)));
+        let status = match text(item.get("status")) {
+            _ if !succeeded => acp::ToolStatus::Failed,
+            Some("failed" | "declined" | "interrupted") => acp::ToolStatus::Failed,
+            Some("inProgress") => acp::ToolStatus::InProgress,
+            _ => acp::ToolStatus::Completed,
+        };
+        let ends = (method == Some("item/completed"))
+            .then(|| self.open.remove_entry(id))
+            .flatten();
+        let ends = ends.map(|(id, _)| (id, status));
+        assert_eq!(ended, Vec::from_iter(ends), "{input:?}");
+    }
+
     fn host_sends(&mut self, message: &str) {
         self.cancelling = false;
         if self.failed {
@@ -5730,6 +6021,7 @@ impl Coded {
 
     fn codex_says(&mut self, line: &str) {
         self.cancelling = false;
+        self.long = line.len() > acp::MAX_MESSAGE;
         let Ok(message) = extensions::json::object(line.as_bytes(), acp::MAX_MESSAGE) else {
             return;
         };
@@ -5737,6 +6029,16 @@ impl Coded {
             return;
         }
         let id = message.get("id");
+        // With an ID, it is a request.
+        if let Some(item) = self.item(&message).filter(|_| id.is_none()) {
+            let kind = text(item.get("type"));
+            if text(message.get("method")) == Some("item/completed")
+                && !matches!(kind, None | Some("agentMessage" | "reasoning"))
+                && let Some(call) = text(item.get("id"))
+            {
+                self.open.remove(call);
+            }
+        }
         if message.get("method").is_some() {
             if let Some(id) = id {
                 self.asked.push(extensions::json::line(id).unwrap());
@@ -5755,7 +6057,8 @@ impl Coded {
             }
             (true, false) if number("1") => {
                 let thread = succeeded.and_then(|result| result.get("thread"));
-                self.opened = text(thread.and_then(|thread| thread.get("id"))).is_some();
+                self.thread = text(thread.and_then(|thread| thread.get("id"))).map(str::to_owned);
+                self.opened = self.thread.is_some();
             }
             _ => {}
         }
@@ -5780,11 +6083,21 @@ impl Coded {
                 guest::session::Out::Host(message) => {
                     assert!(message.len() <= acp::MAX_MESSAGE, "{input:?}");
                     match acp::read(&message) {
-                        Ok(acp::Message::Notification(acp::Notification::Update { .. }))
-                        | Ok(acp::Message::Request {
-                            request: acp::Request::RequestPermission(_),
+                        Ok(acp::Message::Notification(acp::Notification::Update {
+                            update: acp::SessionUpdate::ToolCall(call),
                             ..
-                        }) => {}
+                        })) if call.status == acp::ToolStatus::Pending => {
+                            self.open.insert(call.id, self.long);
+                        }
+                        Ok(acp::Message::Notification(acp::Notification::Update { .. })) => {}
+                        Ok(acp::Message::Request {
+                            request: acp::Request::RequestPermission(asked),
+                            ..
+                        }) => assert_ne!(
+                            self.open.get(&asked.tool_call.id),
+                            Some(&true),
+                            "a question about what the host can't see in {input:?}"
+                        ),
                         Ok(acp::Message::Response { id, .. }) => {
                             answered(&mut self.prompts, &id, input);
                             let waits = self.waiting.iter().position(|waits| *waits == id);
@@ -5792,7 +6105,10 @@ impl Coded {
                                 (true, Some(at)) => {
                                     self.waiting.remove(at);
                                 }
-                                _ if self.running.as_ref() == Some(&id) => self.running = None,
+                                _ if self.running.as_ref() == Some(&id) => {
+                                    self.running = None;
+                                    self.open.clear();
+                                }
                                 (_, Some(at)) => {
                                     self.waiting.remove(at);
                                 }
@@ -11076,6 +11392,25 @@ mod tests {
         assert_eq!(
             coded,
             [(0, false), (8, true), (3, true), (2, true), (0, false)]
+        );
+    }
+
+    #[test]
+    fn the_long_driver_corpora_reach_the_host_and_end_the_harness_s_input() {
+        let corpus = |name: &str| TARGETS.iter().find(|t| t.name == name).unwrap().corpus;
+        let claude: Vec<_> = (corpus("claude-driver-long").iter())
+            .map(|input| claude_input(input))
+            .collect();
+        // Two calls that start and end, a plan, and the turn's end.
+        assert_eq!(claude, [(6, true), (0, true), (0, true)]);
+        let codex: Vec<_> = (corpus("codex-driver-long").iter())
+            .map(|input| codex_input(input))
+            .collect();
+        // Two calls that start and end, and the turn's end. Then a call that
+        // starts, and two turns' ends, whether or not the first turn starts.
+        assert_eq!(
+            codex,
+            [(5, true), (3, true), (3, true), (0, false), (0, false)]
         );
     }
 

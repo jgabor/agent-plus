@@ -11,7 +11,7 @@ use acp::{
     Content, Message, OptionKind, PlanEntry, PlanStatus, Priority, Request, SessionUpdate,
     StopReason, ToolContent, ToolKind, ToolStatus, Value,
 };
-use driven::{answers, path, text, updates};
+use driven::{answers, calls, path, text, updates};
 use guest::codex::SHOWN;
 use guest::protocol::Driver;
 use guest::session::{self, Drive, Out};
@@ -393,6 +393,36 @@ fn each_answer_to_a_question_reaches_codex() {
         ]
     );
     // The turn goes on after the refusal, to its end.
+    assert_eq!(answers(&sent), [Ok(StopReason::EndTurn)]);
+}
+
+// spec(ap acp across harnesses): Where the line in which Claude Code or Codex ends a tool call is longer than 4 MiB, `ap` sends only the call's status, so what the call already showed stays.
+// spec(Messages): A longer question is answered as no, and a longer update is dropped.
+// spec(Messages): Where a harness's update about a tool call is too long once its adapter has translated it, `ap` sends one with no content and no input in its place, if that fits.
+#[test]
+fn a_call_ends_when_codexs_line_that_ends_it_is_too_long() {
+    let sent = golden("long");
+    assert_eq!(
+        calls(&sent),
+        [
+            ("call_1".to_owned(), ToolStatus::Pending, Some(0)),
+            ("call_1".to_owned(), ToolStatus::InProgress, Some(1)),
+            ("call_1".to_owned(), ToolStatus::Completed, None),
+            ("call_2".to_owned(), ToolStatus::Pending, Some(0)),
+            ("call_2".to_owned(), ToolStatus::Failed, None),
+            ("call_3".to_owned(), ToolStatus::Pending, Some(0)),
+            ("call_3".to_owned(), ToolStatus::Completed, None),
+            ("call_6".to_owned(), ToolStatus::Pending, Some(0)),
+            ("call_6".to_owned(), ToolStatus::Failed, None),
+            ("call_4".to_owned(), ToolStatus::Pending, Some(0)),
+            ("call_4".to_owned(), ToolStatus::Failed, None),
+        ]
+    );
+    let declined: Vec<Value> = (to_codex("long").into_iter())
+        .filter(|sent| sent.get("result").is_some())
+        .collect();
+    let decline = r#"{"id":0,"result":{"decision":"decline"}}"#;
+    assert_eq!(declined, [extensions::json::parse(decline).unwrap()]);
     assert_eq!(answers(&sent), [Ok(StopReason::EndTurn)]);
 }
 

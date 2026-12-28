@@ -5,17 +5,22 @@
 //!
 //! A line that starts with `host> ` is a message from the host, and `host>`
 //! alone ends its input. One that starts with `<harness>> ` is a line that
-//! the harness wrote. One that starts with `#` says what follows.
+//! the harness wrote, where [`LONG`] stands for more text than a message may
+//! hold. One that starts with `#` says what follows.
 //!
 //! `AP_BLESS=1 cargo test --test <harness>` writes what the driver sent into
 //! the golden files, for a change that means to change it. Read the diff
 //! before you commit it.
 
-use acp::{Message, Notification, SessionUpdate, StopReason, Value};
+use acp::{Message, Notification, SessionUpdate, StopReason, ToolStatus, Value};
 use guest::protocol::Driver;
 use guest::session::{self, Out};
 use std::fs;
 use std::path::{Path, PathBuf};
+
+/// What stands in a golden file for text that makes its line too long for a
+/// message.
+const LONG: &str = "<over 4 MiB>";
 
 /// The session in `golden`, played through the driver of `harness`: each of
 /// its lines that isn't indented, and below each, what the driver sent.
@@ -35,7 +40,10 @@ fn played(harness: &str, golden: &str) -> String {
         let sent = match (line.strip_prefix("host> "), line.strip_prefix(&wrote)) {
             _ if line == "host>" => driver.host_ended(),
             (Some(message), _) => driver.host_message(message.as_bytes()),
-            (_, Some(output)) => driver.harness_output(format!("{output}\n").as_bytes()),
+            (_, Some(output)) => {
+                let output = output.replace(LONG, &"x".repeat(acp::MAX_MESSAGE));
+                driver.harness_output(format!("{output}\n").as_bytes())
+            }
             _ => Vec::new(),
         };
         write(harness, &mut played, sent);
@@ -106,6 +114,22 @@ pub fn updates(messages: &[Message]) -> Vec<SessionUpdate> {
         _ => None,
     };
     messages.iter().filter_map(update).collect()
+}
+
+/// Each time that `sent` starts or updates a tool call: the call's ID, its
+/// status, and how many pieces of content the message gives it, if any.
+pub fn calls(sent: &[Message]) -> Vec<(String, ToolStatus, Option<usize>)> {
+    (updates(sent).into_iter())
+        .filter_map(|update| match update {
+            SessionUpdate::ToolCall(call) => Some((call.id, call.status, Some(call.content.len()))),
+            SessionUpdate::ToolCallUpdate(call) => Some((
+                call.id,
+                call.status.unwrap(),
+                call.content.map(|held| held.len()),
+            )),
+            _ => None,
+        })
+        .collect()
 }
 
 /// Each prompt's answer: its stop reason, or its error's message.

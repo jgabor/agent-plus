@@ -5398,6 +5398,10 @@ struct PassedThrough {
     initialized: bool,
     authenticated: bool,
     new_sessions: usize,
+    /// The ID of the last `session/new`, until the harness answers it with a
+    /// session, and whether it has.
+    new_session: Option<acp::Id>,
+    named: bool,
     mode_set: bool,
     /// Whether the harness's session has opened (a prompt, question, model, or
     /// end has crossed after setup). An update can cross before that.
@@ -5441,16 +5445,25 @@ impl PassedThrough {
                 acp::Refusal::UnknownMethod { id: Some(id), .. }
                 | acp::Refusal::Invalid { id: Some(id), .. },
             ) => self.asked.push(id),
+            Ok(acp::Message::Response {
+                id,
+                result: Ok(result),
+            }) if self.new_session.as_ref() == Some(&id)
+                && acp::Answer::read(acp::Method::NewSession, &result).is_ok() =>
+            {
+                self.new_session = None;
+                self.named = true;
+            }
             _ => {}
         }
     }
 
-    /// Checks that the host gets only a session's update, a permission
-    /// request (never when `reject_permissions` is enabled), and the answer
-    /// to one of its prompts, once, and that the harness gets only valid lines
-    /// of ACP in setup order followed by the host's prompts, cancels, and
-    /// answers to requests it made. Its input ends once, after the host's has
-    /// and its session opened.
+    /// Checks that the host gets only a session's update, once the harness has
+    /// answered `session/new`, a permission request (never when
+    /// `reject_permissions` is enabled), and the answer to one of its prompts,
+    /// once, and that the harness gets only valid lines of ACP in setup order
+    /// followed by the host's prompts, cancels, and answers to requests it
+    /// made. Its input ends once, after the host's has and its session opened.
     fn check(&mut self, input: &str, sent: Vec<guest::session::Out>) {
         for out in sent {
             match out {
@@ -5459,7 +5472,7 @@ impl PassedThrough {
                     assert!(message.len() <= acp::MAX_MESSAGE, "{input:?}");
                     match acp::read(&message) {
                         Ok(acp::Message::Notification(acp::Notification::Update { .. })) => {
-                            assert!(self.new_sessions > 0, "{input:?}");
+                            assert!(self.named, "{input:?}");
                         }
                         Ok(acp::Message::Request {
                             request: acp::Request::RequestPermission(_),
@@ -5506,10 +5519,11 @@ impl PassedThrough {
                             self.authenticated = true;
                         }
                         Ok(acp::Message::Request {
+                            id,
                             request: acp::Request::NewSession(_),
-                            ..
                         }) if !self.failed && self.initialized && self.new_sessions < 2 => {
                             self.new_sessions += 1;
+                            self.new_session = Some(id);
                         }
                         Ok(acp::Message::Request {
                             request: acp::Request::SetMode { .. },

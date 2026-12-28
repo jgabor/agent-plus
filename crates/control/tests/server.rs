@@ -560,12 +560,10 @@ fn a_turn_s_updates_reach_the_client_and_no_other_kind_does() {
     // The guest names its session as the harness does, and the client gets
     // the session's own ID.
     let guest_id = "the harness's session";
+    assert_eq!(passed.len(), dropped.len());
     for (passed, dropped) in passed.iter().zip(&dropped) {
         run.guest(update(guest_id, dropped.clone()));
         run.guest(update(guest_id, passed.clone()));
-    }
-    for dropped in &dropped[passed.len()..] {
-        run.guest(update(guest_id, dropped.clone()));
     }
     let tool_call = json!({
         "sessionUpdate": "tool_call", "toolCallId": "c1", "title": "Read a file",

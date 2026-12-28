@@ -2704,7 +2704,7 @@ fn option_id(permission: &Value, wanted: &str) -> Option<String> {
 // spec(ap acp across harnesses): | A tool call's output while it runs | Nothing, until the call ends | A command's output, and an MCP server's progress messages | Nothing, until the call ends | Nothing, until the call ends |
 // spec(ap acp across harnesses): | A turn's stop reason | `end_turn`, `max_tokens`, `refusal`, or `cancelled` | `end_turn` or `cancelled` | `end_turn` or `cancelled` | `end_turn`, `refusal`, or `cancelled` |
 // spec(ap acp across harnesses): | The options of a question it asks | `allow_once` and `reject_once`, and `allow_always` when Claude Code suggests a rule, unless it says not to offer one | `allow_once` and `reject_once`, and `allow_always` when Codex offers to remember the answer for the session, or suggests a rule | `allow_once` and `reject_once` | `allow_once` and `reject_once`, and `allow_always` when OpenCode offers to save a rule |
-// spec(ap acp across harnesses): An update that Antigravity or OpenCode sends before the first turn, such as the `available_commands_update` that lists its commands, reaches the client at once.
+// spec(ap acp across harnesses): Once Antigravity or OpenCode has started its session, each update of a kind that [Turns](#turns) names reaches the client at once, so a client gets the harness's commands without sending a prompt.
 #[test]
 fn opencode_session_takes_turn_with_tool_call_approval_diff_and_stop_reasons() {
     let scratch = Scratch::new("opencode-session");

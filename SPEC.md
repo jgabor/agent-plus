@@ -4257,9 +4257,9 @@ What else a turn in `ap acp` reports differs by harness:
 | A turn's stop reason | `end_turn`, `max_tokens`, `refusal`, or `cancelled` | `end_turn` or `cancelled` | `end_turn` or `cancelled` | `end_turn`, `refusal`, or `cancelled` |
 | The options of a question it asks | `allow_once` and `reject_once`, and `allow_always` when Claude Code suggests a rule, unless it says not to offer one | `allow_once` and `reject_once`, and `allow_always` when Codex offers to remember the answer for the session, or suggests a rule | `allow_once` and `reject_once` | `allow_once` and `reject_once`, and `allow_always` when OpenCode offers to save a rule |
 
-- An update that Antigravity or OpenCode sends before the first turn, such as
-  the `available_commands_update` that lists its commands, reaches the client
-  at once.
+- Once Antigravity or OpenCode has started its session, each update of a kind
+  that [Turns](#turns) names reaches the client at once, so a client gets the
+  harness's commands without sending a prompt.
 - The adapter turns on no harness's plan tool.
 - Each entry of a plan has the `priority` `medium`, because no harness gives
   one.

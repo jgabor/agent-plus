@@ -519,8 +519,9 @@ impl PassThrough {
     /// What one message from the harness sends.
     fn message(&mut self, bytes: &[u8]) -> Vec<Out> {
         let open = matches!(self.stage, Stage::Open(_));
-        // Whether the harness has answered `session/new`, and so named the
-        // session that an update is about.
+        // Whether the harness has named the session that an update is about,
+        // in its answer to `session/new`, and the session can still open or
+        // has.
         let named = match self.stage {
             Stage::SettingMode { .. }
             | Stage::SettingOption { .. }

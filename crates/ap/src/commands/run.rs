@@ -4686,7 +4686,7 @@ mod tests {
     const UNASKED: &str = "\nap: approve them on a terminal, or with `--approve=<file>`";
 
     // spec(Grants): They ask for approval on their first run, and the approval is stored with the image's digest.
-    // spec(Grants): The question about such an image's grants shows its digest.
+    // spec(Grants): Where `ap` names such an image or the agent of its run, as the question about its grants and `ap ps` do, it shows the digest.
     // spec(Grants): Such an image asks only for what its runs use, so its grants leave out what only its build read, such as an `ADD` source and your git credentials.
     #[test]
     fn an_image_s_first_run_asks_for_every_grant_and_its_approval_is_by_digest() {
@@ -4802,7 +4802,6 @@ mod tests {
     }
 
     // spec(Grants): Persisted state lives in the local store under the image's digest, never under a local agent's name, so such an image never sees a local agent's sign-in.
-    // spec(Grants): A new version of the image starts with empty state.
     #[test]
     fn an_image_s_state_and_runs_are_under_its_digest_and_a_new_version_s_are_empty() {
         let host = Host::new("state");
@@ -5240,7 +5239,7 @@ mod tests {
         before.to_owned()
     }
 
-    // spec(Run): The question is white on black, in exact colors that output from the guest can't change.
+    // spec(Run): The question is white on black, in exact colors that output from the guest can't change, and in your terminal's primary font, whatever font the guest selected.
     #[test]
     fn the_question_is_in_colors_the_guest_can_t_redefine() {
         // The guest sets your terminal's default foreground and background
@@ -5253,8 +5252,8 @@ mod tests {
         assert_eq!(last, "38;2;255;255;255;48;2;0;0;0m", "{before:?}");
     }
 
-    // spec(Run): The question is in your terminal's primary font, whatever font the guest selected, because the Linux console can draw the letters of another font as other characters.
-    // spec(Run): `ap` doesn't select the guest's font again after the question, so that console keeps its primary font until the guest selects one.
+    // spec(Run): The question is white on black, in exact colors that output from the guest can't change, and in your terminal's primary font, whatever font the guest selected.
+    // spec(Run): `ap` doesn't select the guest's font again after the question.
     #[test]
     fn the_question_is_in_the_primary_font_and_the_guest_s_isn_t_put_back() {
         let (stdout, stderr) = (Sent::default(), Sent::default());
@@ -5284,7 +5283,7 @@ mod tests {
             .collect()
     }
 
-    // spec(Run): The question shows at once, even when the guest has begun a synchronized update, which holds back what your terminal draws.
+    // spec(Run): It shows at once, even when the guest has begun a synchronized update or hasn't finished a string sequence, such as an OSC.
     #[test]
     fn the_question_ends_the_guest_s_synchronized_update() {
         // The guest begins an update and doesn't end it.
@@ -5292,7 +5291,7 @@ mod tests {
         assert!(before.contains("\x1b[?2026l"), "{before:?}");
     }
 
-    // spec(Run): The question first ends any string sequence, such as an OSC, that the guest hasn't finished, because your terminal could read the question as the rest of it.
+    // spec(Run): It shows at once, even when the guest has begun a synchronized update or hasn't finished a string sequence, such as an OSC.
     #[test]
     fn the_question_ends_the_guest_s_unfinished_string_before_anything_else() {
         // The guest begins to set the window's title and doesn't finish.

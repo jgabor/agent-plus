@@ -548,7 +548,6 @@ fn a_copy_that_a_killed_run_left_unfinished_is_freed() {
     assert_eq!(files(&copies), [digest]);
 }
 
-// spec(Build): A layer's copy is freed with the layer.
 #[test]
 fn a_copy_that_a_killed_removal_left_without_its_layer_is_freed() {
     let dir = empty_root("killed-free");
@@ -666,7 +665,6 @@ fn a_layer_knows_its_level() {
     assert_eq!(layers.get(DATA_SHA256).unwrap(), DATA);
 }
 
-// spec(Build): A run reads each layer from an uncompressed copy in the store, which the first run that needs the layer makes, after checking the layer against its digest.
 #[test]
 fn a_layer_opens_as_an_uncompressed_copy() {
     let dir = empty_root("open");
@@ -691,7 +689,7 @@ fn a_layer_opens_as_an_uncompressed_copy() {
     );
 }
 
-// spec(Build): Later runs read the copy as it is, without checking it again.
+// spec(Build): `ap` checks a layer against its digest before the first run that needs it, and later runs don't check it again.
 #[test]
 fn a_later_open_reads_the_copy_as_it_is() {
     let dir = empty_root("open-again");
@@ -711,6 +709,7 @@ fn a_later_open_reads_the_copy_as_it_is() {
     assert_eq!(again, b"the copy");
 }
 
+// spec(Build): `ap` checks a layer against its digest before the first run that needs it, and later runs don't check it again.
 #[test]
 fn a_frame_that_no_longer_matches_its_digest_leaves_no_copy() {
     let dir = empty_root("open-mismatch");

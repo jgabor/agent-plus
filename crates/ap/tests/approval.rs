@@ -463,7 +463,7 @@ fn the_same_agentfile_in_another_directory_asks_again() {
     assert_eq!(run.code, Some(0), "{}", run.screen);
 }
 
-// spec(Grants): Without a terminal, a build or run that needs approval fails.
+// spec(Grants): Without a terminal, a build or run that needs approval fails, unless the run is a session, which asks its client (see [Questions](#questions)).
 #[test]
 fn without_a_terminal_a_first_build_fails_and_lists_the_grants() {
     let scratch = Scratch::new("no-terminal");
@@ -732,7 +732,7 @@ const PAST_CHECKS: &str = "can't read the layer for OS minimal";
 
 // spec(Grants): If a share now resolves somewhere you haven't approved, for example because `data` became a symlink to `~/.ssh`, the run asks again.
 // spec(Grants): | Host paths outside the build context | Text paths, `ADD`, local sources, `SHARE` |
-// spec(Grants): Without a terminal, a build or run that needs approval fails.
+// spec(Grants): Without a terminal, a build or run that needs approval fails, unless the run is a session, which asks its client (see [Questions](#questions)).
 // spec(Grants): What you approve then is added to the Agentfile's approval, so the next run doesn't ask.
 #[cfg(target_os = "linux")]
 #[test]

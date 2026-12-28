@@ -629,8 +629,8 @@ mod tests {
 
         let mut end = Some(end);
         let us = std::process::id();
-        let walk = [us, sleeper.id()].into_iter().map(|id| {
-            if id != us {
+        let walk = [us, sleeper.id()].into_iter().inspect(|id| {
+            if *id != us {
                 drop(end.take());
                 // Only a guard against a hang.
                 let deadline = Instant::now() + Duration::from_secs(180);
@@ -642,7 +642,6 @@ mod tests {
                     std::thread::sleep(Duration::from_millis(1));
                 }
             }
-            id
         });
         let found = super::descendants_among(walk, us);
         let ended = !thread.exists();

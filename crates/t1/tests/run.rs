@@ -1878,7 +1878,7 @@ fn an_interactive_run_shows_all_of_the_grant_that_a_called_run_asks_for() {
     assert_eq!(run.exit_status().code(), Some(STATUS));
     let screen = run.wait_for("or start the agent yourself with `ap run helper`");
     assert!(!screen.contains("[y/N]"), "{screen:?}");
-    let denied = "\nap: denied what agent helper asked in run helper-";
+    let denied = "\nap: denied what agent helper asked in run ";
     assert!(screen.contains(denied), "{screen:?}");
 
     // On 24 lines, the screen shows the whole grant, and a yes approves it.

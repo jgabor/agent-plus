@@ -139,20 +139,39 @@ fn ids(dir: &str) -> impl Iterator<Item = u32> + use<> {
 }
 
 /// The processes that process `pid` started, and that are still unreaped.
+pub fn children(pid: u32) -> Vec<u32> {
+    started_by(pid, &parents(ids("/proc")))
+}
+
+/// The processes that process `pid` started, then theirs, and so on, as
+/// [`children`] finds them.
+pub fn descendants(pid: u32) -> Vec<u32> {
+    let parents = parents(ids("/proc"));
+    let mut found = started_by(pid, &parents);
+    let mut next = 0;
+    while let Some(&process) = found.get(next) {
+        found.extend(started_by(process, &parents));
+        next += 1;
+    }
+    found
+}
+
+/// Each of `processes` that is still there, with its parent.
 ///
 /// Each process names its parent, whichever of the parent's threads started
 /// it. The threads list their children too, but once a thread ends, its
 /// children move to another, which a walk may have read already.
-pub fn children(pid: u32) -> Vec<u32> {
-    children_among(ids("/proc"), pid)
+fn parents(processes: impl Iterator<Item = u32>) -> Vec<(u32, u32)> {
+    let parent = |process| stat(&format!("/proc/{process}"), 1)?.parse().ok();
+    processes
+        .filter_map(|process| Some((process, parent(process)?)))
+        .collect()
 }
 
-/// The children of process `pid` among `processes`.
-fn children_among(processes: impl Iterator<Item = u32>, pid: u32) -> Vec<u32> {
-    let parent = |process: &u32| stat(&format!("/proc/{process}"), 1)?.parse().ok();
-    processes
-        .filter(|process| parent(process) == Some(pid))
-        .collect()
+/// The processes whose parent is process `pid`, as `parents` lists them.
+fn started_by(pid: u32, parents: &[(u32, u32)]) -> Vec<u32> {
+    let started = parents.iter().filter(|(_, parent)| *parent == pid);
+    started.map(|(process, _)| *process).collect()
 }
 
 #[cfg(test)]
@@ -187,7 +206,7 @@ mod tests {
             }
             id
         });
-        let found = children_among(walk, process::id());
+        let found = started_by(process::id(), &parents(walk));
 
         assert!(!thread.exists(), "the walk ended before the thread did");
         assert!(found.contains(&sleeper.0.id()), "{found:?}");

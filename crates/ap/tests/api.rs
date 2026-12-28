@@ -467,11 +467,16 @@ fn ap_api_with_no_session_starts_no_vm() {
     client.result("_ap/runs");
     // A VM runs in a process that `ap` starts for its run, and `ap api`
     // started none. Its store has no kernel to boot either.
-    let tasks = fs::read_dir(format!("/proc/{}/task", api.process.id())).unwrap();
-    for task in tasks {
-        let children = fs::read_to_string(task.unwrap().path().join("children")).unwrap();
-        assert_eq!(children, "");
-    }
+    let parent = format!("PPid:\t{}", api.process.id());
+    let started: Vec<PathBuf> = (fs::read_dir("/proc").unwrap())
+        .map(|entry| entry.unwrap().path())
+        .filter(|process| {
+            // A process that ends meanwhile has no `status` to read.
+            fs::read_to_string(process.join("status"))
+                .is_ok_and(|status| status.lines().any(|line| line == parent))
+        })
+        .collect();
+    assert_eq!(started, Vec::<PathBuf>::new());
 }
 
 // spec(Messages): `_ap/agents` answers with `agents`, an array with an object for each agent in your store, sorted by name, whose fields are `name` and `harness`, the harness that its `AGENT` names.

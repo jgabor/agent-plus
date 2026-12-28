@@ -29,7 +29,7 @@ use std::time::{Duration, Instant};
 
 use guest::net;
 use t1::scratch::{Run, Scratch};
-use t1::started::Started;
+use t1::started::{Started, descendants};
 use t1::{one_port, os, running};
 
 /// How long `ap` may take before `timeout` stops it, and the VM it holds
@@ -72,24 +72,6 @@ fn link() -> (UnixDatagram, UnixDatagram) {
             UnixDatagram::from_raw_fd(fds[1]),
         )
     }
-}
-
-/// The processes `pid` started, and theirs, as `/proc` lists them.
-fn descendants(pid: u32) -> Vec<u32> {
-    let mut found = Vec::new();
-    let mut next = vec![pid];
-    while let Some(pid) = next.pop() {
-        let tasks = fs::read_dir(format!("/proc/{pid}/task"));
-        for task in tasks.into_iter().flatten() {
-            let children = fs::read_to_string(task.unwrap().path().join("children"));
-            for child in children.unwrap_or_default().split_whitespace() {
-                let child = child.parse().unwrap();
-                found.push(child);
-                next.push(child);
-            }
-        }
-    }
-    found
 }
 
 /// The one process under `root` with this `argv[0]`.

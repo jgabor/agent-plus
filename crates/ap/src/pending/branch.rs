@@ -655,8 +655,8 @@ fn refused(why: impl fmt::Display) -> io::Error {
     io::Error::other(format!("{why}, so everything stays pending"))
 }
 
-/// Syncs your file or directory at `path`, if there is one.
-fn sync_at(path: &Path) -> io::Result<()> {
+/// Syncs the file or directory at `path`, if there is one.
+pub(super) fn sync_at(path: &Path) -> io::Result<()> {
     use io::ErrorKind::{NotADirectory, NotFound};
     match File::open(path) {
         Err(error) if matches!(error.kind(), NotFound | NotADirectory) => Ok(()),
@@ -894,6 +894,9 @@ impl Share<'_> {
         self.remove_temps().map_err(refused)?;
         let host = Host::new(root)?;
         let ignore = Gitignore::load(root, records.touched())?;
+        // After a power loss, the next `ap apply` makes the branch from the
+        // agent's files again, so they are on disk before the branch is.
+        self.sync_copies(&records, &ignore)?;
         let mut agent = Agent::new(self, &records);
         let head = agent.head().0.map_err(read_failed)?;
         // The agent's history, checked as it is walked, then the files it

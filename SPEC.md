@@ -1384,6 +1384,10 @@ run: 48210 in, 912 out, 49122 total, cost 0.31 USD
 - In a headless or an interactive run, where a `PERMISSIONS` rule denies
   reading the harness's session files, the transcript leaves out what is
   there, and `ap trace` says so on standard error.
+- Where a message in the transcript was cut short (see below), `ap trace` and
+  `ap trace --json` leave it out, wherever it is, and say so on standard error.
+- When the last message of an active run isn't whole yet, they leave it out
+  and say nothing about it.
 
 A run's transcript holds its turns as the Agent Client Protocol's (ACP)
 messages, as a session of [`ap api`](#ap-api) has them.

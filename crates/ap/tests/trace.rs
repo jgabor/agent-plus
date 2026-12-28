@@ -864,6 +864,74 @@ fn trace_says_on_stderr_that_something_was_left_out() {
     assert_eq!(stdout(&scratch.ap(&["trace", &run])), stdout(&plain));
 }
 
+// spec(ap trace): Where a message in the transcript was cut short (see below), `ap trace` and `ap trace --json` leave it out, wherever it is, and say so on standard error.
+// spec(ap trace): When the last message of an active run isn't whole yet, they leave it out and say nothing about it.
+#[test]
+fn trace_leaves_out_a_message_that_was_cut_short() {
+    let scratch = Scratch::new("cut");
+    let runs = scratch.runs();
+    let prompt = prompt_line(1, "r1", vec![Content::Text("hi".to_owned())]);
+    let answer = answer_line(1, StopReason::EndTurn, None, Some("m1"));
+    let text = SessionUpdate::AgentMessage(Content::Text("caf\u{e9}\n".to_owned()));
+    let update = update_line("r1", text);
+    // One cut leaves text, and the other part of a character.
+    let inside = update.find('\u{e9}').unwrap() + 1;
+    let whole = [&prompt, &answer].map(|line| format!("{line}\n")).concat();
+    let shown = "> hi\nturn: - in, - out, - total, model m1\nrun: - in, - out, - total, cost -\n";
+
+    for cut in [&update.as_bytes()[..20], &update.as_bytes()[..inside]] {
+        let middle = [prompt.as_bytes(), cut, answer.as_bytes(), b""].join(&b'\n');
+        let last = [prompt.as_bytes(), answer.as_bytes(), cut].join(&b'\n');
+        let both = [prompt.as_bytes(), cut, answer.as_bytes(), cut].join(&b'\n');
+        for (kept, active, says) in [
+            (&middle, false, true),
+            (&last, false, true),
+            (&both, false, true),
+            (&middle, true, true),
+            (&last, true, false),
+            (&both, true, true),
+        ] {
+            let run = runs.create("notes", 1).unwrap().name;
+            let _held = active.then(|| runs.hold(&run).unwrap());
+            let mut file = runs.create_transcript(&run).unwrap();
+            file.write_all(kept).unwrap();
+            let notice = format!(
+                "ap: transcript of run {run} leaves out a message that was cut short, as on a full disk\n"
+            );
+            for (args, expected) in [
+                (&["trace", &run][..], shown),
+                (&["trace", "--json", &run], &whole),
+            ] {
+                let output = scratch.ap(args);
+                let case = format!("{args:?}, active: {active}, {}", kept.escape_ascii());
+                assert_eq!(output.status.code(), Some(0), "{case}");
+                assert_eq!(String::from_utf8_lossy(&output.stdout), expected, "{case}");
+                assert_eq!(
+                    stderr(&output),
+                    if says { &notice[..] } else { "" },
+                    "{case}"
+                );
+            }
+        }
+    }
+}
+
+// spec(ap trace): `ap trace --json <run>` prints the whole transcript as `ap` keeps it, and nothing else, on standard output.
+#[test]
+fn trace_json_prints_a_whole_message_that_it_does_not_know() {
+    let scratch = Scratch::new("unknown");
+    let line = r#"{"jsonrpc":"2.0","method":"a/later/one"}"#;
+    for ending in ["\n", ""] {
+        let run = scratch.runs().create("notes", 1).unwrap().name;
+        let mut file = scratch.runs().create_transcript(&run).unwrap();
+        write!(file, "{line}{ending}").unwrap();
+        let output = scratch.ap(&["trace", "--json", &run]);
+        assert_eq!(output.status.code(), Some(0), "{output:?}");
+        assert_eq!(stdout(&output), format!("{line}\n"));
+        assert_eq!(stderr(&output), "");
+    }
+}
+
 /// Runs with something for `ap trace` to say on standard error: totals that
 /// leave out a turn, a transcript that reached its limit, and one that
 /// leaves something out.

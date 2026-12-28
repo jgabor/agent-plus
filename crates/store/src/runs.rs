@@ -630,8 +630,8 @@ impl Runs {
     pub fn active(&self, name: &str) -> io::Result<bool> {
         use io::ErrorKind::{PermissionDenied, ReadOnlyFilesystem};
         let record = match self.open(name, OpenOptions::new().read(true).append(true)) {
-            // Only NFSv4 needs the file open to write, so a store that you can
-            // only read still says which runs are active elsewhere.
+            // Only NFSv4 needs the file open to write, so elsewhere a store
+            // that you can only read still says which runs are active.
             Err(error) if matches!(error.kind(), PermissionDenied | ReadOnlyFilesystem) => {
                 self.open(name, OpenOptions::new().read(true))
             }

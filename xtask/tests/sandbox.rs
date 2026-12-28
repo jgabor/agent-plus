@@ -1965,12 +1965,13 @@ HOME="$d/machine" PATH="$d/machine-bin:$PATH" exec setsid --wait sh -c "$last"
 "#;
 
 /// The second machine's programs. `systemd-run` and `pasta` run what follows
-/// `--`, and the scope is the session. `systemctl` finds it active while there
-/// is a file `busy`, and its stop ends the session.
+/// `--`, and the scope is the session. A new scope forgets the last VM, or the
+/// guest would answer before its own VM runs. `systemctl` finds the scope active
+/// while there is a file `busy`, and its stop ends the session.
 const MACHINE: [(&str, &str); 10] = [
     (
         "systemd-run",
-        "echo \"$*\" > \"$d/scope\"; ps -o sid= -p $$ > \"$d/session\"\nwhile [ \"$1\" != -- ]; do shift; done; shift; exec \"$@\"",
+        "rm -f \"$d/qemu.pid\"; echo \"$*\" > \"$d/scope\"; ps -o sid= -p $$ > \"$d/session\"\nwhile [ \"$1\" != -- ]; do shift; done; shift; exec \"$@\"",
     ),
     (
         "systemctl",
@@ -2122,6 +2123,36 @@ impl Machine {
     fn add_image(&self) {
         let image = format!("image-{}.img", pin("image"));
         common::write(&self.files(), &image, "image\n");
+    }
+
+    /// Makes the next VM start in the order in which a guest that answers too
+    /// early loses its command: QEMU empties `qemu.pid` once the guest has
+    /// taken or refused a first connection, and writes it after a second.
+    fn boot_between_connections(&self) {
+        common::fifo(&self.dir.join("turn"));
+        let bin = self.dir.join("machine-bin");
+        let qemu = bin.join("qemu-system-x86_64");
+        fs::rename(&qemu, bin.join("qemu")).unwrap();
+        common::write_tool(
+            &qemu,
+            r#"#!/bin/sh
+bin="$(dirname "$0")"; turn="$bin/../turn"
+read _ < "$turn"; : > "$bin/../qemu.pid"; echo > "$turn"
+# The name goes before the second connection ends, so a third doesn't wait.
+read _ < "$turn"; exec 4> "$turn"; rm "$turn"; echo >&4; exec 4>&-
+exec "$bin/qemu" "$@"
+"#,
+        );
+        // Only the machine finds this one, so it only connects to the guest.
+        common::write_tool(
+            &bin.join("ssh"),
+            r#"#!/bin/sh
+d="$(dirname "$0")/.."
+"$d/bin/ssh" "$@"; status=$?
+if [ -p "$d/turn" ]; then echo > "$d/turn"; read _ < "$d/turn"; fi
+exit $status
+"#,
+        );
     }
 
     /// Starts `cargo xtask <arguments>`, whose `cargo` waits in the guest,
@@ -2318,6 +2349,7 @@ fn turning_checks_off_stops_the_vm_until_they_are_on_again() {
     let output = machine.repo.xtask(&["gate", "--sandbox"]).output().unwrap();
     machine.assert_ran("boat.dev", "turned off", &stderr(&output));
     machine.turn("on");
+    machine.boot_between_connections();
     let output = machine.repo.xtask(&["gate", "--sandbox"]).output().unwrap();
     machine.assert_ran("vm", "", &stderr(&output));
 }

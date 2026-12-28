@@ -924,6 +924,70 @@ fn an_mcp_server_gets_a_plugin_data_directory() {
     }
 }
 
+/// A `.mcp.json` whose server names its plugin data directory in its
+/// `command`, an argument, and its `env`, as Claude Code lets a plugin's.
+const CLAUDE_VARIABLES_MCP: &str = r#"{"mcpServers": {
+  "claude": {"command": "${CLAUDE_PLUGIN_DATA}/bin/serve",
+    "args": ["--data=${CLAUDE_PLUGIN_DATA}/notes"],
+    "env": {"NOTES_DIR": "${CLAUDE_PLUGIN_DATA}"}}
+}}"#;
+
+/// An Agent Plugins `mcp.json` whose server names its plugin root in an
+/// argument and its `env`.
+const ROOT_MCP: &str = r#"{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
+  "mcpServers": {
+    "agent": {"type": "stdio", "command": "./server.sh",
+      "args": ["--config=${PLUGIN_ROOT}/config.json"], "env": {"SOURCE": "${PLUGIN_ROOT}"}}
+  }
+}"#;
+
+// spec(MCP): `${PLUGIN_ROOT}` in a stdio server's `args` or `env` names the source's directory on every harness, and the adapter sets `PLUGIN_ROOT` to that directory in the server's environment.
+// spec(MCP): `${CLAUDE_PLUGIN_DATA}` in a stdio server's `command`, `args`, or `env` names the plugin data directory on every harness, as it names a plugin's data directory in Claude Code.
+#[test]
+fn an_mcp_server_gets_every_plugin_variable_its_format_defines() {
+    for (harness, path) in [
+        ("claude", CLAUDE_MCP),
+        ("codex:0.171.0", CODEX_MCP),
+        ("antigravity:1.5.30", ANTIGRAVITY_MCP),
+        ("opencode:2.5.1", OPENCODE_MCP),
+    ] {
+        let scratch = Scratch::new(&format!("mcp-variables-{}", &harness[..5]));
+        let dir = scratch.project(
+            "notes",
+            &format!("AGENT {harness}\nOS minimal\nMCP ./servers\nMCP ./more\n"),
+        );
+        mcp_source(&dir.join("servers"), ".mcp.json", CLAUDE_VARIABLES_MCP);
+        mcp_source(&dir.join("more"), "mcp.json", ROOT_MCP);
+        let output = scratch.ap(&dir, &["build"]);
+        assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+        // No harness gets a `${VAR}` to warn about.
+        assert_eq!(stderr(&output), "", "{harness}");
+
+        let file = configured(&scratch, "notes", path).expect("no MCP file");
+        assert!(!file.contains("${"), "{harness}: {file}");
+        let (servers, more) = (mcp_dir(1), mcp_dir(2));
+        for value in [
+            format!("\"{SERVERS_DATA}/bin/serve\""),
+            format!("\"--data={SERVERS_DATA}/notes\""),
+            format!("\"--config={more}/config.json\""),
+        ] {
+            assert!(file.contains(&value), "{harness}: {value}: {file}");
+        }
+        // Codex's file is TOML, and the others are JSON.
+        let equals = if path == CODEX_MCP { " = " } else { ": " };
+        for (key, value) in [
+            ("NOTES_DIR", SERVERS_DATA),
+            ("SOURCE", &more),
+            ("PLUGIN_ROOT", &servers),
+            ("PLUGIN_ROOT", &more),
+        ] {
+            let entry = format!("\"{key}\"{equals}\"{value}\"");
+            assert!(file.contains(&entry), "{harness}: {entry}: {file}");
+        }
+    }
+}
+
 // spec(MCP under Codex): A server with any other `${VAR}` produces a build warning that names it, and gets the text as it is.
 // spec(MCP under Codex): `ap build --strict` makes that an error.
 #[test]

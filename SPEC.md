@@ -2802,6 +2802,9 @@ Rules:
 - A stdio server's relative `cwd`, or one that starts with
   `${PLUGIN_ROOT}`, names a directory in the source's directory, and the
   server starts there on every harness.
+- `${PLUGIN_ROOT}` in a stdio server's `args` or `env` names the source's
+  directory on every harness, and the adapter sets `PLUGIN_ROOT` to that
+  directory in the server's environment.
 - Each `MCP` line with a local source has a plugin data directory, as
   Agent Plugins 1.0 defines one, at `~/.local/share/ap/mcp/<id>`, where
   `<id>` is the first 16 hex digits of the SHA-256 of the source as
@@ -2816,6 +2819,9 @@ Rules:
 - `${PLUGIN_DATA}` in a stdio server's `args`, `env`, or `cwd` names that
   directory on every harness, and the adapter sets `PLUGIN_DATA` to it in
   the server's environment. `ap build` makes a `cwd` in it too.
+- `${CLAUDE_PLUGIN_DATA}` in a stdio server's `command`, `args`, or `env`
+  names the plugin data directory on every harness, as it names a plugin's
+  data directory in Claude Code.
 - A source with both files is read from `.mcp.json` for `claude`, and from
   `mcp.json`, Agent Plugins 1.0's file, for any other harness.
 - A `.mcp.json` with no `mcpServers` key is read as the servers themselves,

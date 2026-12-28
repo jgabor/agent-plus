@@ -2436,14 +2436,30 @@ impl Cow {
     }
 
     /// What the guest lists in the directory at `path`, which `view` shows:
-    /// the agent's entries, and yours where it has none.
+    /// the agent's entries, and yours where it has none. Each one's inode
+    /// number is what `GETATTR` gives, but for an entry other than a directory
+    /// that another file is mounted on.
     fn listing(&self, path: &[u8], view: &View) -> Result<Vec<Dirent>, i32> {
         let mut listed = BTreeMap::new();
-        // The number of `name`, which a directory on `device` lists as `host`.
-        let ino = |device, name: &[u8], host| -> Result<u64, i32> {
-            let node = || self.paths.get(&join(path, name)).copied();
-            let shown = self.shown((device, host))?.or_else(node);
-            Ok(shown.unwrap_or(1 << 63 | host))
+        // The filesystem of a directory, and whether that is an overlayfs,
+        // where a file can be on the filesystem of its layer.
+        let on = |dir: BorrowedFd| -> Result<(u64, bool), i32> {
+            Ok((file_id(dir)?.0, is_on(dir, OVERLAYFS_SUPER_MAGIC)))
+        };
+        // The number of `name`, which a directory there lists as `host`. The
+        // guest can see another directory at `name`, such as the copy of your
+        // `.git` or the root of a mount.
+        let ino = |(device, layered): (u64, bool), name: &[u8], kind: u8, host: u64| {
+            let path = join(path, name);
+            let elsewhere = self.inodes.is_some()
+                && (layered || matches!(kind, libc::DT_DIR | libc::DT_UNKNOWN));
+            let file = match elsewhere.then(|| self.view(&path)?.stat()) {
+                Some(Ok(stat)) => (stat.st_dev, stat.st_ino),
+                _ => (device, host),
+            };
+            let shown = self.shown(file)?;
+            let node = || self.paths.get(&path).copied().unwrap_or(1 << 63 | host);
+            Ok::<u64, i32>(shown.unwrap_or_else(node))
         };
         let mut uppers = Vec::new();
         if let Some(upper) = &view.upper {
@@ -2457,8 +2473,8 @@ impl Cow {
             uppers.push((store.tree.as_fd(), true));
         }
         for (upper, kept) in uppers {
-            let (device, _) = file_id(upper)?;
-            for (name, _, host) in names(upper)? {
+            let on = on(upper)?;
+            for (name, in_tree, host) in names(upper)? {
                 if self.is_listed(&join(path, &name)) != kept {
                     continue;
                 }
@@ -2467,20 +2483,17 @@ impl Cow {
                     Some(entry) => entry.mode() >> 12,
                     None => libc::S_IFDIR >> 12,
                 };
-                let ino = ino(device, &name, host)?;
+                let ino = ino(on, &name, in_tree, host)?;
                 listed.insert(name.clone(), Dirent { ino, kind, name });
             }
         }
         if let Some(lower) = &view.lower {
-            let (device, _) = file_id(lower.as_fd())?;
+            let on = on(lower.as_fd())?;
             for (name, kind, host) in names(lower.as_fd())? {
-                // A directory in the tree with no entry shows yours, if you
-                // have one.
-                let covered = listed.contains_key(&name) && kind != libc::DT_DIR;
-                if covered || self.entries.contains_key(&join(path, &name)) {
+                if listed.contains_key(&name) || self.entries.contains_key(&join(path, &name)) {
                     continue;
                 }
-                let ino = ino(device, &name, host)?;
+                let ino = ino(on, &name, kind, host)?;
                 let kind = u32::from(kind);
                 listed.insert(name.clone(), Dirent { ino, kind, name });
             }
@@ -2497,12 +2510,16 @@ impl Cow {
         if self.open_dir_entries >= MAX_OPEN_DIR_ENTRIES {
             return Err(libc::EMFILE);
         }
-        let dot = |name: &[u8]| Dirent {
-            ino: node,
-            kind: libc::S_IFDIR >> 12,
-            name: name.to_vec(),
+        let dot = |name: &[u8], view: &View| -> Result<Dirent, i32> {
+            Ok(Dirent {
+                ino: self.attributes(node, view)?.st_ino,
+                kind: libc::S_IFDIR >> 12,
+                name: name.to_vec(),
+            })
         };
-        let mut entries = vec![dot(b"."), dot(b"..")];
+        // Above the share's root is the root itself.
+        let above = self.view(split(&path).0)?;
+        let mut entries = vec![dot(b".", &view)?, dot(b"..", &above)?];
         entries.extend(self.listing(&path, &view)?);
         Ok(open_out(self.add_handle(Handle::Dir { entries })))
     }

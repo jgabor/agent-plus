@@ -881,7 +881,13 @@ fn a_window_that_draws_under_one_that_hides_it_does_not_keep_an_action_waiting()
             }
         }
         assert_eq!(focusing.join().unwrap().0, Ok(Carried::Settled));
-        let covered = |x, y| if x < 100 && y < 80 { shown } else { 0 };
+        let covered = |x, y| {
+            if (0..100).contains(&x) && y < 80 {
+                shown
+            } else {
+                0
+            }
+        };
         assert_screen(&compositor, covered);
 
         // What it drew last shows once the other moves away.

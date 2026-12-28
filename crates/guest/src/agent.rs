@@ -3626,6 +3626,16 @@ mod tests {
     }
 
     #[test]
+    fn a_read_that_would_block_sends_nothing_and_ends_nothing() {
+        let (updates, received) = sync_channel(QUEUE);
+        let mut pipe = Failing(vec![io::ErrorKind::WouldBlock]);
+        let sent = send_some(&mut pipe, &mut [0; 8], ToHost::Stdout, &updates);
+        drop(updates);
+        assert_eq!(sent, Some(0));
+        assert_eq!(delivered(&received), 0);
+    }
+
+    #[test]
     fn a_failed_read_ends_the_output() {
         let (updates, received) = sync_channel(QUEUE);
         let mut pipe = Failing(vec![io::ErrorKind::Other]);

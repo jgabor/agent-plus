@@ -5265,7 +5265,10 @@ fn pass_through_input(input: &str) -> (usize, bool) {
 
 /// `line`, with as many spaces as a message may have bytes for its first `%`.
 fn lengthened(line: &str) -> String {
-    line.replacen('%', &" ".repeat(acp::MAX_MESSAGE), 1)
+    match line.split_once('%') {
+        Some((before, after)) => [before, &" ".repeat(acp::MAX_MESSAGE), after].concat(),
+        None => line.to_owned(),
+    }
 }
 
 /// `line`, which is too long for a message, as a reader with no limit reads

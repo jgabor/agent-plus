@@ -63,11 +63,11 @@
 //! `key` for `a`. Then it maps that window again, and once that has X's input
 //! focus, calls `launch` for `/x11-client` again. It makes the third window
 //! transient for the first, which is under both, and once the compositor has
-//! read that, destroys the third. Once X's input focus is on the first, it calls `key` for `b`, and `windows`. It
-//! prints the answers to `key` and that list as above, then `x11`, its
-//! length, a newline, and the four lines that the first client printed for
-//! the keys. The clients keep their other windows until the machine powers
-//! off.
+//! read that, destroys the third. Once X's input focus is on the first, it
+//! calls `key` for `b`, and `windows`. It prints the answers to `key` and that
+//! list as above, then `x11`, its length, a newline, and the four lines that
+//! the first client printed for the keys. The clients keep their other windows
+//! until the machine powers off.
 //!
 //! With `x11-keys` as its argument, it calls `windows`, which starts the
 //! compositor, and waits until XWayland takes a connection. Then it starts

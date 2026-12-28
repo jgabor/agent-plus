@@ -1032,9 +1032,11 @@ fn matches_setting(option: &ConfigOption, key: &ConfigKey) -> bool {
 }
 
 /// A harness's output, cut into lines. Of a line longer than an ACP message
-/// it keeps only the [`Outline`], which holds little more than an ID that is
-/// no longer than one, so what a driver holds of a line has a limit.
+/// it keeps only the [`Outline`], so what a driver holds of a line has a
+/// limit.
 pub(crate) struct Lines {
+    /// The members that a long line's outline holds.
+    outlined: &'static [&'static str],
     /// The output since its last line feed, unless `long` has it.
     line: Vec<u8>,
     /// What is kept of the line since that line feed, once it is too long.
@@ -1042,16 +1044,19 @@ pub(crate) struct Lines {
 }
 
 impl Lines {
+    /// The lines of a harness that speaks ACP itself. The outline of one says
+    /// whether it is a request, and which one.
     pub(crate) fn new() -> Lines {
+        Lines::outlining(&["jsonrpc", "id", "method"])
+    }
+
+    /// Lines whose outlines hold the members named in `outlined`.
+    pub(crate) fn outlining(outlined: &'static [&'static str]) -> Lines {
         Lines {
+            outlined,
             line: Vec::new(),
             long: None,
         }
-    }
-
-    /// Each line that `output` ends, without its line feed.
-    pub(crate) fn split(&mut self, output: &[u8]) -> Vec<Vec<u8>> {
-        self.split_checked(output).into_iter().flatten().collect()
     }
 
     /// Each line that `output` ends in stream order, without its line feed:
@@ -1064,7 +1069,7 @@ impl Lines {
             let end = output.iter().position(|byte| *byte == b'\n');
             let (part, rest) = output.split_at(end.unwrap_or(output.len()));
             if self.long.is_none() && self.line.len() + part.len() > MAX_MESSAGE {
-                let mut long = Outline::new();
+                let mut long = Outline::new(self.outlined);
                 long.read(&mem::take(&mut self.line));
                 self.long = Some(long);
             }
@@ -1085,87 +1090,104 @@ impl Lines {
     }
 }
 
-/// The members that say whether a message is a request, and which one.
-const OUTLINED: [&str; 3] = ["jsonrpc", "id", "method"];
+/// How long a name or a value in an outline may be, apart from an ID: as long
+/// as the longest path that Linux takes.
+const MAX_OUTLINED: usize = 4 << 10;
 
-/// How long a name or a value of a message's outline may be, apart from an
-/// ID. The longest that matters is `session/request_permission`, with every
-/// letter of it escaped.
-const MAX_OUTLINED: usize = 256;
+/// How long an outline may be: an ID as long as a message, and as much again.
+const MAX_OUTLINE: usize = 2 * MAX_MESSAGE;
 
-/// What a line longer than [`MAX_MESSAGE`] asks, read as the line comes: the
-/// message with only its [`OUTLINED`] members. It doesn't check that the rest
-/// of the line is JSON.
+/// A line longer than [`MAX_MESSAGE`], read as it comes: its JSON with only
+/// the members that a driver names, in the line's own object and in what those
+/// members hold. It doesn't check that the rest of the line is JSON.
 struct Outline {
-    /// How many objects and arrays the next byte is in.
-    depth: usize,
+    names: &'static [&'static str],
+    kept: Vec<u8>,
+    /// Whether each object or array that the next byte is in is an object,
+    /// from the line's own, up to the first that the outline leaves out.
+    open: Vec<bool>,
+    /// How many objects and arrays the next byte is in from there on.
+    left_out: usize,
     /// Whether the next byte is in a string, and whether a `\` escapes it.
     quoted: bool,
     escaped: bool,
-    /// Which of the message's outlined members the next byte is in, once its
-    /// name has ended.
+    /// Which of `names` the next byte is in, once its name has ended.
     member: Option<&'static str>,
-    /// What has come of the name or the value that the next byte is in,
-    /// without what an object or array holds, or `None` once that is too
-    /// long to keep.
+    /// What has come of the name or the value that the next byte is in, unless
+    /// that is an object or an array, or `None` once it is too long to keep.
     token: Option<Vec<u8>>,
-    /// The values of the outlined members that have ended.
-    kept: BTreeMap<&'static str, Vec<u8>>,
-    /// Whether the line gets no answer whatever it asks, because it has an
-    /// outlined member twice, or an ID or a version too long to keep.
-    refused: bool,
+    /// Whether the outline would be longer than [`MAX_OUTLINE`], which leaves
+    /// nothing of the line.
+    over: bool,
 }
 
 impl Outline {
-    fn new() -> Outline {
+    fn new(names: &'static [&'static str]) -> Outline {
         Outline {
-            depth: 0,
+            names,
+            kept: Vec::new(),
+            open: Vec::new(),
+            left_out: 0,
             quoted: false,
             escaped: false,
             member: None,
             token: Some(Vec::new()),
-            kept: BTreeMap::new(),
-            refused: false,
+            over: false,
         }
     }
 
     fn read(&mut self, bytes: &[u8]) {
         for &byte in bytes {
             match byte {
+                _ if self.over => return,
                 _ if self.quoted => {
                     self.quoted = self.escaped || byte != b'"';
                     self.escaped = !self.escaped && byte == b'\\';
-                    self.keep(byte);
+                    self.hold(byte);
                 }
                 b'"' => {
                     self.quoted = true;
-                    self.keep(byte);
+                    self.hold(byte);
                 }
-                b'{' | b'[' => self.depth += 1,
+                b'{' | b'[' if self.left_out == 0 && self.wanted() => {
+                    self.keep(&[byte]);
+                    self.open.push(byte == b'{');
+                    self.member = None;
+                }
+                b'{' | b'[' => self.left_out += 1,
+                b'}' | b']' if self.left_out > 0 => self.left_out -= 1,
                 b'}' | b']' => {
-                    self.end_member();
-                    self.depth = self.depth.saturating_sub(1);
+                    self.end_value();
+                    self.open.pop();
+                    self.kept.push(byte);
                 }
-                b',' => self.end_member(),
-                b':' if self.depth == 1 => {
+                _ if self.left_out > 0 => {}
+                b',' => self.end_value(),
+                b':' => {
                     let name = self.token.replace(Vec::new());
                     let name = name.and_then(|name| json::parse(str::from_utf8(&name).ok()?));
                     let name = name.as_ref().and_then(Value::as_str);
-                    self.member = OUTLINED.into_iter().find(|member| name == Some(*member));
+                    self.member = (self.names.iter().copied()).find(|member| name == Some(*member));
                 }
                 b' ' | b'\t' | b'\r' => {}
-                _ => self.keep(byte),
+                _ => self.hold(byte),
             }
         }
     }
 
-    /// Adds `byte` to the token, if it is the message's own.
-    fn keep(&mut self, byte: u8) {
+    /// Whether the outline holds the value that comes next: the line's own, an
+    /// array's, or a named member's.
+    fn wanted(&self) -> bool {
+        self.member.is_some() || self.open.last() != Some(&true)
+    }
+
+    /// Adds `byte` to the token, unless the outline leaves out what it is in.
+    fn hold(&mut self, byte: u8) {
         let max = match self.member {
             Some("id") => MAX_MESSAGE,
             _ => MAX_OUTLINED,
         };
-        if self.depth == 1
+        if self.left_out == 0
             && let Some(token) = &mut self.token
         {
             match token.len() < max {
@@ -1175,42 +1197,51 @@ impl Outline {
         }
     }
 
-    /// Ends the message's own member that the last byte was in, if it was in
-    /// one. A method too long to keep is one that nobody knows, so it is as
-    /// good as an empty one.
-    fn end_member(&mut self) {
-        if self.depth != 1 {
+    /// Adds `value`, or the start of one, to the outline, after its name.
+    fn keep(&mut self, value: &[u8]) {
+        if self.kept.len() + value.len() > MAX_OUTLINE {
+            self.over = true;
+            self.kept = Vec::new();
             return;
         }
-        let value = self.token.replace(Vec::new());
-        let Some(member) = self.member.take() else {
-            return;
-        };
-        let value = match member {
-            "method" => value.or_else(|| Some(b"\"\"".to_vec())),
-            _ => value,
-        };
-        self.refused |= value.is_none_or(|value| self.kept.insert(member, value).is_some());
+        if !matches!(self.kept.last(), None | Some(b'{' | b'[')) {
+            self.kept.push(b',');
+        }
+        if let Some(member) = self.member {
+            self.kept.extend(format!("\"{member}\":").bytes());
+        }
+        self.kept.extend(value);
     }
 
-    /// The outline, once the line has ended. It is empty if the line gets no
-    /// answer.
-    fn end(self) -> Vec<u8> {
-        if self.refused {
-            return Vec::new();
+    /// Ends the value that the last byte was in, if it was in one that isn't
+    /// an object or an array. One too long to keep becomes an empty array,
+    /// which nothing takes for what it was. A method that long is one that
+    /// nobody knows, so it becomes an empty string, which is as good.
+    fn end_value(&mut self) {
+        let value = self.token.replace(Vec::new());
+        if self.wanted() {
+            match (value, self.member) {
+                (Some(value), _) if value.is_empty() => {}
+                (Some(value), _) => self.keep(&value),
+                (None, Some("method")) => self.keep(b"\"\""),
+                (None, _) => self.keep(b"[]"),
+            }
         }
-        let mut outline = Vec::new();
-        for (member, value) in self.kept {
-            outline.push(match outline.is_empty() {
-                true => b'{',
-                false => b',',
-            });
-            outline.extend(format!("\"{member}\":").bytes());
-            outline.extend(value);
-        }
-        outline.push(b'}');
-        outline
+        self.member = None;
     }
+
+    /// The outline, once the line has ended. It is empty if it would be too
+    /// long.
+    fn end(self) -> Vec<u8> {
+        self.kept
+    }
+}
+
+/// The message whose [`Outline`] is `outline`, unless it names a member twice,
+/// as ACP's reader takes no such message.
+pub(crate) fn outlined(outline: &[u8]) -> Option<Value> {
+    let message = json::object(outline, usize::MAX).ok()?;
+    message.repeated().is_none().then_some(message)
 }
 
 /// `message` encoded as a newline-terminated JSON-RPC line for an ACP server,

@@ -46,10 +46,16 @@
 //! of the first `system/init` event becomes [`Out::Model`], once per session.
 //! Every other request from Claude Code gets an error, and the driver drops
 //! everything else that either side sends.
+//!
+//! Claude Code writes a call's whole result in one line, with all of the file
+//! that `Edit` changed, which can be longer than an ACP message. Of such a
+//! line the driver reads only the members in [`OUTLINED`], so the call ends
+//! with its status alone.
 
 use crate::session::{
     Closing, Drive, Lines, Out, answer, answer_with_usage, ask, call_update, chosen,
-    json_line as to_harness, object, options, prompt_text, reported, string, text, update,
+    json_line as to_harness, object, options, outlined, prompt_text, reported, string, text,
+    update,
 };
 use acp::{
     Content, Cost, Error, Id, MAX_MESSAGE, Message, Notification, OptionKind, PlanEntry,
@@ -59,6 +65,10 @@ use acp::{
 use extensions::json;
 use std::collections::{BTreeMap, VecDeque};
 use std::mem;
+
+/// What the driver reads of a line that is too long for a message: how each
+/// tool call in it ended.
+const OUTLINED: [&str; 5] = ["type", "message", "content", "tool_use_id", "is_error"];
 
 /// The tools whose calls make a plan, and are no tool call of their own.
 const PLAN_TOOLS: [&str; 3] = ["TodoWrite", "TaskCreate", "TaskUpdate"];
@@ -271,7 +281,7 @@ struct Asked {
 impl Claude {
     pub fn new() -> Claude {
         Claude {
-            lines: Lines::new(),
+            lines: Lines::outlining(&OUTLINED),
             queued: VecDeque::new(),
             turn: None,
             prompted: 0,
@@ -312,8 +322,13 @@ impl Drive for Claude {
     }
 
     fn harness_output(&mut self, output: &[u8]) -> Vec<Out> {
-        let lines = self.lines.split(output);
-        let sent = lines.iter().flat_map(|line| self.line(line)).collect();
+        let lines = self.lines.split_checked(output).into_iter();
+        let sent = lines
+            .flat_map(|line| match line {
+                Ok(line) => self.line(&line),
+                Err(outline) => self.long_line(&outline),
+            })
+            .collect();
         self.closing.pass(sent)
     }
 }
@@ -449,12 +464,7 @@ impl Claude {
         let Some(message) = message.ok().filter(|message| message.repeated().is_none()) else {
             return Vec::new();
         };
-        let blocks = || {
-            let content = message
-                .get("message")
-                .and_then(|inner| inner.get("content"));
-            content.and_then(Value::as_array).unwrap_or_default()
-        };
+        let blocks = || blocks(&message);
         match string(&message, "type") {
             Some("system") => self.system(&message),
             Some("assistant") => {
@@ -487,6 +497,27 @@ impl Claude {
             }
             _ => Vec::new(),
         }
+    }
+
+    /// What a line of Claude Code's that is too long for a message sends, from
+    /// its `outline`: how each tool call in it ended, or the plan it made.
+    fn long_line(&mut self, outline: &[u8]) -> Vec<Out> {
+        let message = outlined(outline).filter(|line| string(line, "type") == Some("user"));
+        let message = message.unwrap_or(Value::Null);
+        (blocks(&message).iter())
+            .filter_map(|block| self.blocks.tool_result(block, None))
+            .filter_map(|ended| {
+                encode(match ended {
+                    SessionUpdate::ToolCallUpdate(call) => {
+                        SessionUpdate::ToolCallUpdate(ToolCallUpdate {
+                            content: None,
+                            ..call
+                        })
+                    }
+                    plan => plan,
+                })
+            })
+            .collect()
     }
 
     /// What a `system` event sends: the `model` of the first `system/init`
@@ -640,6 +671,12 @@ impl Claude {
         self.asked.insert(self.sent, asked);
         vec![sent]
     }
+}
+
+/// The blocks of the message in one of Claude Code's lines.
+fn blocks(line: &Value) -> &[Value] {
+    let content = (line.get("message")).and_then(|message| message.get("content"));
+    content.and_then(Value::as_array).unwrap_or_default()
 }
 
 /// The `tool_call` that starts a call to `tool`, with this input.

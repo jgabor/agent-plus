@@ -47,10 +47,16 @@
 //! `request_user_input` gets no answers, and an MCP server's form or link
 //! is declined. Every other request from Codex gets an error, and the
 //! driver drops everything else that either side sends.
+//!
+//! Codex writes all of a command's output, and all of a file that a patch
+//! deletes, in one line, which can be longer than an ACP message. Of such a
+//! line the driver reads only the members in [`OUTLINED`]: a call ends with
+//! its status alone, and a patch starts without its `diff`s, and its question
+//! is declined, because the client couldn't see what it would allow.
 
 use crate::session::{
     Closing, Drive, Lines, Out, answer, answer_with_usage, ask, call_update, chosen,
-    json_line as to_codex, object, options, prompt_text, reported, string, text, update,
+    json_line as to_codex, object, options, outlined, prompt_text, reported, string, text, update,
 };
 use acp::{
     Content, Error, Id, MAX_MESSAGE, Message, Notification, OptionKind, PlanEntry, PlanStatus,
@@ -69,6 +75,23 @@ pub const SHOWN: usize = 4 << 10;
 /// count up from [`THREAD_START`].
 const INITIALIZE: i64 = 0;
 const THREAD_START: i64 = 1;
+
+/// What the driver reads of a line that is too long for a message: how a tool
+/// call ended, and which files a patch changes.
+const OUTLINED: [&str; 12] = [
+    "method",
+    "params",
+    "threadId",
+    "item",
+    "id",
+    "type",
+    "status",
+    "success",
+    "changes",
+    "path",
+    "kind",
+    "move_path",
+];
 
 /// The driver for Codex.
 pub struct Codex {
@@ -128,6 +151,9 @@ struct Turn {
 struct Call {
     started: ToolCall,
     output: String,
+    /// Whether the host got it without its content, because the line that
+    /// started it was too long.
+    bare: bool,
 }
 
 /// A question of Codex's.
@@ -156,7 +182,7 @@ impl Codex {
     /// sends first.
     pub fn new(cwd: &str) -> (Codex, Vec<Out>) {
         let driver = Codex {
-            lines: Lines::new(),
+            lines: Lines::outlining(&OUTLINED),
             cwd: cwd.to_owned(),
             stage: Stage::Initializing,
             queued: VecDeque::new(),
@@ -191,8 +217,13 @@ impl Drive for Codex {
     }
 
     fn harness_output(&mut self, output: &[u8]) -> Vec<Out> {
-        let lines = self.lines.split(output);
-        let sent = lines.iter().flat_map(|line| self.line(line)).collect();
+        let lines = self.lines.split_checked(output).into_iter();
+        let sent = lines
+            .flat_map(|line| match line {
+                Ok(line) => self.line(&line),
+                Err(outline) => self.long_line(&outline).into_iter().collect(),
+            })
+            .collect();
         self.closing.pass(sent)
     }
 }
@@ -334,6 +365,38 @@ impl Codex {
         }
     }
 
+    /// What a line of Codex's that is too long for a message sends, from its
+    /// `outline`: the start of a patch, or how a tool call ended.
+    fn long_line(&mut self, outline: &[u8]) -> Option<Out> {
+        let message = outlined(outline)?;
+        let params = message.get("params").filter(|params| self.runs(params))?;
+        let item = params.get("item")?;
+        match string(&message, "method")? {
+            "item/started" => self.started(item, true),
+            "item/completed" => {
+                let (status, _) = result(item, "")?;
+                let call = self.calls.remove(string(item, "id")?)?;
+                call_update(SessionUpdate::ToolCallUpdate(ToolCallUpdate {
+                    id: call.started.id,
+                    status: Some(status),
+                    ..ToolCallUpdate::default()
+                }))
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether `params`, a notification's, are about the thread, while a turn
+    /// of it runs.
+    fn runs(&self, params: &Value) -> bool {
+        match &self.stage {
+            Stage::Open(thread) => {
+                self.turn.is_some() && string(params, "threadId") == Some(thread)
+            }
+            _ => false,
+        }
+    }
+
     /// What Codex's answer to the driver's request `id` sends.
     fn answered(&mut self, id: i64, result: Result<&Value, &str>) -> Vec<Out> {
         match (&self.stage, id) {
@@ -404,10 +467,7 @@ impl Codex {
     /// What a notification of Codex's sends: only those about the thread's
     /// turn, while one runs.
     fn notified(&mut self, method: &str, params: &Value) -> Vec<Out> {
-        let Stage::Open(thread) = &self.stage else {
-            return Vec::new();
-        };
-        if self.turn.is_none() || string(params, "threadId") != Some(thread) {
+        if !self.runs(params) {
             return Vec::new();
         }
         let item = || params.get("item");
@@ -444,7 +504,7 @@ impl Codex {
                 let entries = steps.unwrap_or_default().iter().filter_map(entry).collect();
                 update(SessionUpdate::Plan(entries))
             }
-            "item/started" => item().and_then(|item| self.started(item)),
+            "item/started" => item().and_then(|item| self.started(item, false)),
             "item/completed" => item().and_then(|item| self.ended(item)),
             "item/commandExecution/outputDelta" | "item/fileChange/outputDelta" => {
                 let running = method.starts_with("item/command");
@@ -543,13 +603,15 @@ impl Codex {
         }))
     }
 
-    /// What an item's start sends: a tool call's start.
-    fn started(&mut self, item: &Value) -> Option<Out> {
+    /// What an item's start sends: a tool call's start. It is `bare` if the
+    /// item is only what an outline holds of it.
+    fn started(&mut self, item: &Value, bare: bool) -> Option<Out> {
         let call = started(item)?;
         let sent = call_update(SessionUpdate::ToolCall(call.clone()));
         let call = Call {
             started: call,
             output: String::new(),
+            bare,
         };
         self.calls.insert(call.started.id.clone(), call);
         sent
@@ -653,6 +715,9 @@ impl Codex {
             Question::Permissions(_) => true,
         };
         let mut call = match self.calls.get(id) {
+            Some(Call { bare: true, .. }) => {
+                return respond(request, Ok(refusal(method))).into_iter().collect();
+            }
             Some(call) => asked_about(&call.started),
             None => asked_about(&ToolCall {
                 status: ToolStatus::Pending,

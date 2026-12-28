@@ -36,10 +36,12 @@ const F_SETFD: c_int = 2;
 const FIONREAD: c_ulong = 0x541B;
 /// What a [`Watch`] asks the kernel for, and what it can say besides.
 const IN_MODIFY: u32 = 0x2;
+const IN_CLOSE_NOWRITE: u32 = 0x10;
 const IN_MOVED_TO: u32 = 0x80;
 const IN_CREATE: u32 = 0x100;
 const IN_Q_OVERFLOW: u32 = 0x4000;
 const IN_ONLYDIR: u32 = 0x0100_0000;
+const IN_ISDIR: u32 = 0x4000_0000;
 const IN_ONESHOT: u32 = 0x8000_0000;
 /// A poll's timeout that never ends.
 const FOREVER: c_int = -1;
@@ -566,18 +568,23 @@ pub fn wait_readable_or_hung_up(fd: BorrowedFd, socket: BorrowedFd) -> io::Resul
 /// The kernel tells of nothing that another machine does there.
 pub struct Watch(File);
 
-/// What a [`Watch`] tells of in a directory: what is written to or moved
-/// there, or what is made or moved there.
-pub const WRITTEN: u32 = IN_MODIFY | IN_MOVED_TO;
+/// What a [`Watch`] tells of in a directory: what is made or moved there, what
+/// is written to, or what a program closes that it opened only to read, which
+/// this one does too.
 pub const MADE: u32 = IN_CREATE | IN_MOVED_TO;
-/// The same as [`WRITTEN`], but the watch on the directory ends once it told
-/// of one change.
-pub const WRITTEN_ONCE: u32 = WRITTEN | IN_ONESHOT;
+pub const WRITTEN: u32 = IN_MODIFY;
+pub const READ: u32 = IN_CLOSE_NOWRITE;
+/// What a [`Watch`] says besides of a directory.
+pub const DIRECTORY: u32 = IN_ISDIR;
+/// What is written to or moved there, but the watch on the directory ends once
+/// it told of one change.
+pub const WRITTEN_ONCE: u32 = WRITTEN | IN_MOVED_TO | IN_ONESHOT;
 
 /// What a [`Watch`] saw since it was last read.
 pub struct Changes {
-    /// The names of what changed, each with the number of its directory.
-    pub names: BTreeSet<(i32, OsString)>,
+    /// The names of what changed, each with the number of its directory, and
+    /// everything that happened to it, such as [`MADE`].
+    pub names: BTreeMap<(i32, OsString), u32>,
     /// Whether the kernel had more to tell than it keeps.
     pub lost: bool,
 }
@@ -592,9 +599,9 @@ impl Watch {
         Ok(Watch(unsafe { File::from_raw_fd(fd) }))
     }
 
-    /// Watches `directory` too, for `events`, which is [`WRITTEN`], [`MADE`],
-    /// or [`WRITTEN_ONCE`]. Returns the number that its changes have, which is the one
-    /// it had if it is watched already.
+    /// Watches `directory` too, for `events`, which is [`WRITTEN_ONCE`], or
+    /// any of [`MADE`], [`WRITTEN`], and [`READ`]. Returns the number that its
+    /// changes have, which is the one it had if it is watched already.
     pub fn add(&self, directory: &Path, events: u32) -> io::Result<i32> {
         let directory = CString::new(directory.as_os_str().as_bytes()).map_err(io::Error::other)?;
         let (fd, events) = (self.0.as_raw_fd(), events | IN_ONLYDIR);
@@ -606,7 +613,7 @@ impl Watch {
     /// What the watch has seen, without waiting for more.
     pub fn changes(&mut self) -> io::Result<Changes> {
         let mut changes = Changes {
-            names: BTreeSet::new(),
+            names: BTreeMap::new(),
             lost: false,
         };
         let mut events = vec![0; bytes_waiting(self.0.as_fd())?];
@@ -627,7 +634,7 @@ impl Watch {
             changes.lost |= word(4) & IN_Q_OVERFLOW != 0;
             if !name.is_empty() {
                 let name = OsStr::from_bytes(name).to_owned();
-                changes.names.insert((word(0) as i32, name));
+                *changes.names.entry((word(0) as i32, name)).or_default() |= word(4);
             }
             rest = after;
         }
@@ -1251,7 +1258,7 @@ mod oracle {
         WNOHANG ECHILD ESRCH ELOOP RB_AUTOBOOT
         AF_VSOCK AF_INET AF_INET6 SOCK_STREAM SOCK_DGRAM SOCK_CLOEXEC
         POLLIN POLLRDHUP F_SETFD FIONREAD
-        IN_MODIFY IN_MOVED_TO IN_CREATE IN_Q_OVERFLOW IN_ONLYDIR IN_ONESHOT
+        IN_MODIFY IN_CLOSE_NOWRITE IN_MOVED_TO IN_CREATE IN_Q_OVERFLOW IN_ONLYDIR IN_ISDIR IN_ONESHOT
         MS_RDONLY MS_MOVE MS_NOSUID MS_NODEV MS_REMOUNT MS_BIND MNT_DETACH
         O_RDWR O_NOCTTY O_CLOEXEC O_NOFOLLOW O_NONBLOCK O_PATH
         TIOCSCTTY TIOCSWINSZ TIOCSPTLCK TIOCGPTPEER

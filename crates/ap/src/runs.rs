@@ -2728,9 +2728,7 @@ mod tests {
     fn an_attach_shows_later_text_in_the_default_colors_after_a_soft_reset() {
         let full = "x".repeat(80);
         for erased in ["", "\x1b[2K"] {
-            let before = format!("\x1b[31;4;7m{full}{erased}\x1b[!p");
-            an_attach_between(&before, "text");
-            let drawn = drawn_after(&before);
+            let drawn = drawn_after(&format!("\x1b[31;4;7m{full}{erased}\x1b[!p"));
             let mut terminal = avt::Terminal::new(SIZE.columns.into(), SIZE.rows.into()).unwrap();
             terminal.feed(&drawn);
             terminal.feed("text");

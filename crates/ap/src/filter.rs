@@ -170,6 +170,8 @@ impl Filter {
     fn control1(&mut self, control: u8, raw: &[u8], out: &mut Vec<u8>) {
         if self.is_held_whole() {
             self.remove(out);
+        } else if self.state != State::Ground {
+            self.close_string(out);
         }
         let removing = matches!(self.state, State::Removing | State::RemovingEscape);
         self.discard();
@@ -242,6 +244,7 @@ impl Filter {
             // The character ends the sequence. None of it is written, because
             // kitty 0.32 and older can skip the character, and read what comes
             // before it with what follows it.
+            self.close_string(out);
             self.discard();
         }
         match self.state {
@@ -449,7 +452,8 @@ impl Filter {
                 }
             }
             _ => {
-                if !self.hold(byte) {
+                // kitty ends a DCS at BEL, here too.
+                if byte == BEL || !self.hold(byte) {
                     self.remove_from(byte, out);
                 }
             }

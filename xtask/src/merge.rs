@@ -3429,11 +3429,11 @@ mod batch {
 mod layer {
     use crate::forge::Gh;
     use crate::json::{self, Json};
-    use crate::{Problem, base, workspace};
+    use crate::{Problem, base, gate, workspace};
     use std::fs;
     use std::io::{self, Write};
     use std::path::Path;
-    use std::process::{Command, Stdio};
+    use std::process::Stdio;
     use std::thread;
     use std::time::Duration;
 
@@ -3531,13 +3531,8 @@ mod layer {
     pub fn wanted_sources(tree: &Path) -> Result<Option<String>, Problem> {
         let [package, program, test] = CHECK;
         let args = ["test", "--package", package, "--locked", "--test", program];
-        let output = Command::new("cargo")
-            .args(args)
+        let output = gate::cargo(tree, &args)?
             .args(["--", "--exact", test])
-            .current_dir(tree)
-            .env("CC", "false")
-            .env("CXX", "false")
-            .stdin(Stdio::null())
             .stderr(Stdio::inherit())
             .output()
             .map_err(workspace::no_cargo)?;

@@ -6,7 +6,8 @@ use super::*;
 /// A check like the one in `crates/erofs/tests/round_trip.rs`. The pin holds
 /// the compositor built here when its `sources` is what `compositor.txt`
 /// holds, its lines joined. Otherwise it names the `sources` that the pin
-/// needs, as that check does.
+/// needs, as that check does. With a home outside the tree's target directory,
+/// it fails and names none, so the merge doesn't publish the layer.
 const PIN_CHECK: &str = include_str!("../fixtures/merge/pin_check.rs");
 
 /// A pin of the desktop layer, and of the compositor's layer `version`.

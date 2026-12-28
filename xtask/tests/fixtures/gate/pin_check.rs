@@ -1,6 +1,7 @@
 #[test]
 fn the_pinned_compositor_layer_holds_the_compositor_built_here() {
     use std::io::Write;
+    writes_its_environment();
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
     let mut ran = std::fs::OpenOptions::new()
         .create(true)

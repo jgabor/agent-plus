@@ -1,6 +1,9 @@
 #[test]
 fn the_pinned_compositor_layer_holds_the_compositor_built_here() {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let package = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let root = package.ancestors().nth(2).unwrap();
+    let home = std::env::home_dir().unwrap();
+    assert!(home.starts_with(root.join("target")), "HOME is {home:?}");
     let read = |name: &str| std::fs::read_to_string(root.join(name)).unwrap();
     let here: String = read("compositor.txt").lines().collect();
     let pin = read("guest/os/pin.toml");

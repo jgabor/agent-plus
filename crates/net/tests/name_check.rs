@@ -311,6 +311,36 @@ fn a_request_line_a_lenient_server_reads_is_refused() {
 }
 
 #[test]
+fn a_request_after_a_line_of_whitespace_is_checked() {
+    // Waitress skips all of these before a request line.
+    for lines in [
+        " \r\n",
+        "\t\r\n",
+        " \n",
+        "\x0b\r\n",
+        "\x0c\r\n",
+        "\r\n \r\n",
+        " \r\n\r\n",
+        " \r\n\t\r\n",
+    ] {
+        let request = |host| format!("{lines}GET / HTTP/1.1\r\nHost: {host}\r\n\r\n");
+        refused_after(request("example.com").as_bytes(), lines.as_bytes());
+        passes(request(NAME).as_bytes());
+        let next = format!(
+            "{}GET / HTTP/1.1\r\nHost: example.com\r\n\r\n",
+            request(NAME)
+        );
+        refused_after(next.as_bytes(), request(NAME).as_bytes());
+        // A request line that only a lenient server reads.
+        let lenient = format!("{lines} GET / HTTP/1.1\r\nHost: {NAME}\r\n\r\n");
+        refused_after(lenient.as_bytes(), lines.as_bytes());
+        // Anything else passes, as it does without the lines.
+        passes(format!("{lines}ping\n").as_bytes());
+        passes(format!("{lines}\0\x01").as_bytes());
+    }
+}
+
+#[test]
 fn an_upgrade_is_refused() {
     let first = b"GET / HTTP/1.1\r\nHost: host.ap.internal\r\n\r\n";
     let mut input = first.to_vec();
@@ -364,6 +394,7 @@ fn a_binary_protocol_that_starts_like_a_request_line_passes_at_once() {
     // whitespace.
     passes(b" 0 \x02\x01\x01\x60");
     passes(b" \r\n");
+    passes(b" \r\n\r\n");
 }
 
 #[test]
@@ -409,8 +440,10 @@ fn tls_where_text_ends_gets_the_hello_check() {
     refused_after(&after(b"0 ", "other.example"), b"0 ");
     // So is whitespace on its own.
     refused_after(&after(b" ", "other.example"), b" ");
-    // Empty lines before a hello are text too.
+    // Empty lines before a hello are text too, and so are lines of spaces.
     refused_after(&after(b"\r\n", "other.example"), b"\r\n");
+    refused_after(&after(b" \r\n", "other.example"), b" \r\n");
+    passes(&after(b" \r\n", NAME));
     // A hello cut off holds, as one from the first byte does.
     let cut = after(STARTTLS, NAME);
     let (out, result, holding) = fed(&cut[..cut.len() - 1], 3);
@@ -420,6 +453,11 @@ fn tls_where_text_ends_gets_the_hello_check() {
     let mut out = Vec::new();
     assert_eq!(check.feed(&after(STARTTLS, NAME), &mut out), Err(Refused));
     assert_eq!(out, STARTTLS);
+    let mut check = NameCheck::without_later_tls(NAME);
+    assert_eq!(
+        check.feed(&after(b" \r\n", NAME), &mut Vec::new()),
+        Err(Refused)
+    );
     let mut check = NameCheck::without_later_tls(NAME);
     assert_eq!(check.feed(&hello(NAME), &mut Vec::new()), Ok(()));
 }
@@ -432,6 +470,9 @@ fn tls_after_text_that_ended_otherwise_passes_unread() {
     passes(&after(b"EHLO example.com\r\n\x00\r\n", "other.example"));
     // A client can end its text on purpose.
     passes(&after(b"NOOP \x01\r\nSTARTTLS\r\n", "other.example"));
+    // A vertical tab ends it too, in a line of only whitespace.
+    passes(&after(b"\x0b\r\n", "other.example"));
+    passes(&after(b"\x0b\r\n \r\nSTARTTLS\r\n", "other.example"));
 }
 
 #[test]

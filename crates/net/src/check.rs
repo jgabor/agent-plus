@@ -58,6 +58,9 @@ pub struct Refused;
 enum State {
     /// Nothing is known yet.
     First,
+    /// Only lines of whitespace have passed, and this says whether one of
+    /// them has a control character that ends text.
+    Blank(bool),
     /// A TLS client hello is coming, and the acceptor has read this many of
     /// the bytes held.
     Tls(Box<Acceptor>, usize),
@@ -207,6 +210,14 @@ impl NameCheck {
                     return Ok(());
                 }
                 State::Refused => return Err(Refused),
+                // A server ignores empty lines before a request line, and a
+                // lenient one ignores other whitespace. Empty lines alone are
+                // held, but a line with other whitespace could be a binary
+                // protocol's first bytes, so it passes at once.
+                State::First if has_blank_line(&self.held) => {
+                    self.state = State::Blank(false);
+                    true
+                }
                 State::First => match first(&self.held)? {
                     Some(state) => {
                         self.state = state;
@@ -214,6 +225,25 @@ impl NameCheck {
                     }
                     None => false,
                 },
+                State::Blank(ended) => {
+                    let lines = blank_lines(&self.held);
+                    *ended |= text_end(&self.held[..lines]).is_some();
+                    let ended = *ended;
+                    out.extend(self.held.drain(..lines));
+                    match first(&self.held)? {
+                        Some(state) => {
+                            // Those lines were text, so what isn't a request
+                            // is read as what follows them.
+                            self.state = match state {
+                                State::Http(_) => state,
+                                _ if ended => State::Passing,
+                                _ => State::Text,
+                            };
+                            true
+                        }
+                        None => false,
+                    }
+                }
                 State::Tls(acceptor, read) => {
                     let agreed = hello(acceptor, read, &self.name, &self.held)?;
                     if agreed {
@@ -289,6 +319,7 @@ impl NameCheck {
             || match &self.state {
                 State::Http(Http::Head)
                 | State::First
+                | State::Blank(_)
                 | State::Text
                 | State::Passing
                 | State::Refused => false,
@@ -303,6 +334,19 @@ impl NameCheck {
     }
 }
 
+/// How many bytes the lines of only whitespace take that `held` starts with.
+fn blank_lines(held: &[u8]) -> usize {
+    let line = held.split_inclusive(|&byte| byte == b'\n');
+    line.take_while(|line| line.ends_with(b"\n") && line.iter().all(|&byte| whitespace(byte)))
+        .map(<[u8]>::len)
+        .sum()
+}
+
+/// Whether one of those lines has more than its line end.
+fn has_blank_line(held: &[u8]) -> bool {
+    (held[..blank_lines(held)].iter()).any(|byte| !matches!(byte, b'\r' | b'\n'))
+}
+
 /// What a connection carries, from its first bytes, or `None` if more must
 /// come.
 fn first(held: &[u8]) -> Result<Option<State>, Refused> {
@@ -312,7 +356,6 @@ fn first(held: &[u8]) -> Result<Option<State>, Refused> {
     if byte == 0x16 {
         return Ok(Some(State::Tls(Box::default(), 0)));
     }
-    // A server ignores empty lines before a request line.
     let start = held.iter().position(|&byte| byte != b'\r' && byte != b'\n');
     let short = || match held.len() > HEAD_LIMIT {
         true => Err(Refused),

@@ -718,6 +718,7 @@ fn a_program_in_the_guest_launches_focuses_moves_and_closes_windows_through_the_
 // spec(OS): **Compositor.** The desktop runs our own Wayland compositor, built on Smithay, with XWayland for X11 apps.
 // spec(OS): The `desktop` tier starts lazily: when a program in the guest first opens the display, on the first computer-use call, or when a window opens with `--gui`.
 // spec(OS): An X11 window's app ID is its class, and its title and class each end before their first NUL.
+// spec(OS): A window's app is told that the window is active while the window or one of its menus has the keyboard, and at no other time.
 #[test]
 fn an_x11_app_that_connects_first_starts_the_desktop_and_opens_its_window() {
     let (status, stdout, stderr) = boot_compositor("x11", &["x11-client"]);
@@ -750,6 +751,8 @@ fn an_x11_app_that_connects_first_starts_the_desktop_and_opens_its_window() {
             "2 x11-client x11-client 0 0 300 200 true",
         ]
     );
+    // The probe then checks that a window its app unmaps while it has the
+    // keyboard is active no more.
 }
 
 // spec(OS): **Compositor.** The desktop runs our own Wayland compositor, built on Smithay, with XWayland for X11 apps.
@@ -760,6 +763,7 @@ fn an_x11_app_that_connects_first_starts_the_desktop_and_opens_its_window() {
 // spec(OS): The compositor also types a text that would take more than 15 key presses, counting each press of Shift or AltGr, because the guest can lose virtual keys that come faster than the compositor reads them.
 // spec(OS): An X11 app that reads a text's keys late, but before the next input or change of layout, still gets each character of a text with at most 96 different characters, besides spaces, tabs, and newlines.
 // spec(OS): | `focus` | `window` | Raises the window and gives it the keyboard |
+// spec(OS): A window's app is told that the window is active while the window or one of its menus has the keyboard, and at no other time.
 #[test]
 fn keys_reach_an_x11_window_and_focus_moves_them_between_it_and_a_wayland_one() {
     let (status, stdout, stderr) = boot_compositor("x11-keys", &["x11-client", "window-client"]);
@@ -854,15 +858,19 @@ fn keys_reach_an_x11_window_and_focus_moves_them_between_it_and_a_wayland_one() 
     assert_eq!(pressed(long), typed.repeat(3), "{stderr}");
     // The Wayland window got `w` as it opened with the keyboard, and
     // `Grüße` and `y` once focus gave the keyboard back to it, and no key
-    // while the X11 window had it, but each keymap, as every client does.
+    // while the X11 window had it, but each keymap, as every client does. It
+    // was active only while it had the keyboard, and the probe checks that
+    // of the X11 window.
     assert_eq!(
         lines(wayland[0]),
         [
             "key 17 1 w",
             "key 17 0 w",
+            "inactive",
             "keymap ?",
             "keymap ?",
             "keymap English (US)",
+            "active",
             "keymap ?",
             "key 2 1 G",
             "key 2 0 G",
@@ -877,7 +885,9 @@ fn keys_reach_an_x11_window_and_focus_moves_them_between_it_and_a_wayland_one() 
             "keymap English (US)",
             "key 21 1 y",
             "key 21 0 y",
+            "inactive",
             "keymap ?",
+            "active",
             "button 272 1 at 10 10",
             "button 272 0 at 10 10",
         ]

@@ -18,6 +18,8 @@
 //! - `shown <width> <height>`, once the compositor has drawn the window at
 //!   the size it last configured, and given it the keyboard, and again once
 //!   it has grown.
+//! - `active` or `inactive` each time the compositor says that the window
+//!   has become so once the client has said `shown`.
 //! - `configure <width> <height>` for each configure once it has grown,
 //!   with 0 for a side the compositor leaves to it.
 //! - `key <code> <state> <keysym>` for each key it gets, with the evdev
@@ -159,6 +161,8 @@ mod client {
         /// The size of the last frame the compositor said it drew.
         shown: Option<(i32, i32)>,
         has_keyboard: bool,
+        /// Whether the compositor last said that the window is active.
+        active: bool,
         /// The keymap the compositor last gave the keyboard, as XKB text.
         keymap: String,
         /// The layout of the keymap that the compositor last selected, by
@@ -215,6 +219,13 @@ mod client {
         let toplevel = xdg_surface.get_toplevel_with_cb(&mut connection, |ctx| match ctx.event {
             xdg_toplevel::Event::Configure(configure) => {
                 ctx.state.size = (configure.width, configure.height);
+                let activated = u32::from(xdg_toplevel::State::Activated).to_ne_bytes();
+                let (states, _) = configure.states.as_chunks();
+                let active = states.contains(&activated);
+                if active != ctx.state.active && ctx.state.said_shown {
+                    say(if active { "active" } else { "inactive" });
+                }
+                ctx.state.active = active;
             }
             xdg_toplevel::Event::Close => {
                 say("closed");
@@ -242,7 +253,14 @@ mod client {
                 if grew {
                     say(&format!("configure {} {}", client.size.0, client.size.1));
                 }
-                drawn = show(&mut connection, shm, surface, client.size, asking, inverted);
+                let size = sized(client.size, asking);
+                if size == drawn {
+                    // Only the window's state changed, which it draws alike.
+                    surface.commit(&mut connection);
+                } else {
+                    drawn = size;
+                    show(&mut connection, shm, surface, drawn, inverted);
+                }
             }
             if !client.said_shown && client.has_keyboard && client.shown == Some(drawn) {
                 client.said_shown = true;
@@ -253,7 +271,8 @@ mod client {
                 if let Some(grown) = asked.grown {
                     // It says `shown` again once it is drawn at its new size.
                     (asking, grew, client.said_shown) = (grown, true, false);
-                    drawn = show(&mut connection, shm, surface, client.size, asking, inverted);
+                    drawn = sized(client.size, asking);
+                    show(&mut connection, shm, surface, drawn, inverted);
                 }
                 if let Some([.., width, height]) = asked.popup {
                     let at = positioner(&mut connection, wm_base, [0, 0, width, height]);
@@ -296,19 +315,21 @@ mod client {
         unsafe { libc::raise(libc::SIGSTOP) };
     }
 
-    /// Draws the window at the size the compositor last `configured`, with
-    /// the size it is `asking` for on a side of 0, which the compositor
-    /// leaves to it, and returns that size.
+    /// The size the compositor last `configured`, with the size the window is
+    /// `asking` for on a side of 0, which the compositor leaves to it.
+    fn sized(configured: (i32, i32), asking: (i32, i32)) -> (i32, i32) {
+        let side = |configured: i32, asking: i32| if configured > 0 { configured } else { asking };
+        (side(configured.0, asking.0), side(configured.1, asking.1))
+    }
+
+    /// Draws the window at `width` by `height`.
     fn show(
         connection: &mut Connection<Client>,
         shm: WlShm,
         surface: WlSurface,
-        configured: (i32, i32),
-        asking: (i32, i32),
+        (width, height): (i32, i32),
         inverted: bool,
-    ) -> (i32, i32) {
-        let side = |configured: i32, asking: i32| if configured > 0 { configured } else { asking };
-        let (width, height) = (side(configured.0, asking.0), side(configured.1, asking.1));
+    ) {
         let buffer = draw(connection, shm, width, height, inverted);
         surface.attach(connection, Some(buffer), 0, 0);
         surface.damage_buffer(connection, 0, 0, width, height);
@@ -316,7 +337,6 @@ mod client {
             ctx.state.shown = Some((width, height));
         });
         surface.commit(connection);
-        (width, height)
     }
 
     /// Opens a popup of `parent`, which `positioner` places, with no buffer

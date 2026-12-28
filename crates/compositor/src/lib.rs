@@ -49,7 +49,10 @@
 //! display [`X11_DISPLAY`], which the init names in `DISPLAY`, and manages
 //! its windows as it does a Wayland client's, through Smithay. An X11
 //! window that has the keyboard is given X's input focus too, as its hints
-//! allow, and one that is raised goes over the other windows in X too.
+//! allow, and one that is raised goes over the other windows in X too. The
+//! window that has the keyboard, itself or through a menu, is the active one:
+//! a Wayland window's toplevel is `activated`, and an X11 window's
+//! `_NET_WM_STATE` holds `_NET_WM_STATE_FOCUSED`.
 //! Smithay binds XWayland's socket itself, at a path and with no
 //! abstract name, in place of the one there, so an XWayland that hasn't yet
 //! seen its compositor end holds nothing the next one needs. When the
@@ -2065,10 +2068,22 @@ impl State {
     }
 
     /// Gives `window` the keyboard, once it has a surface, and dismisses the
-    /// menus of any other. An open menu of its own keeps the keyboard.
+    /// menus of any other. An open menu of its own keeps the keyboard. A menu
+    /// has the keyboard only for a window that was given it here, so this
+    /// also activates `window`, and no other. It does so first, so an app has
+    /// heard whether its window is active when the keyboard comes or goes.
     fn give_keyboard(&mut self, window: &Window) {
         if surface_of(window).is_some() {
             self.dismiss_menus(Some(window));
+            for other in self.space.elements() {
+                other.set_activated(other == window);
+                // One that has no configure yet learns it with its first.
+                if let Some(toplevel) = other.toplevel()
+                    && toplevel.is_initial_configure_sent()
+                {
+                    toplevel.send_pending_configure();
+                }
+            }
             let focus = Some(Focus::Window(window.clone()));
             (self.keyboard.clone()).set_focus(self, focus, SERIAL_COUNTER.next_serial());
         }
@@ -3114,6 +3129,9 @@ impl XwmHandler for State {
     fn unmapped_window(&mut self, _: XwmId, x11: X11Surface) {
         self.unmap_x11(&x11);
         if !x11.is_override_redirect() {
+            // It has lost the keyboard, and X keeps its state for when its
+            // app maps it again.
+            let _ = x11.set_activated(false);
             let _ = x11.set_mapped(false);
         }
     }

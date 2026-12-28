@@ -61,6 +61,7 @@ fn decided_at(network: &Network, name: Option<&str>, address: &str, on_your_host
             By::Path => format!("{:?} by path", decision.sign),
         },
         Proxied::Harness => "harness".to_owned(),
+        Proxied::HarnessByDefault => "Allow by default".to_owned(),
         Proxied::Loopback => "loopback".to_owned(),
         Proxied::Metadata => "metadata".to_owned(),
         Proxied::Local => "local".to_owned(),

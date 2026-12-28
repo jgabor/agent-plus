@@ -13,10 +13,10 @@ use std::time::Duration;
 use t1::{guest_binary, kernel};
 use vmm::deadline::Deadline;
 
-/// Boots an init that powers off without saying anything to the host.
-fn boot_silent_init(timeout: Duration) -> (Result<Option<u8>, Error>, u32) {
+/// Boots the program `init`, which says nothing to the host.
+fn boot_silent_init(init: &str, timeout: Duration) -> (Result<Option<u8>, Error>, u32) {
     let image = fs::read(kernel::vmlinux()).unwrap();
-    let init = fs::read(guest_binary::build("test-init")).unwrap();
+    let init = fs::read(guest_binary::build(init)).unwrap();
     let guest = Guest {
         kernel: (&image).into(),
         init: (&init).into(),
@@ -38,7 +38,7 @@ fn boot_silent_init(timeout: Duration) -> (Result<Option<u8>, Error>, u32) {
 
 #[test]
 fn a_guest_that_powers_off_without_reporting_ready_is_a_failure() {
-    let (result, ready_calls) = boot_silent_init(Duration::from_secs(30));
+    let (result, ready_calls) = boot_silent_init("test-init", Duration::from_secs(30));
     let error = result.unwrap_err();
     assert_eq!(error.exit_code(), 125, "{error}");
     assert!(error.to_string().contains("ready"), "{error}");
@@ -47,7 +47,7 @@ fn a_guest_that_powers_off_without_reporting_ready_is_a_failure() {
 
 #[test]
 fn a_guest_past_its_timeout_is_stopped_and_reported() {
-    let (result, ready_calls) = boot_silent_init(Duration::from_millis(1));
+    let (result, ready_calls) = boot_silent_init("waiting-init", Duration::from_millis(1));
     assert!(matches!(result, Err(Error::TimedOut)), "{result:?}");
     assert_eq!(ready_calls, 0);
 }

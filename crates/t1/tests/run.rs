@@ -1126,15 +1126,20 @@ fn size(rows: u16, columns: u16) -> Size {
     Size { rows, columns }
 }
 
-/// The screen a terminal of `size` shows once it has drawn all of `shown`:
-/// the text and how each cell is drawn, and the cursor, as the escape
-/// sequences that draw it again.
-fn drawn(shown: &str, size: Size) -> String {
+/// A terminal of `size` that has drawn all of `shown`.
+fn terminal(shown: &str, size: Size) -> vt100::Parser {
     let rows = NonZeroU16::new(size.rows).unwrap();
     let columns = NonZeroU16::new(size.columns).unwrap();
     let mut terminal = vt100::Parser::new(rows, columns, 0);
     terminal.process(shown.as_bytes());
-    terminal.screen().contents_formatted()
+    terminal
+}
+
+/// The screen a terminal of `size` shows once it has drawn all of `shown`:
+/// the text and how each cell is drawn, and the cursor, as the escape
+/// sequences that draw it again.
+fn drawn(shown: &str, size: Size) -> String {
+    terminal(shown, size).screen().contents_formatted()
 }
 
 // spec(Run): A run without a prompt opens the harness's interactive interface in your terminal.
@@ -1828,14 +1833,13 @@ fn an_interactive_run_asks_a_called_run_s_question_on_its_bottom_line() {
     assert_eq!(run.exit_status().code(), Some(STATUS));
 }
 
-/// Every character that a terminal of 24 rows and 80 columns shows once it
-/// has drawn `shown`, but for its last column, row after row.
-fn cells(shown: &str) -> String {
-    let mut terminal = vt100::Parser::new(24, 80, 0);
-    terminal.process(shown.as_bytes());
+/// Every character that a terminal of `size` shows once it has drawn
+/// `shown`, but for its last column, row after row.
+fn cells(shown: &str, size: Size) -> String {
+    let terminal = terminal(shown, size);
     let screen = terminal.screen();
-    (0..24)
-        .flat_map(|row| (0..79).map(move |column| (row, column)))
+    (0..size.rows)
+        .flat_map(|row| (0..size.columns - 1).map(move |column| (row, column)))
         .map(|(row, column)| match screen.cell(row, column) {
             Some(cell) if cell.has_contents() => cell.contents().to_owned(),
             _ => " ".to_owned(),
@@ -1883,7 +1887,9 @@ fn an_interactive_run_shows_all_of_the_grant_that_a_called_run_asks_for() {
         let started = scope.spawn(|| start(&boss));
         let grant = format!("PATH {}", elsewhere.display());
         let asked = format!(r"more than you approved:\u{{a}}  {grant}\u{{a}}Approve them?");
-        run.wait_until(&asked, |screen| cells(screen).contains(&asked));
+        run.wait_until(&asked, |screen| {
+            cells(screen, size(24, 80)).contains(&asked)
+        });
         run.controller.write_all(b"y").unwrap();
         let (text, failed) = started.join().unwrap();
         assert!(!failed, "{text}");

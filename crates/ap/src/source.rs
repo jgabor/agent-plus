@@ -2402,7 +2402,7 @@ mod tests {
     /// keytab, and an empty list of GSSAPI plugins. One with yours keeps them
     /// all.
     // spec(Sources): Without your credentials, `git` finds no Kerberos ticket, so a fetch through a proxy that asks for one fails.
-    // spec(Sources): On Linux, without them `git` finds no NTLM login in a file that `NTLM_USER_FILE` names, and with MIT Kerberos 1.18 or later it loads no GSSAPI plugin, which could send one that your host has stored.
+    // spec(Sources): Without them, `git` finds no NTLM login in a file that `NTLM_USER_FILE` names, and with MIT Kerberos 1.18 or later it loads no GSSAPI plugin, which could send one that your host has stored.
     #[test]
     fn git_finds_what_your_environment_names_only_with_your_credentials() {
         let dir = std::env::temp_dir().join(format!("ap-source-names-{}", std::process::id()));

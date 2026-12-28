@@ -707,11 +707,6 @@ impl Ignore {
     }
 }
 
-/// Whether `path`, beneath a repository, is its `.git` or beneath it.
-fn in_git(path: &[u8]) -> bool {
-    path == b".git" || beneath(path, b".git")
-}
-
 fn is_dir(seen: Seen) -> bool {
     matches!(
         seen,

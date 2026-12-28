@@ -1123,6 +1123,64 @@ fn a_copy_on_write_share_keeps_the_agent_s_changes_until_they_are_discarded() {
     assert_eq!(yours("change.txt").as_deref(), Some("change\n"));
 }
 
+/// From #3189: the agent syncs nothing itself here, so all that syncs its
+/// files is the run's end.
+// spec(SHARE): Before `ap run` exits, it writes each file the agent changed in a copy-on-write share to disk, apart from git-ignored ones, so that a power loss after the run can't empty one that `ap apply` then applies.
+#[test]
+fn what_the_agent_wrote_is_on_disk_once_the_run_ends() {
+    let scratch = scratch("synced");
+    let dir = scratch.root.join("synced");
+    let project = dir.join("project");
+    fs::create_dir_all(&project).unwrap();
+    fs::write(project.join("change.txt"), "change\n").unwrap();
+    fs::write(project.join(".gitignore"), "/built\n").unwrap();
+    scratch.build(
+        "synced",
+        &agentfile("ENV FAKE_HARNESS_SLEEP 300\nSHARE ./project\n"),
+    );
+    let ap = scratch.command(&["run", "synced", "-p", PROMPT]);
+    let trace = scratch.root.join("trace");
+    let mut strace = Command::new("strace");
+    // Only the calls it traces stop, so the VM runs at its own speed.
+    strace
+        .args(["-f", "-qq", "-y", "--seccomp-bpf", "-e", "trace=fsync"])
+        .args(["-e", "status=successful", "-o"])
+        .arg(&trace)
+        .arg("--")
+        .arg(ap.get_program())
+        .args(ap.get_args())
+        .env_clear()
+        .envs((ap.get_envs()).filter_map(|(name, value)| Some((name, value?))))
+        .env("PATH", std::env::var_os("PATH").unwrap())
+        .stdin(Stdio::null());
+
+    let (mut run, _, name) = scratch.start_command(&mut strace);
+    printed(
+        &scratch.sh(
+            &name,
+            "cd ~/project && echo changed > change.txt && mkdir -p new/deep built && echo new > new/deep/new.txt && echo built > built/out",
+        ),
+        "",
+    );
+    let stopped = scratch.ap(&["stop", &name]);
+    assert_eq!(stopped.status.code(), Some(0), "{stopped:?}");
+    run.0.wait().unwrap();
+
+    let text = fs::read_to_string(&trace).unwrap();
+    let tree = format!(".local/share/ap/pending/{name}/1/tree");
+    let tree = scratch.home.join(tree);
+    for path in ["change.txt", "new/deep/new.txt", "new/deep", "new", ""] {
+        let path = tree.join(path);
+        let path = path.to_str().unwrap().trim_end_matches('/');
+        let name = format!("<{path}>");
+        assert!(
+            text.lines().any(|line| line.contains(&name)),
+            "{path}: {text}"
+        );
+    }
+    assert!(!text.contains("/tree/built"), "{text}");
+}
+
 // spec(SHARE): It can appear once and takes no destination: the path resolves against your current directory, it maps to `~/<directory name>`, and it becomes the working directory, ahead of any `WORKDIR` in the Agentfile.
 // spec(Run): Of these, only `-p`, `--share`, and `--network` change what the Agentfile says, and only for that run.
 // spec(Run): the share from `ap run --share`

@@ -111,12 +111,23 @@ impl Scratch {
 
     /// Runs `ap` with `args` until the `nth` time it makes the system call
     /// `call`, where the host loses power. What it did to your files stays,
-    /// and of `journal`, only what it had synced, before a garbled record.
-    /// Says whether it got there.
-    fn loses_power(&self, args: &[&str], call: &str, nth: usize, journal: &Path) -> bool {
+    /// and of its journal in `pending`, only what it had synced, before a
+    /// garbled record. If it had synced any, it could change your files from
+    /// then on, so each of the agent's `copies` that it hadn't synced is left
+    /// empty. Says whether it got there.
+    fn loses_power(
+        &self,
+        args: &[&str],
+        call: &str,
+        nth: usize,
+        pending: &Path,
+        copies: &[&str],
+    ) -> bool {
+        let journal = &pending.join("landed");
         let trace = format!("trace=pwrite64,fsync,{call}");
         let inject = format!("inject={call}:signal=KILL:when={nth}");
-        let options = ["-y", "-s", "0", "-e", &trace, "-e", &inject];
+        let done = "status=successful";
+        let options = ["-y", "-s", "0", "-e", done, "-e", &trace, "-e", &inject];
         if self.strace(&options, args).status.success() {
             return false;
         }
@@ -136,6 +147,14 @@ impl Scratch {
         } else if let Ok(mut journal) = fs::OpenOptions::new().append(true).open(journal) {
             journal.set_len(synced).unwrap();
             journal.write_all(b"\0\0\0\n").unwrap();
+            for copy in copies {
+                let copy = pending.join("tree").join(copy);
+                let name = format!("<{}>", copy.display());
+                let synced = |line: &str| line.contains("fsync(") && line.contains(&name);
+                if copy.exists() && !text.lines().any(synced) {
+                    fs::write(copy, "").unwrap();
+                }
+            }
         }
         true
     }
@@ -3019,6 +3038,7 @@ fn a_crash_can_t_undo_a_rename_in_a_share_s_pending_directory() {
 
     let expected = [
         // What it is about to land, before it changes anything.
+        "sync the pending tree",
         "sync pending landed",
         "sync pending",
         "remove yours/gone",
@@ -3067,6 +3087,7 @@ fn what_a_stopped_apply_landed_is_synced_by_the_next() {
 
     let expected = [
         "remove partial/.ap-1",
+        "sync the pending tree",
         "sync deleted",
         "sync made",
         "sync partial",
@@ -3127,6 +3148,7 @@ fn a_crash_can_t_undo_the_note_of_a_branch_that_was_written() {
 
         assert!(repository.has_branch());
         let before = [
+            "sync the pending tree",
             "sync the pack",
             "sync .git/objects/pack",
             "sync .git/objects",
@@ -3447,6 +3469,7 @@ fn an_import_waits_while_a_partial_copy_can_t_be_removed() {
 /// did to your files, and lose what it never synced of its journal. The
 /// next one still finds each file that landed the agent's, even one the
 /// agent left so that you can't read it, and removes each partial copy.
+/// From #3189: it can empty each of the agent's copies that wasn't synced.
 // spec(SHARE): When an `ap apply` was stopped, neither `ap diff` nor the next `ap apply` of the run reports a file it applied as changed on your side, unless you changed it since.
 // spec(SHARE): A file of yours that it was about to apply counts as one it applied if it is the same as the agent's or, where you can't read it, if it took the place of what you had, with the agent's permission bits and size.
 #[test]
@@ -3472,7 +3495,8 @@ fn a_power_loss_at_any_step_leaves_no_file_that_landed_changed_on_your_side() {
             for (path, mode, data) in files {
                 change(share, &pending, path, mode, data.as_bytes());
             }
-            if !scratch.loses_power(&["apply", &run], call, nth, &pending.join("landed")) {
+            let copies = files.map(|(path, ..)| path);
+            if !scratch.loses_power(&["apply", &run], call, nth, &pending, &copies) {
                 break;
             }
             let there = |(path, bits, _): &&(&str, u32, &str)| {
@@ -4471,11 +4495,12 @@ fn what_a_stopped_apply_moved_is_synced_before_the_next_writes_the_branch() {
     assert_eq!(repository.objects_and_refs().1, moved);
     let steps = steps(&text, repository.share(), &repository.pending);
     let expected = [
+        "sync the pending tree",
         "sync .git/objects/pack",
         "sync .git/objects",
         "rename pending branch",
     ];
-    assert_eq!(steps[..3], expected, "{text}");
+    assert_eq!(steps[..4], expected, "{text}");
 }
 
 /// A file or a directory the agent committed, then deleted without

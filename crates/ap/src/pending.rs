@@ -16,6 +16,7 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+use std::thread;
 use std::time::{Duration, Instant};
 
 use share::records::{self, Words, mode, number, valid_path};
@@ -30,7 +31,7 @@ mod kept;
 mod symlinks;
 
 pub use branch::{Import, land};
-use branch::{commits_line, or_why};
+use branch::{commits_line, or_why, sync_at};
 pub use kept::settle;
 pub use symlinks::Symlinks;
 
@@ -38,6 +39,10 @@ pub use symlinks::Symlinks;
 const BINARY_PROBE: usize = 8000;
 /// How much of a diff [`Held`] holds, in bytes.
 const HELD: usize = 16 << 20;
+/// How many of the agent's files [`sync_run`] syncs at once. A
+/// filesystem writes what syncs together in fewer steps: 1000 new files took
+/// btrfs 0.1 s this way, and 0.9 s one at a time.
+const SYNCS: usize = 32;
 const REGULAR: u32 = 0o100644;
 const EXECUTABLE: u32 = 0o100755;
 
@@ -1116,6 +1121,11 @@ fn split(path: &[u8]) -> (&[u8], &[u8]) {
     }
 }
 
+/// Whether `path`, beneath a repository, is its `.git` or beneath it.
+fn in_git(path: &[u8]) -> bool {
+    path == b".git" || beneath(path, b".git")
+}
+
 /// The agent's file at `path` in a share's pending directory, `dir`.
 fn tree_file(dir: &Path, path: &[u8]) -> PathBuf {
     dir.join("tree").join(bytes_path(path))
@@ -1316,6 +1326,65 @@ impl Share<'_> {
         let mut text = self.text(RECORDS)?;
         text.truncate(records::counted_in(&text, &self.dir.join("tree")));
         Ok(text)
+    }
+
+    /// What `ignore` says of each file in `records` once it holds all of
+    /// your `.gitignore` files, from only those above such a file, because
+    /// your share can be far larger than what the agent wrote. One that can't
+    /// be read leaves out nothing.
+    fn ignore_above(&self, records: &Records) -> io::Result<Gitignore> {
+        let mut ignore = Gitignore::default();
+        let (directory, false) = self.directory()? else {
+            return Ok(ignore);
+        };
+        let files = (records.entries.iter())
+            .filter(|(path, entry)| matches!(entry, Entry::File { .. }) && !in_git(path));
+        let dirs: BTreeSet<&[u8]> = files
+            .flat_map(|(path, _)| parents(path).chain([&b""[..]]))
+            .collect();
+        let host = Host::new(directory)?;
+        for dir in dirs {
+            let mut file = dir.to_vec();
+            join(&mut file, b".gitignore");
+            if !ignore.is_ignored(bytes_path(dir), true)
+                && let Ok(Yours::File {
+                    data: Some(content),
+                    ..
+                }) = host.yours(&file)
+            {
+                ignore.add(bytes_path(dir), &content);
+            }
+        }
+        Ok(ignore)
+    }
+
+    /// Where each of the agent's files that an `ap apply` can read is, with
+    /// the directories that name them. It reads no file that `ignore`, your
+    /// `.gitignore` files, names, and those can be most of what the agent
+    /// wrote.
+    fn copies(&self, records: &Records, ignore: &Gitignore) -> BTreeSet<PathBuf> {
+        let mut copies = BTreeSet::new();
+        for (path, entry) in &records.entries {
+            let copy = tree_file(self.dir, path);
+            if matches!(entry, Entry::File { .. })
+                && (in_git(path) || !ignore.is_ignored(bytes_path(path), false))
+                && fs::symlink_metadata(&copy).is_ok_and(|m| m.is_file())
+            {
+                for above in copy.ancestors() {
+                    if above == self.dir || !copies.insert(above.to_owned()) {
+                        break;
+                    }
+                }
+            }
+        }
+        copies
+    }
+
+    /// Syncs [`Share::copies`], before `ap apply` changes anything. The end
+    /// of the run did too, unless `ap run` was killed, so this is quick with
+    /// no threads, which would each take from the memory `ap apply` may use.
+    fn sync_copies(&self, records: &Records, ignore: &Gitignore) -> io::Result<()> {
+        (self.copies(records, ignore).iter()).try_for_each(|copy| sync_at(copy))
     }
 
     /// The share's journal, whose bases are what an `ap apply` left at each
@@ -1557,6 +1626,9 @@ impl Share<'_> {
         // one stopped before it rewrites the records doesn't find them
         // changed on your side.
         let mut host = host;
+        // After a power loss, the next `ap apply` compares what landed with
+        // the agent's files, so they are on disk before the journal is.
+        self.sync_copies(&records, &ignore)?;
         let mut journal = Journal::open(&self.dir.join(LANDED))?;
         let temps = journal.temps(changes.iter().filter(|path| records.written(path)))?;
         if !temps.is_empty() {
@@ -1756,6 +1828,33 @@ impl Share<'_> {
         fs::rename(&new, self.dir.join(name))?;
         File::open(self.dir)?.sync_all()
     }
+}
+
+/// Syncs the files that the agent left in the pending changes of the run
+/// `name`, which has ended, so that a power loss can't empty one that a
+/// later `ap apply` lands. The share server syncs what the agent wrote only
+/// when the agent does.
+pub fn sync_run(runs: &store::Runs, name: &str) -> io::Result<()> {
+    for share in runs.pending_shares(name)? {
+        let share = Share {
+            root: &share.root,
+            dir: &share.dir,
+        };
+        let records = share.read()?;
+        let copies = Vec::from_iter(
+            share.copies(&records, &share.ignore_above(&records).unwrap_or_default()),
+        );
+        thread::scope(|scope| {
+            let sync = |copies: &[PathBuf]| copies.iter().try_for_each(|copy| sync_at(copy));
+            let syncing = (copies.chunks(copies.len().div_ceil(SYNCS).max(1)))
+                .map(|copies| thread::Builder::new().spawn_scoped(scope, move || sync(copies)))
+                .collect::<io::Result<Vec<_>>>()?;
+            (syncing.into_iter()).try_for_each(|syncing| {
+                (syncing.join()).unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+            })
+        })?;
+    }
+    Ok(())
 }
 
 /// Throws away the pending changes of the run `name`, which isn't active,
@@ -2470,6 +2569,62 @@ mod tests {
     fn a_share_that_keeps_changing_fails_once_patience_ends() {
         let read = again::<()>(Duration::ZERO, || Ok(Err("moved".to_owned())));
         assert_eq!(read.unwrap_err().to_string(), "moved");
+    }
+
+    /// The end of a run syncs each file that `ap apply` can land, which goes
+    /// by the `.gitignore` files that `Gitignore::load` reads: none through
+    /// a symlink of yours, and none beside a share of one file.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_end_of_a_run_leaves_out_only_what_apply_ignores() {
+        // `Host` opens no share that it reaches through a symlink.
+        let temp = std::env::temp_dir().canonicalize().unwrap();
+        let scratch = &temp.join(format!("ap-copies-{}", std::process::id()));
+        let _ = fs::remove_dir_all(scratch);
+        let (root, dir) = (&scratch.join("share"), &scratch.join("pending"));
+        let mut text = String::new();
+        let files = [
+            ".git/out",
+            "built/a",
+            "built/deep/b",
+            "link/out",
+            "sub/kept",
+            "sub/out",
+        ];
+        for path in files {
+            fs::create_dir_all(tree_file(dir, path.as_bytes()).parent().unwrap()).unwrap();
+            fs::write(tree_file(dir, path.as_bytes()), "").unwrap();
+            text += &format!("FILE \"{path}\" 644\n");
+        }
+        let records = Records::read(text.as_bytes()).unwrap();
+        for (path, content) in [
+            ("share/.gitignore", "/built\n"),
+            ("share/built/.gitignore", "!a\n"),
+            ("share/sub/.gitignore", "out\n"),
+            ("other/.gitignore", "*\n"),
+        ] {
+            fs::create_dir_all(scratch.join(path).parent().unwrap()).unwrap();
+            fs::write(scratch.join(path), content).unwrap();
+        }
+        std::os::unix::fs::symlink("../other", root.join("link")).unwrap();
+        let synced = |root: &Path| -> Vec<&str> {
+            let share = Share { root, dir };
+            let ignore = share.ignore_above(&records).unwrap();
+            let copies = share.copies(&records, &ignore);
+            (files.into_iter())
+                .filter(|path| copies.contains(&tree_file(dir, path.as_bytes())))
+                .collect()
+        };
+
+        let applies = [".git/out", "link/out", "sub/kept"];
+        assert_eq!(synced(root), applies);
+        let ignore = Gitignore::load(root, records.touched()).unwrap();
+        let ignored = |path: &&str| ignore.is_ignored(Path::new(path), false);
+        assert!(!applies.iter().any(ignored));
+        assert_eq!(files.iter().filter(|path| ignored(path)).count(), 3);
+        mark_file(dir).unwrap();
+        assert_eq!(synced(&root.join("sub")), files);
+        fs::remove_dir_all(scratch).unwrap();
     }
 
     #[test]

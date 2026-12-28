@@ -1044,9 +1044,11 @@ impl<'s, 'a> Stack<'s, 'a> {
         // A PR that can't change a budget, or an exact revert, has no bench to
         // stand in for: the kept record only holds what an older `main` had.
         if let Some(kept) = self.bencher.filter(|_| !revert).and(self.kept) {
-            // `main` can change the spec score without changing what the bench
-            // measures, so the rebased tree's score stands.
-            let measured = (kept.budgets.iter()).filter(|(key, _)| score::count_of(key).is_none());
+            // A pinned size is the same on every machine, and the spec score
+            // is the rebased tree's, so those of the rebased tree stand, and
+            // the bench's results are kept.
+            let measured = (kept.budgets.iter())
+                .filter(|(key, _)| !bench::is_pinned(key) && score::count_of(key).is_none());
             top.budgets
                 .extend(measured.map(|(key, value)| (key.clone(), *value)));
             top.reason = kept.reason.clone();

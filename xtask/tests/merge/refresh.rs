@@ -753,7 +753,7 @@ fn a_refresh_of_a_pr_that_can_not_change_a_budget_records_those_of_the_newest_ma
 /// A kernel that the fixture's tests fetch where a record reads it.
 fn fetching(kernel: &str) -> String {
     format!(
-        "pub fn f() {{}}\n\n#[test]\nfn fetch() {{\n    let guest = concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/../../target/guest\");\n    std::fs::create_dir_all(guest).unwrap();\n    std::fs::write(format!(\"{{guest}}/vmlinux\"), {kernel:?}).unwrap();\n}}\n"
+        "#[test]\nfn fetch() {{\n    let guest = concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/../../target/guest\");\n    std::fs::create_dir_all(guest).unwrap();\n    std::fs::write(format!(\"{{guest}}/vmlinux\"), {kernel:?}).unwrap();\n}}\n"
     )
 }
 
@@ -775,7 +775,7 @@ fn a_refresh_after_main_pins_another_kernel_records_its_size_and_runs_the_bench(
             ("harness/ledger/3.toml", base.as_str()),
             ("harness/budgets.toml", budgets.as_str()),
             ("guest/kernel/pin.toml", old_pin.as_str()),
-            ("crates/demo/src/lib.rs", old_fetch.as_str()),
+            ("crates/demo/tests/fetch.rs", old_fetch.as_str()),
         ],
         &[("crates/ap/src/main.rs", "fn main() {\n    println!();\n}\n")],
     );
@@ -784,7 +784,8 @@ fn a_refresh_after_main_pins_another_kernel_records_its_size_and_runs_the_bench(
         "guest/kernel/pin.toml",
         &pin("083c89b4717f7e0be368ddf18af5cc26fb24ccd6c4e7f070226d37225b35b1b2"),
     );
-    repo.advance_main("crates/demo/src/lib.rs", &fetching(new));
+    // It can't change a budget, so only the pin makes the bench run.
+    repo.advance_main("crates/demo/tests/fetch.rs", &fetching(new));
 
     let output = repo.xtask(&["prepare", "9", "--keep-budgets"]);
     assert_prepared(&repo, &output);
@@ -792,6 +793,7 @@ fn a_refresh_after_main_pins_another_kernel_records_its_size_and_runs_the_bench(
     let budgets = format!("\n[budgets]\nkernel_bytes = {}\nversion_ms = ", new.len());
     assert!(record.contains(&budgets), "{record}");
     assert!(!record.contains(KEPT), "{record}");
+    assert!(stdout(&output).contains("bench: pass"), "{output:?}");
 }
 
 /// Commits after the record mean that it doesn't describe this branch, so

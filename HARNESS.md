@@ -2330,8 +2330,8 @@ It proves each approved PR alone, as follows:
 3. Run `cargo xtask prepare <pr> --keep-budgets` for each as its own process.
    When the PR's diff can't affect a budget, or it is an exact revert, it runs
    no bench, and the new record has the bench's results of the newest record on
-   `main`, and no reason. Otherwise the new record keeps the reason and the
-   bench's results of the record at the tip of the branch, as a proof leaves it,
+   `main`, and keeps no reason. Otherwise it keeps the reason and the bench's
+   results of the record at the tip of the branch, as a proof leaves it,
    when no commit on `main` since the base of that record can affect a budget.
    If one can, the bench runs, because the results are those of an older `main`,
    and would wind the ledger back. It also runs when the tip is no record, as

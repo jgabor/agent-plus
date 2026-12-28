@@ -7,6 +7,9 @@ use std::path::{Path, PathBuf};
 
 use store::{Runs, TranscriptMark, random_name, sha256, valid_run_name};
 
+#[cfg(target_os = "linux")]
+mod common;
+
 /// A fresh store root for one test.
 fn store_root(test: &str) -> PathBuf {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
@@ -73,6 +76,57 @@ fn a_run_is_active_while_its_record_is_locked() {
     assert!(runs.hold("k3x9q2mf").is_err());
     assert!(runs.create("Notes", 1).is_err());
     assert!(random_name().is_ok());
+}
+
+#[test]
+fn a_run_is_active_while_a_file_that_can_only_read_its_record_holds_it() {
+    let runs = Runs::new(store_root("read"));
+    let run = runs.create("notes", 1).unwrap();
+    let file = runs.lock(&run.name).unwrap();
+    // The run process and a share server each have a copy.
+    let copy = file.try_clone().unwrap();
+    drop(file);
+    assert!(runs.active(&run.name).unwrap());
+    drop(copy);
+    assert!(!runs.active(&run.name).unwrap());
+}
+
+#[test]
+fn a_record_that_you_can_only_read_still_says_whether_its_run_is_active() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = store_root("read-only");
+    let runs = Runs::new(&root);
+    let run = runs.create("notes", 1).unwrap();
+    let record = root.join("runs").join(&run.name);
+    fs::set_permissions(record, fs::Permissions::from_mode(0o400)).unwrap();
+    assert!(!runs.active(&run.name).unwrap());
+    let _file = runs.lock(&run.name).unwrap();
+    assert!(runs.active(&run.name).unwrap());
+}
+
+/// To see whether a run is active takes its lock for a moment, so a second
+/// look waits for the first, and doesn't take it for the run.
+#[cfg(target_os = "linux")]
+#[test]
+fn two_looks_at_an_ended_run_at_once_both_find_it_ended() {
+    let root = store_root("looks");
+    let runs = Runs::new(&root);
+    let run = runs.create("notes", 1).unwrap();
+    let dir = root.join("runs");
+    // The first look, held still between its locks and letting them go.
+    let first = fs::File::open(&dir).unwrap();
+    first.lock().unwrap();
+    let looked = runs.hold(&run.name).unwrap();
+
+    std::thread::scope(|scope| {
+        let second = scope.spawn(|| runs.active(&run.name).unwrap());
+        common::wait_until("the second look", || {
+            second.is_finished() || common::waits_for_a_lock_on(&dir)
+        });
+        drop(looked);
+        drop(first);
+        assert!(!second.join().unwrap(), "the run has ended");
+    });
 }
 
 #[test]

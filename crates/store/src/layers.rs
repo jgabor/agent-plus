@@ -384,9 +384,13 @@ pub(crate) fn lock_named(path: &Path, lock: impl Fn(&File) -> io::Result<()>) ->
     }
 }
 
-/// Opens the file at `path` to lock it, made if it is missing.
+/// Opens the file at `path` to lock it, made if it is missing. It is open to
+/// read and to write, because NFSv4 refuses a shared lock on a file that
+/// isn't open to read, and an exclusive one on a file that isn't open to
+/// write.
 pub(crate) fn open_lock(path: &Path) -> io::Result<File> {
     OpenOptions::new()
+        .read(true)
         .write(true)
         .create(true)
         .truncate(false)

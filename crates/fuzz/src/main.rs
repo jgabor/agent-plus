@@ -2849,6 +2849,39 @@ const TARGETS: [Target; 54] = [
                 r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}"#,
                 "\n",
             ),
+            // Two prompts in a row with an ID each, as OpenCode's have, so the
+            // first is a turn with no answer.
+            concat!(
+                "\n",
+                r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}"#,
+                "\n",
+                r#"{"jsonrpc":"2.0","id":2,"result":{"sessions":[{"sessionId":"s","cwd":"/w","updatedAt":"2026-12-22T12:00:00Z"}]}}"#,
+                "\n",
+                r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"user_message_chunk","messageId":"m","content":{"type":"text","text":"a"}}}}"#,
+                "\n",
+                r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"user_message_chunk","messageId":"n","content":{"type":"text","text":"b"}}}}"#,
+                "\n",
+                r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"c"}}}}"#,
+                "\n",
+                r#"{"jsonrpc":"2.0","id":3,"result":{}}"#,
+                "\n",
+            ),
+            // One prompt in two chunks, which have the same ID.
+            concat!(
+                "\n",
+                r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}"#,
+                "\n",
+                r#"{"jsonrpc":"2.0","id":2,"result":{"sessions":[{"sessionId":"s","cwd":"/w","updatedAt":"2026-12-22T12:00:00Z"}]}}"#,
+                "\n",
+                r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"user_message_chunk","messageId":"m","content":{"type":"text","text":"a"}}}}"#,
+                "\n",
+                r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"user_message_chunk","messageId":"m","content":{"type":"text","text":"b"}}}}"#,
+                "\n",
+                r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"c"}}}}"#,
+                "\n",
+                r#"{"jsonrpc":"2.0","id":3,"result":{}}"#,
+                "\n",
+            ),
         ],
         words: &[
             "\n",
@@ -2879,6 +2912,7 @@ const TARGETS: [Target; 54] = [
             "\"method\":\"session/request_permission\",",
             "\"sessionId\":\"s\",",
             "\"sessionId\":\"o\",",
+            "\"messageId\":\"m\",",
             "\"_meta\":{\"a\":1},",
             "\"nextCursor\":\"n\",",
             "\"updatedAt\":\"2026-12-22T12:00:00Z\",",
@@ -10980,7 +11014,9 @@ mod tests {
                 (5, true),
                 (3, false),
                 (1, false),
-                (0, true)
+                (0, true),
+                (5, false),
+                (3, false),
             ]
         );
     }

@@ -205,9 +205,11 @@ impl Agents {
 
     /// Records `agent`, whose lock is `lock`, as [`Agents::record`] does. If
     /// the record it replaces is from another directory, it first calls
-    /// `moving` with that directory. The record names the old directory until
-    /// `moving` succeeds, so a build after one that was killed or failed calls
-    /// it again.
+    /// `before` with that directory. If there is no record to replace, it
+    /// first calls `before` with `None`, which removes any state that a
+    /// removed agent left under the name, and frees the layers that only its
+    /// home needed. The record stays as it was until `before` succeeds, so a
+    /// build after one that was killed or failed calls it again.
     ///
     /// `held` is the build's hold on the layers, from [`Layers::hold`]. It
     /// ends once the record names them, before any layer is freed.
@@ -217,7 +219,7 @@ impl Agents {
         agent: &Agent,
         replace: bool,
         held: Option<File>,
-        moving: impl FnOnce(&Path) -> io::Result<()>,
+        before: impl FnOnce(Option<&Path>) -> io::Result<()>,
     ) -> io::Result<()> {
         let text = record_text(agent)?;
         if lock.name != agent.name {
@@ -251,19 +253,27 @@ impl Agents {
         if !agent.layers.is_empty() {
             self.layers.sync()?;
         }
-        if let Some(old) = &old
-            && old.directory != agent.directory
-        {
-            moving(Path::new(&old.directory))?;
-        }
+        let unused = match old {
+            Some(old) => {
+                if old.directory != agent.directory {
+                    before(Some(Path::new(&old.directory)))?;
+                }
+                digests(old.layers).collect()
+            }
+            None => {
+                let needed = self.home_layers(&agent.name);
+                before(None)?;
+                needed
+            }
+        };
         let (partial, mut file) = create_partial(&self.dir, &agent.name)?;
         file.write_all(text.as_bytes())?;
         file.sync_all()?;
         fs::rename(&partial.0, self.dir.join(&agent.name))?;
         sync_up_from(&self.dir)?;
         drop(held);
-        if let Some(old) = old {
-            self.free(digests(old.layers))?;
+        if !unused.is_empty() {
+            self.free(unused)?;
         }
         Ok(())
     }
@@ -364,11 +374,18 @@ impl Agents {
         layers: impl Iterator<Item = String>,
         then: impl FnOnce() -> io::Result<T>,
     ) -> io::Result<T> {
-        // State that can't be read keeps its layers, and still goes.
-        let kept = Repositories::read(&crate::state(&self.root, name)).unwrap_or_default();
+        let needed = self.home_layers(name);
         let done = then();
-        self.free(layers.chain(kept.shown.into_values()).chain(kept.left))?;
+        self.free(layers.chain(needed))?;
         done
+    }
+
+    /// The digest of each layer that the home of the agent with this name
+    /// needs, or still has to free. State that can't be read names none, so
+    /// it keeps its layers, and can still go.
+    fn home_layers(&self, name: &str) -> Vec<String> {
+        let kept = Repositories::read(&crate::state(&self.root, name)).unwrap_or_default();
+        kept.shown.into_values().chain(kept.left).collect()
     }
 
     /// Frees each layer that the home of the image that `name` names, as

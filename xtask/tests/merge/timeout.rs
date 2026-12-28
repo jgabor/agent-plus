@@ -107,6 +107,11 @@ fn fifo_pause(repo: &Repo) -> (std::path::PathBuf, std::path::PathBuf, String) {
     (ready, go, wait)
 }
 
+/// What a merge posts while it waits for the activity lock.
+const WAITING: &str = "pending Waiting: the activity lock";
+/// What the proof does while the PR's own xtask proves it, as a post says it.
+const ITS_OWN: &str = "Proving: its own xtask";
+
 /// The newest status posted on `repo`, if any has been posted yet.
 fn latest_post(repo: &Repo) -> Option<String> {
     posts(repo).pop().map(|(_, said)| said)
@@ -342,9 +347,8 @@ fn a_pr_proven_alone_after_its_batch_splits_gets_the_whole_timeout() {
     assert_eq!(clock.advance(more_than_half), left);
     let turnstile = repo.hold("turnstile.lock");
     common::meet(&go, true);
-    let waiting = "pending Waiting: the activity lock";
     merge.wait_until("the merge never waited for the activity lock", |_| {
-        latest_post(&repo).as_deref() == Some(waiting)
+        latest_post(&repo).as_deref() == Some(WAITING)
     });
     let kept = assert_waits_off_the_clock(
         &mut clock,
@@ -427,16 +431,15 @@ fn the_proofs_wait_for_the_activity_lock_does_not_count_against_the_timeout() {
     });
     let turnstile = repo.hold("turnstile.lock");
     place.unlock().unwrap();
-    let waiting = "pending Waiting: the activity lock";
     merge.wait_until("the merge never waited for the activity lock", |_| {
-        !common::locked(&ahead) && latest_post(&repo).as_deref() == Some(waiting)
+        !common::locked(&ahead) && latest_post(&repo).as_deref() == Some(WAITING)
     });
     assert_waits_off_the_clock(
         &mut clock,
         &mut merge,
         "the merge didn't wait for the activity lock",
     );
-    assert_eq!(last_post(&repo), waiting);
+    assert_eq!(last_post(&repo), WAITING);
     turnstile.unlock().unwrap();
     let output = merge.end(&repo);
     assert_merged(&repo, &output);
@@ -447,7 +450,7 @@ fn the_proofs_wait_for_the_activity_lock_does_not_count_against_the_timeout() {
             "pending Proving: lint",
             "pending Waiting: a place",
             "pending Proving: lint",
-            "pending Waiting: the activity lock",
+            WAITING,
             "pending Proving: lint",
             "pending Proving: tests",
         ]
@@ -496,10 +499,9 @@ fn the_build_of_its_own_xtask_waits_for_the_activity_lock_off_the_timeout() {
     common::meet(&go, true);
     let activity = lock("activity.lock");
     activity.lock().unwrap();
-    let waiting = "pending Waiting: the activity lock";
     merge.wait_until(
         "the build of its own xtask never waited for the activity lock",
-        |_| latest_post(&repo).as_deref() == Some(waiting),
+        |_| latest_post(&repo).as_deref() == Some(WAITING),
     );
     assert_waits_off_the_clock(
         &mut clock,
@@ -693,22 +695,56 @@ fn a_benchs_wait_for_the_activity_lock_does_not_count_against_the_timeout() {
 /// second bench waits.
 #[test]
 fn a_benchs_wait_for_the_activity_lock_in_its_own_xtask_does_not_count_either() {
-    let repo = changing(
-        "own-bench-wait",
-        &[],
-        &[
-            ("crates/ap/src/main.rs", "fn main() {\n    println!();\n}\n"),
-            ("xtask/src/bench.rs", "// a better measurer\n"),
-        ],
-    );
-    let own = "Proving: its own xtask";
-    let output = outwait_the_timeout(&repo, Some(own), own);
+    let repo = benching_twice("own-bench-wait");
+    let output = outwait_the_timeout(&repo, Some(ITS_OWN), ITS_OWN);
     assert_merged(&repo, &output);
     assert_eq!(
         stdout(&output).matches("bench: pass").count(),
         2,
         "{output:?}"
     );
+}
+
+/// A PR's own xtask can exit before the merge hears that its bench's wait
+/// ended, and the merge still posts that the proof goes on. This test holds
+/// the merge as it posts the wait, until that xtask has exited.
+#[test]
+fn a_benchs_wait_that_ends_unheard_as_its_own_xtask_exits_still_ends() {
+    let repo = benching_twice("own-bench-wait-unheard");
+    let activity = activity_lock(&repo);
+    let mut clock = Clock::new(&repo);
+    let (ready, go, wait) = fifo_pause(&repo);
+    let own = repo.temp.join("own");
+    // `RUN_ON` runs this once, unless it removes `ran`. The merge posts one
+    // status at a time, so nothing else reads `ran` meanwhile.
+    let pause = format!(
+        "case \"$call\" in
+          *'{ITS_OWN}'*) {wait}; rm '{ran}' ;;
+          *'Waiting: the activity lock'*) pgrep -P \"$PPID\" -f ' prove 9 ' > '{own}'; {wait} ;;
+          *) rm '{ran}' ;;
+        esac",
+        ran = repo.bin.join("ran").display(),
+        own = own.display(),
+    );
+    let merge = Running::spawn(
+        &repo,
+        clocked_merge(&repo, &clock)
+            .env("RUN_ON", "context=xtask/gate")
+            .env("RUN_COMMAND", pause),
+    );
+    clock.connect();
+    common::meet(&ready, false);
+    activity.lock_shared().unwrap();
+    common::meet(&go, true);
+    common::meet(&ready, false);
+    let own = fs::read_to_string(&own).unwrap();
+    activity.unlock().unwrap();
+    common::wait_until("its own xtask never exited", || {
+        !common::running(own.trim())
+    });
+    common::meet(&go, true);
+    assert_merged(&repo, &merge.end(&repo));
+    assert_goes_on_after_the_wait(&repo, ITS_OWN);
 }
 
 /// A PR's own xtask can say that its bench waits for the lock when it holds
@@ -743,19 +779,48 @@ fn a_benchs_wait_that_its_own_xtask_only_claims_counts_against_the_timeout() {
     assert!(!repo.bin.join("merged").exists());
 }
 
+/// A PR that changes what the bench measures and the bench itself, so its own
+/// xtask benches it again.
+fn benching_twice(name: &str) -> Repo {
+    changing(
+        name,
+        &[],
+        &[
+            ("crates/ap/src/main.rs", "fn main() {\n    println!();\n}\n"),
+            ("xtask/src/bench.rs", "// a better measurer\n"),
+        ],
+    )
+}
+
+/// The file of the activity lock, which the test can hold shared.
+fn activity_lock(repo: &Repo) -> fs::File {
+    let directory = repo.root.join(".git/xtask");
+    fs::create_dir_all(&directory).unwrap();
+    fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(directory.join("activity.lock"))
+        .unwrap()
+}
+
+/// Once the wait for the activity lock ends, the merge posts `proving` again.
+#[track_caller]
+fn assert_goes_on_after_the_wait(repo: &Repo, proving: &str) {
+    let said: Vec<String> = posts(repo).into_iter().map(|(_, said)| said).collect();
+    let after = said
+        .iter()
+        .position(|said| said == WAITING)
+        .and_then(|at| said.get(at + 1));
+    assert_eq!(after, Some(&format!("pending {proving}")), "{said:?}");
+}
+
 /// Runs a merge on a test-moved clock, and holds the activity lock shared
 /// from when the calls hold `holding_from`, or from before the merge, until a
 /// bench that starts after `bench_from` waits for it and the clock moves past
 /// the timeout. Returns how the merge ended.
 fn outwait_the_timeout(repo: &Repo, holding_from: Option<&str>, bench_from: &str) -> Output {
-    let directory = repo.root.join(".git/xtask");
-    fs::create_dir_all(&directory).unwrap();
-    let activity = fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(directory.join("activity.lock"))
-        .unwrap();
+    let activity = activity_lock(repo);
     let mut clock = Clock::new(repo);
     let mut command = clocked_merge(repo, &clock);
     let pause = holding_from.map(|from| {
@@ -773,25 +838,18 @@ fn outwait_the_timeout(repo: &Repo, holding_from: Option<&str>, bench_from: &str
         activity.lock_shared().unwrap();
         common::meet(&go, true);
     }
-    let waiting = "pending Waiting: the activity lock";
     merge.wait_until("the merge's bench never waited for the lock", |_| {
-        repo.calls().contains(bench_from) && latest_post(repo).as_deref() == Some(waiting)
+        repo.calls().contains(bench_from) && latest_post(repo).as_deref() == Some(WAITING)
     });
     assert_waits_off_the_clock(
         &mut clock,
         &mut merge,
         "the merge didn't wait for the activity lock",
     );
-    assert_eq!(last_post(repo), waiting);
+    assert_eq!(last_post(repo), WAITING);
     activity.unlock().unwrap();
     let output = merge.end(repo);
-    // Once the wait ends, the proof says again what it does.
-    let said: Vec<String> = posts(repo).into_iter().map(|(_, said)| said).collect();
-    let after = said
-        .iter()
-        .position(|said| said == waiting)
-        .and_then(|at| said.get(at + 1));
-    assert_eq!(after, Some(&format!("pending {bench_from}")), "{said:?}");
+    assert_goes_on_after_the_wait(repo, bench_from);
     output
 }
 

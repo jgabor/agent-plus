@@ -63,13 +63,27 @@ pub fn settle(root: &Path, agent: &str, mut shown: BTreeMap<String, String>) -> 
         if last == shown.get(path) {
             continue;
         }
-        let records = read_upper(&records::read(&home)?).map_err(io::Error::other)?;
+        let mut records = read_upper(&records::read(&home)?).map_err(io::Error::other)?;
+        let lost = drop_lost(&mut records, &home)?;
         let upper = [UPPER.as_bytes(), &path.as_bytes()[HOME.len()..]].concat();
         // Any other copy shows nothing of a layer already, and with no entry
         // it shows the layer alone.
         let (View::Agent(_), Above::Open) = view(&records, &upper) else {
             continue;
         };
+        // The copy can take a file of the layer to a lost path, so the
+        // records lose the path first. What they said of it, such as its
+        // attributes, would come back with that file, even if this is
+        // killed before the file has a record. The `DELETE` of a directory
+        // covers what was in it.
+        let lines: Vec<_> = (lost.range(below(&upper)))
+            .filter(|path| !parents(path).any(|above| lost.contains(above)))
+            .map(|path| line(path, &Entry::Deleted))
+            .collect();
+        if !lines.is_empty() {
+            records::add(&home, &upper, &lines)?;
+            step()?;
+        }
         let layer = match last {
             Some(digest) => Some(Layer::open(root, digest, path)?),
             None => None,
@@ -155,6 +169,42 @@ fn read_upper_line(read: &mut Records, line: &[u8]) -> Option<()> {
         }
     }
     Some(())
+}
+
+/// Drops from `records` each path that the tree of `home` lacks, as after a
+/// power loss, and returns them, because the next server drops them too. A
+/// whiteout stays while its directory is there, where that server makes its
+/// empty file again.
+fn drop_lost(records: &mut Records, home: &Path) -> io::Result<BTreeSet<Vec<u8>>> {
+    let tree = home.join("tree");
+    let mut lost = BTreeSet::new();
+    for (path, entry) in &records.entries {
+        let at = match entry {
+            Entry::Deleted => split(path).0,
+            _ => path,
+        };
+        match fs::symlink_metadata(tree.join(bytes_path(at))) {
+            Ok(_) => {}
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+                ) =>
+            {
+                lost.insert(path.clone());
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    records.entries.retain(|path, _| !lost.contains(path));
+    Ok(lost)
+}
+
+/// The record that `path` is `entry`, with its newline.
+fn line(path: &[u8], entry: &Entry) -> Vec<u8> {
+    let mut line = Vec::new();
+    entry_record(&mut line, path, entry);
+    line
 }
 
 /// The layer that a repository was last shown from.
@@ -551,9 +601,7 @@ impl Copy<'_> {
                     _ => return Ok(path.is_empty()),
                 }
                 let entry = self.take(path, entry)?;
-                let mut line = Vec::new();
-                entry_record(&mut line, &self.at(path), &entry);
-                lines.push(line);
+                lines.push(line(&self.at(path), &entry));
                 step()?;
                 Ok(true)
             })?;
@@ -564,11 +612,7 @@ impl Copy<'_> {
             .filter(|(_, entry)| matches!(entry, Entry::Deleted))
             .map(|(path, _)| path)
             .collect();
-        for path in &whiteouts {
-            let mut line = Vec::new();
-            entry_record(&mut line, path, &Entry::Deleted);
-            lines.push(line);
-        }
+        lines.extend((whiteouts.iter()).map(|path| line(path, &Entry::Deleted)));
         records::add(self.home, &self.path, &lines)?;
         step()?;
         for path in whiteouts {
@@ -931,6 +975,73 @@ mod tests {
                 }
             }
         });
+        fs::remove_dir_all(&scratch).unwrap();
+    }
+
+    // A power loss can take a file or a directory from the tree, and leave
+    // the records of it.
+    // spec(REPO): When a rebuild moves a `REPO` to a new commit, the next run starts from the new commit, unless the agent left work in its copy.
+    #[test]
+    fn a_file_that_the_tree_lost_is_no_work() {
+        let scratch = std::env::temp_dir().join(format!("ap-kept-gone-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&scratch);
+        let (root, repo) = (scratch.join("store"), scratch.join("repo"));
+        fs::create_dir_all(repo.join("src")).unwrap();
+        for name in ["src/a", "src/b"] {
+            fs::write(repo.join(name), name).unwrap();
+        }
+        git(&repo, &["init", "-q"]);
+        git(&repo, &["add", "."]);
+        git(&repo, &["commit", "-q", "-m", "one"]);
+        let old = layer(&root, &repo, PATH);
+        git(&repo, &["commit", "-q", "--allow-empty", "-m", "two"]);
+        let new = layer(&root, &repo, PATH);
+        let kept = crate::store::home(&root, AGENT).unwrap();
+        let tree = kept.join("tree/upper/git/tools");
+
+        // The same file is work while the tree holds it.
+        for lost in [false, true] {
+            home(&root, &old, "new", false);
+            if lost {
+                fs::remove_file(tree.join("new")).unwrap();
+            }
+            settle(&root, AGENT, shown(&new)).unwrap();
+            assert_eq!(recorded(&root).1, (!lost).then_some(true), "{lost}");
+        }
+
+        // The agent changed `src/a`, and deleted `src/b`. With their
+        // directory lost, a copy with other work has the layer's again, with
+        // nothing that the records said of the agent's, wherever `settle`
+        // stops before a later call does the rest.
+        for steps in 0.. {
+            home(&root, &old, "new", true);
+            let mut records = fs::read_to_string(kept.join("records")).unwrap();
+            records += "XATTR \"upper/git/tools/src/a\" \"user.note\" \"y\"\n";
+            fs::write(kept.join("records"), &records).unwrap();
+            fs::remove_dir_all(tree.join("src")).unwrap();
+            STEPS.set(steps);
+            let stopped = settle(&root, AGENT, shown(&new));
+            STEPS.set(usize::MAX);
+            if let Err(error) = &stopped {
+                assert_eq!(error.kind(), io::ErrorKind::Interrupted, "{error}");
+                settle(&root, AGENT, shown(&new)).unwrap();
+            }
+            assert_eq!(recorded(&root).1, Some(true));
+            let held = seen(&root, &new);
+            for path in ["src/a", "src/b", "new"] {
+                // Each one there holds its own path.
+                let holds = Some(path.as_bytes().to_vec());
+                assert_eq!(held.get(path.as_bytes()), Some(&holds), "{steps} {path}");
+            }
+            let after = String::from_utf8(records::read(&kept).unwrap()).unwrap();
+            let after = after.strip_prefix(&records).unwrap();
+            let deleted = after.find("DELETE \"upper/git/tools/src\"\n");
+            let taken = after.find("DIR \"upper/git/tools/src\" ");
+            assert!(deleted.is_some() && deleted < taken, "{steps} {after}");
+            if stopped.is_ok() {
+                break;
+            }
+        }
         fs::remove_dir_all(&scratch).unwrap();
     }
 

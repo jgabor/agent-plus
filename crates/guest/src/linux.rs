@@ -973,26 +973,26 @@ pub fn children_of(pid: u32) -> Vec<u32> {
         .collect()
 }
 
-/// How long [`kill_tree`] waits in all for processes to stop. One stops at
-/// once, unless the kernel holds it, such as for a file system that never
-/// answers.
+/// How long [`kill_tree`] looks for processes, and waits for each to stop. One
+/// stops at once, unless the kernel holds it, such as for a file system that
+/// never answers.
 const STOP_WITHIN: Duration = Duration::from_secs(5);
 
 /// Kills the process `pid`, and each process beneath it, also one that is
 /// started meanwhile. One that has ended meanwhile needs nothing.
 pub fn kill_tree(pid: u32) {
-    kill_tree_among(pid, processes);
+    kill_tree_among(pid, Instant::now() + STOP_WITHIN, processes);
 }
 
-/// [`kill_tree`], where `look` lists each process, as [`processes`] does.
-fn kill_tree_among(pid: u32, mut look: impl FnMut() -> Vec<[u32; 3]>) {
+/// [`kill_tree`], which kills what it has found at `until`, and where `look`
+/// lists each process, as [`processes`] does.
+fn kill_tree_among(pid: u32, until: Instant, mut look: impl FnMut() -> Vec<[u32; 3]>) {
     // All are found before one is killed, because a process whose parent has
     // ended is no longer beneath it. Each is stopped once it is found, so the
     // tree is whole when a look finds no other.
-    let until = Instant::now() + STOP_WITHIN;
     let mut tree = vec![pid];
     let mut stopped = 0;
-    while stopped < tree.len() {
+    while stopped < tree.len() && Instant::now() < until {
         for &pid in &tree[stopped..] {
             stop(pid, until);
         }
@@ -1023,12 +1023,12 @@ fn stop(pid: u32, until: Instant) {
     }
 }
 
-/// Whether no thread of the process `pid` runs, or is held by the kernel.
+/// Whether each thread of the process `pid` is stopped, or has ended.
 fn is_stopped(pid: u32) -> bool {
     let threads = fs::read_dir(format!("/proc/{pid}/task"));
     (threads.into_iter().flatten().flatten())
         .filter_map(|thread| stat(&thread.path()))
-        // Stopped, stopped by a tracer, or ended.
+        // A tracer stops one as `t`.
         .all(|(state, _)| matches!(&*state, "T" | "t" | "Z" | "X"))
 }
 
@@ -1473,7 +1473,7 @@ mod oracle {
         SIOCADDRT SIOCGIFFLAGS SIOCSIFFLAGS SIOCSIFADDR SIOCSIFNETMASK SIOCGIFINDEX
         IFF_UP RTF_UP RTF_GATEWAY
         AT_FDCWD RENAME_NOREPLACE CLONE_NEWNET
-        SIGKILL SIGTERM
+        SIGKILL SIGTERM SIGSTOP
     }
 
     const _: () = {
@@ -1538,11 +1538,12 @@ mod tests {
         let mut output = root.stdout.take().unwrap();
         let start = Instant::now();
         output.read_exact(&mut [0]).unwrap();
+        let mut tree = vec![root.id()];
         assert!(!is_stopped(root.id()));
-        stop(root.id(), start + LASTS);
-        assert!(is_stopped(root.id()));
-        kill_tree_among(root.id(), || {
+        kill_tree_among(root.id(), start + LASTS, || {
+            assert!(tree.iter().all(|pid| is_stopped(*pid)), "{tree:?}");
             let found = processes();
+            tree.extend(beneath(&tree, &found).iter().map(|[own, _, _]| own));
             // The first look is over, and only now does the tree grow.
             if let Some(mut go) = go.take() {
                 go.write_all(b"\n").unwrap();

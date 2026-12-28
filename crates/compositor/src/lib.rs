@@ -2,8 +2,8 @@
 //! because it links libxkbcommon, which HARNESS.md's C floor allows here and
 //! nowhere else.
 //!
-//! It serves clients on a socket. Headless, it keeps their windows on a
-//! screen that nothing draws. Beside the socket, it serves the
+//! It serves clients on a socket. Headless, it draws their windows on a
+//! screen in memory, which nothing shows. Beside the socket, it serves the
 //! accessibility bus, as [`atspi`] says, and keeps each app's connection
 //! by the app's process ID. A window's UI tree comes from the connection
 //! of the process that opened the window. On the guest's devices, it draws
@@ -243,6 +243,35 @@ impl Pixels {
     }
 }
 
+/// Where the compositor draws.
+enum Showing {
+    /// On the guest's display.
+    Display(Screen),
+    /// In memory, which holds the pixels of a screen that nothing shows.
+    Headless(Vec<u8>),
+}
+
+impl Showing {
+    /// A black screen in memory.
+    fn headless() -> Self {
+        Self::Headless(vec![0; (SIZE.0 * SIZE.1 * 4) as usize])
+    }
+
+    /// The screen's pixels, to draw on.
+    fn canvas(&mut self) -> Canvas<'_> {
+        let (stride, pixels) = match self {
+            Self::Display(screen) => (screen.stride(), screen.pixels()),
+            Self::Headless(pixels) => (SIZE.0 * 4, &mut pixels[..]),
+        };
+        Canvas {
+            pixels,
+            width: SIZE.0,
+            height: SIZE.1,
+            stride,
+        }
+    }
+}
+
 /// A change to a window, which says why it couldn't be made.
 type Change = Box<dyn FnOnce(&mut State) -> Result<(), String> + Send>;
 
@@ -416,8 +445,8 @@ impl Drawn {
     }
 }
 
-/// The compositor serving clients headless on a thread of its own, where
-/// nothing draws, and answering what its caller asks.
+/// The compositor serving clients headless on a thread of its own, where it
+/// draws in memory, and answering what its caller asks.
 pub struct Headless {
     handle: Handle,
     server: JoinHandle<io::Result<()>>,
@@ -446,6 +475,22 @@ impl Headless {
     pub fn pixels(&self, id: u32) -> Option<Pixels> {
         let (reply, answer) = mpsc::channel();
         self.ask(Request::Pixels(id, reply));
+        answer.recv().expect("the compositor ended")
+    }
+
+    /// What the screen shows, once the compositor has drawn everything it
+    /// already has.
+    pub fn screen(&self) -> Pixels {
+        let (reply, answer) = mpsc::channel();
+        self.change(Box::new(move |state| {
+            state.draw();
+            let _ = reply.send(Pixels {
+                width: SIZE.0.unsigned_abs(),
+                height: SIZE.1.unsigned_abs(),
+                pixels: state.screen.canvas().pixels.to_vec(),
+            });
+            Ok(())
+        }));
         answer.recv().expect("the compositor ended")
     }
 
@@ -599,8 +644,8 @@ impl Socket {
         let mut display: Display<State> = Display::new().map_err(io::Error::other)?;
         let on_devices = devices.is_some();
         let (screen, inputs) = match devices {
-            Some(devices) => (Some(devices.screen), devices.input),
-            None => (None, Vec::new()),
+            Some(devices) => (Showing::Display(devices.screen), devices.input),
+            None => (Showing::headless(), Vec::new()),
         };
         let mut state = State::new(&display, screen, drawn, init)?;
         if let Some((keymap, layout)) = state.init.as_ref().and_then(|init| init.keymap.clone()) {
@@ -1269,8 +1314,7 @@ struct State {
     grabbed: Option<(Window, PopupGrab<Self>)>,
     /// Whether the compositor's caller has gone, so it stops serving.
     stopped: bool,
-    /// Where nothing draws when the compositor runs headless.
-    screen: Option<Screen>,
+    screen: Showing,
     /// What clients said changed in their surfaces, where those are on the
     /// screen, since it was last drawn.
     damage: Vec<Rect>,
@@ -1310,7 +1354,7 @@ struct State {
 impl State {
     fn new(
         display: &Display<Self>,
-        screen: Option<Screen>,
+        screen: Showing,
         drawn: Arc<Drawn>,
         init: Option<Handle>,
     ) -> io::Result<Self> {
@@ -1839,30 +1883,28 @@ impl State {
         if damage.iter().any(|area| area.width > 0 && area.height > 0) {
             self.drawn.drew();
         }
-        if let Some(screen) = &mut self.screen {
+        if let Showing::Display(screen) = &mut self.screen
+            && screen.has_hint_buffer()
+            && hints.len() < MAX_MOTION_HINTS
+        {
             let stride = screen.stride();
-            if screen.has_hint_buffer() && hints.len() < MAX_MOTION_HINTS {
-                collect_scroll_hints(
-                    screen.pixels(),
-                    stride,
-                    &prev_places,
-                    &self.places,
-                    &damage,
-                    &mut hints,
-                );
-            }
-            let mut canvas = Canvas {
-                pixels: screen.pixels(),
-                width: SIZE.0,
-                height: SIZE.1,
+            collect_scroll_hints(
+                screen.pixels(),
                 stride,
-            };
-            for clip in &damage {
-                blit::clear(&mut canvas, *clip);
-                for (surface, place) in &self.places {
-                    draw_surface(&mut canvas, surface, place.loc, *clip);
-                }
+                &prev_places,
+                &self.places,
+                &damage,
+                &mut hints,
+            );
+        }
+        let mut canvas = self.screen.canvas();
+        for clip in &damage {
+            blit::clear(&mut canvas, *clip);
+            for (surface, place) in &self.places {
+                draw_surface(&mut canvas, surface, place.loc, *clip);
             }
+        }
+        if let Showing::Display(screen) = &mut self.screen {
             if !hints.is_empty() {
                 const _: () = assert!(screen::HINT_BUFFER_BYTES == MOTION_HINT_BUFFER_BYTES);
                 let mut buf = [0u8; MOTION_HINT_BUFFER_BYTES];
@@ -3302,7 +3344,7 @@ mod tests {
         use std::io::{Read, Write};
         const KEY_CAPSLOCK: u16 = 58;
         let display = Display::new().unwrap();
-        let mut state = State::new(&display, None, Arc::default(), None).unwrap();
+        let mut state = State::new(&display, Showing::headless(), Arc::default(), None).unwrap();
         // The other end stands in for the keyboard and the kernel.
         let (device, mut keyboard) = UnixStream::pair().unwrap();
         for end in [&device, &keyboard] {

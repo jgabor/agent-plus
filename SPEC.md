@@ -4147,6 +4147,9 @@ goes on. A computer-use tool that has begun finishes.
   (see [Run](#run)). One question is open at a time, and a called run's
   question that arrives while one is open is denied. A headless `ap run`
   reads none of your keys, so a called run's questions are denied there.
+- A called run's question that is longer than that line also takes the lines
+  above it, as many as it needs, so that all of it shows. One that needs more
+  lines than the terminal has is denied, and `ap` warns how to approve it.
 - When the first run is an interactive `ap run`, what its called runs write to
   standard error, such as their harnesses' errors and the hosts that their
   `NETWORK` blocked, waits until the first run has ended and your terminal's

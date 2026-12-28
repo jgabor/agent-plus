@@ -1126,15 +1126,20 @@ fn size(rows: u16, columns: u16) -> Size {
     Size { rows, columns }
 }
 
-/// The screen a terminal of `size` shows once it has drawn all of `shown`:
-/// the text and how each cell is drawn, and the cursor, as the escape
-/// sequences that draw it again.
-fn drawn(shown: &str, size: Size) -> String {
+/// A terminal of `size` that has drawn all of `shown`.
+fn terminal(shown: &str, size: Size) -> vt100::Parser {
     let rows = NonZeroU16::new(size.rows).unwrap();
     let columns = NonZeroU16::new(size.columns).unwrap();
     let mut terminal = vt100::Parser::new(rows, columns, 0);
     terminal.process(shown.as_bytes());
-    terminal.screen().contents_formatted()
+    terminal
+}
+
+/// The screen a terminal of `size` shows once it has drawn all of `shown`:
+/// the text and how each cell is drawn, and the cursor, as the escape
+/// sequences that draw it again.
+fn drawn(shown: &str, size: Size) -> String {
+    terminal(shown, size).screen().contents_formatted()
 }
 
 // spec(Run): A run without a prompt opens the harness's interactive interface in your terminal.
@@ -1824,6 +1829,73 @@ fn an_interactive_run_asks_a_called_run_s_question_on_its_bottom_line() {
     run.type_line("after");
     let screen = run.wait_for("typed after");
     assert!(!screen.contains("typed y"), "{screen:?}");
+    run.type_line("exit");
+    assert_eq!(run.exit_status().code(), Some(STATUS));
+}
+
+/// Every character that a terminal of `size` shows once it has drawn
+/// `shown`, but for its last column, row after row.
+fn cells(shown: &str, size: Size) -> String {
+    let terminal = terminal(shown, size);
+    let screen = terminal.screen();
+    (0..size.rows)
+        .flat_map(|row| (0..size.columns - 1).map(move |column| (row, column)))
+        .map(|(row, column)| match screen.cell(row, column) {
+            Some(cell) if cell.has_contents() => cell.contents().to_owned(),
+            _ => " ".to_owned(),
+        })
+        .collect()
+}
+
+// spec(Agents calling agents): A called run's question that is longer than that line also takes the lines above it, as many as it needs, so that all of it shows.
+// spec(Agents calling agents): One that needs more lines than the terminal has is denied, and `ap` warns how to approve it.
+#[test]
+fn an_interactive_run_shows_all_of_the_grant_that_a_called_run_asks_for() {
+    let scratch = scratch("called-grant");
+    scratch.build("boss", &fake("POLICY +helper\n"));
+    let context = scratch.root.join("helper");
+    fs::create_dir_all(context.join("data")).unwrap();
+    scratch.build("helper", &fake("SHARE data /data\n"));
+    // Once `helper` is built, `data` becomes a link to a directory outside
+    // its build context, which you haven't approved. Its path alone is wider
+    // than the terminal.
+    let elsewhere = scratch.root.join(format!("elsewhere-{}", "e".repeat(80)));
+    fs::create_dir(&elsewhere).unwrap();
+    fs::remove_dir(context.join("data")).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, context.join("data")).unwrap();
+    let start = |boss: &str| {
+        let arguments = r#"{"agent":"helper","prompt":"put made.txt x"}"#;
+        server::call(&scratch, boss, "start_agent", arguments)
+    };
+
+    // On two lines, the question doesn't fit, so it is denied. Once the run
+    // has ended, `ap` says how to approve it.
+    let mut run = Interactive::start(&scratch, &["boss"], size(2, 80));
+    run.wait_for_report();
+    let (why, failed) = start(&only_run(&scratch));
+    assert!(failed, "{why}");
+    run.type_line("exit");
+    assert_eq!(run.exit_status().code(), Some(STATUS));
+    let screen = run.wait_for("or start the agent yourself with `ap run helper`");
+    assert!(!screen.contains("[y/N]"), "{screen:?}");
+    let denied = "\nap: denied what agent helper asked in run ";
+    assert!(screen.contains(denied), "{screen:?}");
+
+    // On 24 lines, the screen shows the whole grant, and a yes approves it.
+    let mut run = Interactive::start(&scratch, &["boss"], size(24, 80));
+    run.wait_for_report();
+    let boss = only_run(&scratch);
+    thread::scope(|scope| {
+        let started = scope.spawn(|| start(&boss));
+        let grant = format!("PATH {}", elsewhere.display());
+        let asked = format!(r"more than you approved:\u{{a}}  {grant}\u{{a}}Approve them?");
+        run.wait_until(&asked, |screen| {
+            cells(screen, size(24, 80)).contains(&asked)
+        });
+        run.controller.write_all(b"y").unwrap();
+        let (text, failed) = started.join().unwrap();
+        assert!(!failed, "{text}");
+    });
     run.type_line("exit");
     assert_eq!(run.exit_status().code(), Some(STATUS));
 }

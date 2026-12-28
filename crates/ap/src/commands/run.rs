@@ -18,9 +18,10 @@
 //! on the bottom line of your terminal, as [`Asking`] says, a session's run
 //! asks its client, as [`AskingClient`] says, and any other headless one,
 //! which reads none of your keys, opens nothing. A chain's first run asks
-//! you each question of a run that its chain called in the same way, one
-//! open at a time with a URL's, and a headless one says no to each, as
-//! [`asker`] says.
+//! you each question of a run that its chain called in the same way, but on
+//! as many lines as it needs, or not at all if it needs more than your
+//! terminal has. One is open at a time with a URL's, and a headless run says
+//! no to each, as [`asker`] says.
 //!
 //! An agent's shares are checked again, then opened, and share servers
 //! serve those handles to the run: one for its `rw` shares, and one for the
@@ -134,6 +135,7 @@ use std::fs::{DirBuilder, File};
 use std::io::{self, IsTerminal, Read, Write};
 use std::mem::MaybeUninit;
 use std::net::{Shutdown, TcpListener};
+use std::ops::RangeInclusive;
 use std::os::fd::{AsFd, AsRawFd, OwnedFd};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
@@ -162,6 +164,7 @@ use ap::pending::Symlinks;
 use ap::runs::{self, End, FromRun, LayerName};
 use ap::session::{FromClient, ModelRecorder, Question, SessionTranscript, ToClient, Transcript};
 use ap::store::{Image, called};
+use control::Host as _;
 use control::calls::{self, First};
 use guest::agent::{HOME, OPENER};
 use guest::protocol::Share as GuestShare;
@@ -1195,8 +1198,9 @@ struct Calls {
     chain: Option<Chain>,
 }
 
-/// Who a called run's questions go to.
-type Asker = Box<dyn Fn(calls::Question) + Send + Sync>;
+/// Who a called run's questions go to. It returns what `ap` warns of, if it
+/// denied one that you could have approved another way.
+type Asker = Box<dyn Fn(calls::Question) -> Option<String> + Send + Sync>;
 
 /// Who a called run's questions go to, by SPEC.md's `Agents calling
 /// agents`: your terminal, which `asking` asks on, or the session's
@@ -1210,9 +1214,12 @@ fn asker(asking: Option<&Arc<Asking>>, client: Option<&Arc<AskingClient>>) -> As
         }
         (None, Some(client)) => {
             let client = Arc::clone(client);
-            Box::new(move |question| client.ask_called(question))
+            Box::new(move |question| {
+                client.ask_called(question);
+                None
+            })
         }
-        (None, None) => Box::new(drop),
+        (None, None) => Box::new(|_| None),
     }
 }
 
@@ -1232,7 +1239,12 @@ impl Calls {
                     // A run process that has gone needs no answer.
                     let _ = runs::send_answer(&mut *to_run, id, frames);
                 };
-                calls::serve(&host, first, taken, answer, asker);
+                let ask = |question| {
+                    if let Some(warning) = asker(question) {
+                        host.warn(&warning);
+                    }
+                };
+                calls::serve(&host, first, taken, answer, ask);
             });
             self.chain = Some((calls, served));
         }
@@ -2224,12 +2236,13 @@ impl LastLines {
 
 /// The question about a URL that the guest asked to open, or a called run's
 /// question, as [`Opening`] decides it, on the bottom line of your
-/// terminal. While it is open, the guest's output is held back, so that
-/// nothing draws over it, and the first key you type answers it and reaches
-/// nothing else, as [`Keys`] tells it from what your terminal sends on its
-/// own, which is dropped. Output past [`HELD`] bytes closes it as a no, so that the
-/// run never waits for you, and so does the end of your keys. Write errors
-/// are ignored, as [`relay`] says.
+/// terminal, and for a called run's, on as many above it as it needs. While
+/// it is open, the guest's output is held back, so that nothing draws over
+/// it, and the first key you type answers it and reaches nothing else, as
+/// [`Keys`] tells it from what your terminal sends on its own, which is
+/// dropped. Output past [`HELD`] bytes closes it as a no, so that the run
+/// never waits for you, and so does the end of your keys. Write errors are
+/// ignored, as [`relay`] says.
 pub(super) struct Asking<O = io::Stdout, E = io::Stderr>(Mutex<Asked<O, E>>);
 
 struct Asked<O, E> {
@@ -2240,8 +2253,8 @@ struct Asked<O, E> {
     forwarding: Option<Arc<runs::Execs>>,
     stdout: O,
     stderr: E,
-    /// The row the open question is on.
-    row: u16,
+    /// The rows the open question is on.
+    rows: RangeInclusive<u16>,
     /// Output held back, in the order it came, and whether each is for
     /// standard error.
     held: Vec<(bool, Vec<u8>)>,
@@ -2258,7 +2271,7 @@ impl<O: Write, E: Write> Asking<O, E> {
             forwarding,
             stdout,
             stderr,
-            row: 0,
+            rows: 0..=0,
             held: Vec::new(),
             held_bytes: 0,
             ended: false,
@@ -2301,29 +2314,39 @@ impl<O: Write, E: Write> Asking<O, E> {
         }
     }
 
-    /// Asks you about `url` on the bottom row of a terminal of `size`, unless
-    /// [`Opening`] refuses it or drops it, or nothing reads your keys.
+    /// Asks you about `url` on the bottom row of a terminal of `size`, with
+    /// as much of it as fits there, unless [`Opening`] refuses it or drops
+    /// it, or nothing reads your keys.
     fn ask(&self, url: &[u8], size: Size) {
         let mut asked = self.open();
         if asked.ended {
             return;
         }
         if let Some(shown) = asked.opening.ask(url) {
-            asked.show_question(&format!("{} [y/N] {shown}", approval::OPEN), size);
+            let question = format!("{} [y/N] {shown}", approval::OPEN);
+            asked.show_question(&wrapped(&question, size.columns)[..1], size.rows);
         }
     }
 
-    /// Asks you a called run's question on the bottom row of a terminal of
+    /// Asks you a called run's question on the bottom rows of a terminal of
     /// `size`, unless one is open, or nothing reads your keys, which drops
-    /// it, so it says no.
-    fn ask_called(&self, question: calls::Question, size: Size) {
+    /// it, so it says no. One that has more lines than the terminal is closed
+    /// as a no, because a yes would approve what you can't see. Then it
+    /// returns a warning that says how to approve it.
+    fn ask_called(&self, question: calls::Question, size: Size) -> Option<String> {
         let mut asked = self.open();
         if asked.ended {
-            return;
+            return None;
         }
-        if let Some((asks, what)) = asked.opening.ask_called(question) {
-            asked.show_question(&format!("{asks} [y/N] {what}"), size);
+        let too_long = approval::too_long(&question.agent, &question.run);
+        let (asks, what) = asked.opening.ask_called(question)?;
+        let lines = wrapped(&format!("{asks} [y/N] {what}"), size.columns);
+        if lines.len() > size.rows.into() {
+            asked.opening.close(false);
+            return Some(too_long);
         }
+        asked.show_question(&lines, size.rows);
+        None
     }
 
     /// Takes the next `bytes` from your terminal, and returns whether a
@@ -2377,21 +2400,23 @@ impl<O: Write, E: Write> Asking<O, E> {
 }
 
 impl<O: Write, E: Write> Asked<O, E> {
-    /// Shows the question that was just opened, `question`, on the bottom
-    /// row of a terminal of `size`.
-    fn show_question(&mut self, question: &str, size: Size) {
-        self.row = size.rows;
+    /// Shows the question that was just opened, whose `lines` a terminal of
+    /// `rows` rows has room for, on its bottom rows.
+    fn show_question(&mut self, lines: &[String], rows: u16) {
+        self.rows = rows - (lines.len() - 1) as u16..=rows;
         self.keys.since_asked = false;
-        let line = bottom_line(size.rows, question, size.columns);
-        self.write(false, line.as_bytes());
+        let drawn: String = (self.rows.clone().zip(lines))
+            .map(|(row, line)| line_on(row, line))
+            .collect();
+        self.write(false, drawn.as_bytes());
     }
 
-    /// Closes the open question with `key` as the answer: clears its line,
+    /// Closes the open question with `key` as the answer: clears its lines,
     /// and shows what it held back. Returns the URL to open on yes.
     fn close(&mut self, key: u8) -> Option<String> {
         let url = self.opening.answer(key);
-        let line = bottom_line(self.row, "", 0);
-        self.write(false, line.as_bytes());
+        let cleared: String = self.rows.clone().map(|row| line_on(row, "")).collect();
+        self.write(false, cleared.as_bytes());
         for (stderr, bytes) in std::mem::take(&mut self.held) {
             self.write(stderr, &bytes);
         }
@@ -2518,9 +2543,27 @@ fn open_and_forward(url: &str, forwarding: Option<&Arc<runs::Execs>>) {
     }
 }
 
-/// The row `row` of a terminal, cleared, with as much of `text` as fits
-/// before column `columns`, the last, so that it never wraps or scrolls.
-/// It first ends any string sequence that the guest began, with ST, because
+/// `text` in lines that each end before column `columns`, the last, so that a
+/// terminal never wraps or scrolls them. A character past ASCII counts as 2
+/// columns, the most that a terminal draws one in.
+fn wrapped(text: &str, columns: u16) -> Vec<String> {
+    let most = usize::from(columns.saturating_sub(1));
+    let mut lines = vec![String::new()];
+    let mut used = 0;
+    for c in text.chars() {
+        let width = if c.is_ascii() { 1 } else { 2 };
+        if used > 0 && used + width > most {
+            lines.push(String::new());
+            used = 0;
+        }
+        lines.last_mut().expect("never empty").push(c);
+        used += width;
+    }
+    lines
+}
+
+/// The row `row` of a terminal, cleared, with `line`, from [`wrapped`], on
+/// it. It first ends any string sequence that the guest began, with ST, because
 /// kitty ends one at no other escape and would read this as the rest of it.
 /// Then it ends any synchronized update, in which the terminal would draw
 /// nothing of this until it timed out. Next it saves the cursor and how text
@@ -2532,14 +2575,10 @@ fn open_and_forward(url: &str, forwarding: Option<&Arc<runs::Execs>>) {
 /// with the cursor, so it isn't put back. The colors are exact, because the
 /// guest can redefine your terminal's default colors (OSC 10 and 11) and its
 /// palette (OSC 4), and could make the text one color with what is behind it.
-fn bottom_line(row: u16, text: &str, columns: u16) -> String {
-    let shown: String = text
-        .chars()
-        .take(columns.saturating_sub(1).into())
-        .collect();
+fn line_on(row: u16, line: &str) -> String {
     format!(
         "\x1b\\\x1b[?2026l\x1b7\x1b[?6l\x1b[0;10m\x1b(B\x0f\x1b[{row};1H\x1b[2K\
-         \x1b[38;2;255;255;255;48;2;0;0;0m{shown}\x1b8"
+         \x1b[38;2;255;255;255;48;2;0;0;0m{line}\x1b8"
     )
 }
 
@@ -5454,11 +5493,16 @@ mod tests {
     /// A question of `run`, the run `helper-1` of `helper`, that asks a line
     /// feed too.
     fn called_question(run: &Arc<CalledRun>) -> calls::Question {
+        called_question_about(run, "Run `ls`\n")
+    }
+
+    /// A question of `run`, the run `helper-1` of `helper`, about `title`.
+    fn called_question_about(run: &Arc<CalledRun>, title: &str) -> calls::Question {
         let asked = acp::RequestPermission {
             session_id: "helper-1".to_owned(),
             tool_call: acp::ToolCallUpdate {
                 id: "c1".to_owned(),
-                title: Some("Run `ls`\n".to_owned()),
+                title: Some(title.to_owned()),
                 kind: Some(acp::ToolKind::Execute),
                 raw_input: Some(acp::Value::String("ls /home/agent".to_owned())),
                 ..acp::ToolCallUpdate::default()
@@ -5530,6 +5574,65 @@ mod tests {
         asking.ask_called(called_question(&late), SIZE);
         assert_eq!(late.answered().as_deref(), Some("reject_once"));
         assert_eq!(stdout.take(), "");
+    }
+
+    // spec(Agents calling agents): A called run's question that is longer than that line also takes the lines above it, as many as it needs, so that all of it shows.
+    // spec(Agents calling agents): One that needs more lines than the terminal has is denied, and `ap` warns how to approve it.
+    #[test]
+    fn a_called_run_s_question_shows_whole_or_is_denied() {
+        let stdout = Sent::default();
+        let asking = Asking::new(stdout.clone(), Sent::default(), None);
+        // The Agentfile's path fills a line of its own, before the grant.
+        let agentfile = format!("/home/me/{}/Agentfile", "a".repeat(80));
+        let title = format!(
+            "{agentfile} asks for more than you approved:\n  PATH /home/me/private\nApprove them?"
+        );
+        let question = format!(
+            "ap: approve for agent helper, run helper-1? [y/N] {}",
+            title.replace('\n', r"\u{a}")
+        );
+        // Each line stops before the last column.
+        let lines = [&question[..79], &question[79..158], &question[158..]];
+        let drawn = |rows: u16, lines: [&str; 3]| -> String {
+            (rows - 2..)
+                .zip(lines)
+                .map(|(row, line)| on_row(row, line))
+                .collect()
+        };
+
+        // On 24 rows, and on 3, which it fills.
+        for size in [SIZE, Size { rows: 3, ..SIZE }] {
+            let run = Arc::default();
+            let denied = asking.ask_called(called_question_about(&run, &title), size);
+            assert_eq!(denied, None);
+            assert_eq!(stdout.take(), drawn(size.rows, lines));
+            assert_eq!(run.answered(), None);
+            // Your key answers it, and clears each of its lines.
+            assert!(asking.answer(b"y"));
+            assert_eq!(run.answered().as_deref(), Some("allow_once"));
+            assert_eq!(stdout.take(), drawn(size.rows, [""; 3]));
+        }
+
+        // On 2 rows it is denied, and draws nothing, so no key says yes to it.
+        let run = Arc::default();
+        let small = Size { rows: 2, ..SIZE };
+        let denied = asking.ask_called(called_question_about(&run, &title), small);
+        assert_eq!(
+            denied.as_deref(),
+            Some(
+                "denied what agent helper asked in run helper-1, because the question doesn't fit your terminal. To approve it, use a larger terminal, or start the agent yourself with `ap run helper`"
+            )
+        );
+        assert_eq!(run.answered().as_deref(), Some("reject_once"));
+        assert_eq!(stdout.take(), "");
+        assert!(!asking.answer(b"y"));
+    }
+
+    #[test]
+    fn a_line_of_wide_characters_stops_before_the_last_column_too() {
+        // Each takes 2 columns, so 4 fill 8 of the 9 before the last.
+        assert_eq!(wrapped("界界界界界a", 10), ["界界界界", "界a"]);
+        assert_eq!(wrapped("a界界界界b", 10), ["a界界界界", "b"]);
     }
 
     // spec(Agents calling agents): One question is open at a time, and a called run's question that arrives while one is open is denied.

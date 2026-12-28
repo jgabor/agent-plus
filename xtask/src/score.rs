@@ -7,7 +7,7 @@ use crate::readme::{self, README_FILE};
 use crate::spec::Arrives;
 use crate::testrun::{self, Results};
 use crate::workspace::{self, Package, Part};
-use crate::{Problem, Verdict, accepts, bench, ledger, rust, spec};
+use crate::{Problem, Verdict, accepts, bench, ledger, rust, spec, waits};
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::ErrorKind;
@@ -387,10 +387,8 @@ fn tally(root: &Path, results: Option<&Results>, on_mac: bool) -> Result<(Score,
         .into_iter()
         .filter(|sentence| promises.contains(sentence) && !proven.contains(sentence))
         .collect();
-    let harnesses = spec::nested_in(&text, HARNESSES);
-    let is_general = |(heading, _): &&Sentence| !harnesses.contains(heading);
-    let general = promises.iter().filter(is_general).count();
-    let general_unproven = unproven.iter().filter(is_general).count();
+    let general = general_in(&text, &promises);
+    let general_unproven = general_in(&text, &unproven);
     Ok((
         Score {
             proven: proven.len(),
@@ -404,6 +402,26 @@ fn tally(root: &Path, results: Option<&Results>, on_mac: bool) -> Result<(Score,
         },
         needs_t2,
     ))
+}
+
+/// How many general promises SPEC.md makes at a commit.
+pub fn general_at(root: &Path, commit: &str) -> Result<usize, Problem> {
+    let text = waits::file_at(root, commit, "SPEC.md")?.unwrap_or_default();
+    let extracted =
+        spec::extract(&text).map_err(|e| Problem(format!("SPEC.md at {commit}: {e}")))?;
+    let promises: HashSet<Sentence> = (extracted.units.into_iter())
+        .filter(|unit| unit.waived.is_none())
+        .map(|unit| (unit.heading, unit.text))
+        .collect();
+    Ok(general_in(&text, &promises))
+}
+
+/// How many of these promises of `spec` are general.
+fn general_in<'a>(spec: &str, promises: impl IntoIterator<Item = &'a Sentence>) -> usize {
+    let harnesses = spec::nested_in(spec, HARNESSES);
+    (promises.into_iter())
+        .filter(|(heading, _)| !harnesses.contains(heading))
+        .count()
 }
 
 /// The milestones must list exactly the commands that SPEC.md has for v0.1.0,

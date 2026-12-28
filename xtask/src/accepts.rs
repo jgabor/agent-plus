@@ -15,7 +15,7 @@ use crate::json::{self, Json};
 use crate::ledger::{self, Record, Scores};
 use crate::lock::Hold;
 use crate::merge::{GOING, SLOT, WAITING};
-use crate::score::{self, Score};
+use crate::score::{self, Count, Score};
 use crate::testrun::Results;
 use crate::toml::{self, Table};
 use crate::{Problem, Verdict, base, bench, journey, lock, waits, work};
@@ -567,6 +567,21 @@ pub fn missed<'a>(budgets: &'a [Budget], values: &BTreeMap<String, f64>) -> Vec<
             })
         })
         .collect()
+}
+
+/// Why SPEC.md has no room for a change that takes its general promises from
+/// `before` to `after`, if it has none. The change adds some, and leaves them
+/// at the target that `budgets` gives them, or past it.
+pub fn out_of_room(budgets: &[Budget], before: usize, after: usize) -> Option<String> {
+    let budget = (budgets.iter())
+        .find(|budget| matches!(score::count_of(&budget.key), Some(Count::General)))?;
+    let target = budget.target?;
+    (after > before && after as f64 >= target).then(|| {
+        format!(
+            "spec-room: the promises in SPEC.md outside `Harnesses` rise from {before} to {after}, and `{}` has to stay under its target of {target}. Remove, merge, or move other promises first",
+            budget.key
+        )
+    })
 }
 
 /// What the bench says of a budget it measured, or a merge of a budget that
@@ -1145,8 +1160,9 @@ fn score_at(
 
 /// What fails a proof before its gate runs, comparing `head` with `commit`:
 /// under `merge`, a PR that waits for the owner for the reasons in `waiting`,
-/// and a body without the `Hill: none, <reason>` line that the PR needs
-/// whatever the proof finds. It says why on stderr.
+/// a promise that SPEC.md has no room for, and a body without the `Hill: none,
+/// <reason>` line that the PR needs whatever the proof finds. It says why on
+/// stderr.
 pub fn fails_early(
     root: &Path,
     commit: &str,
@@ -1188,6 +1204,14 @@ fn before_the_gate(
         ));
         return Ok(Some(("owner", said)));
     }
+    let budgets = waits::budgets_at(root, head, "head")?;
+    let (before, after) = (
+        score::general_at(root, commit)?,
+        score::general_at(root, head)?,
+    );
+    if let Some(said) = out_of_room(&budgets, before, after) {
+        return Ok(Some(("spec-room", vec![said])));
+    }
     if declares_no_hill(body) {
         return Ok(None);
     }
@@ -1208,12 +1232,12 @@ fn before_the_gate(
 /// Whether the PR at the top of `stack`, stacked as `prove` takes it, may be
 /// proven with the PRs below it in one proof, as HARNESS.md's merge sequence
 /// says. Says why not, if it may not. On the level below it, it may not wait
-/// for the owner, its `Hill:` line must pass, and it may not change `xtask/`
-/// outside `xtask/tests/`, because such a PR is proven twice. It may not
-/// close an issue that a PR below it closes, because a record is named by its
-/// issue, and it may not be the second PR of the stack that changes what the
-/// journey reads, or the second that can change a budget. A stack of one says
-/// whether its PR may lead a batch.
+/// for the owner, SPEC.md must have room for its promises, its `Hill:` line
+/// must pass, and it may not change `xtask/` outside `xtask/tests/`, because
+/// such a PR is proven twice. It may not close an issue that a PR below it
+/// closes, because a record is named by its issue, and it may not be the second
+/// PR of the stack that changes what the journey reads, or the second that can
+/// change a budget. A stack of one says whether its PR may lead a batch.
 pub fn joins(tree: &Path, stack: &[Scoring]) -> Result<Option<String>, Problem> {
     let Some((top, lower)) = stack.split_last() else {
         return Err(Problem("there is no PR to prove".to_string()));
@@ -2319,6 +2343,24 @@ mod tests {
         assert_eq!(
             joining("joins-alone", &[xtask], NO_HILL).as_deref(),
             Some(twice)
+        );
+    }
+
+    /// The first PR takes the last room under the target.
+    #[test]
+    fn a_pr_that_has_no_room_on_the_pr_below_it_doesnt_join() {
+        let budgets = "[[budget]]\nkey = \"spec_general\"\nname = \"g\"\ntarget = 4.0\n";
+        let levels: [&[(&str, &str)]; 2] = [
+            &[
+                ("harness/budgets.toml", budgets),
+                ("SPEC.md", "# A\n\nOne. Two. Three.\n"),
+            ],
+            &[("SPEC.md", "# A\n\nOne. Two. Three. Four.\n")],
+        ];
+        assert_eq!(joining("joins-first", &levels[..1], NO_HILL), None);
+        assert_eq!(
+            joining("joins-room", &levels, NO_HILL).as_deref(),
+            Some("on the level below it, it fails `spec-room`")
         );
     }
 

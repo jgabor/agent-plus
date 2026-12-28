@@ -300,14 +300,23 @@ the record's `reason`. A base record without the value compares nothing.
 `spec_promises` and `spec_general_unproven` have no target and no band yet.
 `spec_unproven` has a band of 20 promises and no target, so it is never missed.
 
-`spec_general` has a target and no band, so no PR owes a reason for it. Its
-target moves in steps of 500, so each raise that the owner merges accepts 500
-more promises. The PR that takes it to its target or past it lowers the count
-of budgets met, so that PR
-[waits for the owner](#what-waits-for-the-owner). The owner then raises the
-target by 500, which waits for the owner too, as any raised target does. The
-owner can raise it early, when the nightly report shows little room, so that no
-other PR waits.
+`spec_general` has a target and no band, so no PR owes a reason for it. The
+target limits the size of SPEC.md. A PR that adds more of these promises than it
+removes, and takes them to the target or past it, fails `merge`, `prepare`, and
+`hand-over` at `spec-room`, before the gate runs. It doesn't wait for the owner.
+`cargo xtask gate` fails it too, against the commit its branch started from. The
+PR removes, merges, or moves other promises first:
+
+- It removes one that repeats another, follows from a more general one, or says
+  what no user can observe.
+- It merges those for single cases into one rule with the same meaning. Joining
+  sentences with commas isn't a merge.
+- It moves what only one harness does to its part of `Harnesses`.
+
+A PR that lowers the count, or leaves it as it is, passes this check, even when
+the count is past the target. While the target is missed, the
+[planner](#planning) files one issue that makes room, unless one is open. Only
+the owner changes the target, and never because the count reached it.
 
 The bench runs 15 interleaved pairs of base and candidate runs. The candidate's
 value is its median, and the base's is that less the median difference within a
@@ -2062,9 +2071,10 @@ to be staged: teach the reader first, and change the file in a later PR.
    it and gives its record, and the comment in step 6 says so. A lowered count
    fails `merge`, and passes `prepare`. So does a PR that
    [waits for the owner](#what-waits-for-the-owner), and `merge` fails it
-   before the gate runs. A PR with no `Hill: none, <reason>` line fails before
-   the gate runs too, if its `Hill:` line gives no reason, or if it changes
-   only paths that no count comes from: those that no test reads,
+   before the gate runs. A PR for whose promises SPEC.md has no
+   [room](#budgets) fails there too, and under `prepare`. So does a PR with no
+   `Hill: none, <reason>` line, if its `Hill:` line gives no reason, or if it
+   changes only paths that no count comes from: those that no test reads,
    `HARNESS.md`, and `xtask/tests/`. An exact revert under
    `prepare` skips the bench, because its base may be what doesn't build. If the
    rebase or this proof fails, the command posts `failure` on the branch's
@@ -2113,8 +2123,9 @@ merge's own run would, with that run's thread, and rebases it onto the PR
 before it in the batch. A PR joins the batch only if, on that level:
 
 - it rebases, once any record an earlier attempt left at its tip is dropped,
-- it doesn't [wait for the owner](#what-waits-for-the-owner), and its `Hill:`
-  line passes, as step 4 checks before the gate,
+- it doesn't [wait for the owner](#what-waits-for-the-owner), SPEC.md has
+  [room for its promises](#budgets), and its `Hill:` line passes, as step 4
+  checks before the gate,
 - it doesn't change `xtask/` outside `xtask/tests/`, since it is proven twice,
 - no PR before it closes the issue that it closes,
 - it isn't the second PR of the batch that changes what the journey reads, or

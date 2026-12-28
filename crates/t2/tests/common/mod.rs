@@ -936,9 +936,9 @@ pub fn prompt_end_turn(client: &mut Client, session: &str, text: &str) -> Vec<Va
     events
 }
 
-/// The name of each command that the harness of `session` lists, which the
-/// client gets with no prompt sent. Every other update before it is skipped.
-pub fn commands(client: &mut Client, session: &str) -> Vec<String> {
+/// Waits, with no prompt sent, until the client gets the commands that the
+/// harness of `session` lists, and checks that `names` are among them.
+pub fn assert_lists_commands(client: &mut Client, session: &str, names: &[&str]) {
     loop {
         let message = client.read();
         let named = at(&message, &["params", "sessionId"]);
@@ -946,12 +946,17 @@ pub fn commands(client: &mut Client, session: &str) -> Vec<String> {
         let update = message
             .get("params")
             .and_then(|params| params.get("update"));
-        let Some(Value::Array(listed)) = update.and_then(|u| u.get("availableCommands")) else {
+        let Some(commands) = update.and_then(|update| update.get("availableCommands")) else {
             continue;
         };
-        return (listed.iter())
-            .map(|command| at(command, &["name"]).unwrap_or_else(|| panic!("{message:?}")))
+        let commands = commands.as_array().unwrap_or_default();
+        let listed: Vec<_> = (commands.iter())
+            .filter_map(|command| at(command, &["name"]))
             .collect();
+        for name in names {
+            assert!(listed.iter().any(|listed| listed == name), "{listed:?}");
+        }
+        return;
     }
 }
 

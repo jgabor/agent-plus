@@ -2627,18 +2627,20 @@ is one. The same holds for a server that breaks the format of the file that an
   and hooks objects.
 
 A file that a manifest reaches twice, such as a default location that it
-names again, or a command inside two folders that it lists, is read once, as
-the first component that reached it. Except in `.codex-plugin/plugin.json`,
-a skill inside a skill read before belongs to it, so the order of a Claude
-Code manifest's `skills` matters: `["./extra/a", "./extra/a/sub"]` gives the
-skill `a`, and `["./extra/a/sub", "./extra/a"]` gives `sub` and `a`.
+names again, is read once, as the first component that reached it. Except in
+`.codex-plugin/plugin.json`, a skill inside a skill read before belongs to
+it, so the order of a Claude Code manifest's `skills` matters:
+`["./extra/a", "./extra/a/sub"]` gives the skill `a`, and
+`["./extra/a/sub", "./extra/a"]` gives `sub` and `a`.
 
-`ap` names the commands of a Claude Code plugin as Claude Code does, except
-for one inside two folders that its manifest lists.
+`ap` names the commands of a Claude Code plugin as Claude Code does.
 
 - A file that the `commands` key names is read before each folder that it
   names, so `["./commands", "./commands/x/b.md"]` gives the command `b`, and
   not `x:b`.
+- A command inside two folders that the key names takes its name from the
+  nearer one, whatever their order, so `["./a", "./a/b"]` gives the command
+  `x` for `a/b/x.md`, and not `b:x`.
 - In an object, a `source` can be a folder, whose commands take their names
   from their files and folders, and nothing else in the object.
 - A folder with a `SKILL.md`, with `SKILL` in any case, gives one command,

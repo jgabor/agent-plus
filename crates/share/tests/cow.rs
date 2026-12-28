@@ -1735,9 +1735,8 @@ fn open_directories_stop_at_the_listing_bound() {
     assert_eq!(guest.opendir(dir), Err(libc::EMFILE));
 }
 
-/// The inode number the guest sees at `path`, from `stat` and from the list
-/// of its directory. The guest forgets the file afterwards, as its kernel does
-/// with one that nothing uses.
+/// The inode number that a `stat` of `path` gives the guest, which forgets the
+/// file afterwards, as its kernel does with one that nothing uses.
 fn inode_of(guest: &mut Guest, path: &str) -> u64 {
     let (parent, name) = path.rsplit_once('/').unwrap_or(("", path));
     let parent = guest.walk(parent).unwrap();
@@ -1745,9 +1744,14 @@ fn inode_of(guest: &mut Guest, path: &str) -> u64 {
     let (error, attr) = guest.call(GETATTR, node, &[0; 16]);
     assert_eq!(error, 0, "{path}");
     guest.call(FORGET, node, &u64::MAX.to_le_bytes());
-    let inode = u64::from_le_bytes(attr[16..24].try_into().unwrap());
-    assert_eq!(guest.list_inodes(parent)[name], inode, "{path}");
-    inode
+    u64::from_le_bytes(attr[16..24].try_into().unwrap())
+}
+
+/// The inode number that the list of its directory gives the guest for `path`.
+fn listed_inode_of(guest: &mut Guest, path: &str) -> u64 {
+    let (parent, name) = path.rsplit_once('/').unwrap_or(("", path));
+    let parent = guest.walk(parent).unwrap();
+    guest.list_inodes(parent)[name]
 }
 
 // spec(SHARE): In a copy-on-write share, a file or a directory keeps its inode number, even once the agent changes or renames it.
@@ -1765,18 +1769,22 @@ fn a_file_or_a_directory_keeps_its_inode_number() {
     let before = paths.map(|path| inode_of(&mut guest, path));
     let different: BTreeSet<_> = before.iter().collect();
     assert_eq!(different.len(), paths.len(), "{before:?}");
-    assert_eq!(paths.map(|path| inode_of(&mut guest, path)), before);
+    let unchanged = |guest: &mut Guest| {
+        assert_eq!(paths.map(|path| inode_of(guest, path)), before);
+        assert_eq!(paths.map(|path| listed_inode_of(guest, path)), before);
+    };
+    unchanged(&mut guest);
 
     // The agent writes each file, first beneath your directory, which has
     // no change of its own then, and changes each directory.
     for path in ["dir/nested.txt", "hello.txt", "made/file"] {
         guest.overwrite(path, b"the agent's").unwrap();
-        assert_eq!(paths.map(|path| inode_of(&mut guest, path)), before);
+        unchanged(&mut guest);
     }
     for path in ["dir", "made"] {
         let node = guest.walk(path).unwrap();
         assert_eq!(guest.setattr(node, FATTR_MODE, 0, 0o700), 0);
-        assert_eq!(paths.map(|path| inode_of(&mut guest, path)), before);
+        unchanged(&mut guest);
     }
 
     assert_eq!(guest.rename(1, b"hello.txt", 1, b"moved.txt", 0), 0);

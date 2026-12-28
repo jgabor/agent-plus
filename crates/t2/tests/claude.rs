@@ -919,7 +919,8 @@ fn claude_code_enters_a_worktree_in_a_shared_repository() {
         .find_map(|request| request.split_once(r#""type":"tool_result""#))
         .unwrap_or_else(|| panic!("no tool gave a result: {asked:?}"))
         .1;
-    assert!(result.contains("Created worktree at "), "{result}");
+    let entered = "The session is now working in the worktree.";
+    assert!(result.contains(entered), "{result}");
 }
 
 /// Builds a Claude Code agent whose plugin has the servers `notes`, which

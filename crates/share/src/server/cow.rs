@@ -448,6 +448,10 @@ pub(super) struct Cow {
     /// file share the file it checked. The root already leads there, by
     /// `..`, so it reaches nothing more.
     descriptors: OwnedFd,
+    /// The inode numbers of a share of your files. A share of kept state has
+    /// none, and shows a node as its number, because a file that another run
+    /// renamed gets a new one.
+    inodes: Option<RefCell<inodes::Inodes>>,
     next_node: u64,
     next_handle: u64,
 }
@@ -1519,6 +1523,9 @@ impl Cow {
         listed: Option<(BTreeSet<Vec<u8>>, Store)>,
         kept: Kept,
     ) -> io::Result<Self> {
+        let stat = root.as_ref().map(|root| sys::fstat(root.as_fd()));
+        let numbers = |stat: libc::stat| RefCell::new(inodes::Inodes::new(stat.st_dev));
+        let inodes = stat.transpose()?.map(numbers);
         Ok(Self {
             root,
             only: None,
@@ -1547,6 +1554,7 @@ impl Cow {
             locks: BTreeMap::new(),
             held: Vec::new(),
             descriptors: descriptors()?,
+            inodes,
             next_node: ROOT + 1,
             next_handle: 1,
         })
@@ -2071,7 +2079,7 @@ impl Cow {
         let stat = sys::fstat(lower.as_fd()).map_err(errno)?;
         self.base(path, Some(&stat))?;
         let mode = stat.st_mode & PERMISSIONS;
-        let (entry, moves) = match stat.st_mode & libc::S_IFMT {
+        let (entry, moves, copy) = match stat.st_mode & libc::S_IFMT {
             libc::S_IFDIR => {
                 if view.upper.is_none() {
                     self.mkdir_upper(path)?;
@@ -2081,7 +2089,10 @@ impl Cow {
                     mode,
                     opaque: false,
                 };
-                return self.set(path, entry);
+                let copy = file_id(self.open_upper(path, PATH_FLAGS)?.as_fd())?;
+                self.set(path, entry)?;
+                self.trade(copy, &stat);
+                return Ok(());
             }
             kind => {
                 let copy = self.create_upper(path, libc::O_WRONLY)?;
@@ -2108,7 +2119,7 @@ impl Cow {
                         libc::S_IFREG => self.ready_moves(path, &stat)?,
                         _ => Moves::default(),
                     };
-                    Ok((entry, moves))
+                    Ok((entry, moves, file_id(copy.as_fd())?))
                 })();
                 // Removing the copy may need the descriptor it holds, as
                 // when the move failed with `EMFILE`.
@@ -2124,6 +2135,7 @@ impl Cow {
             }
         };
         self.keep(path, entry)?;
+        self.trade(copy, &stat);
         // What the guest has open of your file reads the copy from now on,
         // and its locks are taken there, as well as the ones it holds. The
         // locks it holds on your file hold until it lets them go.
@@ -2222,15 +2234,36 @@ impl Cow {
 
     /// The attributes of `node`, which `view` shows.
     fn attributes(&self, node: u64, view: &View) -> Result<libc::stat, i32> {
-        let mut stat = view.stat()?;
-        stat.st_ino = node;
+        self.numbered(node, view.stat()?)
+    }
+
+    /// The attributes `stat` of the file that is `node`, with the inode
+    /// number the guest sees.
+    fn numbered(&self, node: u64, mut stat: libc::stat) -> Result<libc::stat, i32> {
+        stat.st_ino = self.shown((stat.st_dev, stat.st_ino))?.unwrap_or(node);
         Ok(stat)
+    }
+
+    /// The number the guest sees for `file`, a filesystem and an inode, in a
+    /// share of your files.
+    fn shown(&self, file: (u64, u64)) -> Result<Option<u64>, i32> {
+        let shown = |inodes: &RefCell<inodes::Inodes>| inodes.borrow_mut().shown(file.0, file.1);
+        self.inodes.as_ref().map(shown).transpose()
+    }
+
+    /// Gives `copy`, a filesystem and an inode, the number of your file that
+    /// `stat` describes, whose place it takes.
+    fn trade(&self, copy: (u64, u64), stat: &libc::stat) {
+        if let Some(inodes) = &self.inodes {
+            (inodes.borrow_mut()).trade(copy, (stat.st_dev, stat.st_ino));
+        }
     }
 
     /// Gives the guest a node for `path`, and answers with its entry.
     fn remember(&mut self, path: Vec<u8>) -> Answer {
         let view = self.view(&path)?;
         let mut stat = view.stat()?;
+        let shown = self.shown((stat.st_dev, stat.st_ino))?;
         let node = match self.paths.get(&path) {
             Some(&node) if !self.reads_another(node, &stat)? => {
                 let found = self.nodes.get_mut(&node).ok_or(libc::EIO)?;
@@ -2251,7 +2284,7 @@ impl Cow {
                 node
             }
         };
-        stat.st_ino = node;
+        stat.st_ino = shown.unwrap_or(node);
         Ok(entry(node, &stat, self.owner))
     }
 
@@ -2290,20 +2323,18 @@ impl Cow {
     /// has the file a handle holds open.
     fn getattr(&self, node: u64, body: &[u8]) -> Answer {
         if let Some(fd) = self.reading(node) {
-            let mut stat = sys::fstat(fd.as_fd()).map_err(errno)?;
-            stat.st_ino = node;
-            return Ok(attr_out(&stat, self.owner));
+            let stat = sys::fstat(fd.as_fd()).map_err(errno)?;
+            return Ok(attr_out(&self.numbered(node, stat)?, self.owner));
         }
         match self.path(node) {
             Ok(path) => {
-                let mut stat = match (self.view(&path), &self.only) {
+                let stat = match (self.view(&path), &self.only) {
                     (Err(libc::ESTALE), Some(only)) => {
                         sys::fstat(only.file.as_fd()).map_err(errno)?
                     }
                     (view, _) => view?.stat()?,
                 };
-                stat.st_ino = node;
-                Ok(attr_out(&stat, self.owner))
+                Ok(attr_out(&self.numbered(node, stat)?, self.owner))
             }
             Err(libc::ENOENT) if u32_at(body, 0).ok_or(libc::EINVAL)? & GETATTR_FH != 0 => {
                 let Some(Handle::File { fd, mode, .. }) =
@@ -2313,8 +2344,7 @@ impl Cow {
                 };
                 let mut stat = sys::fstat(fd.as_fd()).map_err(errno)?;
                 stat.st_mode = *mode;
-                stat.st_ino = node;
-                Ok(attr_out(&stat, self.owner))
+                Ok(attr_out(&self.numbered(node, stat)?, self.owner))
             }
             Err(error) => Err(error),
         }
@@ -2409,11 +2439,11 @@ impl Cow {
     /// the agent's entries, and yours where it has none.
     fn listing(&self, path: &[u8], view: &View) -> Result<Vec<Dirent>, i32> {
         let mut listed = BTreeMap::new();
-        let ino = |name: &[u8], host: u64| {
-            self.paths
-                .get(&join(path, name))
-                .copied()
-                .unwrap_or(1 << 63 | host)
+        // The number of `name`, which a directory on `device` lists as `host`.
+        let ino = |device, name: &[u8], host| -> Result<u64, i32> {
+            let node = || self.paths.get(&join(path, name)).copied();
+            let shown = self.shown((device, host))?.or_else(node);
+            Ok(shown.unwrap_or(1 << 63 | host))
         };
         let mut uppers = Vec::new();
         if let Some(upper) = &view.upper {
@@ -2427,6 +2457,7 @@ impl Cow {
             uppers.push((store.tree.as_fd(), true));
         }
         for (upper, kept) in uppers {
+            let (device, _) = file_id(upper)?;
             for (name, _, host) in names(upper)? {
                 if self.is_listed(&join(path, &name)) != kept {
                     continue;
@@ -2436,16 +2467,20 @@ impl Cow {
                     Some(entry) => entry.mode() >> 12,
                     None => libc::S_IFDIR >> 12,
                 };
-                let ino = ino(&name, host);
+                let ino = ino(device, &name, host)?;
                 listed.insert(name.clone(), Dirent { ino, kind, name });
             }
         }
         if let Some(lower) = &view.lower {
+            let (device, _) = file_id(lower.as_fd())?;
             for (name, kind, host) in names(lower.as_fd())? {
-                if listed.contains_key(&name) || self.entries.contains_key(&join(path, &name)) {
+                // A directory in the tree with no entry shows yours, if you
+                // have one.
+                let covered = listed.contains_key(&name) && kind != libc::DT_DIR;
+                if covered || self.entries.contains_key(&join(path, &name)) {
                     continue;
                 }
-                let ino = ino(&name, host);
+                let ino = ino(device, &name, host)?;
                 let kind = u32::from(kind);
                 listed.insert(name.clone(), Dirent { ino, kind, name });
             }
@@ -3148,8 +3183,7 @@ impl Cow {
                 .times
                 .set_unnamed(fd.as_fd(), &[access, modify])?;
         }
-        let mut stat = sys::fstat(fd.as_fd()).map_err(errno)?;
-        stat.st_ino = node;
+        let mut stat = self.numbered(node, sys::fstat(fd.as_fd()).map_err(errno)?)?;
         if valid & FATTR_MODE != 0 {
             self.set_handle_modes(node, libc::S_IFREG | word(68)? & PERMISSIONS);
         }

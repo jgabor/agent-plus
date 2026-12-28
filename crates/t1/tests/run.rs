@@ -6665,17 +6665,15 @@ fn persist_home_keeps_nothing_where_a_share_was_when_it_hides_the_image() {
     assert_eq!(shell(hide), "image\n".repeat(3));
 
     // The agent can keep its own files beside a share in the home.
-    let shares = "SHARE ./app ~/work/app ro\nSHARE ./app ~/gone/app ro\n\
+    let shares = "SHARE ./app ~/work/app ro\nSHARE ./app ~/gone/two/app ro\n\
+                  SHARE ./app/mine.txt ~/gone/two/mine.txt ro\n\
                   SHARE ./app/mine.txt ~/flat/deep/mine.txt ro\n";
     scratch.build("home", &fake(&format!("{agentfile}{shares}")));
-    let look = "cat work/app/mine.txt gone/app/mine.txt flat/deep/mine.txt; ls -A work gone; \
-                echo own >> flat/deep/own.txt";
+    let look = "cat work/app/mine.txt gone/two/app/mine.txt flat/deep/mine.txt; \
+                ls -A work gone gone/two; echo own >> flat/deep/own.txt";
     for _ in 0..2 {
-        let shown = "work:\napp\n";
-        assert_eq!(
-            shell(look),
-            format!("{}gone:\napp\n\n{shown}", "shared\n".repeat(3))
-        );
+        let listed = "gone:\ntwo\n\ngone/two:\napp\nmine.txt\n\nwork:\napp\n";
+        assert_eq!(shell(look), "shared\n".repeat(3) + listed);
     }
 
     // A run without the shares finds what it would have without the ones

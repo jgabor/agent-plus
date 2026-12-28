@@ -6,6 +6,9 @@
 pub const UPPER: &str = "upper";
 /// The directory in an overlay's share that overlayfs works in.
 pub const WORK: &str = "work";
+/// The file in an overlay's share that names what the guest made in the upper
+/// layer for other shares to mount on, each by its guest path and a NUL.
+pub const MADE: &str = "made";
 
 /// The tag of the virtio-fs device that serves the share at `index`, in
 /// the order the host lists them. A tag holds at most 36 bytes.

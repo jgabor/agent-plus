@@ -15,6 +15,10 @@
 //! has them. When the run ends, `ap run` adds `EXITED <status>`, the status
 //! it exits with, once its run process has exited.
 //!
+//! The lines after `STARTED` aren't synced, so a power loss can leave zeros
+//! in their place. Such a record still says whose run it is, and
+//! [`Run::damage`] what it lost.
+//!
 //! While a run is active, an exclusive lock on its record is held. `ap run`
 //! takes it with [`Runs::lock`], and its run process and the share server
 //! that keeps its pending changes each hold a copy of what it opened, which
@@ -57,7 +61,7 @@ use std::path::{Path, PathBuf};
 
 use std::os::unix::ffi::OsStringExt;
 
-use crate::agents::{Agents, names_image};
+use crate::agents::{Agents, Unreadable, names_image};
 use crate::layers::{create_partial, create_private_dir, sync_up_from};
 
 /// Why a transcript lacks some of its run.
@@ -124,6 +128,16 @@ pub struct Run {
     /// chain's first run, then each run below it, down to the run that
     /// called it. A run that you started has none.
     pub chain: Vec<String>,
+    /// The first line of the record that couldn't be read, if there is one.
+    pub damage: Option<String>,
+}
+
+/// The result of [`Runs::list`]: the runs whose records say which agent they
+/// started, and when, and the records that don't, each in no order.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ListedRuns {
+    pub runs: Vec<Run>,
+    pub unreadable: Vec<Unreadable>,
 }
 
 /// A port that a run forwards from the guest to your host.
@@ -280,6 +294,7 @@ impl Runs {
             exited: None,
             ports: Vec::new(),
             chain: Vec::new(),
+            damage: None,
         };
         Ok(run)
     }
@@ -296,26 +311,32 @@ impl Runs {
         })
     }
 
-    /// Every run the store has, in no order.
-    pub fn list(&self) -> io::Result<Vec<Run>> {
+    /// Every run the store has. One record that can't be read doesn't hide
+    /// the rest.
+    pub fn list(&self) -> io::Result<ListedRuns> {
+        let mut listed = ListedRuns::default();
         let entries = match fs::read_dir(&self.dir) {
             Ok(entries) => entries,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(listed),
             Err(error) => return Err(error),
         };
-        let mut runs = Vec::new();
         for entry in entries {
             let file = entry?.file_name();
             // A partial record starts with a dot, which no name has.
             let Some(name) = file.to_str().filter(|name| valid_run_name(name)) else {
                 continue;
             };
-            // `ap rm` may have removed it since.
-            if let Some(run) = self.get(name)? {
-                runs.push(run);
+            match self.get(name) {
+                Ok(Some(run)) => listed.runs.push(run),
+                // `ap rm` may have removed it since.
+                Ok(None) => {}
+                Err(error) => listed.unreadable.push(Unreadable {
+                    name: name.to_owned(),
+                    error: error.to_string(),
+                }),
             }
         }
-        Ok(runs)
+        Ok(listed)
     }
 
     /// Creates the log of the run with this name, which must have none.
@@ -649,42 +670,55 @@ fn check_run_name(name: &str) -> io::Result<()> {
     ))
 }
 
+/// Reads a record, and notes the first line that is bad in
+/// [`Run::damage`]. It fails only without the agent or the start.
 fn read_record(name: &str, text: &str) -> Result<Run, String> {
     let mut agent = None;
     let mut started = None;
     let mut exited = None;
     let mut ports = Vec::new();
     let mut chain = None;
+    let mut damage = None;
     for line in text.lines() {
-        match line.split_once(' ') {
+        let read = match line.split_once(' ') {
             Some(("AGENT", value)) if agent.is_none() && names_image(value) => {
                 agent = Some(value.to_owned());
+                true
             }
             Some(("STARTED", value)) if started.is_none() => {
-                started = Some(value.parse().map_err(|_| format!("bad line {line:?}"))?);
+                started = value.parse().ok();
+                started.is_some()
             }
             Some(("EXITED", value)) if exited.is_none() => {
-                exited = Some(value.parse().map_err(|_| format!("bad line {line:?}"))?);
+                exited = value.parse().ok();
+                exited.is_some()
             }
             Some(("PORT", value)) => {
                 let port = (value.split_once(' '))
                     .and_then(|(guest, host)| Some((port(guest)?, port(host)?)))
                     .map(|(guest, host)| Forward { host, guest });
-                ports.push(port.ok_or_else(|| format!("bad line {line:?}"))?);
+                ports.extend(port);
+                port.is_some()
             }
             Some(("CHAIN", names)) if chain.is_none() && names.split(' ').all(valid_run_name) => {
                 chain = Some(names.split(' ').map(str::to_owned).collect());
+                true
             }
-            _ => return Err(format!("bad line {line:?}")),
+            _ => false,
+        };
+        if !read {
+            damage.get_or_insert_with(|| format!("bad line {line:?}"));
         }
     }
+    let missing = |line: &str| damage.clone().unwrap_or_else(|| format!("no {line} line"));
     Ok(Run {
         name: name.to_owned(),
-        agent: agent.ok_or("no AGENT line")?,
-        started: started.ok_or("no STARTED line")?,
+        agent: agent.ok_or_else(|| missing("AGENT"))?,
+        started: started.ok_or_else(|| missing("STARTED"))?,
         exited,
         ports,
         chain: chain.unwrap_or_default(),
+        damage,
     })
 }
 
@@ -844,7 +878,7 @@ mod tests {
     }
 
     #[test]
-    fn a_record_reads_back_and_a_bad_one_is_an_error() {
+    fn a_record_reads_back_and_a_bad_line_is_damage_or_an_error() {
         let run = read_record("k3x9q2mf", "AGENT notes\nSTARTED 12\n").unwrap();
         assert_eq!(run.agent, "notes");
         assert_eq!(run.started, 12);
@@ -857,28 +891,45 @@ mod tests {
         let forward = |host, guest| Forward { host, guest };
         assert_eq!(run.ports, [forward(5174, 5173), forward(9000, 8080)]);
         assert_eq!(run.chain, Vec::<String>::new());
+        assert_eq!(run.damage, None);
         let text = "AGENT notes\nSTARTED 12\nCHAIN k3x9q2mf a1b2c3d4\nEXITED 143\n";
         let run = read_record("e5f6g7h8", text).unwrap();
         assert_eq!(run.chain, ["k3x9q2mf", "a1b2c3d4"]);
+        assert_eq!(run.damage, None);
         for bad in [
             "",
             "AGENT notes\n",
             "STARTED 12\n",
             "AGENT Notes\nSTARTED 12\n",
             "AGENT notes\nSTARTED soon\n",
-            "AGENT notes\nAGENT notes\nSTARTED 12\n",
-            "AGENT notes\nSTARTED 12\nPORT 80\n",
-            "AGENT notes\nSTARTED 12\nPORT 80 0\n",
-            "AGENT notes\nSTARTED 12\nPORT 80 65536\n",
-            "AGENT notes\nSTARTED 12\nPORT 80 80 80\n",
-            "AGENT notes\nSTARTED 12\nEXITED 256\n",
-            "AGENT notes\nSTARTED 12\nEXITED 1\nEXITED 2\n",
-            "AGENT notes\nSTARTED 12\nCHAIN \n",
-            "AGENT notes\nSTARTED 12\nCHAIN k3x9q2mf  a1b2c3d4\n",
-            "AGENT notes\nSTARTED 12\nCHAIN K3x9q2mf\n",
-            "AGENT notes\nSTARTED 12\nCHAIN a\nCHAIN b\n",
+            "\0\0\0\0\0\0\0\0",
         ] {
             assert!(read_record("k3x9q2mf", bad).is_err(), "{bad:?}");
+        }
+        // A record that says whose run it is, and when it started, reads as
+        // it would without its bad lines.
+        for (damaged, kept) in [
+            ("\0\0\0\0\0\0\0\0\0", ""),
+            ("PORT 80 80\n\0\0\0\0\0\0\0\0\0", "PORT 80 80\n"),
+            ("AGENT other\n", ""),
+            ("STARTED 13\n", ""),
+            ("PORT 80\n", ""),
+            ("PORT 80 0\n", ""),
+            ("PORT 80 65536\n", ""),
+            ("PORT 80 80 80\n", ""),
+            ("EXITED 256\n", ""),
+            ("EXITED 1\nEXITED 2\n", "EXITED 1\n"),
+            ("CHAIN \n", ""),
+            ("CHAIN k3x9q2mf  a1b2c3d4\n", ""),
+            ("CHAIN K3x9q2mf\n", ""),
+            ("CHAIN a\nCHAIN b\n", "CHAIN a\n"),
+        ] {
+            let read = |lines: &str| {
+                read_record("k3x9q2mf", &format!("AGENT notes\nSTARTED 12\n{lines}")).unwrap()
+            };
+            let mut run = read(damaged);
+            assert!(run.damage.take().is_some(), "{damaged:?}");
+            assert_eq!(run, read(kept), "{damaged:?}");
         }
     }
 }

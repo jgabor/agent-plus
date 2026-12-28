@@ -82,11 +82,10 @@ pub struct Agent {
     pub declared: Vec<Declared>,
 }
 
-/// An entry in the store's agents directory that [`Agents::list`] couldn't
-/// read as an agent record.
+/// A record that [`Agents::list`] or [`crate::Runs::list`] couldn't read.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Unreadable {
-    /// The entry's name in the agents directory.
+    /// The name of its file.
     pub name: String,
     /// Why it couldn't be read.
     pub error: String,

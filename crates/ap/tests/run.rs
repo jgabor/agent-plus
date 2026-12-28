@@ -2291,7 +2291,7 @@ fn a_build_context_replaced_by_a_link_to_home_shares_nothing() {
     let runs = ::store::Runs::new(scratch.home.join(".local/share/ap"));
     let counts = || {
         (
-            runs.list().unwrap().len(),
+            runs.list().unwrap().runs.len(),
             runs.list_pending().unwrap().len(),
         )
     };

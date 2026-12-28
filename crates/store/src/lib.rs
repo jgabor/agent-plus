@@ -28,8 +28,8 @@ pub use layers::{
 };
 pub use repositories::{Repositories, state};
 pub use runs::{
-    Forward, Held, NAME_ALPHABET, NAME_LEN, PendingShare, Run, Runs, TranscriptMark, moved,
-    random_name, record_chain, record_exit, record_ports, remove_tree, valid_run_name,
+    Forward, Held, ListedRuns, NAME_ALPHABET, NAME_LEN, PendingShare, Run, Runs, TranscriptMark,
+    moved, random_name, record_chain, record_exit, record_ports, remove_tree, valid_run_name,
 };
 
 /// Compresses `data` into one zstd frame at a zstd level: `1` to `22`, or a

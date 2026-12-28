@@ -3359,6 +3359,8 @@ those can run commands.
     a file there does.
   - A shared file is applied as a file, even if a `.git` directory or a
     `.gitignore` file lies beside it, because neither is in its share.
+    A shared file's directory that you can search but not list stops
+    neither `ap diff` nor `ap apply`.
   - If you can read a file of yours larger than 512 MiB, `ap diff` shows it
     as a binary file.
     Neither it nor `ap apply` reads such a file to compare it with the

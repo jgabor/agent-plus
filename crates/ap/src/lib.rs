@@ -42,8 +42,8 @@ pub mod window;
 /// name.
 pub const VERSION: &str = concat!("ap ", env!("CARGO_PKG_VERSION"));
 
-/// Formats a line-scoped diagnostic (`<shown>:<line>: <message>`), escaping
-/// control characters and bidirectional overrides in `message`.
+/// Formats a line-scoped diagnostic (`<shown>:<line>: <message>`), with
+/// `message` as [`agentfile::printable`] escapes it.
 pub fn diagnostic_at(
     shown: impl std::fmt::Display,
     line: usize,

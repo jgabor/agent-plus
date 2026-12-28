@@ -18,9 +18,7 @@ use std::fmt::{self, Display};
 use std::io::{self, Write};
 
 /// `value`, which a source, an agent, or a remote chose, as a message shows
-/// it: with each control character, bidirectional control, and whitespace
-/// other than a space as `\u{<hex>}`, as [`agentfile::printable`] escapes
-/// it.
+/// it, as [`agentfile::printable`] escapes it.
 pub fn chosen(value: impl Display) -> impl Display {
     Chosen(value)
 }

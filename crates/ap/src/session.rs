@@ -522,16 +522,16 @@ impl ModelRecorder {
     }
 }
 
-/// `text` with newlines kept and every other control character, bidirectional
-/// control, and non-space whitespace escaped as `\u{<hex>}`, as approval
-/// prompts show them.
+/// `text`, which is prose, with newlines kept, and every other control
+/// character, bidirectional control, and non-space whitespace escaped as
+/// `\u{<hex>}`, as approval prompts show them.
 pub fn escape_multiline(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for (index, line) in text.split('\n').enumerate() {
         if index > 0 {
             out.push('\n');
         }
-        out.push_str(&agentfile::printable(line));
+        out.push_str(&agentfile::printable_prose(line));
     }
     out
 }
@@ -1212,6 +1212,13 @@ mod tests {
             (false, call("1", "wait", ToolStatus::InProgress)),
         ]);
         assert_eq!(logged, "> Wait.\ntool: wait (in_progress)\n");
+    }
+
+    #[test]
+    fn emoji_in_the_agent_s_text_and_a_prompt_stay_whole() {
+        let emoji = "\u{26a0}\u{fe0f} \u{1f469}\u{200d}\u{1f4bb}\n";
+        let logged = log(&[(true, prompt(emoji)), (false, text(emoji))]);
+        assert_eq!(logged, format!("> {emoji}{emoji}"));
     }
 
     #[test]

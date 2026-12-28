@@ -3904,12 +3904,13 @@ address that a name resolves to as one of them.
 - **Name checks.** When a host or URL rule decides a connection, or when no rule
   decides one to a harness host, the attributed name must agree with whatever
   the protocol shows without decrypting: the TLS server name (SNI), or the
-  `Host` header of plain HTTP. Any other connection skips this check, so under
-  `NETWORK +`, clients that resolve names on their own (DNS over HTTPS,
-  hard-coded addresses) keep working. For an address from the pool, the proxy
-  resolves the name itself and connects only to the addresses it gets. It
-  resolves through your host's resolver configuration as it is at each
-  connection, which on Linux is `/etc/hosts` and the servers in
+  `Host` header of plain HTTP. That includes a connection that the default
+  allows to a harness host at a cloud metadata or local address. Any other
+  connection skips this check, so under `NETWORK +`, clients that resolve names
+  on their own (DNS over HTTPS, hard-coded addresses) keep working. For an
+  address from the pool, the proxy resolves the name itself and connects only to
+  the addresses it gets. It resolves through your host's resolver configuration
+  as it is at each connection, which on Linux is `/etc/hosts` and the servers in
   `/etc/resolv.conf`, so a run follows your host to another network. On Linux, a
   name that your host resolves only through another source, such as a `.local`
   name through mDNS, gets no address. On a Mac, `ap` asks macOS's own resolver,

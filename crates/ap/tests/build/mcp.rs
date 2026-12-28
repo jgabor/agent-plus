@@ -243,7 +243,7 @@ fn a_source_with_both_files_is_read_from_the_targets_own() {
     }
 }
 
-// spec(Build): Layers are independent, so changing one instruction rebuilds only that layer.
+// spec(Build): Layers are independent, so a change rebuilds only the layers made from what changed, such as the configuration layer for a new `SYSTEM`, or that layer and the plugin's own for a new `PLUGIN` under Codex.
 #[test]
 fn an_mcp_layer_is_a_hit_until_a_file_in_it_changes() {
     let scratch = Scratch::new("mcp-hit");

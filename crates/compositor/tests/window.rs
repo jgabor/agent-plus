@@ -1487,7 +1487,9 @@ fn another_window_gets_the_keyboard_once_the_one_that_has_it_closes_or_hides() {
     main.hear(&compositor);
     assert_eq!(main.client.typed, "y");
     click(&compositor, 10, 10);
-    assert_eq!(main.pointed(&compositor), ["enter", "press", "release"]);
+    // The key's report told it of the pointer, before the click moved it.
+    let clicked = ["enter", "motion", "press", "release"];
+    assert_eq!(main.pointed(&compositor), clicked);
 
     // A window that doesn't have the keyboard closes, over the one that has.
     let mut other = Opened::new(&compositor, "other", None);

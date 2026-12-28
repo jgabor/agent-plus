@@ -62,8 +62,8 @@
 //! that the unmapped window isn't active, or the probe fails, and it calls
 //! `key` for `a`. Then it maps that window again, and once that has X's input
 //! focus, calls `launch` for `/x11-client` again. It makes the third window
-//! transient for the first, which is under both, and destroys the third. Once
-//! X's input focus is on the first, it calls `key` for `b`, and `windows`. It
+//! transient for the first, which is under both, and once the compositor has
+//! read that, destroys the third. Once X's input focus is on the first, it calls `key` for `b`, and `windows`. It
 //! prints the answers to `key` and that list as above, then `x11`, its
 //! length, a newline, and the four lines that the first client printed for
 //! the keys. The clients keep their other windows until the machine powers
@@ -353,6 +353,7 @@ fn batch() -> Vec<u8> {
 /// module says, and returns what it prints.
 #[cfg(target_os = "linux")]
 fn x11() -> Vec<u8> {
+    use x11rb::connection::Connection as _;
     use x11rb::protocol::xproto::{AtomEnum, ConnectionExt as _, PropMode};
     use x11rb::wrapper::ConnectionExt as _;
 
@@ -393,6 +394,12 @@ fn x11() -> Vec<u8> {
     let third = other(&[window, second]);
     let (name, kind) = (AtomEnum::WM_TRANSIENT_FOR, AtomEnum::WINDOW);
     (display.change_property32(PropMode::REPLACE, third, name, kind, &[window])).unwrap();
+    // The compositor asks X for each property as it hears that it changed,
+    // in order, so once it has the class, it has what the window is for.
+    let (name, class) = (AtomEnum::WM_CLASS, b"third\0third\0");
+    (display.change_property8(PropMode::REPLACE, third, name, AtomEnum::STRING, class)).unwrap();
+    display.flush().unwrap();
+    windows_until(|said| said.contains(r#""app_id":"third""#));
     display.destroy_window(third).unwrap().check().unwrap();
     focused(&display, window);
     answers.push(ask(&call("key", r#"{"keys":"b"}"#)));

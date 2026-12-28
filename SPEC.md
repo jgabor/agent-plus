@@ -5334,6 +5334,9 @@ standard error.
   replaced, the transcript leaves that turn out. If the run added no other
   turn, `ap trace` then says on standard error that the transcript leaves
   something out.
+- An image that you add to a prompt isn't in the transcript, and `ap trace`
+  doesn't say that it's missing, because Antigravity replays only the prompt's
+  text.
 
 #### ap acp under Antigravity
 

@@ -280,10 +280,9 @@ impl Filter {
     /// but `ESC SP G`, which selects 8-bit controls.
     fn coding(&mut self, byte: u8, out: &mut Vec<u8>) {
         if is_ignored_inside(byte) || is_intermediate(byte) {
-            if !self.hold(byte) {
-                self.discard();
-            }
+            self.hold_or_overflow(byte);
         } else if match &intermediates(&self.held)[..] {
+            _ if self.overflowed => false,
             b"%" => byte == b'G',
             b" " => byte != b'G',
             _ => false,
@@ -307,12 +306,7 @@ impl Filter {
                     self.pass(out);
                 }
             }
-            _ => {
-                if !self.hold(byte) {
-                    self.held.clear();
-                    self.overflowed = true;
-                }
-            }
+            _ => self.hold_or_overflow(byte),
         }
     }
 
@@ -355,7 +349,7 @@ impl Filter {
     /// only a few bytes of a long one are ever held.
     fn osc_key(&mut self, byte: u8, out: &mut Vec<u8>) {
         if !self.hold(byte) {
-            self.remove(out);
+            self.remove_from(byte, out);
             return;
         }
         if byte != BEL && is_ignored_inside(byte) {
@@ -446,7 +440,7 @@ impl Filter {
             }
             _ => {
                 if !self.hold(byte) {
-                    self.remove(out);
+                    self.remove_from(byte, out);
                 }
             }
         }
@@ -462,14 +456,25 @@ impl Filter {
         self.held.extend_from_slice(introducer);
     }
 
-    /// Keeps a byte of the sequence, or returns false if there is no room.
+    /// Keeps a byte of the sequence, or returns false if there is no room. The
+    /// few bytes that change the state are kept without asking, so the length
+    /// can already be past the limit.
     fn hold(&mut self, byte: u8) -> bool {
         let limit = if self.in_image() { MAX_IMAGE } else { MAX_HELD };
-        if self.held.len() == limit {
+        if self.held.len() >= limit {
             return false;
         }
         self.held.push(byte);
         true
+    }
+
+    /// Keeps a byte of a sequence that its final byte ends. One with no room for
+    /// it is removed once that byte comes.
+    fn hold_or_overflow(&mut self, byte: u8) {
+        if !self.hold(byte) {
+            self.held.clear();
+            self.overflowed = true;
+        }
     }
 
     fn pass(&mut self, out: &mut Vec<u8>) {

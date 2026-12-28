@@ -558,6 +558,42 @@ fn an_oversized_sequence_is_dropped_without_holding_it_all() {
 }
 
 #[test]
+fn controls_after_the_esc_do_not_lift_the_limit_on_a_sequence() {
+    // What starts the sequence, what it takes any amount of, and what ends it.
+    for (start, more, end) in [
+        (&b"["[..], b'1', &b"m"[..]),
+        (b"]", b'1', b"\x07"),
+        (b"]1337;", b'\n', b"a=b\x07"),
+        (b"P", b'1', b"q\x1b\\"),
+        (b"%", b'\n', b"G"),
+        (b" ", b'\n', b"F"),
+        (b"_G", b'1', b"\x1b\\"),
+        (b"X", b'1', b"\x1b\\"),
+        (b"^", b'1', b"\x1b\\"),
+    ] {
+        // The last byte of `start` is the first past the limit of 256. An
+        // image has a limit of its own, which `more` reaches.
+        let mut input = b"a\x1b".to_vec();
+        input.resize(input.len() + 256 - start.len(), b'\n');
+        input.extend(start);
+        input.resize(input.len() + (1 << 20), more);
+        input.extend(end);
+        input.extend(b"\x1b[1mb");
+        let removed = filtered(&input) == b"a\x1b[1mb";
+        assert!(removed, "{}", start.escape_ascii());
+    }
+}
+
+#[test]
+fn a_bel_past_the_limit_still_ends_the_sequence() {
+    for start in [&b"]1337;"[..], b"P"] {
+        let controls = b"\n".repeat(256 - start.len());
+        let input = [b"a\x1b", &controls[..], start, b"\x07b"].concat();
+        assert_filters(&input, b"ab");
+    }
+}
+
+#[test]
 fn state_lives_in_the_filter_so_each_stream_gets_its_own() {
     let mut stdout = Filter::default();
     let mut stderr = Filter::default();

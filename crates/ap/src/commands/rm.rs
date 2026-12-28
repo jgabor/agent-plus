@@ -219,13 +219,15 @@ pub fn check_left_state(root: &Path, runs: &::store::Runs, name: &str) -> Result
 /// Removes the state that `name`, an agent that was removed, left in the
 /// store, as when a run of it was active, or `ap rm` was killed. It fails as
 /// [`check_left_state`] does. The caller holds the agent's lock, so no run of
-/// it starts meanwhile. The removal survives a power loss, so that no agent
-/// recorded after it finds the state.
+/// it starts meanwhile. The removal survives a power loss, even one that an
+/// earlier `ap rm` made, so that no agent recorded after it finds the state.
 pub fn remove_left_state(root: &Path, runs: &::store::Runs, name: &str) -> Result<(), String> {
     check_left_state(root, runs, name)?;
-    let removed = ap::store::remove_state(root, name).and_then(|removed| match removed {
-        true => std::fs::File::open(root.join("state"))?.sync_all(),
-        false => Ok(()),
+    let removed = ap::store::remove_state(root, name).and_then(|_| {
+        match std::fs::File::open(root.join("state")) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            states => states?.sync_all(),
+        }
     });
     removed.map_err(|error| format!("can't remove the persisted state of {name}: {error}"))
 }

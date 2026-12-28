@@ -294,11 +294,12 @@ fn an_agent_built_after_rm_never_gets_the_state_of_the_removed_one() {
     scratch.build(&old, SIMPLE_GRANTS);
     sign_in(&store, "notes");
     let runs = Runs::new(&store);
-    let active = runs.create("notes", 1).unwrap();
-    let held = runs.hold(&active.name).unwrap();
+    let older = runs.create("notes", 1).unwrap().name;
+    let newer = runs.create("notes", 2).unwrap().name;
+    let held = [&older, &newer].map(|run| runs.hold(run).unwrap());
     scratch.ok_in(&scratch.root, &["rm", "notes"]);
 
-    // The active run keeps its state, and no agent takes it meanwhile, from
+    // The active runs keep their state, and no agent takes it meanwhile, from
     // whichever directory.
     let approve = format!("--approve={}", scratch.root.join("grants").display());
     for dir in [&old, &new] {
@@ -307,8 +308,7 @@ fn an_agent_built_after_rm_never_gets_the_state_of_the_removed_one() {
         assert_eq!(
             stderr(&refused),
             format!(
-                "ap: agent notes was removed, but its runs are still active and use its persisted state. Stop them first:\n{}\n",
-                active.name
+                "ap: agent notes was removed, but its runs are still active and use its persisted state. Stop them first:\n{newer}\n{older}\n"
             )
         );
         assert!(store.join("state/notes/login/claude").is_dir());
@@ -332,16 +332,26 @@ fn an_agent_built_after_a_killed_rm_never_gets_the_state_it_left() {
     scratch.build(&old, SIMPLE_GRANTS);
     sign_in(&store, "notes");
     // An `ap rm` that was killed after it removed the agent's record.
-    fs::remove_file(store.join("agents/notes")).unwrap();
-
-    scratch.build(&new, SIMPLE_GRANTS);
-    assert!(!store.join("state/notes").exists());
+    let killed_rm = || fs::remove_file(store.join("agents/notes")).unwrap();
+    for dir in [&new, &old] {
+        killed_rm();
+        scratch.build(dir, SIMPLE_GRANTS);
+        assert!(!store.join("state/notes").exists());
+        sign_in(&store, "notes");
+    }
 
     // The agent's own state survives a rebuild.
-    sign_in(&store, "notes");
-    fs::write(new.join("data"), "changed").unwrap();
-    scratch.build(&new, SIMPLE_GRANTS);
+    fs::write(old.join("data"), "changed").unwrap();
+    scratch.build(&old, SIMPLE_GRANTS);
     assert!(store.join("state/notes/login/claude").is_dir());
+
+    // An active run that has no state stops no build.
+    ap::store::remove_state(&store, "notes").unwrap();
+    let runs = Runs::new(&store);
+    let active = runs.create("notes", 1).unwrap();
+    let _held = runs.hold(&active.name).unwrap();
+    killed_rm();
+    scratch.build(&new, SIMPLE_GRANTS);
 }
 
 #[test]

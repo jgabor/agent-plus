@@ -270,18 +270,19 @@ fn strict_turns_a_warning_into_an_error() {
 
     let output = scratch.ap(&dir, &["build", "--strict"]);
     assert_eq!(output.status.code(), Some(1));
-    let message = stderr(&output);
-    assert!(message.starts_with("Agentfile:3: "), "{message}");
-    assert!(!message.contains("warning"), "{message}");
-    assert!(message.contains("socket"), "{message}");
+    let error = stderr(&output);
+    assert!(error.starts_with("Agentfile:3: "), "{error}");
+    assert!(error.contains("socket"), "{error}");
     assert!(scratch.agents().list().unwrap().agents.is_empty());
     assert_eq!(scratch.layer_files(), [ap::fetch::os("minimal").sha256]);
 
     let output = scratch.ap(&dir, &["build"]);
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
     let message = stderr(&output);
-    assert!(message.starts_with("Agentfile:3: warning: "), "{message}");
-    assert!(message.contains("socket"), "{message}");
+    // The same line, but as a warning. Its path is under the checkout, so it
+    // can hold any word, even `warning`.
+    let warning = error.replacen("Agentfile:3: ", "Agentfile:3: warning: ", 1);
+    assert!(message.starts_with(&warning), "{message}\n{error}");
     scratch.agent("notes");
 }
 

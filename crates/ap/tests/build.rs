@@ -7037,8 +7037,6 @@ fn a_local_repo_outside_the_context_is_a_grant() {
 
 /// A local repository has the limits of a remote one, and fails before it
 /// reads an object or a pack index past them, within a fixed memory.
-// spec(REPO): `ap build` reads none of a `REPO`'s objects or pack indexes larger than 512 MiB.
-// spec(REPO): At a larger one, it fails with an error that names the source.
 // spec(Sources): Past any of the limits below on a remote source, or on a local one for a `REPO`, `ap build` fails with an error that names the source.
 // spec(Sources): | 512 MiB per object or pack index | `ap build` reads none of the source's objects or pack indexes larger than 512 MiB |
 #[cfg(target_os = "linux")]
@@ -7100,7 +7098,6 @@ fn a_local_repo_that_takes_more_than_1_tib_to_read_fails() {
 /// 15 million entries from a few small objects. Each takes a block, so
 /// `ap build` stops when the clone would take 4 GiB, within a fixed memory,
 /// and the CPU limit only stops a hang.
-// spec(REPO): It fails the same way when the clone would take more than 4 GiB in its layer, where each file, directory, and symlink in it, `.git` too, takes its size in whole blocks of 4 KiB, and at least one.
 // spec(Sources): Past any of the limits below on a remote source, or on a local one for a `REPO`, `ap build` fails with an error that names the source.
 // spec(Sources): | 4 GiB in the layer | Fails when what the instruction installs would take more than 4 GiB in its layer, where each file, directory, and symlink, a clone's `.git` too, takes its size in whole blocks of 4 KiB, and at least one |
 #[cfg(target_os = "linux")]
@@ -7136,7 +7133,8 @@ fn a_repo_whose_tree_names_one_tree_many_times_fails_within_a_bound() {
 /// path of each file below the line is 25 KiB long, so git's index of them
 /// would take 6 GiB. `ap build` stops before git writes it, within a fixed
 /// memory and time.
-// spec(REPO): It fails the same way when the clone would take more than 4 GiB in its layer, where each file, directory, and symlink in it, `.git` too, takes its size in whole blocks of 4 KiB, and at least one.
+// spec(Sources): Past any of the limits below on a remote source, or on a local one for a `REPO`, `ap build` fails with an error that names the source.
+// spec(Sources): | 4 GiB in the layer | Fails when what the instruction installs would take more than 4 GiB in its layer, where each file, directory, and symlink, a clone's `.git` too, takes its size in whole blocks of 4 KiB, and at least one |
 #[cfg(target_os = "linux")]
 #[test]
 fn a_repo_whose_paths_are_long_fails_before_git_writes_its_index() {
@@ -7180,8 +7178,6 @@ fn a_repo_whose_paths_are_long_fails_before_git_writes_its_index() {
 /// From #1057: the remote's commit holds `big`, a byte more than 512 MiB
 /// of zeros, which git compresses to about half a MiB. `ap build` fails
 /// before it inflates it, within a fixed memory.
-// spec(REPO): `ap build` reads none of a `REPO`'s objects or pack indexes larger than 512 MiB.
-// spec(REPO): At a larger one, it fails with an error that names the source.
 // spec(Sources): Past any of the limits below on a remote source, or on a local one for a `REPO`, `ap build` fails with an error that names the source.
 // spec(Sources): | 512 MiB per object or pack index | `ap build` reads none of the source's objects or pack indexes larger than 512 MiB |
 #[cfg(target_os = "linux")]
@@ -7212,9 +7208,6 @@ fn a_repo_with_an_object_larger_than_512_mib_fails_before_it_reads_it() {
 /// long, which the limit allows alone but not in all. A new destination
 /// misses the layer, so the next build reads the cached fetch, and fails
 /// before it reads an index, within a fixed memory.
-// spec(REPO): `ap build` reads none of a `REPO`'s objects or pack indexes larger than 512 MiB.
-// spec(REPO): At a larger one, it fails with an error that names the source.
-// spec(REPO): It fails the same way when the `REPO`'s pack indexes are larger than 512 MiB in all, before it reads one.
 // spec(Sources): Past any of the limits below on a remote source, or on a local one for a `REPO`, `ap build` fails with an error that names the source.
 // spec(Sources): | 512 MiB per object or pack index | `ap build` reads none of the source's objects or pack indexes larger than 512 MiB |
 // spec(Sources): | 512 MiB for pack indexes in all | Fails before `ap build` reads a pack index when the source's are larger than 512 MiB in all |
@@ -7289,9 +7282,9 @@ fn grow_pack_indexes(pack: &Path, size: u64) -> Vec<PathBuf> {
 /// but on the first build. The `git` on the `PATH` grows what its fetch
 /// wrote, before `ap build` reads it, the same two ways. The build fails
 /// before it reads an index, within a fixed memory.
-// spec(REPO): `ap build` reads none of a `REPO`'s objects or pack indexes larger than 512 MiB.
-// spec(REPO): At a larger one, it fails with an error that names the source.
-// spec(REPO): It fails the same way when the `REPO`'s pack indexes are larger than 512 MiB in all, before it reads one.
+// spec(Sources): | 512 MiB per object or pack index | `ap build` reads none of the source's objects or pack indexes larger than 512 MiB |
+// spec(Sources): Past any of the limits below on a remote source, or on a local one for a `REPO`, `ap build` fails with an error that names the source.
+// spec(Sources): | 512 MiB for pack indexes in all | Fails before `ap build` reads a pack index when the source's are larger than 512 MiB in all |
 #[cfg(target_os = "linux")]
 #[test]
 fn a_fetch_with_a_pack_index_larger_than_512_mib_fails_before_it_reads_it() {

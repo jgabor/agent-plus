@@ -171,7 +171,8 @@ impl ByteReader {
     /// Each CSI, OSC, DCS, and APC in `input`, as its 8-bit introducer and its
     /// body. A CSI has its final byte only if it is whole. An OSC has U+FFFD for
     /// what is past ASCII, and the others drop it. Ghostty reads an SOS or a PM
-    /// as an APC, and so does this.
+    /// as an APC. This counts them as one for WezTerm too, which skips them, and
+    /// skips an APC that starts with 0x9F.
     fn reads(self, input: &[u8]) -> Vec<(u8, String)> {
         #[derive(Clone, Copy, PartialEq)]
         enum State {
@@ -420,6 +421,25 @@ fn removing_a_sequence_closes_a_string_it_would_have_ended() {
 }
 
 #[test]
+fn a_sequence_cut_short_closes_a_string_it_would_have_ended() {
+    for start in [
+        &b"\x1b"[..],
+        b"\x1b(",
+        b"\x1b%",
+        b"\x1b[1",
+        b"\x1bP1",
+        b"\x1bPq#0\x1b",
+        b"\x1b_Ga=T;AAAA\x1b",
+        b"\x1b]701;?\x1b",
+    ] {
+        for rest in ["éb", "\u{fffd}b", "\u{85}b", "\u{9b}1mb"] {
+            let input = [b"\x1b]0;a", start, rest.as_bytes()].concat();
+            assert_filters(&input, &[b"\x1b]0;a\x1b\\", rest.as_bytes()].concat());
+        }
+    }
+}
+
+#[test]
 fn a_string_already_ended_is_not_closed_again() {
     assert_filters(b"\x1b]0;a\x1b\\\x1b[21tb", b"\x1b]0;a\x1b\\b");
     assert_filters(b"\x1b]0;a\x18\x1b[21tb", b"\x1b]0;a\x18b");
@@ -453,6 +473,8 @@ fn kittys_commands_are_removed() {
     }
     // kitty 0.26 skipped NUL, DEL, and other controls in a DCS.
     assert_filters(b"a\x1bP\0\n\x7f@kitty-echo|MTIz\x1b\\b", b"ab");
+    // It ends at BEL before its final byte too.
+    assert_filters(b"a\x1bP1\x07q#0", b"aq#0");
     // kitty doesn't read this one, but a DCS whose final byte is `@` goes,
     // whatever comes before that byte.
     assert_filters(b"a\x1bP1$@kitty-print|aGk=\x1b\\b", b"ab");

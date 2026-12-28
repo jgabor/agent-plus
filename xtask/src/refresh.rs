@@ -771,11 +771,7 @@ fn merge_if_armed(gh: &Gh, pr: &OpenPr, head: &str, slot: &Hold) -> Result<Lande
         if let Some(why) = accepts::approval_lapsed(gh, pr, head, &now)? {
             return Ok(Landed::Open(why));
         }
-        if let Err(problem) = gh.merge_pr(number, head, slot)
-            && gh.armed(number)?.state != "MERGED"
-        {
-            return Err(problem);
-        }
+        merge::squash(gh, "refresh", number, head, slot)?;
         println!("refresh: PR {number} merged at {head}");
         // `gh` doesn't say whose merge landed the PR. It succeeds when
         // GitHub's auto-merge got there during the call, and it can fail

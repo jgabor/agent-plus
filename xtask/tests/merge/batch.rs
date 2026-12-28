@@ -372,8 +372,9 @@ fn a_batch_that_stops_partway_gives_the_rest_back_to_their_own_runs() {
 }
 
 /// `gh pr merge` can fail after GitHub has squashed a PR in a batch. The PR
-/// merged all the same, so the batch says so, removes `in-progress` from its
-/// issue, keeps its green status, and goes on to the next PR.
+/// merged all the same, so the batch says so, prints the error, removes
+/// `in-progress` from its issue, keeps its green status, and goes on to the
+/// next PR.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_batch_goes_on_when_gh_fails_after_a_squash_lands() {
@@ -419,6 +420,9 @@ fn a_batch_goes_on_when_gh_fails_after_a_squash_lands() {
         printed.contains(&format!("merge: PR 10 merged at {head_ten}")),
         "{printed}"
     );
+    for number in [9, 10] {
+        assert_says_late_failure(&first, "merge", number);
+    }
     let calls = repo.calls();
     assert_eq!(proofs(&repo), 1, "{calls}");
     assert_eq!(squashed(&repo, &before), ["Squash PR 9", "Squash PR 10"]);

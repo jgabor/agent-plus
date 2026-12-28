@@ -881,6 +881,47 @@ fn start_session(scratch: &Scratch) -> (PathBuf, t1::started::Started, Client, S
     (upstream, started, client, session)
 }
 
+// Claude Code 2.1.323 takes the worktree it made only if two `stat`s of its
+// directory give one inode number.
+#[cfg(target_os = "linux")]
+#[test]
+fn claude_code_enters_a_worktree_in_a_shared_repository() {
+    let scratch = Scratch::new("worktree");
+    let (upstream, _upstream) = build_with_key(&scratch, "MODE full\n");
+    let project = scratch.root.join("project");
+    fs::create_dir(&project).unwrap();
+    for args in [
+        &["init", "-q"][..],
+        &["commit", "-q", "--allow-empty", "-m", "Start"],
+    ] {
+        let git = Command::new("git")
+            .arg("-C")
+            .arg(&project)
+            .args(["-c", "user.name=A U Thor"])
+            .args(["-c", "user.email=author@example.com"])
+            .args(args)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .output()
+            .unwrap();
+        assert!(git.status.success(), "{git:?}");
+    }
+    let mut run = scratch.ap_command(&["run", "--share"]);
+    run.arg(&project).args(["claude", "-p"]);
+    run.arg(r#"calls: [{"name": "EnterWorktree", "input": {}}]"#);
+    let ran = (reaching(run, &upstream).env("ANTHROPIC_API_KEY", FAKE_KEY))
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert_eq!(ran.status.code(), Some(0), "{ran:?}");
+    let asked = requests(&upstream);
+    let result = (asked.iter())
+        .find_map(|request| request.split_once(r#""type":"tool_result""#))
+        .unwrap_or_else(|| panic!("no tool gave a result: {asked:?}"))
+        .1;
+    assert!(result.contains("Created worktree at "), "{result}");
+}
+
 /// Builds a Claude Code agent whose plugin has the servers `notes`, which
 /// starts [`LATE`], and `stuck`, which never does. No server is in the file
 /// that `--mcp-config` names. Returns what [`build_with_key`] does.

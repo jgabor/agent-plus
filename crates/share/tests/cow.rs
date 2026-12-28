@@ -1734,3 +1734,73 @@ fn open_directories_stop_at_the_listing_bound() {
     }
     assert_eq!(guest.opendir(dir), Err(libc::EMFILE));
 }
+
+/// The inode number the guest sees at `path`, from `stat` and from the list
+/// of its directory. The guest forgets the file afterwards, as its kernel does
+/// with one that nothing uses.
+fn inode_of(guest: &mut Guest, path: &str) -> u64 {
+    let (parent, name) = path.rsplit_once('/').unwrap_or(("", path));
+    let parent = guest.walk(parent).unwrap();
+    let (node, _) = guest.lookup(parent, name.as_bytes()).unwrap();
+    let (error, attr) = guest.call(GETATTR, node, &[0; 16]);
+    assert_eq!(error, 0, "{path}");
+    guest.call(FORGET, node, &u64::MAX.to_le_bytes());
+    let inode = u64::from_le_bytes(attr[16..24].try_into().unwrap());
+    assert_eq!(guest.list_inodes(parent)[name], inode, "{path}");
+    inode
+}
+
+// spec(SHARE): In a copy-on-write share, a file or a directory keeps its inode number, even once the agent changes or renames it.
+#[test]
+fn a_file_or_a_directory_keeps_its_inode_number() {
+    let tree = Tree::new("cow-inodes");
+    let mut guest = Guest::cow(&tree.root, &pending(&tree));
+    let made = guest.mkdir(1, b"made").unwrap();
+    let (file, handle) = guest.create(made, b"file", 0).unwrap();
+    guest.release(handle);
+    for node in [file, made] {
+        guest.call(FORGET, node, &u64::MAX.to_le_bytes());
+    }
+    let paths = ["hello.txt", "dir", "dir/nested.txt", "made", "made/file"];
+    let before = paths.map(|path| inode_of(&mut guest, path));
+    let different: BTreeSet<_> = before.iter().collect();
+    assert_eq!(different.len(), paths.len(), "{before:?}");
+    assert_eq!(paths.map(|path| inode_of(&mut guest, path)), before);
+
+    // The agent writes each file, first beneath your directory, which has
+    // no change of its own then, and changes each directory.
+    for path in ["dir/nested.txt", "hello.txt", "made/file"] {
+        guest.overwrite(path, b"the agent's").unwrap();
+        assert_eq!(paths.map(|path| inode_of(&mut guest, path)), before);
+    }
+    for path in ["dir", "made"] {
+        let node = guest.walk(path).unwrap();
+        assert_eq!(guest.setattr(node, FATTR_MODE, 0, 0o700), 0);
+        assert_eq!(paths.map(|path| inode_of(&mut guest, path)), before);
+    }
+
+    assert_eq!(guest.rename(1, b"hello.txt", 1, b"moved.txt", 0), 0);
+    assert_eq!(guest.rename(1, b"made", 1, b"moved", 0), 0);
+    let moved = ["moved.txt", "dir", "dir/nested.txt", "moved", "moved/file"];
+    assert_eq!(moved.map(|path| inode_of(&mut guest, path)), before);
+
+    // Your own file, which you move from under the agent's copy, is another.
+    fs::rename(tree.root.join("hello.txt"), tree.root.join("yours.txt")).unwrap();
+    assert!(!before.contains(&inode_of(&mut guest, "yours.txt")));
+}
+
+// spec(SHARE): In a copy-on-write share, when the agent changes a file that has other hard links, the file keeps its inode number, and the other links get a new one.
+#[test]
+fn a_changed_file_and_its_other_hard_links_have_different_inode_numbers() {
+    let tree = Tree::new("cow-inodes-linked");
+    fs::hard_link(tree.root.join("hello.txt"), tree.root.join("link.txt")).unwrap();
+    let mut guest = Guest::cow(&tree.root, &pending(&tree));
+    let shared = inode_of(&mut guest, "hello.txt");
+    assert_eq!(inode_of(&mut guest, "link.txt"), shared);
+    guest.overwrite("hello.txt", b"the agent's").unwrap();
+    let link = inode_of(&mut guest, "link.txt");
+    assert_ne!(link, shared);
+    guest.overwrite("link.txt", b"the agent's").unwrap();
+    assert_eq!(inode_of(&mut guest, "link.txt"), link);
+    assert_eq!(inode_of(&mut guest, "hello.txt"), shared);
+}

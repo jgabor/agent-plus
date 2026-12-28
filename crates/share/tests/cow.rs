@@ -1000,6 +1000,43 @@ fn a_file_open_for_reading_is_the_one_it_opened_once_you_replace_or_remove_it() 
     assert_eq!(size_of(&mut guest, new, None), Ok(11));
 }
 
+// spec(SHARE): In a copy-on-write share, `fstat` on a file that the agent has open still describes that file, after the agent removes it or renames another over it.
+#[test]
+fn a_file_the_agent_has_open_is_still_described_once_it_removes_or_replaces_it() {
+    let tree = Tree::new("cow-removed-describes");
+    let mut guest = Guest::cow(&tree.root, &pending(&tree));
+    // One the agent made, one of yours that it changed, and one it only reads.
+    let (made, first) = guest.create(1, b"made", 0).unwrap();
+    guest.write(first, 0, b"temporary").unwrap();
+    let changed = guest.walk("hello.txt").unwrap();
+    let second = guest.open(changed, O_RDWR).unwrap();
+    guest.write(second, 0, b"changed, and longer than before").unwrap();
+    let read = guest.walk("dir/nested.txt").unwrap();
+    let third = guest.open(read, 0).unwrap();
+    let dir = guest.walk("dir").unwrap();
+    let open = [(made, first), (changed, second), (read, third)];
+    let sizes = open.map(|(node, _)| size_of(&mut guest, node, None).unwrap());
+    assert_eq!(sizes[..2], [9, 31]);
+
+    assert_eq!(guest.remove(UNLINK, 1, b"made"), 0);
+    guest.create(1, b"other", 0).unwrap();
+    assert_eq!(guest.rename(1, b"other", 1, b"hello.txt", 0), 0);
+    assert_eq!(guest.remove(UNLINK, dir, b"nested.txt"), 0);
+    // The size is the file's own, by itself or by any handle on it.
+    for ((node, handle), size) in open.into_iter().zip(sizes) {
+        assert_eq!(size_of(&mut guest, node, None), Ok(size));
+        assert_eq!(size_of(&mut guest, node, Some(handle)), Ok(size));
+    }
+    // It follows a write, and what is at the name now is another file.
+    guest.write(first, 9, b", still").unwrap();
+    assert_eq!(size_of(&mut guest, made, None), Ok(16));
+    let new = guest.walk("hello.txt").unwrap();
+    assert_eq!(size_of(&mut guest, new, None), Ok(0));
+    // Once nothing has it open, nothing describes it.
+    guest.release(first);
+    assert_eq!(size_of(&mut guest, made, None), Err(ENOENT));
+}
+
 #[test]
 fn an_open_for_writing_that_races_your_replacement_of_a_file_it_reads_copies_nothing() {
     let tree = Tree::new("cow-reader-raced");

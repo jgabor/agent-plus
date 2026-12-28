@@ -23,16 +23,21 @@
 //! SOS, and PM string, because Ghostty reads all three as an APC, and in one it
 //! drops some characters past ASCII and takes others for 8-bit controls.
 //!
+//! It removes a DCS, and an ESC with intermediates such as `ESC (`, that holds a
+//! character past ASCII. WezTerm and Ghostty read those a byte at a time, and
+//! one byte of the character can be an 8-bit control.
+//!
 //! A sequence is held back until it can be judged, and a character until it
 //! is whole. Nothing unfinished is written, so neither the other stream nor
 //! the next prompt can complete it. A character that another byte cuts short
 //! is written as U+FFFD, as a terminal shows it, and so is any other byte that
 //! isn't UTF-8 or an 8-bit control. A terminal that drops such a byte would
 //! join what is on each side of it.
-//! Once a string sequence passes, its body is read as ordinary output. A
-//! terminal ignores that body, and anything that can end the string can start
-//! a new sequence, which is judged here the same way. Removing that sequence
-//! also removes what would have ended the string, so the filter ends it.
+//! An image or a DCS is held until it is whole. Once an OSC passes, its body is
+//! read as ordinary output. A terminal ignores that body, and anything that can
+//! end the string can start a new sequence, which is judged here the same way.
+//! Removing that sequence also removes what would have ended the string, so the
+//! filter ends it.
 
 const ENQ: u8 = 0x05;
 const BEL: u8 = 0x07;
@@ -53,14 +58,16 @@ const MAX_HELD: usize = 256;
 /// An image is held until it is whole. This is as much as kitty reads at once,
 /// without the `ESC \` that ends it.
 const MAX_IMAGE: usize = (1 << 20) - 2;
+/// A DCS is held until it is whole too. This fits a Sixel image that fills a
+/// large screen, which can't be sent in parts as an image for kitty can.
+const MAX_DCS: usize = (16 << 20) - 2;
 
 #[derive(Clone, Copy, PartialEq)]
 enum State {
     Ground,
     Escape,
-    /// After `ESC %` or `ESC SP`, until the byte that says which coding system
-    /// it selects, or which controls your terminal sends.
-    Coding,
+    /// After `ESC` and an intermediate, as in `ESC (`, until the final byte.
+    Intermediate,
     Csi,
     Osc,
     /// In an OSC 1337, reading the key that says what it does.
@@ -73,11 +80,13 @@ enum State {
     Image,
     /// After the `;` that ends an image's keys.
     Payload,
-    /// Saw ESC after a query or an image. Only `\` makes it whole.
+    /// Saw ESC after a query, an image, or a DCS. Only `\` makes it whole.
     WholeEscape,
     /// After a removed `ESC ] P`, holding the digits that belong to it.
     Palette,
     Dcs,
+    /// After the final byte of a DCS.
+    DcsBody,
     /// Inside a removed string, until whatever ends it.
     Removing,
     /// Saw ESC while removing. `\` ends the string, and anything else starts
@@ -159,7 +168,7 @@ impl Filter {
 
     /// An 8-bit control, `raw` as it arrived. It interrupts any sequence.
     fn control1(&mut self, control: u8, raw: &[u8], out: &mut Vec<u8>) {
-        if self.in_image() {
+        if self.is_held_whole() {
             self.remove(out);
         }
         let removing = matches!(self.state, State::Removing | State::RemovingEscape);
@@ -204,10 +213,10 @@ impl Filter {
                 self.state = State::RemovingEscape;
             } else if (self.state == State::Query && self.held.ends_with(b"?"))
                 || (self.state == State::Image && names_nothing(&self.held))
-                || self.state == State::Payload
+                || matches!(self.state, State::Payload | State::DcsBody)
             {
                 self.state = State::WholeEscape;
-            } else if self.in_image() {
+            } else if self.is_held_whole() {
                 self.remove(out);
                 self.state = State::RemovingEscape;
             } else {
@@ -227,7 +236,7 @@ impl Filter {
         if byte >= 0x80
             && matches!(
                 self.state,
-                State::Escape | State::Coding | State::Csi | State::Dcs
+                State::Escape | State::Intermediate | State::Csi | State::Dcs
             )
         {
             // The character ends the sequence. None of it is written, because
@@ -238,14 +247,14 @@ impl Filter {
         match self.state {
             State::Ground => out.push(byte),
             State::Escape => self.escape(byte, out),
-            State::Coding => self.coding(byte, out),
+            State::Intermediate => self.intermediate(byte, out),
             State::Csi => self.csi(byte, out),
             State::Osc => self.osc(byte, out),
             State::OscKey => self.osc_key(byte, out),
             State::Query => self.query(byte, out),
             State::Apc => self.apc(byte, out),
             State::Image => self.image(byte, out),
-            State::Payload => self.payload(byte, out),
+            State::Payload | State::DcsBody => self.payload(byte, out),
             State::Palette => self.palette(byte, out),
             State::Dcs => self.dcs(byte, out),
             State::Removing => {
@@ -266,7 +275,7 @@ impl Filter {
         }
         self.held.push(byte);
         match byte {
-            b'%' | b' ' => self.state = State::Coding,
+            b' '..=b'/' => self.state = State::Intermediate,
             b'[' => self.state = State::Csi,
             b']' => self.state = State::Osc,
             b'P' => self.state = State::Dcs,
@@ -276,16 +285,17 @@ impl Filter {
         }
     }
 
-    /// Passes only `ESC % G`, which selects UTF-8, and any `ESC SP` sequence
-    /// but `ESC SP G`, which selects 8-bit controls.
-    fn coding(&mut self, byte: u8, out: &mut Vec<u8>) {
+    /// Passes only `ESC % G`, which selects UTF-8, any `ESC SP` sequence but
+    /// `ESC SP G`, which selects 8-bit controls, and any other sequence.
+    fn intermediate(&mut self, byte: u8, out: &mut Vec<u8>) {
         if is_ignored_inside(byte) || is_intermediate(byte) {
             self.hold_or_overflow(byte);
         } else if match &intermediates(&self.held)[..] {
             _ if self.overflowed => false,
             b"%" => byte == b'G',
             b" " => byte != b'G',
-            _ => false,
+            [b'%' | b' ', ..] => false,
+            _ => true,
         } {
             self.held.push(byte);
             self.pass(out);
@@ -395,7 +405,7 @@ impl Filter {
         }
     }
 
-    /// Ghostty reads on past a BEL, so only `ESC \` ends an image.
+    /// Reads what only `ESC \` ends, because Ghostty reads on past a BEL.
     fn payload(&mut self, byte: u8, out: &mut Vec<u8>) {
         if byte == BEL || !byte.is_ascii() || !self.hold(byte) {
             self.remove_from(byte, out);
@@ -435,7 +445,7 @@ impl Filter {
                     self.remove(out);
                 } else {
                     self.held.push(byte);
-                    self.pass(out);
+                    self.state = State::DcsBody;
                 }
             }
             _ => {
@@ -446,9 +456,12 @@ impl Filter {
         }
     }
 
-    /// Whether what is held is an image, or could still become one.
-    fn in_image(&self) -> bool {
-        matches!(self.state, State::Apc | State::Image | State::Payload)
+    /// Whether what is held is a string that passes only once it is whole.
+    fn is_held_whole(&self) -> bool {
+        matches!(
+            self.state,
+            State::Apc | State::Image | State::Payload | State::DcsBody
+        )
     }
 
     fn begin(&mut self, state: State, introducer: &[u8]) {
@@ -460,7 +473,11 @@ impl Filter {
     /// few bytes that change the state are kept without asking, so the length
     /// can already be past the limit.
     fn hold(&mut self, byte: u8) -> bool {
-        let limit = if self.in_image() { MAX_IMAGE } else { MAX_HELD };
+        let limit = match self.state {
+            State::DcsBody => MAX_DCS,
+            _ if self.is_held_whole() => MAX_IMAGE,
+            _ => MAX_HELD,
+        };
         if self.held.len() >= limit {
             return false;
         }
@@ -480,20 +497,19 @@ impl Filter {
     fn pass(&mut self, out: &mut Vec<u8>) {
         // Only ST ends a string on every terminal. An extra one does nothing,
         // so BEL, which ends some strings and not others, doesn't count.
-        if matches!(
-            self.state,
-            State::Osc | State::OscKey | State::Query | State::Dcs
-        ) {
+        if matches!(self.state, State::Osc | State::OscKey | State::Query) {
             self.string_open = true;
         } else if self.held == [ESC, b'\\'] {
             self.string_open = false;
         }
         out.append(&mut self.held);
+        self.held.shrink_to(MAX_HELD);
         self.state = State::Ground;
     }
 
     fn discard(&mut self) {
         self.held.clear();
+        self.held.shrink_to(MAX_HELD);
         self.overflowed = false;
         self.state = State::Ground;
     }

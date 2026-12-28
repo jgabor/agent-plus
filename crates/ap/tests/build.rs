@@ -2106,30 +2106,41 @@ fn a_bad_lockfile_fails() {
 fn each_tier_builds_on_the_layers_of_its_image() {
     let scratch = Scratch::new("os-tiers");
     common::seed_os_layers(&scratch.store());
-    for (agentfile, os) in [
-        ("AGENT claude\nOS standard\n", Os::Standard),
-        ("AGENT claude\nOS desktop\n", Os::Desktop),
-        ("AGENT claude\n", Os::Desktop),
-        ("AGENT claude\nOS minimal\n", Os::Minimal),
+    // Written out, because `ap` reads each tier's layers from the table that
+    // `common::os_images` reads.
+    let minimal = &["OS minimal"][..];
+    let standard = &["OS minimal", "OS standard"][..];
+    let desktop = &["OS minimal", "OS standard", "OS desktop", "OS compositor"][..];
+    for (agentfile, os, labels) in [
+        ("AGENT claude\nOS standard\n", Os::Standard, standard),
+        ("AGENT claude\nOS desktop\n", Os::Desktop, desktop),
+        ("AGENT claude\n", Os::Desktop, desktop),
+        ("AGENT claude\nOS minimal\n", Os::Minimal, minimal),
     ] {
         let dir = scratch.project("notes", agentfile);
         let out = scratch.build(&dir, &[]);
         let lines = layer_lines(&out);
         let agent = scratch.agent("notes");
-        let images = common::os_images(os);
-        assert_eq!(images.len(), ap::lock::OsLayer::of(os).len());
-        for (index, image) in images.iter().enumerate() {
-            let label = format!("OS {}", image.layer.name());
-            assert_eq!(lines[index], ("hit".to_string(), label.clone()), "{out}");
+        let built: Vec<(&str, &str)> = (lines.iter())
+            .map(|(status, label)| (&**status, &**label))
+            .take_while(|(_, label)| label.starts_with("OS "))
+            .collect();
+        let hits: Vec<(&str, &str)> = labels.iter().map(|label| ("hit", *label)).collect();
+        assert_eq!(built, hits, "{agentfile}");
+        assert!(lines[labels.len()].1.starts_with("AGENT "), "{out}");
+        for (index, image) in common::os_images(os).iter().enumerate() {
             assert_eq!(Some(&*agent.layers[index].digest), image.own());
-            assert_eq!(agent.layers[index].instruction, label);
+            assert_eq!(agent.layers[index].instruction, labels[index]);
         }
-        assert!(lines[images.len()].1.starts_with("AGENT "), "{out}");
         let lock = fs::read_to_string(dir.join("Agentfile.lock")).unwrap();
         let (header, rest) = lock.split_once('\n').unwrap();
         assert_eq!(header, "LOCK 1", "{lock}");
         let (harness, os_lines) = rest.split_once('\n').unwrap();
         assert!(harness.starts_with("HARNESS claude "), "{lock}");
+        let locked: Vec<&str> = (os_lines.lines())
+            .map(|line| &line[..line.match_indices(' ').nth(1).unwrap().0])
+            .collect();
+        assert_eq!(locked, labels, "{agentfile}");
         assert_eq!(os_lines, common::os_lines(os), "{agentfile}");
     }
 }

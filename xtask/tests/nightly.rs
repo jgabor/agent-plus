@@ -349,7 +349,9 @@ impl Repo {
             .env_remove("CARGO_TARGET_DIR")
             .env_remove("BOAT_NO_UPDATE")
             .env_remove("XTASK_SANDBOX_CALL_TIMEOUT_SECONDS")
+            .env_remove("XTASK_SANDBOX_STATUS_TIMEOUT_SECONDS")
             .env_remove("XTASK_SANDBOX_READY_TIMEOUT_SECONDS")
+            .env_remove("XTASK_SANDBOX_CREATED_TIMEOUT_SECONDS")
             .env_remove("XTASK_SANDBOX_PROBE_TIMEOUT_SECONDS")
             .env_remove("XTASK_SANDBOX_SILENCE_SECONDS")
             .env_remove("XTASK_SANDBOX_FALLBACK_SECONDS")
@@ -2312,24 +2314,40 @@ fn a_build_stops_at_the_night_s_limit_and_keeps_the_warm_sandbox_from_before() {
 #[cfg(target_os = "linux")]
 #[test]
 fn a_call_to_boat_that_hangs_ends_the_build_and_deletes_its_sandbox() {
+    // Each case shortens the limit of the call that hangs, and of no call
+    // before it, so that a slow start of the fake can't end another call first.
+    // For `new`, that is what is left once the sandbox's id is printed, and
+    // the reason still names the whole limit.
+    let limit = common::LIMIT.as_secs().to_string();
     let cases = [
-        ("new", "XTASK_SANDBOX_READY_TIMEOUT_SECONDS"),
-        ("stop", "XTASK_SANDBOX_CALL_TIMEOUT_SECONDS"),
+        (
+            "new",
+            "XTASK_SANDBOX_CREATED_TIMEOUT_SECONDS",
+            format!("`boat new` timed out after {limit} seconds"),
+        ),
+        (
+            "stop",
+            "XTASK_SANDBOX_CALL_TIMEOUT_SECONDS",
+            "`boat stop bx_new --json` timed out after 1 seconds".to_string(),
+        ),
     ];
-    common::each(&cases, |&(hung, limit_env)| {
+    common::each(&cases, |(hung, short, why)| {
         let repo = sandbox_repo(&format!("sandbox-hangs-{hung}"));
         common::fifo(&repo.bin.join(format!("hold-{hung}")));
         let output = repo
             .command(env!("CARGO_BIN_EXE_xtask"))
             .arg("nightly")
-            .env(limit_env, "1")
+            .env("XTASK_SANDBOX_STATUS_TIMEOUT_SECONDS", &limit)
+            .env("XTASK_SANDBOX_CALL_TIMEOUT_SECONDS", &limit)
+            .env("XTASK_SANDBOX_READY_TIMEOUT_SECONDS", &limit)
+            .env(short, "1")
             .output()
             .unwrap();
         let said = stderr(&output);
         assert_eq!(output.status.code(), Some(1), "{said}");
         let comment = repo.comment();
         assert_eq!(check_state(&comment, "sandbox"), "fail", "{comment}");
-        assert!(said.contains("timed out"), "{said}");
+        assert!(said.contains(why), "{said}");
         let calls = repo.boat_calls();
         assert!(!repo.boat_ran("rename"), "{calls:#?}");
         assert_eq!(calls.last().unwrap(), "1 delete bx_new --yes --json");

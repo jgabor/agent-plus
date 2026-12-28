@@ -12,6 +12,10 @@
 # publisher's download for the architecture that the container runs, at the
 # same version for each.
 #
+# The notices of the crates in uv and rustup come from xtask, which is built
+# from the Agent+ checkout at /src. It reads their source, and the crates that
+# Cargo.lock there names, which Cargo checks against the digests in it.
+#
 # rustup, uv, and vp install where their own installers put them, in the home
 # of `agent`, so that a run can install other versions. Go goes where its own
 # instructions put it. A run finds them with this PATH:
@@ -20,12 +24,10 @@
 #   /home/agent/.local/share/vite-plus/bin:/usr/local/go/bin
 set -eu
 
-rustup_apache_sha256=8173d5c29b4f956d532781d2b86e4e30f83e6b7878dce18c919451d6ba707c90
-rustup_mit_sha256=c9a75f18b9ab2927829a208fc6aa2cf4e63b8420887ba29cdb265d6619ae82d5
+rustup_source_sha256=e830fb32300e2bb69068321e701a328a5ebbfe86ec468dbda82f4fc3f6d3f276
 go=1.27.4
 uv=0.13.9
-uv_apache_sha256=c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4
-uv_mit_sha256=860e3d7a86b84e6a7012c7a635fc64df475cebc6cce34dfeb73a5982ec58176c
+uv_source_sha256=9ff3b8467058929c25c6be93805dd14f1ba7f35013edc8146643af0b015231c5
 python=3.14.10
 vp=1.7.0
 node=26.13.1
@@ -39,15 +41,35 @@ work=/tmp/standard
 mkdir "$work"
 mkdir -p "$HOME"
 
-# Puts the license files of $1 where Debian has a package's. They come from its
-# repository $2 at the tag $3, because its download holds only programs. $4 and
-# $5 are their SHA-256.
+# Runs a command in the Agent+ checkout, with the toolchain itself, because
+# rustup's own `cargo` would also install the targets that a checkout names.
+# What Cargo writes stays out of the home that the root gets.
+in_checkout() (
+  cd /src
+  toolchain=$(echo "$HOME"/.rustup/toolchains/*)
+  export PATH="$toolchain/bin:$PATH" CARGO_HOME=/cargo CARGO_TARGET_DIR=/target
+  "$@"
+)
+
+# Puts the license files of $1, and the notices of the crates in it, where
+# Debian has a package's copyright. They come from its source, at $2 and with
+# the SHA-256 $3, because its download holds only programs. The rest are the
+# features that its own release build turns on, so look there again when you pin
+# another version. The standard library's notices are those of the Rust
+# installed here, and the program can be built with another.
 licenses() {
-  fetch "https://raw.githubusercontent.com/$2/$3/LICENSE-APACHE" "$4" "$1-apache"
-  fetch "https://raw.githubusercontent.com/$2/$3/LICENSE-MIT" "$5" "$1-mit"
-  mkdir -p "$root/usr/share/doc/$1"
-  install -m 644 "$work/$1-apache" "$root/usr/share/doc/$1/LICENSE-APACHE"
-  install -m 644 "$work/$1-mit" "$root/usr/share/doc/$1/LICENSE-MIT"
+  program=$1
+  source=$work/$1-source
+  documents=$root/usr/share/doc/$1
+  fetch "$2" "$3" "$1-source.tar.gz"
+  shift 3
+  mkdir "$source"
+  mkdir -p "$documents"
+  tar -xzf "$source.tar.gz" -C "$source" --strip-components=1
+  install -m 644 "$source/LICENSE-APACHE" "$source/LICENSE-MIT" "$documents"
+  in_checkout /target/debug/xtask notices "$source" "$program" "$@" \
+    > "$documents/NOTICES"
+  chmod 644 "$documents/NOTICES"
 }
 
 # Rust, and `fetch` and `machine`, which the rest uses.
@@ -75,8 +97,13 @@ case $machine in
     ;;
 esac
 
-licenses rustup rust-lang/rustup "$rustup" \
-  "$rustup_apache_sha256" "$rustup_mit_sha256"
+# Not `cargo run`, which a worker's worktree gives a runner on the host.
+apt-get -qq -y --no-install-recommends install gcc libc6-dev > /dev/null
+in_checkout cargo build --quiet --locked --package xtask >&2
+licenses rustup \
+  "https://github.com/rust-lang/rustup/archive/refs/tags/$rustup.tar.gz" \
+  "$rustup_source_sha256" --no-default-features \
+  --features curl-backend,reqwest-native-tls,vendored-openssl,reqwest-rustls-tls
 
 # Go.
 fetch "https://go.dev/dl/go$go.linux-$go_arch.tar.gz" "$go_sha256" go.tar.gz
@@ -88,7 +115,9 @@ fetch "https://github.com/astral-sh/uv/releases/download/$uv/uv-$machine-unknown
 mkdir -p "$HOME/.local/bin"
 tar -xzf "$work/uv.tar.gz" -C "$HOME/.local/bin" --strip-components=1
 "$HOME/.local/bin/uv" python install --quiet --default "$python" >&2
-licenses uv astral-sh/uv "$uv" "$uv_apache_sha256" "$uv_mit_sha256"
+licenses uv \
+  "https://github.com/astral-sh/uv/releases/download/$uv/source.tar.gz" \
+  "$uv_source_sha256" --features self-update
 
 # vp, with Node.js, and npm and pnpm through its shims.
 fetch "https://registry.npmjs.org/@voidzero-dev/vite-plus-cli-linux-$node_arch-gnu/-/vite-plus-cli-linux-$node_arch-gnu-$vp.tgz" \

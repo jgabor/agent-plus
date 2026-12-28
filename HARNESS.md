@@ -1203,7 +1203,7 @@ is a failure, and 2 is bad usage or an environment error.
 | `cargo xtask journey [<step>]` | Runs the journey against a release build. Given a step, it runs only that step and the steps it needs, and exits 1 unless that step passes |
 | `cargo xtask bench` | Takes the measuring slot, and compares with the base |
 | `cargo xtask dist [<tag>]` | Builds the [release archive](#release-archive) and its installer, and prints the archive's SHA-256 and its path. Exits 1 when a crate in `ap` has no license text, or when the tag isn't one of `ap`'s version |
-| `cargo xtask notices` | Prints the [`NOTICES`](#release-archive) of the compositor that this machine's architecture has, for its OS layer. Exits 1 when a crate in it has no license text |
+| `cargo xtask notices [<directory> <package> [<cargo argument>...]]` | Prints the [`NOTICES`](#release-archive) of the compositor that this machine's architecture has, for its OS layer, or of a package of the workspace in another directory, built with those arguments, such as `--features`. Exits 1 when a crate in it has no license text |
 | `cargo xtask next [--exclude <issue>...]` | Prints claimable issues as JSON, without the excluded ones. Falls back to REST when GraphQL quota is exhausted |
 | `cargo xtask workers [<count> --until <time>]` | Prints the number of [worker slots](#isolation-and-limits) in force on this machine as JSON, and until when, or null for the usual number. Given a count and a time to come, such as `2026-11-09T14:00Z`, it sets the number until then first |
 | `cargo xtask claim <issue> [--thread <link>]` | Claims an issue for the current branch, prints the status comment id and the thread it replaced as JSON, and exits 1 if another claim wins |
@@ -1310,11 +1310,14 @@ the archive's name before `.tar.gz`, and these files in it:
 A crate that ships no license text fails the command, which names it, unless
 the crate offers Apache-2.0, whose text is `LICENSE`, or `harness/licenses/`
 has the text from the crate's repository, as `<crate>-<version>.txt`. A crate
-that only a build script or a proc macro uses isn't in `ap`.
+that only a build script or a proc macro uses isn't in `ap`, unless its name
+ends in `-src`, as `openssl-src` does. Such a crate holds the C source that a
+build script compiles into the program.
 
 What a crate took from elsewhere counts too. Outside the crate's `tests/`,
 `NOTICES` has each file that is named as a license or a notice, and the notice
-inside each Wayland protocol, whether or not `ap` uses that protocol. A data
+inside each Wayland protocol, whether or not `ap` uses that protocol. The
+license texts that the `spdx` crate has as data are left out. A data
 file that we take has its license beside it, as `us.xkb.LICENSE` is for
 `us.xkb`.
 
@@ -1342,13 +1345,16 @@ script.
 A guest artifact and an exported agent hold code that the archive doesn't.
 Each copy has to carry this for what it holds. A program that links other code
 needs that code's notices too, as `NOTICES` has them for `ap`. `cargo xtask
-notices` writes the compositor's for `guest/os/compositor.sh`.
+notices` writes the compositor's for `guest/os/compositor.sh`, and uv's and
+rustup's for `guest/os/standard.sh`, from their source. These also say where
+the source of each crate is, because some crates in uv are under the MPL-2.0,
+which asks for that.
 
 | Part | Where | License | What goes with it |
 |---|---|---|---|
 | Linux | The kernel's release, and each export | GPL-2.0 | The license text, and the source it was built from: kernel.org's archive, `config`, and `build.sh`. The release has them. An export has the text, and names that release |
 | Debian's packages | The `minimal`, `standard`, and `desktop` layers, and an export with that layer | Each package's own, often the GPL | `/usr/share/doc/<package>/copyright` for each, and the texts in `/usr/share/common-licenses` that those name. For the source, the packages file and the snapshot.debian.org timestamp in the layer's release, which an export names |
-| Rust, Go, Python, Node.js, pnpm, rustup, uv, and vp | The `standard` layer, and an export with it | Each one's own | The license file of each, and the notices of what it bundles. The downloads of rustup and uv are only programs, so their files come from their repositories, to `/usr/share/doc/<program>/` |
+| Rust, Go, Python, Node.js, pnpm, rustup, uv, and vp | The `standard` layer, and an export with it | Each one's own | The license file of each, and the notices of what it bundles. The downloads of rustup and uv are only programs, so their files come from their source, to `/usr/share/doc/<program>/`, with the notices of the crates in them as `NOTICES` |
 | The compositor | Its layer, and an export with it | Apache-2.0 | `LICENSE`, and the notices of the crates in it, as `NOTICES` has them for `ap`, both in `/usr/share/doc/ap-compositor/`. One notice names the LGPL, whose text is in the `minimal` layer, in `/usr/share/common-licenses` |
 | `ap`, as the guest's init | Each export | Apache-2.0 | The archive's `LICENSE` and `NOTICES` |
 | Codex and its code-mode host | An export that runs Codex | Apache-2.0 | Its repository's `LICENSE` and `NOTICE`, because its downloads are only programs. They link crates and musl |

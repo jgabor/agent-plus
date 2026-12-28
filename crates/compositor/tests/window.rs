@@ -1238,15 +1238,27 @@ fn a_popup_that_asks_for_it_is_fitted_to_the_screen_again_when_its_window_moves(
     // Until the menu's app draws it there, a submenu under its button at 0
     // and 20 of the menu would reach past the bottom edge, and flips. It
     // goes under the button once the menu has moved up.
-    let placed = under(&window, (0, 20), (40, 40), true);
-    let submenu = window.positioned(&menu.xdg_surface, &placed, false);
+    let inner = under(&window, (0, 20), (40, 40), true);
+    let submenu = window.positioned(&menu.xdg_surface, &inner, false);
     assert_eq!(window.client.popup.take(), Some((0, -20, 40, 40)));
+    let small = window.buffer(&directory.join("submenu"), 40, 40, 0);
+    window.show_popup(&submenu, &small);
+    assert_eq!(window.client.popup.take(), None);
     window.show_popup(&menu, &buffer);
     assert_eq!(window.client.popup.take(), Some((0, 30, 40, 40)));
     window.close_popup(&submenu);
 
     // The menu goes back under its button when there is room again.
     assert_eq!(go(&mut window, 0, 0), Some((10, 30, 50, 60)));
+    window.close_popup(&menu);
+
+    // One that its app hasn't drawn yet as the window moves is fitted once
+    // it does.
+    let menu = window.positioned(&parent, &placed, false);
+    assert_eq!(window.client.popup.take(), Some((10, 30, 50, 60)));
+    assert_eq!(go(&mut window, 1180, 720), None);
+    window.show_popup(&menu, &buffer);
+    assert_eq!(window.client.popup.take(), Some((10, -40, 50, 60)));
     compositor.stop();
 }
 

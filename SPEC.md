@@ -2662,8 +2662,11 @@ format. <!-- waived: pointer -->Under OpenCode, this differs, as
   symlink at or above a file or folder where that format keeps a component
   by default, such as `hooks -> elsewhere`, or in such a folder, such as
   `skills/<name> -> elsewhere`, is an error that names it, because `ap`
-  reads no component through a symlink. A symlink inside a skill's folder
-  is a file of the skill, and stays.
+  reads no component through a symlink. So is one directly in a folder that
+  the manifest's `skills` names, such as `extra/<name> -> elsewhere`, or
+  anywhere in one that its `commands` names, outside a folder with a
+  `SKILL.md`. A symlink inside a skill's folder is a file of the skill, and
+  stays.
 - A plugin rendered for Antigravity, or read from Antigravity's manifest,
   whose name can't be the name of a folder, such as `..`, is an error that
   names it, because Antigravity keeps each plugin in a folder named after

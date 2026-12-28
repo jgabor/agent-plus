@@ -232,7 +232,7 @@ fn each_set_of_names_is_the_one_the_schema_lists() {
 
 /// Where each object in a fixture is, the schema's definition of it, and
 /// the member that picks that definition from the ones its parent allows.
-const OBJECTS: [(&str, &str, &str, Option<&str>); 59] = [
+const OBJECTS: [(&str, &str, &str, Option<&str>); 62] = [
     (
         "initialize.request.json",
         "/params",

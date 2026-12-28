@@ -274,6 +274,66 @@ fn rm_keeps_the_persisted_state_while_a_run_of_the_agent_is_active() {
     assert!(!store.join("state/notes").exists());
 }
 
+/// Writes a sign-in and a file in the home that the store at `store` keeps
+/// for the agent `name`.
+fn sign_in(store: &Path, name: &str) {
+    let login = ap::store::login(store, name, "claude").unwrap();
+    fs::write(login.join(".credentials.json"), "{}").unwrap();
+    let home = ap::store::home(store, name).unwrap();
+    fs::write(home.join("records"), "FILE \"upper/notes\" 600\n").unwrap();
+}
+
+// spec(ap rm): An agent that you build under a removed agent's name never gets the state that `ap rm` kept, or left when it was killed, because `ap build` removes that state first.
+// spec(ap rm): While a run of the removed agent is active and the store has its state, `ap build` names each active run on standard error and exits 1.
+#[test]
+fn an_agent_built_after_rm_never_gets_the_state_of_the_removed_one() {
+    let scratch = Scratch::new("state-after-rm");
+    let store = scratch.store();
+    let old = scratch.project("notes", SIMPLE, "old");
+    let new = scratch.project("cloned/notes", SIMPLE, "new");
+    scratch.build(&old, SIMPLE_GRANTS);
+    sign_in(&store, "notes");
+    let runs = Runs::new(&store);
+    let active = runs.create("notes", 1).unwrap();
+    let held = runs.hold(&active.name).unwrap();
+    scratch.ok_in(&scratch.root, &["rm", "notes"]);
+
+    // The active run keeps its state, and no agent takes it meanwhile, from
+    // whichever directory.
+    let approve = format!("--approve={}", scratch.root.join("grants").display());
+    for dir in [&old, &new] {
+        let refused = scratch.ap_in(dir, &["build", &approve]);
+        assert_eq!(refused.status.code(), Some(1), "{}", stderr(&refused));
+        assert_eq!(
+            stderr(&refused),
+            format!(
+                "ap: agent notes was removed, but its runs are still active and use its persisted state. Stop them first:\n{}\n",
+                active.name
+            )
+        );
+        assert!(store.join("state/notes/login/claude").is_dir());
+        assert_eq!(scratch.ok_in(&scratch.root, &["ls"]), "");
+    }
+
+    // `ap rm` freed the stand-in for the OS layer.
+    common::seed_os(&store);
+    drop(held);
+    scratch.build(&new, SIMPLE_GRANTS);
+    assert!(!store.join("state/notes").exists());
+
+    // An `ap rm` that was killed before it removed the state leaves the same.
+    sign_in(&store, "notes");
+    fs::remove_file(store.join("agents/notes")).unwrap();
+    scratch.build(&old, SIMPLE_GRANTS);
+    assert!(!store.join("state/notes").exists());
+
+    // The agent's own state survives a rebuild.
+    sign_in(&store, "notes");
+    fs::write(old.join("data"), "changed").unwrap();
+    scratch.build(&old, SIMPLE_GRANTS);
+    assert!(store.join("state/notes/login/claude").is_dir());
+}
+
 #[test]
 fn rm_keeps_the_approval_of_the_agentfile() {
     let scratch = Scratch::new("approval");

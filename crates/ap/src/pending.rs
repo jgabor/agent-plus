@@ -572,16 +572,22 @@ impl Host {
         if is_dot_git(name) {
             return Ok(true);
         }
-        let mut git = dir.to_vec();
-        join(&mut git, b".git");
-        let Some(git) = self.open(&git, O_PATH)?.map(File::from) else {
+        let if_it_fits = |opened: io::Result<Option<OwnedFd>>| match opened {
+            Err(error) if error.raw_os_error() == Some(libc::ENAMETOOLONG) => Ok(None),
+            opened => opened,
+        };
+        let dir = if dir.is_empty() { b"." } else { dir };
+        let Some(dir) = if_it_fits(self.open(dir, O_PATH | libc::O_DIRECTORY))? else {
             return Ok(false);
         };
-        let entry = match self.open(path, O_PATH) {
-            Err(error) if error.raw_os_error() == Some(libc::ENAMETOOLONG) => None,
-            opened => opened?,
+        let dir = Host {
+            root: Some(dir),
+            ..Host::default()
         };
-        let Some(entry) = entry.map(File::from) else {
+        let Some(git) = dir.open(b".git", O_PATH)?.map(File::from) else {
+            return Ok(false);
+        };
+        let Some(entry) = if_it_fits(dir.open(name, O_PATH))?.map(File::from) else {
             return Ok(false);
         };
         let (yours, found) = (git.metadata()?, entry.metadata()?);

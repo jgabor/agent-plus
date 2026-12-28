@@ -414,6 +414,12 @@ impl<'a> Agent<'a> {
         if self.replacing.dirs.contains(path) {
             return Ok(head);
         }
+        // Git keeps no `.git`, and the agent's history comes as commits.
+        // Only what the agent touched is looked up among your files.
+        let untouched = yours && !recorded && !swept && !removed;
+        if !root && (untouched || host.is_git(path)?) {
+            return Ok(head);
+        }
         let head_tree = matches!(head, Some((TREE, _)));
         let dir = root
             || match view {
@@ -432,15 +438,12 @@ impl<'a> Agent<'a> {
                 View::Yours if !removed || ignore.is_ignored_below(path, false) => {
                     return Ok(head);
                 }
-                // As `verdict` says of a second name of your `.git`, which
-                // the walk goes into.
-                _ if host.in_git(path)? => return Ok(head),
                 View::Yours => match head {
                     Some((GITLINK, _)) => host.stat(path)?.is_some_and(|m| m.is_dir()),
                     _ => host.stat(path)?.is_some(),
                 },
                 // What `verdict` says of a path the agent removed, which is
-                // under no `.git`, as said above.
+                // under no `.git`, because the walk goes into none.
                 View::Absent if ignore.is_ignored_below(path, false) => return Ok(head),
                 View::Absent => true,
                 _ => {
@@ -480,8 +483,7 @@ impl<'a> Agent<'a> {
         if !root && matches!(head, Some((GITLINK, _))) && !matches!(view, View::Absent) {
             return Ok(head);
         }
-        let untouched = yours && !recorded && !swept && !removed;
-        if !root && (untouched || ignore.is_ignored_below(path, true)) {
+        if !root && ignore.is_ignored_below(path, true) {
             return Ok(head);
         }
         let mut entries: BTreeMap<Vec<u8>, Option<(u32, Id)>> = BTreeMap::new();
@@ -501,11 +503,7 @@ impl<'a> Agent<'a> {
         for (name, head) in entries {
             let mut inner = path.to_vec();
             join(&mut inner, &name);
-            // Git keeps no `.git`, and the agent's history comes as commits.
-            let left = match is_dot_git(&name) {
-                true => head,
-                false => self.left_at(host, ignore, &inner, within, head, removed, keep)?,
-            };
+            let left = self.left_at(host, ignore, &inner, within, head, removed, keep)?;
             if let Some((mode, id)) = left {
                 tree.push(git::TreeEntry { mode, name, id });
             }

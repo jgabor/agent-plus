@@ -412,10 +412,10 @@ pub(super) struct Cow {
     /// Each directory in the tree that the server put a name in, and each
     /// copy it made of your file, unless it was synced since. The records
     /// rely on them, and the guest can't know to sync them all. A share of
-    /// kept state has only the directories that a move failed to sync, in
-    /// this server or in one whose records it read, because it has no copy
-    /// of your files, and its next server drops the record of a file the
-    /// tree lacks.
+    /// kept state has only the directories that a move failed to sync, or
+    /// that another server's move may not have synced, because it has no
+    /// copy of your files, and its next server drops the record of a file
+    /// the tree lacks.
     unsynced: BTreeSet<Vec<u8>>,
     /// Each path recorded since the records were last synced, and not there
     /// before, so the server has synced no record that names its copy. A
@@ -672,7 +672,7 @@ struct Kept {
     entries: BTreeMap<Vec<u8>, Entry>,
     xattrs: BTreeMap<Vec<u8>, Xattrs>,
     len: u64,
-    /// Each move read with no `MOVED` for it yet.
+    /// Each move read with no `MOVED` after its group.
     moves: Vec<Move>,
 }
 
@@ -816,10 +816,11 @@ impl Kept {
                 });
                 return Some(None);
             }
-            // It says that the tree shows the move, and the disk too.
+            // It says that the tree shows the move, and the disk too. It
+            // comes right after the move's group, so it ends that one alone.
             b"MOVED" => {
                 words.end()?;
-                self.moves.retain(|made| made.to != path);
+                self.moves.pop_if(|last| last.to == path);
                 return Some(None);
             }
             b"XATTR" => {

@@ -225,7 +225,8 @@ pub fn hand_over(pr: &str, thread: &str) -> Result<Verdict, Problem> {
 /// only the owner can accept, and says so on the PR. With a `thread`, as a
 /// worker runs it, a PR that waits for the owner before the slot isn't
 /// proven. With `keep_budgets`, a branch whose tip is its record runs no
-/// bench, and the new record keeps what that record measured.
+/// bench, and the new record keeps what that record measured, unless `main`
+/// has since changed what can change a budget.
 pub fn prepare(pr: &str, keep_budgets: bool, thread: Option<&str>) -> Result<Verdict, Problem> {
     sequence(pr, Mode::Prepare, keep_budgets, thread, None)
 }

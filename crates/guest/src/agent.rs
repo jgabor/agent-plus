@@ -139,7 +139,7 @@ use std::fs::{self, File};
 use std::io::{self, IsTerminal, PipeReader, PipeWriter, Read, Write};
 use std::mem;
 use std::net::{Ipv4Addr, Ipv6Addr, Shutdown, SocketAddr, TcpStream};
-use std::os::fd::{AsFd, OwnedFd, RawFd};
+use std::os::fd::{AsFd, BorrowedFd, OwnedFd, RawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{
     FileExt, MetadataExt, OpenOptionsExt, PermissionsExt, chown, fchown, lchown, symlink,
@@ -456,8 +456,8 @@ pub fn serve(
                 let keys = connect
                     .ok_or_else(|| io::Error::from(io::ErrorKind::Unsupported))
                     .and_then(|connect| connect(KEYS_PORT));
-                let keys: Box<dyn Read + Send> = match keys {
-                    Ok(keys) => Box::new(keys),
+                let keys = match keys {
+                    Ok(keys) => keys,
                     Err(error) => {
                         let reason = format!("can't take the terminal's keys: {error}");
                         return ToHost::Failed(reason.into_bytes()).write(channel);
@@ -698,7 +698,7 @@ fn run_exec(exec: &Exec, context: &Context, channel: &mut File) -> Result<(), Pr
             )
         }
         Some(size) => {
-            let keys = channel.split_reader()?;
+            let keys = channel.try_clone()?;
             run_in_terminal(
                 command,
                 size,
@@ -2384,14 +2384,19 @@ fn run_in_terminal(
     mut command: Command,
     size: Size,
     channel: &mut impl Write,
-    keys: Box<dyn Read + Send>,
+    keys: File,
     stops: TerminalStops,
     refused: fn(&io::Error) -> ToHost,
     relays: Option<&Relays>,
     follower: Option<Follower>,
     replay: Option<ReplayRun>,
 ) -> Result<(), ProtocolError> {
-    let (controller, terminal) = match linux::open_terminal(size) {
+    let opened = linux::open_terminal(size).and_then(|pair| {
+        // For `type_all`. `send_some` allows for it.
+        linux::never_block(pair.0.as_fd())?;
+        Ok(pair)
+    });
+    let (controller, terminal) = match opened {
         Ok(pair) => pair,
         Err(error) => {
             let reason = format!("can't open a terminal: {error}");
@@ -2447,18 +2452,14 @@ fn run_in_terminal(
 
 /// Passes what the host types to the terminal, and resizes it, until the
 /// host sends something else or hangs up. The end of input changes nothing,
-/// as a terminal's own input has no end. A write blocks while the program
-/// doesn't read, which holds back the host in turn. Then it tells `hung_up`,
+/// as a terminal's own input has no end. While the program doesn't read, the
+/// typing waits, which holds back the host in turn. Then it tells `hung_up`,
 /// so that [`forward`] lets go of the terminal too, which closes it.
-fn type_into(
-    mut from_host: impl Read + Send + 'static,
-    mut terminal: File,
-    hung_up: Option<PipeWriter>,
-) {
+fn type_into(mut from_host: File, mut terminal: File, hung_up: Option<PipeWriter>) {
     thread::spawn(move || {
         while let Ok(Some(message)) = ToGuest::read(&mut from_host) {
             let typed = match message {
-                ToGuest::Input(bytes) => terminal.write_all(&bytes),
+                ToGuest::Input(bytes) => type_all(&bytes, &mut terminal, from_host.as_fd()),
                 ToGuest::Resize(size) => linux::resize(terminal.as_fd(), size),
                 ToGuest::EndOfInput => Ok(()),
                 _ => break,
@@ -2471,6 +2472,24 @@ fn type_into(
             tell(hung_up);
         }
     });
+}
+
+/// Types `bytes` as the terminal has room for them. Fails if the terminal
+/// closes, or if the host hangs up while there is no room, because the
+/// program may never read.
+fn type_all(mut bytes: &[u8], terminal: &mut File, from_host: BorrowedFd) -> io::Result<()> {
+    while !bytes.is_empty() {
+        if !linux::has_room_unless_hung_up(terminal.as_fd(), from_host)? {
+            return Err(io::ErrorKind::BrokenPipe.into());
+        }
+        match terminal.write(bytes) {
+            Ok(typed) => bytes = &bytes[typed..],
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(())
 }
 
 /// Sends the program's output as it arrives, then, if it succeeds, what
@@ -2579,8 +2598,9 @@ fn forward(
     });
 }
 
-/// Reads once and sends what arrived. Returns how much that was, or nothing
-/// if the pipe closed or nobody is listening any more.
+/// Reads once and sends what arrived. Returns how much that was, which is 0
+/// if a read would block after all, or nothing if the pipe closed or nobody
+/// is listening any more.
 fn send_some(
     pipe: &mut impl Read,
     buffer: &mut [u8],
@@ -2595,6 +2615,7 @@ fn send_some(
                 return updates.send(Update::Output(output)).ok().map(|()| count);
             }
             Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => return Some(0),
             Err(_) => return None,
         }
     }
@@ -2696,9 +2717,9 @@ mod tests {
         }
         fs::remove_dir_all(&home).unwrap();
     }
-    use std::sync::atomic::AtomicUsize;
     #[cfg(target_os = "linux")]
-    use std::{io::pipe, os::fd::BorrowedFd};
+    use std::io::pipe;
+    use std::sync::atomic::AtomicUsize;
 
     /// A forwarding thread that the scheduler keeps off the CPU before every
     /// read, for longer than a drain could reasonably wait.
@@ -2724,21 +2745,17 @@ mod tests {
         }
     }
 
-    /// A host that has sent these messages, and records the guest's.
     #[test]
     fn a_program_with_pipes_ends_by_sigterm_when_the_host_asks() {
         let mut sent = Vec::new();
         ToGuest::Terminate.write(&mut sent).unwrap();
-        let mut host = Host {
-            sent: io::Cursor::new(Vec::new()),
-            received: Vec::new(),
-        };
+        let mut received = Vec::new();
         let mut command = Command::new("sleep");
         command.arg("60");
         let stop: Box<dyn Read + Send> = Box::new(io::Cursor::new(sent));
         run(
             command,
-            &mut host,
+            &mut received,
             FromHost::Stop(stop),
             harness_refused,
             None,
@@ -2746,7 +2763,7 @@ mod tests {
         )
         .unwrap();
 
-        let mut wire = host.received.as_slice();
+        let mut wire = received.as_slice();
         let mut status = None;
         while let Some(report) = ToHost::read(&mut wire).unwrap() {
             match report {
@@ -2793,10 +2810,7 @@ mod tests {
             let directory = root.join("transcripts");
             fs::create_dir(&directory).unwrap();
             let transcripts = Transcripts::before_run(&directory);
-            let mut host = Host {
-                sent: io::Cursor::new(Vec::new()),
-                received: Vec::new(),
-            };
+            let mut received = Vec::new();
             let mut command = Command::new("sh");
             command
                 .args([
@@ -2808,7 +2822,7 @@ mod tests {
                 .args([printed, &status.to_string()]);
             run(
                 command,
-                &mut host,
+                &mut received,
                 FromHost::Nothing,
                 harness_refused,
                 None,
@@ -2818,7 +2832,7 @@ mod tests {
                 },
             )
             .unwrap();
-            let mut wire = host.received.as_slice();
+            let mut wire = received.as_slice();
             let (mut output, mut warned, mut end) = (Vec::new(), Vec::new(), None);
             while let Some(message) = ToHost::read(&mut wire).unwrap() {
                 // Nothing comes after the status.
@@ -2873,22 +2887,19 @@ mod tests {
                 ])
                 .args(turns.iter().map(|turn| OsStr::from_bytes(turn)))
                 .current_dir(&directory);
-            let mut host = Host {
-                sent: io::Cursor::new(Vec::new()),
-                received: Vec::new(),
-            };
+            let mut received = Vec::new();
             let ran = match interactive {
                 true => {
                     let size = Size {
                         rows: 24,
                         columns: 80,
                     };
-                    let keys = Box::new(io::empty());
+                    let keys = File::open("/dev/null").unwrap();
                     let refused = harness_refused;
                     run_in_terminal(
                         command,
                         size,
-                        &mut host,
+                        &mut received,
                         keys,
                         TerminalStops::Reader(Box::new(io::empty())),
                         refused,
@@ -2904,11 +2915,18 @@ mod tests {
                         ..Kept::default()
                     };
                     let from_host = FromHost::Nothing;
-                    run(command, &mut host, from_host, harness_refused, None, kept)
+                    run(
+                        command,
+                        &mut received,
+                        from_host,
+                        harness_refused,
+                        None,
+                        kept,
+                    )
                 }
             };
             ran.unwrap();
-            let mut wire = host.received.as_slice();
+            let mut wire = received.as_slice();
             let mut reports = Vec::new();
             while let Some(report) = ToHost::read(&mut wire).unwrap() {
                 reports.push(report);
@@ -3058,10 +3076,7 @@ mod tests {
     /// What a harness that ends at once reports, with `relays` beside it, in
     /// a session or not.
     fn end_harness(relays: &Relays, session: bool) -> Option<ToHost> {
-        let mut host = Host {
-            sent: io::Cursor::new(Vec::new()),
-            received: Vec::new(),
-        };
+        let mut received = Vec::new();
         let command = Command::new("true");
         let from_host = match session {
             true => FromHost::Session(
@@ -3074,14 +3089,14 @@ mod tests {
         };
         run(
             command,
-            &mut host,
+            &mut received,
             from_host,
             harness_refused,
             Some(relays),
             Kept::default(),
         )
         .unwrap();
-        ToHost::read(&mut host.received.as_slice()).unwrap()
+        ToHost::read(&mut received.as_slice()).unwrap()
     }
 
     /// The output that `wire` holds, and the message after it.
@@ -3208,10 +3223,7 @@ mod tests {
             let mut sent = Vec::new();
             ToGuest::Terminate.write(&mut sent).unwrap();
             let stop: Box<dyn Read + Send> = Box::new(io::Cursor::new(sent));
-            let mut host = Host {
-                sent: io::Cursor::new(Vec::new()),
-                received: Vec::new(),
-            };
+            let mut received = Vec::new();
             let mut command = Command::new("sleep");
             command.arg("60");
             let relays = Relays::new(HANG).unwrap();
@@ -3223,12 +3235,12 @@ mod tests {
                         rows: 30,
                         columns: 100,
                     };
-                    let keys = Box::new(io::empty());
+                    let keys = File::open("/dev/null").unwrap();
                     let relays = Some(&relays);
                     run_in_terminal(
                         command,
                         size,
-                        &mut host,
+                        &mut received,
                         keys,
                         TerminalStops::Reader(stop),
                         harness_refused,
@@ -3246,7 +3258,7 @@ mod tests {
                     );
                     run(
                         command,
-                        &mut host,
+                        &mut received,
                         from_host,
                         harness_refused,
                         Some(&relays),
@@ -3255,7 +3267,7 @@ mod tests {
                 }
                 _ => run(
                     command,
-                    &mut host,
+                    &mut received,
                     FromHost::Stop(stop),
                     harness_refused,
                     Some(&relays),
@@ -3294,69 +3306,43 @@ mod tests {
         status
     }
 
-    struct Host {
-        sent: io::Cursor<Vec<u8>>,
-        received: Vec<u8>,
-    }
-
-    impl Read for Host {
-        fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
-            self.sent.read(buffer)
-        }
-    }
-
-    impl Write for Host {
-        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-            self.received.write(bytes)
-        }
-
-        fn flush(&mut self) -> io::Result<()> {
-            Ok(())
-        }
-    }
-
-    impl Split for Host {
-        fn split_reader(&mut self) -> io::Result<Box<dyn Read + Send>> {
-            let mut rest = Vec::new();
-            self.sent.read_to_end(&mut rest)?;
-            Ok(Box::new(io::Cursor::new(rest)))
-        }
-    }
-
     #[cfg(target_os = "linux")]
     #[test]
     fn a_program_in_a_terminal_sees_its_size_and_what_the_host_types() {
-        let mut sent = Vec::new();
-        for message in [
-            ToGuest::Resize(Size {
-                rows: 31,
-                columns: 101,
-            }),
-            ToGuest::Input(b"hello\n".to_vec()),
-        ] {
-            message.write(&mut sent).unwrap();
-        }
-        let mut host = Host {
-            sent: io::Cursor::new(sent),
-            received: Vec::new(),
-        };
+        let (mut host, keys) = UnixStream::pair().unwrap();
+        // The lines are more than the terminal holds, so they reach it in
+        // parts. The last byte ends the input, as Ctrl+D does.
+        let typing = thread::spawn(move || {
+            for message in [
+                ToGuest::Resize(Size {
+                    rows: 31,
+                    columns: 101,
+                }),
+                ToGuest::Input(b"hello\n".to_vec()),
+                ToGuest::Input(b"typed\n".repeat(10_000)),
+                ToGuest::Input(vec![4]),
+            ] {
+                message.write(&mut host).unwrap();
+            }
+            host
+        });
         let mut command = Command::new("sh");
         // The resize may land before or after `stty` runs, so `read` waits
         // for the typing, which comes after it.
         command.args([
             "-c",
-            "test -t 0 && read line && echo \"got $line\" && stty size",
+            "test -t 0 && read line && echo \"got $line\" && stty size && wc -l",
         ]);
         let size = Size {
             rows: 30,
             columns: 100,
         };
-        let keys = host.split_reader().unwrap();
+        let mut received = Vec::new();
         run_in_terminal(
             command,
             size,
-            &mut host,
-            keys,
+            &mut received,
+            File::from(OwnedFd::from(keys)),
             TerminalStops::Reader(Box::new(io::empty())),
             harness_refused,
             None,
@@ -3365,7 +3351,7 @@ mod tests {
         )
         .unwrap();
 
-        let mut wire = host.received.as_slice();
+        let mut wire = received.as_slice();
         let mut shown = Vec::new();
         let mut status = None;
         while let Some(report) = ToHost::read(&mut wire).unwrap() {
@@ -3379,49 +3365,82 @@ mod tests {
         assert_eq!(status, Some(0), "{shown}");
         assert!(shown.contains("got hello"), "{shown}");
         assert!(shown.contains("31 101"), "{shown}");
+        assert!(shown.contains("10000"), "{shown}");
+        drop(typing.join().unwrap());
     }
 
     // spec(ap exec): If `ap exec` ends before a command that has a terminal, the command gets `SIGHUP`, as when a terminal closes.
     #[cfg(target_os = "linux")]
     #[test]
     fn a_command_in_a_terminal_gets_sighup_when_the_host_hangs_up() {
-        // It reads and writes nothing, so only a signal ends it. A program
-        // that reads could see the terminal's end before the signal.
-        let mut command = Command::new("sleep");
-        command.arg("600");
-        // SAFETY: `take_terminal` only makes system calls.
-        unsafe { command.pre_exec(linux::take_terminal) };
+        // The second is more than a terminal holds, in one message, so the
+        // guest takes all of it from the connection before it types any.
+        for typed in [Vec::new(), b"typed\n".repeat(10_000)] {
+            // It reads and writes nothing, so only a signal ends it. A
+            // program that reads could see the terminal's end before the
+            // signal.
+            let mut command = Command::new("sleep");
+            command.arg("600");
+            // SAFETY: `take_terminal` only makes system calls.
+            unsafe { command.pre_exec(linux::take_terminal) };
+            let (mut host, keys) = UnixStream::pair().unwrap();
+            let (finished, returned) = mpsc::channel();
+            thread::spawn(move || {
+                let mut received = Vec::new();
+                let size = Size {
+                    rows: 24,
+                    columns: 80,
+                };
+                let ran = run_in_terminal(
+                    command,
+                    size,
+                    &mut received,
+                    File::from(OwnedFd::from(keys)),
+                    TerminalStops::None,
+                    exec_refused,
+                    None,
+                    None,
+                    None,
+                );
+                finished.send(ran.map(|()| received)).unwrap();
+            });
+            let length = typed.len();
+            ToGuest::Input(typed).write(&mut host).unwrap();
+            drop(host);
+            let received = returned
+                .recv_timeout(HANG)
+                .unwrap_or_else(|_| panic!("the command outlives its host, {length} typed"))
+                .unwrap();
+            // The terminal shows what was typed before the status.
+            let mut wire = received.as_slice();
+            let mut last = None;
+            while let Some(report) = ToHost::read(&mut wire).unwrap() {
+                last = Some(report);
+            }
+            // 128 and the number of `SIGHUP`.
+            assert_eq!(last, Some(ToHost::Exited(129)), "{length} typed");
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn typing_ends_when_the_terminal_closes_before_it_takes_all() {
+        let size = Size {
+            rows: 24,
+            columns: 80,
+        };
+        let (mut controller, terminal) = linux::open_terminal(size).unwrap();
+        linux::never_block(controller.as_fd()).unwrap();
+        drop(terminal);
+        // The host is still there, so only the terminal's end ends this.
+        let (_host, keys) = UnixStream::pair().unwrap();
         let (finished, returned) = mpsc::channel();
         thread::spawn(move || {
-            let mut host = Host {
-                sent: io::Cursor::new(Vec::new()),
-                received: Vec::new(),
-            };
-            let size = Size {
-                rows: 24,
-                columns: 80,
-            };
-            // What the host sends is over before the command starts.
-            let ran = run_in_terminal(
-                command,
-                size,
-                &mut host,
-                Box::new(io::empty()),
-                TerminalStops::None,
-                exec_refused,
-                None,
-                None,
-                None,
-            );
-            finished.send(ran.map(|()| host.received)).unwrap();
+            let typed = b"typed\n".repeat(10_000);
+            finished.send(type_all(&typed, &mut controller, keys.as_fd()))
         });
-        let received = returned
-            .recv_timeout(HANG)
-            .expect("the command outlives its host")
-            .unwrap();
-        let status = ToHost::read(&mut received.as_slice()).unwrap();
-        // 128 and the number of `SIGHUP`.
-        assert_eq!(status, Some(ToHost::Exited(129)));
+        let ended = returned.recv_timeout(HANG).expect("it types for ever");
+        assert_eq!(ended.unwrap_err().kind(), io::ErrorKind::BrokenPipe);
     }
 
     #[test]
@@ -3434,15 +3453,12 @@ mod tests {
         ] {
             message.write(&mut sent).unwrap();
         }
-        let mut host = Host {
-            sent: io::Cursor::new(Vec::new()),
-            received: Vec::new(),
-        };
+        let mut received = Vec::new();
         // `cat` exits only once its input ends.
         let input: Box<dyn Read + Send> = Box::new(io::Cursor::new(sent));
         run(
             Command::new("cat"),
-            &mut host,
+            &mut received,
             FromHost::Input(input),
             exec_refused,
             None,
@@ -3450,7 +3466,7 @@ mod tests {
         )
         .unwrap();
 
-        let mut wire = host.received.as_slice();
+        let mut wire = received.as_slice();
         let mut shown = Vec::new();
         let mut status = None;
         while let Some(report) = ToHost::read(&mut wire).unwrap() {
@@ -3607,6 +3623,16 @@ mod tests {
         drop(updates);
         assert_eq!(sent, Some(1));
         assert_eq!(delivered(&received), 1);
+    }
+
+    #[test]
+    fn a_read_that_would_block_sends_nothing_and_ends_nothing() {
+        let (updates, received) = sync_channel(QUEUE);
+        let mut pipe = Failing(vec![io::ErrorKind::WouldBlock]);
+        let sent = send_some(&mut pipe, &mut [0; 8], ToHost::Stdout, &updates);
+        drop(updates);
+        assert_eq!(sent, Some(0));
+        assert_eq!(delivered(&received), 0);
     }
 
     #[test]

@@ -2597,7 +2597,7 @@ fn a_lock_for_another_version_or_harness_resolves_again() {
     }
 }
 
-// spec(Run): The harness version changes only through the Agentfile and the lockfile.
+// spec(Run): **Updates.** The harness version changes only through the Agentfile and the lockfile.
 #[test]
 fn the_harness_version_moves_only_with_the_agentfile_or_the_lockfile() {
     let digest = common::digest(common::HARNESS);
@@ -6718,7 +6718,6 @@ fn finds(repo: &Path, args: &[&str]) -> bool {
 /// the working tree and the index hold beside it. No `git` makes it.
 // spec(Sources): In a `REPO`, a local path is a git repository, and `ap build` clones a commit of it instead (see [REPO](#repo)).
 // spec(REPO): `REPO` clones the commit that a local repository's `HEAD` names when `ap build` runs.
-// spec(REPO): What you haven't committed stays behind.
 // spec(REPO): The clone is on the branch that the ref names, or that a local repository's `HEAD` names.
 // spec(REPO): When that names no branch, the clone's `HEAD` is detached at the commit.
 // spec(REPO): The clone of a local repository has no `origin`, because the agent can't reach a path on your host.

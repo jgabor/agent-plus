@@ -90,7 +90,7 @@ fn system_goes_to_claude_md() {
     assert_eq!(file(&[], Mode::Auto, claude::INSTRUCTIONS), None);
 }
 
-// spec(Run): **Updates.** Harness self-updates are disabled.
+// spec(Run): **Updates.** The harness version changes only through the Agentfile and the lockfile.
 // spec(Guest environment under Claude Code): | `CLAUDE_CODE_SANDBOXED` and `DISABLE_AUTOUPDATER` | Every run of `claude` |
 #[test]
 fn the_settings_turn_self_updates_off() {
@@ -473,7 +473,7 @@ fn system_goes_to_codex_agents_md() {
     assert_eq!(codex_file(&[], codex::INSTRUCTIONS), None);
 }
 
-// spec(Run): **Updates.** Harness self-updates are disabled.
+// spec(Run): **Updates.** The harness version changes only through the Agentfile and the lockfile.
 // spec(AGENT): It prepares the harness's first-run state, so a new VM doesn't repeat the harness's setup.
 #[test]
 fn the_codex_configuration_turns_updates_off_and_holds_first_run_state() {
@@ -3964,7 +3964,7 @@ fn system_goes_to_antigravity_agents_md() {
     );
 }
 
-// spec(Run): **Updates.** Harness self-updates are disabled.
+// spec(Run): **Updates.** The harness version changes only through the Agentfile and the lockfile.
 // spec(Guest environment under Antigravity): | `AGY_CLI_DISABLE_AUTO_UPDATE` | Every run of `antigravity` |
 #[test]
 fn antigravity_disables_auto_updates_and_reserves_its_variable() {
@@ -4385,7 +4385,7 @@ fn opencode_resumes_the_first_session_that_its_own_list_shows() {
     );
 }
 
-// spec(Run): **Updates.** Harness self-updates are disabled.
+// spec(Run): **Updates.** The harness version changes only through the Agentfile and the lockfile.
 // spec(Guest environment under OpenCode): | `OPENCODE_DISABLE_AUTOUPDATE` | Every run of `opencode` |
 // spec(Guest environment under OpenCode): | `OPENCODE_DISABLE_FREE_MODELS` | A run of `opencode` with a `MODEL` of any provider but `opencode` and `opencode-go` |
 // spec(MODEL under OpenCode): With a `MODEL` of any provider but `opencode` and `opencode-go`, the adapter turns OpenCode's free models off, because an interactive OpenCode could otherwise send its first prompt to one of them, when the provider that `MODEL` names loads late.

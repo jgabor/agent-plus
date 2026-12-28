@@ -504,30 +504,29 @@ directory) and writes an image into the local store.
   and which architecture. When that file is a layer of the OS image, and `ap`
   pins a version with a digest for that architecture, the error says to run
   `ap update`. When a build can't get the other architecture's digest, it goes
-  on without it, and prints nothing about it. When the publisher has no file
-  for the other architecture, the lockfile records `-` in place of its digest,
-  and later builds on this architecture don't ask for it again. Apart from the
+  on without it, and prints nothing about it. When the publisher has no file for
+  the other architecture, the lockfile records `-` in place of its digest, and
+  later builds on this architecture don't ask for it again. Apart from the
   harness's own program, a file that a release publishes for neither
-  architecture, such as bubblewrap in an older Codex release, needs no digest.
-  A lockfile that records
-  no OS image for the agent's tier, because it is from before `ap` recorded one
-  or because `OS` changed, gets the one that `ap` pins for that tier. A build
-  refuses a lockfile that records an OS image older than the oldest one `ap`
-  builds with, and says to run `ap update`. Unless it is killed, a build or an
-  update that fails keeps the OS image that the lockfile recorded. Builds reuse
-  locked resolutions; `ap update` resolves them again and rebuilds the agent. An
-  `AGENT` that names an exact version keeps the digest the lockfile records for
-  it. The `MODEL` line that a session adds (see [MODEL](#model)), such as
-  `MODEL opus claude-opus-5-5`, holds the name that the Agentfile's `MODEL`
-  gives, or `-` for an Agentfile with none, and then the model that the agent's
-  harness reported. A lockfile holds one `MODEL` line at most, and a build
-  records no model. The line is part of no layer's key, so a build after a
-  session adds it builds no layer again. A build keeps the line only while its
-  name is the one that the Agentfile's `MODEL` gives, or `-` for none, and while
-  the lockfile's harness is the one that `AGENT` names, at any version.
-  `ap update` drops it, so the next session records the model again. A layer
-  that captures the lockfile, such as one from `ADD .`, holds it as the build
-  leaves it, so the next build with nothing changed builds no layer
+  architecture, such as bubblewrap in an older Codex release, needs no digest. A
+  lockfile that records no OS image for the agent's tier, because it is from
+  before `ap` recorded one or because `OS` changed, gets the one that `ap` pins
+  for that tier. A build refuses a lockfile that records an OS image older than
+  the oldest one `ap` builds with, and says to run `ap update`. Unless it is
+  killed, a build or an update that fails keeps the OS image that the lockfile
+  recorded. Builds reuse locked resolutions; `ap update` resolves them again and
+  rebuilds the agent. An `AGENT` that names an exact version keeps the digest
+  the lockfile records for it. The `MODEL` line that a session adds (see
+  [MODEL](#model)), such as `MODEL opus claude-opus-5-5`, holds the name that
+  the Agentfile's `MODEL` gives, or `-` for an Agentfile with none, and then the
+  model that the agent's harness reported. A lockfile holds one `MODEL` line at
+  most, and a build records no model. The line is part of no layer's key, so a
+  build after a session adds it builds no layer again. A build keeps the line
+  only while its name is the one that the Agentfile's `MODEL` gives, or `-` for
+  none, and while the lockfile's harness is the one that `AGENT` names, at any
+  version. `ap update` drops it, so the next session records the model again. A
+  layer that captures the lockfile, such as one from `ADD .`, holds it as the
+  build leaves it, so the next build with nothing changed builds no layer
   again. <!-- waived: advice -->Commit the lockfile for reproducible
   builds. <!-- waived: summary -->Apart from the model that a session records,
   the lockfile covers what `ap` installs at build time, not what the agent
@@ -639,8 +638,8 @@ directory) and writes an image into the local store.
   desktop starts, and not before.
 - **Clock.** When a run starts, the guest's clock agrees with your host's,
   to within a second.
-- **Updates.** Harness self-updates are disabled. The harness version
-  changes only through the Agentfile and the lockfile.
+- **Updates.** The harness version changes only through the Agentfile and the
+  lockfile.
 - **Sign-in.** When the guest asks to open a URL, `ap run` asks you first. The
   harness asks through `xdg-open`, which `ap` puts first on its `PATH` and names
   in `BROWSER`. `ap run` asks only for a URL that starts with `https://` and a
@@ -2391,7 +2390,7 @@ REPO https://codeberg.org/forgejo/forgejo ~/src/forgejo
 - A local path is the top directory of a git repository on your host, or a
   bare repository. Any other local path is an error that names it.
 - `REPO` clones the commit that a local repository's `HEAD` names when
-  `ap build` runs. What you haven't committed stays behind.
+  `ap build` runs.
 - The lockfile records nothing for a local repository, and each build reads
   its `HEAD` again. A change in the repository makes a new layer only when
   `HEAD` names another commit or another branch, or when a `REPO` with

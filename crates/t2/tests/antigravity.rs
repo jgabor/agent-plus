@@ -1128,7 +1128,7 @@ fn mcp_tool_call(server: &str, tool: &str) -> String {
 // spec(MCP): MCP servers run inside the guest, never on your host.
 // spec(MCP): `${VAR}` references in server configuration resolve against the guest environment, which includes `ENV` values and `SECRET` placeholders.
 // spec(MCP under Antigravity): Under `AGENT antigravity`, the file that the adapter writes the servers into is `~/.gemini/config/mcp_config.json`, with `command` for a stdio server and `serverUrl` for an HTTP server.
-// spec(MCP under Antigravity): Because Antigravity reads no other file and expands no `${VAR}` there, the adapter expands `${VAR}` and `${VAR:-default}` against the guest environment and places the file at every run's start, over any persisted home, for interactive, headless, and session runs, and passes no servers in `session/new`.
+// spec(MCP under Antigravity): Because Antigravity reads that file in every run and expands no `${VAR}` there, the adapter expands `${VAR}` and `${VAR:-default}` against the guest environment and places the file at every run's start, over any persisted home, for interactive, headless, and session runs, and passes no servers in `session/new`.
 // spec(MCP under Antigravity): Antigravity has neither `sse` nor `ws`, so under `AGENT antigravity`, a server with either transport gets the build warning that [MCP](#mcp) gives for a transport the harness doesn't have, and isn't registered.
 // spec(Agents calling agents across harnesses): | `antigravity` | 180 seconds | 24 hours, the time limit of a run, as the server's `timeoutSeconds` |
 #[test]
@@ -1538,7 +1538,7 @@ fn antigravity_lists_a_translated_plugin_as_its_own_import_does() {
     );
 }
 
-// spec(Agents calling agents under Antigravity): Under `antigravity`, the adapter adds no allow rule for `ap`'s own MCP server in any mode, so its tools ask in `read`, `ask`, and `edit` (and are refused in headless runs and `read` sessions), stay under Antigravity's reviewer in `auto` (or `edit` when `auto` falls back), and run without asking in `full`.
+// spec(Agents calling agents under Antigravity): Under `antigravity`, the adapter adds no allow rule for `ap`'s own MCP server in any mode, so its tools ask in `read`, `ask`, and `edit` (and are refused in headless runs and `read` sessions), stay under Antigravity's reviewer in `auto` (or ask, as in `edit`, when `auto` falls back), and run without asking in `full`.
 // spec(MCP): The adapter writes the servers from `MCP`, and `ap`'s own (see [Agents calling agents](#agents-calling-agents)), into a file it manages, and points the harness at it (`--mcp-config` for Claude Code) or writes it where the harness reads it, so a rebuild's changes reach a persisted home.
 // spec(PERSIST under Antigravity): Under `AGENT antigravity`, with or without `AUTH login`, `PERSIST home` leaves out `~/.gemini/antigravity-cli/mcp`, because Antigravity lists there the tools of each MCP server it starts, and a list from an earlier run would pass for a server that has started.
 #[test]

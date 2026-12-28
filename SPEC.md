@@ -5501,8 +5501,8 @@ The only channel for `antigravity` is `latest`.
 
 - Under `AGENT antigravity`, the file that the adapter writes the servers into
   is `~/.gemini/config/mcp_config.json`, with `command` for a stdio server and
-  `serverUrl` for an HTTP server. Because Antigravity reads no other file and
-  expands no `${VAR}` there, the adapter expands `${VAR}` and
+  `serverUrl` for an HTTP server. Because Antigravity reads that file in every
+  run and expands no `${VAR}` there, the adapter expands `${VAR}` and
   `${VAR:-default}` against the guest environment and places the file at every
   run's start, over any persisted home, for interactive, headless, and session
   runs, and passes no servers in `session/new`.
@@ -5621,8 +5621,8 @@ reserved under every harness (see [Paths](#paths)).
 - Under `antigravity`, the adapter adds no allow rule for `ap`'s own MCP
   server in any mode, so its tools ask in `read`, `ask`, and `edit` (and
   are refused in headless runs and `read` sessions), stay under
-  Antigravity's reviewer in `auto` (or `edit` when `auto` falls back), and
-  run without asking in `full`.
+  Antigravity's reviewer in `auto` (or ask, as in `edit`, when `auto` falls
+  back), and run without asking in `full`.
 
 ## Example
 

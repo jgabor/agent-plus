@@ -60,15 +60,15 @@
 //! it unmaps the second client's window, which has the keyboard, as an app
 //! hides one. Once X's input focus is on the first client's window, X says
 //! that the unmapped window isn't active, or the probe fails, and it calls
-//! `key` for `a`. Then it maps that window again, and once that has X's input
-//! focus, calls `launch` for `/x11-client` again. It makes the third window
-//! transient for the first, which is under both, and once the compositor has
-//! read that, destroys the third. Once X's input focus is on the first, it
-//! calls `key` for `b`, `windows`, and `click` at 10 and 10, where all the
-//! windows were. It prints those four answers as above, then `x11`, its
-//! length, a newline, and what the first client printed after its window's ID,
-//! until the click ended it. The other clients keep their windows until the
-//! machine powers off.
+//! `key` for `a`. Once the first client has printed that key, it maps the
+//! window again, and once that has X's input focus, calls `launch` for
+//! `/x11-client` again. It makes the third window transient for the first,
+//! which is under both, and once the compositor has read that, destroys the
+//! third. Once X's input focus is on the first, it calls `key` for `b`,
+//! `windows`, and `click` at 10 and 10, where all the windows were. It prints
+//! those four answers as above, then `x11`, its length, a newline, and what
+//! the first client printed after its window's ID, until the click ended it.
+//! The other clients keep their windows until the machine powers off.
 //!
 //! With `x11-keys` as its argument, it calls `windows`, which starts the
 //! compositor, and waits until XWayland takes a connection. Then it starts
@@ -388,6 +388,12 @@ fn x11() -> Vec<u8> {
     focused(&display, window);
     assert!(!active(&display, second), "the unmapped window is active");
     let mut answers = vec![ask(&call("key", r#"{"keys":"a"}"#))];
+    // The focus can reach X before a key does, so the first client has the
+    // press and the release before the focus moves.
+    let mut heard = String::new();
+    for _ in 0..2 {
+        assert_ne!(said.read_line(&mut heard).unwrap(), 0);
+    }
     // The window manager gives a window back to the root as it handles the
     // unmap, and hears that the window maps again only after that.
     let root = display.setup().roots[screen].root;
@@ -414,7 +420,6 @@ fn x11() -> Vec<u8> {
         stdout.extend(framed("answer", &answer));
     }
     // The click ends the first client.
-    let mut heard = String::new();
     said.read_to_string(&mut heard).unwrap();
     x11.wait().unwrap();
     stdout.extend(framed("x11", heard.as_bytes()));

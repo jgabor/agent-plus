@@ -535,6 +535,7 @@ mod tests {
         assert!(in_use(&history).unwrap(), "it is locked");
         // SAFETY: the descriptor is open.
         let flags = unsafe { libc::fcntl(held.as_raw_fd(), libc::F_GETFL) };
+        drop(held);
         fs::remove_dir_all(&dir).unwrap();
         assert_ne!(flags, -1);
         assert_ne!(flags & libc::O_ACCMODE, libc::O_RDONLY);

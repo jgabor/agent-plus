@@ -1008,16 +1008,19 @@ impl Share<'_> {
 /// those objects, and stops at yours. It reports a loose one of yours that
 /// they name as missing, because it doesn't look for loose objects in an
 /// alternate. The walk already found each object they name, so a missing
-/// object that you have is no failure.
+/// object that you have is no failure. Git gets each directory of your
+/// objects, because it follows alternates one fewer from the quarantine than
+/// from your repository.
 fn fsck(root: &Path, quarantine: &Path, head: Id, yours: &Repository) -> io::Result<()> {
     let mut fsck = your_git(root);
+    let dirs: Vec<_> = yours.object_dirs().map(alternate).collect();
     fsck.args(["fsck", "--strict", "--no-full", "--no-dangling"])
         .args(["--no-reflogs", "--no-progress"])
         .arg(head.to_string())
         .env("GIT_OBJECT_DIRECTORY", quarantine.join("objects"))
         .env(
             "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-            alternate(&root.join(".git").join("objects")),
+            dirs.join(OsStr::new(":")),
         );
     let output = output(fsck)?;
     let yours_missing = |line: &str| {
@@ -1028,8 +1031,10 @@ fn fsck(root: &Path, quarantine: &Path, head: Id, yours: &Repository) -> io::Res
     let stdout = String::from_utf8_lossy(&output.stdout);
     let passed = match output.status.code() {
         Some(0) => true,
-        // Only unreachable or missing objects.
-        Some(2) => output.stderr.is_empty() && stdout.lines().all(yours_missing),
+        // Only missing objects, each of which it names on standard output. An
+        // error in an object gives another status. Standard error may hold
+        // its warnings, and what it says of an alternate of yours.
+        Some(2) => !stdout.is_empty() && stdout.lines().all(yours_missing),
         _ => false,
     };
     if passed {

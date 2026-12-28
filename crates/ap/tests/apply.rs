@@ -2199,6 +2199,65 @@ fn a_repository_that_borrows_its_objects_gets_the_agent_s_branch() {
     }
 }
 
+/// From #3601: `git fsck` prints an error about your alternates, though your
+/// repository has all that it needs. One names a directory that is gone, as
+/// after `git clone --reference`, or your objects are in the last of the six
+/// that git follows, one after the other, which is too far from the
+/// quarantine.
+// spec(SHARE): When the share's root on your host holds a `.git` directory, the agent's commits, and the files it wrote but didn't commit, land as a new branch, `ap/<agent>/<run>`, imported as git objects and checked with `git fsck`.
+#[test]
+fn an_error_about_your_alternates_refuses_no_import() {
+    let gone = |share: &Path| {
+        let gone = share.with_file_name("gone").join("objects");
+        name_alternate(&share.join(".git/objects"), &gone);
+    };
+    let chain = |share: &Path| {
+        let own = share.join(".git/objects");
+        let mut last = own.clone();
+        for n in 1..=6 {
+            let next = share.with_file_name(format!("alternate-{n}"));
+            repo::run(share, &["init", "-q", "--bare", next.to_str().unwrap()]);
+            name_alternate(&last, &next.join("objects"));
+            last = next.join("objects");
+        }
+        for entry in fs::read_dir(own).unwrap() {
+            let entry = entry.unwrap();
+            if entry.file_name().len() == 2 {
+                fs::rename(entry.path(), last.join(entry.file_name())).unwrap();
+            }
+        }
+    };
+    let cases = [("gone", &gone as &dyn Fn(&Path)), ("chain", &chain)];
+    for (name, before) in cases {
+        let repository = Repository::with(
+            &format!("alternate-{name}"),
+            true,
+            Setup {
+                before: Some(before),
+                ..Setup::default()
+            },
+        );
+        repository.commit("README", "hello, world\n");
+        repository.land();
+
+        let output = repository.apply();
+
+        assert_eq!(output.status.code(), Some(0), "{name}: {}", stderr(&output));
+        assert_eq!(stdout(&output), "");
+        assert_eq!(
+            repo::history(repository.share(), &repository.branch()),
+            repo::history(&repository.guest, "HEAD")
+        );
+        assert!(repository.scratch.runs().list_pending().unwrap().is_empty());
+    }
+}
+
+/// Makes the object directory at `alternate` one of those at `objects`.
+fn name_alternate(objects: &Path, alternate: &Path) {
+    let line = format!("{}\n", alternate.display());
+    fs::write(objects.join("info/alternates"), line).unwrap();
+}
+
 /// From #1928: the agent's repository names a directory of yours outside the
 /// share as its alternate, and a commit there as its `HEAD`. `ap` reads
 /// nothing there, though your own repository has an alternate too.
@@ -2540,6 +2599,32 @@ fn an_object_fsck_refuses_keeps_everything_pending() {
     assert_eq!(repository.records(), records);
     assert!(!repository.has_branch());
     assert_eq!(repository.scratch.read("README"), "hello\n");
+}
+
+/// `git fsck --strict` only warns about a `.gitignore` that is a symlink, and
+/// passes, whether your objects are loose or packed.
+// spec(SHARE): Before the agent's objects or the branch move in, `ap apply` writes the objects to a quarantine directory and runs your host's `git fsck --strict` on them, against your repository.
+#[test]
+fn an_object_fsck_warns_about_is_imported() {
+    for packed in [false, true] {
+        let repository = Repository::new(&format!("warned-{packed}"), true, &[]);
+        let (share, guest) = (repository.share(), &repository.guest);
+        if packed {
+            repo::run(share, &["gc", "-q", "--prune=now"]);
+        }
+        symlink("README", guest.join(".gitignore")).unwrap();
+        repo::run(guest, &["add", ".gitignore"]);
+        repo::run(guest, &["commit", "-q", "-m", "link"]);
+        repository.land();
+
+        let output = repository.apply();
+
+        assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+        assert_eq!(
+            repo::history(share, &repository.branch()),
+            repo::history(guest, "HEAD")
+        );
+    }
 }
 
 // spec(SHARE): With no `git` on your host, or in a repository whose object format isn't SHA-1, `ap apply` refuses the branch import, says why, and everything stays pending.

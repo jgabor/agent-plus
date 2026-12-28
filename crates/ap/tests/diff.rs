@@ -1948,16 +1948,19 @@ fn a_run_whose_record_names_no_agent_is_reached_by_its_own_name() {
 
     let diff = scratch.ap(&["diff", &run]);
     assert_eq!(diff.status.code(), Some(0), "{}", stderr(&diff));
+    assert_eq!(stderr(&diff), "");
     assert!(stdout(&diff).contains("b/lost.txt"), "{}", stdout(&diff));
 
     let discard = scratch.ap(&["discard", &run]);
     assert_eq!(discard.status.code(), Some(0), "{}", stderr(&discard));
+    assert_eq!(stderr(&discard), "");
     assert!(!scratch.store().join("pending").join(&run).exists());
     assert!(!scratch.share.join("lost.txt").exists());
 
     let run = run_with_a_lost_record(&scratch);
     let apply = scratch.ap(&["apply", &run]);
     assert_eq!(apply.status.code(), Some(0), "{}", stderr(&apply));
+    assert_eq!(stderr(&apply), "");
     let landed = fs::read_to_string(scratch.share.join("lost.txt")).unwrap();
     assert_eq!(landed, "lost\n");
     assert!(!runs.has_pending(&run).unwrap());
@@ -1968,7 +1971,11 @@ fn a_run_whose_record_names_no_agent_is_reached_by_its_own_name() {
         let output = scratch.ap(&[command, &run]);
         assert_eq!(output.status.code(), Some(1), "{command}");
         assert_eq!(stdout(&output), "", "{command}");
-        assert!(stderr(&output).contains(&run), "{}", stderr(&output));
+        let why = stderr(&output);
+        assert!(
+            why.starts_with(&format!("ap: run {run}: bad line ")),
+            "{command}: {why}"
+        );
         assert!(runs.has_pending(&run).unwrap(), "{command}");
     }
     let discard = scratch.ap(&["discard", &run]);

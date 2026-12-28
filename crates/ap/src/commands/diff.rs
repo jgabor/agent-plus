@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use ap::filter::Filter;
 use ap::output;
 use ap::pending::{self, Held, Share};
-use store::Runs;
+use store::{ListedRuns, Runs};
 
 /// Reads the arguments of `ap diff`, `ap apply`, and `ap discard`: one
 /// agent's or run's name. Anything else is bad usage.
@@ -52,34 +52,31 @@ fn diff(name: &str) -> Result<(), String> {
 /// Writes the changes of each of the run's shares to `out`.
 fn read(runs: &Runs, run: &str, out: &mut Held) -> Result<(), String> {
     let shares = (runs.pending_shares(run)).map_err(|error| format!("run {run}: {error}"))?;
-    let record = runs.get(run).unwrap_or_else(|error| {
-        warn(&error);
-        None
-    });
-    let agent = record.as_ref().map(|record| record.agent.as_str());
+    let record = runs.get(run);
     let mut ignored = 0;
     for share in &shares {
         let title = match shares.len() {
             1 => Vec::new(),
             _ => pending::root_line(&share.root),
         };
-        ignored += Share {
+        let failed = |error| format!("run {run}: {}: {error}", share.root.display());
+        let share = Share {
             root: &share.root,
             dir: &share.dir,
-        }
-        .diff(out, &title, agent, run)
-        .map_err(|error| format!("run {run}: {}: {error}", share.root.display()))?;
+        };
+        let agent = match &record {
+            Ok(record) => record.as_ref().map(|record| record.agent.as_str()),
+            // Only a branch needs the agent's name.
+            Err(error) if share.is_repository().map_err(failed)? => return Err(error.to_string()),
+            Err(_) => None,
+        };
+        ignored += share.diff(out, &title, agent, run).map_err(failed)?;
     }
     if let Some(line) = pending::ignored_line(ignored) {
         // `out` keeps why it can't.
         let _ = out.write_all(line.as_bytes());
     }
     Ok(())
-}
-
-/// Says on standard error why a run's record can't be read.
-fn warn(error: &io::Error) {
-    output::eprintln(format_args!("ap: {}", ap::store::warning(error)));
 }
 
 /// The store's root, and the run that `name` means: an agent's single run
@@ -97,44 +94,35 @@ pub fn resolve(name: &str) -> Result<(PathBuf, Option<String>), String> {
     let failed = |error: io::Error| error.to_string();
     let is_agent =
         store::valid_name(name) && (store::Agents::new(&root).get(name).map_err(failed)?).is_some();
+    let ListedRuns {
+        runs: read,
+        mut unreadable,
+    } = runs.list().map_err(failed)?;
     if !is_agent {
-        let known = store::valid_run_name(name)
-            && (!matches!(runs.get(name), Ok(None))
-                || runs
-                    .list_pending()
-                    .map_err(failed)?
-                    .iter()
-                    .any(|run| run == name));
+        let known = (read.iter().map(|run| &run.name))
+            .chain(unreadable.iter().map(|run| &run.name))
+            .chain(&runs.list_pending().map_err(failed)?)
+            .any(|run| run == name);
         return match known {
             false => Err(format!("no agent or run is named {name}")),
             true => Ok((root, Some(name.to_owned()))),
         };
     }
-    let mut pending = Vec::new();
-    for run in runs.list_pending().map_err(failed)? {
-        match runs.get(&run) {
-            Ok(Some(record)) if record.agent == name => {
-                if runs.has_pending(&run).map_err(failed)? {
-                    pending.push(record);
-                }
-            }
-            Ok(_) => {}
-            // Changes that can't be looked for may be there.
-            Err(error) if runs.has_pending(&run).unwrap_or(true) => warn(&error),
-            Err(_) => {}
+    unreadable.sort_unstable_by(|a, b| a.name.cmp(&b.name));
+    for run in unreadable {
+        // Changes that can't be looked for may be there.
+        if runs.has_pending(&run.name).unwrap_or(true) {
+            output::eprintln(format_args!("ap: {}", ap::store::warning(run.error)));
         }
     }
+    let mut pending =
+        super::rm::runs_where(&runs, name, |run| runs.has_pending(run)).map_err(failed)?;
     match pending.len() {
-        0 => Ok((root, None)),
-        1 => Ok((root, pending.pop().map(|run| run.name))),
-        count => {
-            pending.sort_by(|a, b| b.started.cmp(&a.started).then(a.name.cmp(&b.name)));
-            let names: Vec<String> = pending.into_iter().map(|run| run.name).collect();
-            Err(format!(
-                "agent {name} has pending changes in {count} runs, so name one of them:\n{}",
-                names.join("\n")
-            ))
-        }
+        0 | 1 => Ok((root, pending.pop())),
+        count => Err(format!(
+            "agent {name} has pending changes in {count} runs, so name one of them:\n{}",
+            pending.join("\n")
+        )),
     }
 }
 

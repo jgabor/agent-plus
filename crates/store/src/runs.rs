@@ -509,11 +509,9 @@ impl Runs {
     /// A run whose record can't be read stays as it is.
     /// The caller holds the lock from [`Runs::hold_pending`].
     pub fn move_pending(&self, agent: &str, old: &Path, new: &Path) -> io::Result<()> {
-        for name in self.list_pending()? {
-            if !matches!(self.get(&name), Ok(Some(run)) if run.agent == agent) {
-                continue;
-            }
-            for share in self.pending_shares(&name)? {
+        let runs = self.list()?.runs;
+        for run in runs.iter().filter(|run| run.agent == agent) {
+            for share in self.pending_shares(&run.name)? {
                 let Some(root) = moved(&share.root, old, new) else {
                     continue;
                 };

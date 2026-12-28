@@ -116,7 +116,7 @@ fn a_tool_call_is_reported_when_it_starts_and_when_it_ends() {
 
 // spec(ap acp across harnesses): Where the line in which Claude Code or Codex ends a tool call is longer than 4 MiB, `ap` sends only the call's status, so what the call already showed stays.
 #[test]
-fn a_tool_call_ends_when_the_line_that_ends_it_is_too_long() {
+fn a_call_ends_when_claude_codes_line_that_ends_it_is_too_long() {
     let sent = golden("long");
     assert_eq!(
         calls(&sent),

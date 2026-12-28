@@ -400,7 +400,7 @@ fn each_answer_to_a_question_reaches_codex() {
 // spec(Messages): A longer question is answered as no, and a longer update is dropped.
 // spec(Messages): Where a harness's update about a tool call is too long once its adapter has translated it, `ap` sends one with no content and no input in its place, if that fits.
 #[test]
-fn a_tool_call_ends_when_the_line_that_ends_it_is_too_long() {
+fn a_call_ends_when_codexs_line_that_ends_it_is_too_long() {
     let sent = golden("long");
     assert_eq!(
         calls(&sent),

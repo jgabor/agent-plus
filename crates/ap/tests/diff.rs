@@ -1892,6 +1892,97 @@ fn several_runs_with_pending_changes_are_listed() {
     assert!(scratch.runs().has_pending(&newer).unwrap());
 }
 
+/// Records a run that shares `share`, whose agent wrote `lost.txt` and whose
+/// record then lost all it said, as after a disk error. Returns its name.
+fn run_with_a_lost_record(scratch: &Scratch) -> String {
+    let (run, pending) = scratch.run("notes", 9);
+    write(&pending, "lost.txt", 0o644, b"lost\n");
+    fs::write(scratch.store().join("runs").join(&run), [0; 40]).unwrap();
+    run
+}
+
+// spec(SHARE): If a run's record no longer says which agent it started, or when, `ap diff`, `ap apply`, and `ap discard` of an agent leave that run out, and name it on standard error if it has pending changes.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_run_whose_record_names_no_agent_stops_no_command_of_an_agent() {
+    let scratch = Scratch::new("lost-beside");
+    scratch.agent("notes");
+    let lost = run_with_a_lost_record(&scratch);
+    // With nothing pending, a run like it isn't worth a word.
+    let (quiet, _) = scratch.run("notes", 10);
+    fs::write(scratch.store().join("runs").join(&quiet), [0; 40]).unwrap();
+
+    for command in ["diff", "apply", "discard"] {
+        let (good, pending) = scratch.run("notes", 1);
+        write(&pending, "good.txt", 0o644, b"good\n");
+
+        let output = scratch.ap(&[command, "notes"]);
+
+        let warning = stderr(&output);
+        assert_eq!(output.status.code(), Some(0), "{command}: {warning}");
+        assert_eq!(warning.lines().count(), 1, "{command}: {warning}");
+        assert!(
+            warning.starts_with(&format!("ap: warning: run {lost}: bad line ")),
+            "{command}: {warning}"
+        );
+        let shown = stdout(&output);
+        assert_eq!(shown.contains("b/good.txt"), command == "diff", "{shown}");
+        assert!(!shown.contains("lost.txt"), "{command}: {shown}");
+        let runs = scratch.runs();
+        assert_eq!(runs.has_pending(&good).unwrap(), command == "diff");
+        assert!(runs.has_pending(&lost).unwrap(), "{command}");
+        assert_eq!(scratch.share.join("good.txt").exists(), command == "apply");
+        assert!(!scratch.share.join("lost.txt").exists(), "{command}");
+        let _ = fs::remove_file(scratch.share.join("good.txt"));
+        runs.discard(&good).unwrap();
+    }
+}
+
+// spec(SHARE): With that run's own name, they act on it, but `ap diff` and `ap apply` fail if the root of one of its copy-on-write shares holds a `.git` directory, because the branch would have no name.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_run_whose_record_names_no_agent_is_reached_by_its_own_name() {
+    let scratch = Scratch::new("lost-by-name");
+    let runs = scratch.runs();
+    let run = run_with_a_lost_record(&scratch);
+
+    let diff = scratch.ap(&["diff", &run]);
+    assert_eq!(diff.status.code(), Some(0), "{}", stderr(&diff));
+    assert_eq!(stderr(&diff), "");
+    assert!(stdout(&diff).contains("b/lost.txt"), "{}", stdout(&diff));
+
+    let discard = scratch.ap(&["discard", &run]);
+    assert_eq!(discard.status.code(), Some(0), "{}", stderr(&discard));
+    assert_eq!(stderr(&discard), "");
+    assert!(!scratch.store().join("pending").join(&run).exists());
+    assert!(!scratch.share.join("lost.txt").exists());
+
+    let run = run_with_a_lost_record(&scratch);
+    let apply = scratch.ap(&["apply", &run]);
+    assert_eq!(apply.status.code(), Some(0), "{}", stderr(&apply));
+    assert_eq!(stderr(&apply), "");
+    let landed = fs::read_to_string(scratch.share.join("lost.txt")).unwrap();
+    assert_eq!(landed, "lost\n");
+    assert!(!runs.has_pending(&run).unwrap());
+
+    let run = run_with_a_lost_record(&scratch);
+    fs::create_dir(scratch.share.join(".git")).unwrap();
+    for command in ["diff", "apply"] {
+        let output = scratch.ap(&[command, &run]);
+        assert_eq!(output.status.code(), Some(1), "{command}");
+        assert_eq!(stdout(&output), "", "{command}");
+        let why = stderr(&output);
+        assert!(
+            why.starts_with(&format!("ap: run {run}: bad line ")),
+            "{command}: {why}"
+        );
+        assert!(runs.has_pending(&run).unwrap(), "{command}");
+    }
+    let discard = scratch.ap(&["discard", &run]);
+    assert_eq!(discard.status.code(), Some(0), "{}", stderr(&discard));
+    assert!(!runs.has_pending(&run).unwrap());
+}
+
 // spec(SHARE): `ap discard <agent | run>` throws the changes away.
 // spec(SHARE): `ap apply` and `ap discard` fail while the run is active.
 #[test]

@@ -789,6 +789,7 @@ fn run_that_deleted_data(scratch: &Scratch, agent: &str, root: &Path) -> String 
 
 // spec(Build): If you moved the directory, `ap build --replace` takes over the name and keeps the agent's persisted state, and history and pending changes for paths under the old directory move to the new one.
 // spec(Build): Another agent's history and pending changes stay.
+// spec(SHARE): `ap build --replace` leaves that run's pending changes as they are.
 #[test]
 fn replace_moves_history_and_pending_changes_under_a_moved_directory() {
     let scratch = Scratch::new("replace-moves");
@@ -811,6 +812,9 @@ fn replace_moves_history_and_pending_changes_under_a_moved_directory() {
     let run_beside = run_that_deleted_data(&scratch, "agent", &beside);
     let run_of_another = run_that_deleted_data(&scratch, "another", &old.join("project"));
     let history_of_another = history_of(&scratch, "another", &old.join("project"));
+    // Its record no longer says whose run it is.
+    let run_lost = run_that_deleted_data(&scratch, "agent", &old.join("project"));
+    fs::write(scratch.store().join("runs").join(&run_lost), [0; 40]).unwrap();
 
     let moved = scratch.root.join("moved");
     fs::rename(&old, &moved).unwrap();
@@ -839,6 +843,9 @@ fn replace_moves_history_and_pending_changes_under_a_moved_directory() {
     assert_eq!(root(&run), moved.join("project"));
     assert_eq!(root(&run_beside), beside);
     assert_eq!(root(&run_of_another), old.join("project"));
+    assert_eq!(root(&run_lost), old.join("project"));
+    let runs = Runs::new(scratch.store());
+    assert!(runs.has_pending(&run_lost).unwrap());
     assert!(history_of_another.is_dir());
 
     // It moves again, before a run starts where it is.

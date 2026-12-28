@@ -506,13 +506,12 @@ impl Runs {
 
     /// Points each copy-on-write share of the runs of `agent` whose directory
     /// is `old` or beneath it at the same path in `new`, where `old` moved.
+    /// A run whose record can't be read stays as it is.
     /// The caller holds the lock from [`Runs::hold_pending`].
     pub fn move_pending(&self, agent: &str, old: &Path, new: &Path) -> io::Result<()> {
-        for name in self.list_pending()? {
-            if self.get(&name)?.is_none_or(|run| run.agent != agent) {
-                continue;
-            }
-            for share in self.pending_shares(&name)? {
+        let runs = self.list()?.runs;
+        for run in runs.iter().filter(|run| run.agent == agent) {
+            for share in self.pending_shares(&run.name)? {
                 let Some(root) = moved(&share.root, old, new) else {
                     continue;
                 };

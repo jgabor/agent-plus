@@ -3520,6 +3520,12 @@ those can run commands.
   each command lists them and exits 1, without a prompt. The list is newest
   first. A run has pending changes once its agent changes a file in a
   copy-on-write share, even if it changes the file back.
+- If a run's record no longer says which agent it started, or when, `ap diff`,
+  `ap apply`, and `ap discard` of an agent leave that run out, and name it on
+  standard error if it has pending changes. With that run's own name, they act
+  on it, but `ap diff` and `ap apply` fail if the root of one of its
+  copy-on-write shares holds a `.git` directory, because the branch would have
+  no name. `ap build --replace` leaves that run's pending changes as they are.
 - `ap rm` and `ap reset` delete pending changes too, so they refuse while an
   agent has any, unless you pass `--force`.
 

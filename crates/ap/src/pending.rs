@@ -316,7 +316,7 @@ struct Bare {
     /// Whether a directory above the share's root is one.
     above: bool,
     /// Whether a name along the share's path on your host matches `.git`,
-    /// folded, the root's own included.
+    /// folded, or is a second name of one, the root's own included.
     git: bool,
     /// Each directory looked at so far, and whether it is one.
     found: std::cell::RefCell<BTreeMap<Vec<u8>, bool>>,
@@ -344,7 +344,13 @@ impl Bare {
                 !matches!(found, Err(error) if error.kind() == io::ErrorKind::NotFound)
             })
         });
-        let git = root.iter().any(|name| is_dot_git(name.as_bytes()));
+        let open = |path: &Path| {
+            let flags = O_PATH | libc::O_NOFOLLOW;
+            let opened = File::options().read(true).custom_flags(flags).open(path);
+            opened.ok()
+        };
+        let git = root.iter().any(|name| is_dot_git(name.as_bytes()))
+            || root.ancestors().any(|at| is_second_dot_git(at, open));
         Bare {
             made,
             above,
@@ -503,6 +509,22 @@ fn openat2(_directory: i32, _name: &CStr, _flags: i32, _resolve: u64) -> io::Res
     Err(crate::not_on_macos())
 }
 
+/// Whether the entry at `path` is the `.git` beside it, by a second name that
+/// your filesystem gives it, as vfat gives it `GIT~1`. `open` opens a path as
+/// itself. Both stay open while they are compared, because vfat can number a
+/// file anew once nothing holds it. What can't be opened counts as another
+/// file, because `ap apply` can't write through it either.
+fn is_second_dot_git(path: &Path, open: impl Fn(&Path) -> Option<File>) -> bool {
+    let Some(git) = open(&path.with_file_name(".git")) else {
+        return false;
+    };
+    let Some(entry) = open(path) else {
+        return false;
+    };
+    let id = |file: &File| file.metadata().map(|m| (m.dev(), m.ino()));
+    matches!((id(&git), id(&entry)), (Ok(git), Ok(entry)) if git == entry)
+}
+
 /// Your files in a share, each reached beneath the share's root and never
 /// through a symlink.
 struct Host {
@@ -554,6 +576,17 @@ impl Host {
             Some(fd) => Ok(Some(File::from(fd).metadata()?)),
             None => Ok(None),
         }
+    }
+
+    /// Whether `path` is a `.git` or beneath one, by a name that matches it
+    /// folded, or by a second name of yours.
+    fn in_git(&self, path: &[u8]) -> bool {
+        let open = |path: &Path| {
+            let opened = self.open(path.as_os_str().as_bytes(), O_PATH);
+            opened.ok().flatten().map(File::from)
+        };
+        path.split(|&byte| byte == b'/').any(is_dot_git)
+            || (parents(path).chain([path])).any(|at| is_second_dot_git(bytes_path(at), open))
     }
 
     /// Your file at `path` now.
@@ -1452,8 +1485,9 @@ impl Share<'_> {
         // repository, and that includes removing a repository's empty
         // directories. One that can't be looked up stays.
         let goes = |dir: &Vec<u8>| {
-            let git = bare.git || dir.split(|&byte| byte == b'/').any(is_dot_git);
-            !git && matches!(bare.holds(&host, dir), Ok(false))
+            !bare.git
+                && !host.in_git(dir)
+                && matches!(bare.holds(&host, dir), Ok(false))
                 && matches!(
                     changed_on_your_side(&records, &landed.bases, &host, dir),
                     Ok(false)
@@ -1792,8 +1826,7 @@ fn verdict(
         Landing::Branch(replacing) => (Some(replacing), None),
         Landing::Files(bare) => (None, Some(bare)),
     };
-    let names: Vec<&[u8]> = path.split(|&byte| byte == b'/').collect();
-    if branch.is_some() && names[0] == b".git" {
+    if branch.is_some() && path.split(|&byte| byte == b'/').next() == Some(b".git") {
         return Ok(Verdict::History);
     }
     if ignore.is_ignored(bytes_path(path), false) {
@@ -1805,7 +1838,7 @@ fn verdict(
             conflict: false,
         })
     };
-    if names.iter().any(|name| is_dot_git(name)) || bare.is_some_and(|bare| bare.git) {
+    if bare.is_some_and(|bare| bare.git) || host.in_git(path) {
         return skipped("it is under .git");
     }
     if let Some(bare) = bare

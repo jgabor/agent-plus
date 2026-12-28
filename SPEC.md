@@ -4846,8 +4846,14 @@ the Codex version it locks again.
   warning that names it, because Codex loads no hooks from a hooks file that
   has one. A handler with text in its `if`, such as `Bash(git push *)`, is
   left out with a build warning that names it too, because Codex ignores an
-  `if` and would run the handler on every call. A hook left with no handlers
-  is left out too, and doesn't count as a hook on an event Codex fires.
+  `if` and would run the handler on every call. A handler that lacks a field
+  Codex needs, such as its `type`, or has one Codex can't parse, such as a
+  `null` in the `input` of an `mcp_tool` handler, is left out with a build
+  warning that names the field, because that fails the whole file too. A hook
+  left with no handlers is left out too, and doesn't count as a hook on an
+  event Codex fires.
+- In a plugin rendered for Codex, a fraction of a second in a hook handler's
+  `timeout` is rounded up, because Codex can parse only a whole number.
 - In a Codex agent, a plugin's hook runs without asking you to review it,
   in a headless and an interactive run, because the Codex adapter passes
   `--dangerously-bypass-hook-trust`, as [Run under Codex](#run-under-codex)

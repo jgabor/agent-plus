@@ -596,7 +596,7 @@ mod tests {
             let x86_64 = os_on(Arch::X86_64, name).unwrap();
             let table = format!("{name}_arm64");
             let Some(arm64) = os_on(Arch::Arm64, name) else {
-                assert_ne!(name, "minimal", "it is built for arm64");
+                assert_eq!(name, "compositor", "only that isn't built for arm64");
                 assert!(!OS_PIN.contains(&format!("\n[{table}]\n")), "{name}");
                 continue;
             };

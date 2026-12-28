@@ -167,8 +167,9 @@ pub fn os_layers(text: &str) -> Vec<(String, String)> {
 }
 
 /// The OS layers that `text` names for an `arm64` guest or an x86_64 one. As
-/// `ap` reads it, a layer's table `<name>_arm64` names the arm64 one, and a
-/// layer without it gives x86_64's.
+/// `ap` reads it, a layer's table `<name>_arm64` names the arm64 one. A layer
+/// without it, which `ap` has none of for arm64, gives x86_64's here, and no
+/// store or tree on that machine holds its file.
 fn os_layers_for(arm64: bool, text: &str) -> Vec<(String, String)> {
     let Ok(document) = toml::document(text) else {
         return Vec::new();

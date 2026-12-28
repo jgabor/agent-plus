@@ -1231,24 +1231,33 @@ fn runs(root: &Tree, path: &str) -> bool {
     matches!(resolve(root, path), Some(Tree::File(mode, _)) if mode & 0o111 != 0)
 }
 
-/// `guest/os/build.sh` runs this on the minimal layer. Every program in it,
-/// and every library, is for the architecture that `AP_OS_ARCH` names, and
-/// what else can be run is a script.
+/// The architecture that `AP_OS_ARCH` names, as an ELF header's `e_machine`
+/// holds it, from Linux's `elf-em.h`, and as Debian names its libraries'
+/// directory.
+fn os_arch() -> (u16, &'static str) {
+    match var("AP_OS_ARCH").to_str() {
+        Some("x86_64") => (62, "x86_64-linux-gnu"),
+        Some("arm64") => (183, "aarch64-linux-gnu"),
+        other => panic!("AP_OS_ARCH is x86_64 or arm64, and not {other:?}"),
+    }
+}
+
+/// `guest/os/build.sh` runs this on each layer but the compositor's, above the
+/// ones below it. Every program there, and every library, is for the
+/// architecture that `AP_OS_ARCH` names, and what else can be run is a script
+/// or text. Go's source is left out, because it holds objects for each
+/// architecture that Go builds for, and its tests read programs for others.
 #[test]
 #[ignore = "needs AP_OS_IMAGE and AP_OS_ARCH, which guest/os/build.sh sets"]
-fn the_minimal_layer_holds_programs_of_its_architecture() {
+fn the_os_layer_holds_programs_of_its_architecture() {
     let (root, _) = os_layers();
-    // What an ELF header's `e_machine` holds, from Linux's `elf-em.h`.
-    let machine = match var("AP_OS_ARCH").to_str() {
-        Some("x86_64") => 62,
-        Some("arm64") => 183,
-        other => panic!("AP_OS_ARCH is x86_64 or arm64, and not {other:?}"),
-    };
+    let (machine, _) = os_arch();
     let mut elf = Vec::new();
     let mut wrong = Vec::new();
     let mut todo = vec![(String::new(), &root)];
     while let Some((path, tree)) = todo.pop() {
         match tree {
+            Tree::Dir(..) if path == "/usr/local/go/src" => {}
             Tree::Dir(_, entries) => todo.extend(entries.iter().map(|(name, tree)| {
                 let name = String::from_utf8_lossy(name);
                 (format!("{path}/{name}"), tree)
@@ -1259,8 +1268,10 @@ fn the_minimal_layer_holds_programs_of_its_architecture() {
                 }
                 elf.push(path);
             }
-            Tree::File(mode, data) if mode & 0o111 != 0 && !data.starts_with(b"#!") => {
-                wrong.push(path);
+            Tree::File(mode, data) if mode & 0o111 != 0 => {
+                if !data.starts_with(b"#!") && str::from_utf8(data).is_err() {
+                    wrong.push(path);
+                }
             }
             Tree::File(..) | Tree::Symlink(..) => {}
         }
@@ -1365,9 +1376,10 @@ fn the_standard_layer_gives_agent_its_home() {
 /// `guest/os/build.sh` runs this on the desktop layer above standard and
 /// minimal. Each program runs, and each script has a font with its glyphs.
 #[test]
-#[ignore = "needs AP_OS_IMAGE and AP_OS_LOWER, which guest/os/build.sh sets"]
+#[ignore = "needs AP_OS_IMAGE, AP_OS_LOWER, and AP_OS_ARCH, which guest/os/build.sh sets"]
 fn the_desktop_layer_holds_chromium_xwayland_keymaps_and_fonts() {
     let (root, _) = os_layers();
+    let (_, libraries) = os_arch();
     let programs = [
         "usr/bin/chromium",
         "usr/lib/chromium/chromium",
@@ -1377,7 +1389,7 @@ fn the_desktop_layer_holds_chromium_xwayland_keymaps_and_fonts() {
     assert!(missing.is_empty(), "these don't run: {missing:?}");
     let xkb = "usr/share/X11/xkb";
     for path in [
-        "usr/lib/x86_64-linux-gnu/libxkbcommon.so.0".to_string(),
+        format!("usr/lib/{libraries}/libxkbcommon.so.0"),
         format!("{xkb}/rules/evdev"),
         format!("{xkb}/keycodes/evdev"),
         format!("{xkb}/symbols/us"),

@@ -9,27 +9,102 @@
 #![cfg(target_os = "linux")]
 
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use store::Runs;
+
+/// A run with one copy-on-write share, on a filesystem that takes two names
+/// for one directory.
+struct Scratch {
+    root: PathBuf,
+    share: PathBuf,
+    /// Each directory, and the empty one that is its second name.
+    binds: Vec<[PathBuf; 2]>,
+    run: String,
+    pending: PathBuf,
+    /// The share's own pending directory.
+    written: PathBuf,
+}
+
+impl Scratch {
+    /// A share at `share`, where each pair in `binds` names one directory.
+    /// All of them are beneath the test's own directory, `name`.
+    fn new(name: &str, share: &str, binds: &[[&str; 2]]) -> Scratch {
+        let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let root = root.canonicalize().unwrap();
+        let binds: Vec<_> = (binds.iter())
+            .map(|names| names.map(|name| root.join(name)))
+            .collect();
+        for dir in binds.iter().flatten() {
+            fs::create_dir_all(dir).unwrap();
+        }
+        let share = root.join(share);
+        let runs = Runs::new(root.join(".local/share/ap"));
+        let run = runs.create("notes", 1).unwrap().name;
+        let pending = runs.create_pending(&run).unwrap();
+        let written = runs.create_pending_share(&run, &share).unwrap();
+        Scratch {
+            root,
+            share,
+            binds,
+            run,
+            pending,
+            written,
+        }
+    }
+
+    /// Has the agent write a file at each of `files`, and delete each of
+    /// `deleted`.
+    fn agent(&self, files: &[&str], deleted: &[&str]) {
+        let mut records = String::new();
+        for path in files {
+            let file = self.written.join("tree").join(path);
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(&file, "the agent's\n").unwrap();
+            records.push_str(&format!("FILE \"{path}\" 644\n"));
+        }
+        for path in deleted {
+            records.push_str(&format!("DELETE \"{path}\"\n"));
+        }
+        fs::write(self.written.join("records"), records).unwrap();
+    }
+
+    /// What `ap <command> <run>` prints, in a mount namespace of its own,
+    /// where both names of each pair are one directory.
+    fn ap(&self, command: &str) -> String {
+        const BIND: &str = r#"
+            while [ "$1" != -- ]; do mount --bind "$1" "$2" || exit; shift 2; done
+            shift && exec "$@""#;
+        let output = Command::new("unshare")
+            .args(["--user", "--map-root-user", "--mount", "sh", "-c", BIND])
+            .arg("sh")
+            .args(self.binds.iter().flatten())
+            .args(["--", env!("CARGO_BIN_EXE_ap"), command, &self.run])
+            .env_clear()
+            .env("HOME", &self.root)
+            .env("PATH", std::env::var_os("PATH").unwrap())
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(0), "{output:?}");
+        String::from_utf8(output.stdout).unwrap()
+    }
+
+    /// Whether your directory holds `path`, by its first name.
+    fn holds(&self, path: &str) -> bool {
+        fs::symlink_metadata(self.root.join(path)).is_ok()
+    }
+}
 
 // spec(SHARE): Where your filesystem takes two other names for one directory, as vfat does a long name and its short one, `ap apply` counts what already landed there under either name, so it completes no bare repository.
 // spec(SHARE): As an exception, `ap diff` shows a file skipped for that reason as a change, because it can't tell before anything lands.
 #[test]
 fn a_bare_repository_under_two_names_your_filesystem_joins_isn_t_completed() {
-    let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join("apply-mount");
-    let _ = fs::remove_dir_all(&root);
-    let share = root.join("share");
-    let [long, short] = ["long name", "LONGNA~1"].map(|name| share.join(name));
-    fs::create_dir_all(&long).unwrap();
-    fs::create_dir(&short).unwrap();
-    let runs = Runs::new(root.join(".local/share/ap"));
-    let run = runs.create("notes", 1).unwrap().name;
-    let pending = runs.create_pending(&run).unwrap();
-    let written = runs
-        .create_pending_share(&run, &share.canonicalize().unwrap())
-        .unwrap();
+    let binds = [["share/long name", "share/LONGNA~1"]];
+    let scratch = Scratch::new("apply-mount", "share", &binds);
     // What the agent wrote. Only `refs` completes `b`, and nothing does `c`.
     let paths = [
         "LONGNA~1/a/HEAD",
@@ -43,34 +118,10 @@ fn a_bare_repository_under_two_names_your_filesystem_joins_isn_t_completed() {
         "LONGNA~1/c/HEAD",
         "long name/c/config",
     ];
-    let mut records = String::new();
-    for path in paths {
-        let file = written.join("tree").join(path);
-        fs::create_dir_all(file.parent().unwrap()).unwrap();
-        fs::write(&file, "the agent's\n").unwrap();
-        records.push_str(&format!("FILE \"{path}\" 644\n"));
-    }
-    fs::write(written.join("records"), records).unwrap();
-    // In a mount namespace of its own, where both names are one directory.
-    let ap = |command: &str| {
-        let output = Command::new("unshare")
-            .args(["--user", "--map-root-user", "--mount", "sh", "-c"])
-            .arg(r#"mount --bind "$1" "$2" && shift 2 && exec "$@""#)
-            .arg("sh")
-            .args([&long, &short])
-            .args([env!("CARGO_BIN_EXE_ap"), command, &run])
-            .env_clear()
-            .env("HOME", &root)
-            .env("PATH", std::env::var_os("PATH").unwrap())
-            .stdin(Stdio::null())
-            .output()
-            .unwrap();
-        assert_eq!(output.status.code(), Some(0), "{output:?}");
-        String::from_utf8(output.stdout).unwrap()
-    };
+    scratch.agent(&paths, &[]);
 
-    let diff = ap("diff");
-    let applied = ap("apply");
+    let diff = scratch.ap("diff");
+    let applied = scratch.ap("apply");
 
     assert!(!diff.contains("skipped"), "{diff}");
     for path in paths {
@@ -85,12 +136,70 @@ fn a_bare_repository_under_two_names_your_filesystem_joins_isn_t_completed() {
             "skipped long name/b/refs/a: it is in a bare repository\n",
         )
     );
-    let landed = |path: &str| fs::symlink_metadata(long.join(path)).is_ok();
+    let landed = |path: &str| scratch.holds(&format!("share/long name/{path}"));
     assert!(landed("a/HEAD") && landed("a/config"));
     assert!(!landed("a/objects") && !landed("a/refs"));
     assert!(landed("b/HEAD") && landed("b/objects/a"));
     assert!(!landed("b/config") && !landed("b/refs"));
     assert!(landed("c/HEAD") && landed("c/config"));
     // Left out on purpose, so none of it stays pending.
-    assert!(!pending.exists());
+    assert!(!scratch.pending.exists());
+}
+
+// spec(SHARE): Nothing is ever applied under a path component that matches `.git` case-insensitively, in any repository, including nested ones.
+// spec(SHARE): A second name in the same directory for your `.git` counts as `.git`, such as `GIT~1`, the short name that vfat gives it.
+#[test]
+fn nothing_is_applied_under_a_second_name_of_your_git() {
+    let binds = [
+        ["share/a/.git", "share/a/GIT~1"],
+        ["share/b/.git", "share/b/GIT~1"],
+    ];
+    let scratch = Scratch::new("apply-mount-git", "share", &binds);
+    fs::write(scratch.share.join("a/.git/HEAD"), "yours\n").unwrap();
+    fs::create_dir(scratch.share.join("a/.git/refs")).unwrap();
+    // `b/GIT~1` is a file in place of your `.git`. The last two names lead
+    // to no `.git`, though one is beside yours.
+    let files = [
+        "a/GIT~1/hooks/pre-commit",
+        "b/GIT~1",
+        "a/GIT~2/file",
+        "c/GIT~1/file",
+    ];
+    scratch.agent(&files, &["a/GIT~1/HEAD", "a/GIT~1/refs"]);
+    let skipped = concat!(
+        "skipped a/GIT~1/HEAD: it is under .git\n",
+        "skipped a/GIT~1/hooks/pre-commit: it is under .git\n",
+        "skipped b/GIT~1: it is under .git\n",
+    );
+
+    let diff = scratch.ap("diff");
+    let applied = scratch.ap("apply");
+
+    let said: String = (diff.split_inclusive('\n'))
+        .filter(|line| line.starts_with("skipped"))
+        .collect();
+    assert_eq!(said, skipped, "{diff}");
+    assert_eq!(applied, skipped);
+    assert!(!scratch.holds("share/a/.git/hooks"));
+    assert!(scratch.holds("share/a/.git/HEAD"));
+    assert!(scratch.holds("share/a/.git/refs"));
+    assert!(scratch.holds("share/a/GIT~2/file"));
+    assert!(scratch.holds("share/c/GIT~1/file"));
+    // Left out on purpose, so none of it stays pending.
+    assert!(!scratch.pending.exists());
+}
+
+// spec(SHARE): That counts the names along the share's own path on your host, so nothing is applied to your files in a share at or beneath a `.git` directory.
+// spec(SHARE): A second name in the same directory for your `.git` counts as `.git`, such as `GIT~1`, the short name that vfat gives it.
+#[test]
+fn nothing_is_applied_in_a_share_beneath_a_second_name_of_your_git() {
+    let binds = [["repo/.git", "repo/GIT~1"]];
+    let scratch = Scratch::new("apply-mount-root", "repo/GIT~1/hooks", &binds);
+    fs::create_dir(scratch.root.join("repo/.git/hooks")).unwrap();
+    scratch.agent(&["pre-commit"], &[]);
+
+    let applied = scratch.ap("apply");
+
+    assert_eq!(applied, "skipped pre-commit: it is under .git\n");
+    assert!(!scratch.holds("repo/.git/hooks/pre-commit"));
 }

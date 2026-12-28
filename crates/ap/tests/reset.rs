@@ -23,10 +23,10 @@ mod common;
 use std::fs::{self, File, TryLockError};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Output, Stdio};
+use std::process::{Command, Output, Stdio};
 
 use common::repo::limit_files;
-use common::{open_once_read, wait_until, waits_for_a_lock};
+use common::{Started, open_once_read, wait_until, waits_for_a_lock};
 use store::{Agents, Approvals, Runs, Subject, sha256};
 
 /// A test's own directory, with a home directory in it.
@@ -163,32 +163,6 @@ fn nest(dir: &Path) {
         fs::create_dir_all(&deepest).unwrap();
         fs::rename(&all, deepest.join("d")).unwrap();
         fs::rename(&more, &all).unwrap();
-    }
-}
-
-/// An `ap` the test started, killed if the test ends before it does.
-struct Started(Option<Child>);
-
-impl Started {
-    fn id(&self) -> u32 {
-        self.0.as_ref().unwrap().id()
-    }
-
-    fn exited(&mut self) -> bool {
-        self.0.as_mut().unwrap().try_wait().unwrap().is_some()
-    }
-
-    fn output(mut self) -> Output {
-        self.0.take().unwrap().wait_with_output().unwrap()
-    }
-}
-
-impl Drop for Started {
-    fn drop(&mut self) {
-        if let Some(child) = &mut self.0 {
-            let _ = child.kill();
-            let _ = child.wait();
-        }
     }
 }
 

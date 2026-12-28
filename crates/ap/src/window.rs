@@ -67,6 +67,8 @@ use wayrs_protocols::xdg_shell::xdg_surface::{self, XdgSurface};
 use wayrs_protocols::xdg_shell::xdg_toplevel::{self, XdgToplevel};
 use wayrs_protocols::xdg_shell::xdg_wm_base::{self, XdgWmBase};
 
+use crate::paths::NewFile;
+
 /// The most bytes of damage messages the window reads at once. More waits
 /// for the next read, so a flood holds no more of the window's memory.
 const DAMAGE_READ: usize = 64 * DAMAGE;
@@ -433,28 +435,28 @@ impl Screens {
         Ok(Screen { file, damage })
     }
 
-    /// Records the screen from now on to the new file at `path`, as
+    /// Records the screen from now on to the new file `to`, as
     /// [`Recording`] says, and tells `tell` what goes wrong.
     pub fn record(
         &self,
-        path: PathBuf,
+        to: NewFile,
         tell: impl Fn(&str) + Send + 'static,
     ) -> io::Result<Recording> {
-        self.record_within(path, RECORDING_BYTES, RECORDING_KEYFRAMES, tell)
+        self.record_within(to, RECORDING_BYTES, RECORDING_KEYFRAMES, tell)
     }
 
     /// Records as [`Screens::record`] does, in at most `most` bytes, with a
     /// keyframe each `every`.
     fn record_within(
         &self,
-        path: PathBuf,
+        to: NewFile,
         most: u64,
         every: Duration,
         tell: impl Fn(&str) + Send + 'static,
     ) -> io::Result<Recording> {
         let screen = self.file.try_clone()?;
         let thread = self.hear("ap-recording", move |changes| {
-            if let Err(why) = record(&changes, &screen, &path, most, every, &tell) {
+            if let Err(why) = record(&changes, &screen, &to, most, every, &tell) {
                 tell(&why);
             }
             changes.end();
@@ -503,13 +505,13 @@ impl Recording {
 }
 
 /// Records the screen in `screen` as `changes` says it changes, to the new
-/// file at `path`, in at most `most` bytes, and tells `tell` once it
+/// file `to`, in at most `most` bytes, and tells `tell` once it
 /// stops because a frame would take it past that. Returns once nothing
 /// hears more, or why it can't record.
 fn record(
     changes: &Changes,
     screen: &File,
-    path: &Path,
+    to: &NewFile,
     most: u64,
     every: Duration,
     tell: &dyn Fn(&str),
@@ -518,11 +520,8 @@ fn record(
         return Ok(());
     }
     let started = Instant::now();
-    let file = File::options()
-        .write(true)
-        .create_new(true)
-        .open(path)
-        .map_err(cant(path))?;
+    let path = to.path();
+    let file = to.create().map_err(cant(path))?;
     let pixels = Pixels::map(screen, SHARED_BYTES, libc::PROT_READ).map_err(cant(path))?;
     let mut encoder = Encoder::new(Config {
         width: WIDTH,
@@ -1974,9 +1973,12 @@ mod tests {
         let told = Arc::new(Mutex::new(Vec::new()));
         let telling = Arc::clone(&told);
         let recording = screens
-            .record_within(path.clone(), RECORDING_BYTES, NEVER, move |message| {
-                telling.lock().unwrap().push(message.to_owned())
-            })
+            .record_within(
+                NewFile::check(&path).unwrap(),
+                RECORDING_BYTES,
+                NEVER,
+                move |message| telling.lock().unwrap().push(message.to_owned()),
+            )
             .unwrap();
         // A quiet period past the 250 ms settle boundary proves no frames are
         // emitted once the screen is settled.
@@ -2051,7 +2053,12 @@ mod tests {
         let (screen, sharing) = Screen::new().unwrap();
         let screens = Screens::new(screen, |_| {}).unwrap();
         let recording = screens
-            .record_within(path.clone(), RECORDING_BYTES, NEVER, |_| {})
+            .record_within(
+                NewFile::check(&path).unwrap(),
+                RECORDING_BYTES,
+                NEVER,
+                |_| {},
+            )
             .unwrap();
         // Flat gray, which needs no settle frame.
         sharing.file.write_all_at(&[0x40; SHARED_BYTES], 0).unwrap();
@@ -2089,12 +2096,17 @@ mod tests {
         let path = scratch("unchanged").join("screen.webm");
         let (screen, sharing) = Screen::new().unwrap();
         let screens = Screens::new(screen, |_| {}).unwrap();
-        let recording = screens.record(path.clone(), |_| {}).unwrap();
+        let recording = screens
+            .record(NewFile::check(&path).unwrap(), |_| {})
+            .unwrap();
         drop(sharing);
         recording.wait();
         assert!(!path.exists());
         // Nor does a recording that starts once the screen's stream ended.
-        screens.record(path.clone(), |_| {}).unwrap().wait();
+        screens
+            .record(NewFile::check(&path).unwrap(), |_| {})
+            .unwrap()
+            .wait();
         assert!(!path.exists());
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
@@ -2108,7 +2120,7 @@ mod tests {
         let told = Arc::new(Mutex::new(Vec::new()));
         let telling = Arc::clone(&told);
         let recording = screens
-            .record(path.clone(), move |message| {
+            .record(NewFile::check(&path).unwrap(), move |message| {
                 telling.lock().unwrap().push(message.to_owned())
             })
             .unwrap();
@@ -2130,6 +2142,28 @@ mod tests {
             )]
         );
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    // spec(SHARE): A symlink inside the share appears to the guest as a symlink and is resolved inside the guest, never on your host, so it can't reach host files outside the share.
+    #[test]
+    fn a_recording_stays_in_the_directory_that_was_checked() {
+        let scratch = scratch("swapped");
+        let [out, old, other] = ["out", "old", "other"].map(|name| scratch.join(name));
+        std::fs::create_dir(&out).unwrap();
+        std::fs::create_dir(&other).unwrap();
+        let to = NewFile::check(&out.join("screen.webm")).unwrap();
+        // As a guest can in an `rw` share, before it opens its first window.
+        std::fs::rename(&out, &old).unwrap();
+        std::os::unix::fs::symlink(&other, &out).unwrap();
+        let (screen, sharing) = Screen::new().unwrap();
+        let screens = Screens::new(screen, |_| {}).unwrap();
+        let recording = screens.record(to, |_| {}).unwrap();
+        draw(&sharing.file, &sharing.damage, rect(0, 0, 1, 1), 0);
+        drop(sharing);
+        recording.wait();
+        assert_eq!(std::fs::read_dir(&other).unwrap().count(), 0);
+        assert!(old.join("screen.webm").metadata().unwrap().len() > 0);
+        std::fs::remove_dir_all(scratch).unwrap();
     }
 
     /// Reads `screen`'s stream until it says that the pixel at `at`, `at`
@@ -2158,9 +2192,14 @@ mod tests {
         let screens = Screens::new(screen, |_| {}).unwrap();
         let (telling, told) = std::sync::mpsc::channel();
         let recording = screens
-            .record_within(path.clone(), most, NEVER, move |message| {
-                let _ = telling.send(message.to_owned());
-            })
+            .record_within(
+                NewFile::check(&path).unwrap(),
+                most,
+                NEVER,
+                move |message| {
+                    let _ = telling.send(message.to_owned());
+                },
+            )
             .unwrap();
         // A window's screen, which hears each change.
         let watched = screens.screen().unwrap();
@@ -2360,7 +2399,12 @@ mod tests {
         let (screen, sharing) = Screen::new().unwrap();
         let screens = Screens::new(screen, |_| {}).unwrap();
         let recording = screens
-            .record_within(path.clone(), RECORDING_BYTES, every, |_| {})
+            .record_within(
+                NewFile::check(&path).unwrap(),
+                RECORDING_BYTES,
+                every,
+                |_| {},
+            )
             .unwrap();
         let xrgb = text();
         sharing.file.write_all_at(&xrgb, 0).unwrap();
@@ -2423,7 +2467,12 @@ mod tests {
         let (screen, sharing) = Screen::new().unwrap();
         let screens = Screens::new(screen, |_| {}).unwrap();
         let recording = screens
-            .record_within(path.clone(), RECORDING_BYTES, NEVER, |_| {})
+            .record_within(
+                NewFile::check(&path).unwrap(),
+                RECORDING_BYTES,
+                NEVER,
+                |_| {},
+            )
             .unwrap();
 
         let xrgb = text();
@@ -2583,7 +2632,12 @@ mod tests {
             let (screen, sharing) = Screen::new().unwrap();
             let screens = Screens::new(screen, |_| {}).unwrap();
             let recording = screens
-                .record_within(path.clone(), RECORDING_BYTES, NEVER, |_| {})
+                .record_within(
+                    NewFile::check(&path).unwrap(),
+                    RECORDING_BYTES,
+                    NEVER,
+                    |_| {},
+                )
                 .unwrap();
 
             sharing.file.write_all_at(&initial, 0).unwrap();

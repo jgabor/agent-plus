@@ -157,7 +157,7 @@ use ap::boot::Error;
 use ap::filter::Filter;
 use ap::network::{Hidden, Injection, same_host};
 use ap::output;
-use ap::paths::{self, HostPath};
+use ap::paths::{self, HostPath, NewFile};
 use ap::pending::Symlinks;
 use ap::runs::{self, End, FromRun, LayerName};
 use ap::session::{FromClient, ModelRecorder, Question, SessionTranscript, ToClient, Transcript};
@@ -774,7 +774,7 @@ fn run_agent(
     network: &[OsString],
     injection: Injection,
     ports: Vec<(TcpListener, Forward)>,
-    (os, policy): (Os, Policy),
+    (os, policy, record_to): (Os, Policy, Option<NewFile>),
     model_lock: ModelLock,
     client: Option<(Client, Option<approval::Shares>)>,
 ) -> Result<u8, Error> {
@@ -920,10 +920,10 @@ fn run_agent(
         Os::Minimal | Os::Standard => (None, ("-".to_owned(), Vec::new())),
     };
     // From the start, so that the recording hears the screen's first change.
-    let recording = match (&screens, &args.record) {
-        (Some(screens), Some(path)) => Some(
+    let recording = match (&screens, record_to) {
+        (Some(screens), Some(to)) => Some(
             screens
-                .record(path.clone(), |message| {
+                .record(to, |message| {
                     output::eprintln(format_args!("ap: {message}"));
                 })
                 .map_err(fail("can't record the desktop"))?,
@@ -1256,20 +1256,15 @@ impl Calls {
     }
 }
 
-/// Whether a recording can make its file at `path`: nothing is there, not
-/// even a symlink, and a file can be made there. The file this makes to
-/// find out is removed, because the recording makes its file only once the
-/// desktop starts.
-fn recordable(path: &Path) -> Result<(), String> {
-    let made = File::options().write(true).create_new(true).open(path);
-    match made.and_then(|_| std::fs::remove_file(path)) {
-        Ok(()) => Ok(()),
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Err(format!(
-            "can't record to {}, which already exists",
-            path.display()
-        )),
-        Err(error) => Err(format!("can't record to {}: {error}", path.display())),
-    }
+/// The file that a recording to `path` makes once the desktop starts, if
+/// nothing is there and a file can be made there.
+fn recordable(path: &Path) -> Result<NewFile, String> {
+    NewFile::check(path).map_err(|error| match error.kind() {
+        io::ErrorKind::AlreadyExists => {
+            format!("can't record to {}, which already exists", path.display())
+        }
+        _ => format!("can't record to {}: {error}", path.display()),
+    })
 }
 
 /// The screen that a window shows.
@@ -1300,7 +1295,7 @@ impl Screens {
         match *self {}
     }
 
-    fn record(&self, _path: PathBuf, _tell: impl Fn(&str)) -> io::Result<Recording> {
+    fn record(&self, _to: NewFile, _tell: impl Fn(&str)) -> io::Result<Recording> {
         match *self {}
     }
 }
@@ -2671,9 +2666,9 @@ struct ModelLock {
 /// [`::store::Agents::hold_layers`] that keeps them, its shares' roots, how
 /// to start its harness, the network process's arguments, what it puts in
 /// requests, what the run holds while it is active, its ports, bound, its
-/// tier and the `POLICY` approved for its image, what its lockfile needs to
-/// record a model, and what a session's client must approve before its VM
-/// starts.
+/// tier, the `POLICY` approved for its image, and the file that `--record`
+/// makes, what its lockfile needs to record a model, and what a session's
+/// client must approve before its VM starts.
 type Prepared = (
     String,
     PathBuf,
@@ -2685,7 +2680,7 @@ type Prepared = (
     Injection,
     Active,
     Vec<(TcpListener, Forward)>,
-    (Os, Policy),
+    (Os, Policy, Option<NewFile>),
     ModelLock,
     Option<approval::Shares>,
 );
@@ -3082,6 +3077,7 @@ fn start_image(
         )));
     }
     // SPEC.md's Run, under **Recording**.
+    let mut record_to = None;
     if let Some(path) = &args.record {
         if settings.os != Os::Desktop {
             return Err(fail(format!(
@@ -3090,7 +3086,7 @@ fn start_image(
                 settings.os.name()
             )));
         }
-        recordable(path).map_err(fail)?;
+        record_to = Some(recordable(path).map_err(fail)?);
     }
     // SPEC.md's NETWORK: rules from `--network` are for this run only, and
     // need no approval.
@@ -3570,7 +3566,7 @@ fn start_image(
         injection,
         active,
         ports,
-        (settings.os, policy),
+        (settings.os, policy, record_to),
         model_lock,
         pending,
     ))

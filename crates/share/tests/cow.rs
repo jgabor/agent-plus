@@ -1010,7 +1010,9 @@ fn a_file_the_agent_has_open_is_still_described_once_it_removes_or_replaces_it()
     guest.write(first, 0, b"temporary").unwrap();
     let changed = guest.walk("hello.txt").unwrap();
     let second = guest.open(changed, O_RDWR).unwrap();
-    guest.write(second, 0, b"changed, and longer than before").unwrap();
+    guest
+        .write(second, 0, b"changed, and longer than before")
+        .unwrap();
     let read = guest.walk("dir/nested.txt").unwrap();
     let third = guest.open(read, 0).unwrap();
     let dir = guest.walk("dir").unwrap();

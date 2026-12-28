@@ -165,8 +165,6 @@ const MAX_OPEN_DIR_ENTRIES: usize = 1 << 16;
 /// `setxattr`'s flags: the attribute must be new, or must be there.
 const XATTR_CREATE: u32 = 1;
 const XATTR_REPLACE: u32 = 2;
-/// `FUSE_GETATTR_FH`: the guest asks about the file a handle has open.
-const GETATTR_FH: u32 = 1;
 const PATH_FLAGS: i32 = libc::O_PATH | libc::O_NOFOLLOW;
 const READ_FLAGS: i32 = libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK;
 /// How a file that holds POSIX locks on the agent's copy opens.
@@ -2374,11 +2372,11 @@ impl Cow {
         }
     }
 
-    /// `struct fuse_getattr_in`. An `fstat` in the guest names no handle, so
+    /// The attributes of `node`. An `fstat` in the guest names no handle, so
     /// a node that has your file open is that file, and a file share's node
-    /// is its file even once your host replaced it. A node that is gone still
-    /// has the file a handle holds open.
-    fn getattr(&self, node: u64, body: &[u8]) -> Answer {
+    /// is its file even once your host replaced it. A node that is gone is
+    /// the agent's copy that any handle on it holds open.
+    fn getattr(&self, node: u64) -> Answer {
         if let Some(fd) = self.reading(node) {
             let stat = sys::fstat(fd.as_fd()).map_err(errno)?;
             return Ok(attr_out(&self.numbered(node, stat)?, self.owner));
@@ -2393,14 +2391,14 @@ impl Cow {
                 };
                 Ok(attr_out(&self.numbered(node, stat)?, self.owner))
             }
-            Err(libc::ENOENT) if u32_at(body, 0).ok_or(libc::EINVAL)? & GETATTR_FH != 0 => {
-                let Some(Handle::File { fd, mode, .. }) =
-                    self.handles.get(&u64_at(body, 8).ok_or(libc::EINVAL)?)
-                else {
-                    return Err(libc::ENOENT);
-                };
+            Err(libc::ENOENT) => {
+                let open = self.handles_on(node).find_map(|(_, handle)| match handle {
+                    Handle::File { fd, mode, .. } => Some((fd, *mode)),
+                    Handle::Dir { .. } => None,
+                });
+                let (fd, mode) = open.ok_or(libc::ENOENT)?;
                 let mut stat = sys::fstat(fd.as_fd()).map_err(errno)?;
-                stat.st_mode = *mode;
+                stat.st_mode = mode;
                 Ok(attr_out(&self.numbered(node, stat)?, self.owner))
             }
             Err(error) => Err(error),
@@ -3520,7 +3518,7 @@ fn answer(share: &mut Cow, request: &Request) -> Option<Answer> {
     Some(match request.opcode {
         INIT => init(body),
         LOOKUP => share.lookup(node, body),
-        GETATTR => share.getattr(node, body),
+        GETATTR => share.getattr(node),
         SETATTR => share.setattr(node, body),
         READLINK => share.readlink(node),
         SYMLINK => share.symlink(node, body),

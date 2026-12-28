@@ -56,12 +56,19 @@
 //! With `x11` as its argument, it starts `/x11-client` before anything starts
 //! the desktop, and waits until the client names its window. Then it lists the
 //! windows until the client's shows, calls `launch` for `/x11-client`, then
-//! `windows`, and prints each answer as above, the first list's first. Last,
-//! it calls `focus` for the first client's window, unmaps that window, as an
-//! app hides one, and once the compositor has handled that, calls `focus` for
-//! the other. Once X's input focus is there, X says that the unmapped window
-//! isn't active, or the probe fails. The clients keep their windows until the
-//! machine powers off.
+//! `windows`, and prints each answer as above, the first list's first. Next,
+//! it unmaps the second client's window, which has the keyboard, as an app
+//! hides one. Once X's input focus is on the first client's window, X says
+//! that the unmapped window isn't active, or the probe fails, and it calls
+//! `key` for `a`. Once the first client has printed that key, it maps the
+//! window again, and once that has X's input focus, calls `launch` for
+//! `/x11-client` again. It makes the third window transient for the first,
+//! which is under both, and once the compositor has read that, destroys the
+//! third. Once X's input focus is on the first, it calls `key` for `b`,
+//! `windows`, and `click` at 10 and 10, where all the windows were. It prints
+//! those four answers as above, then `x11`, its length, a newline, and what
+//! the first client printed after its window's ID, until the click ended it.
+//! The other clients keep their windows until the machine powers off.
 //!
 //! With `x11-keys` as its argument, it calls `windows`, which starts the
 //! compositor, and waits until XWayland takes a connection. Then it starts
@@ -348,7 +355,8 @@ fn batch() -> Vec<u8> {
 #[cfg(target_os = "linux")]
 fn x11() -> Vec<u8> {
     use x11rb::connection::Connection as _;
-    use x11rb::protocol::xproto::ConnectionExt as _;
+    use x11rb::protocol::xproto::{AtomEnum, ConnectionExt as _, PropMode};
+    use x11rb::wrapper::ConnectionExt as _;
 
     let mut x11 = (Command::new("/x11-client").stdout(Stdio::piped()))
         .spawn()
@@ -367,26 +375,54 @@ fn x11() -> Vec<u8> {
     ] {
         stdout.extend(framed("answer", &answer));
     }
-    unfocused(&display, window);
-    ask(&call("focus", r#"{"window":1}"#));
+    // X itself gives the focus to none once the window that has it unmaps,
+    // and the compositor to the next window, after all it did for the unmap.
+    let other = |not: &[u32]| loop {
+        let focus = display.get_input_focus().unwrap().reply().unwrap().focus;
+        if focus != x11rb::NONE && !not.contains(&focus) {
+            return focus;
+        }
+    };
+    let second = other(&[window]);
+    display.unmap_window(second).unwrap().check().unwrap();
     focused(&display, window);
-    display.unmap_window(window).unwrap().check().unwrap();
+    assert!(!active(&display, second), "the unmapped window is active");
+    let mut answers = vec![ask(&call("key", r#"{"keys":"a"}"#))];
+    // The focus can reach X before a key does, so the first client has the
+    // press and the release before the focus moves.
+    let mut heard = String::new();
+    for _ in 0..2 {
+        assert_ne!(said.read_line(&mut heard).unwrap(), 0);
+    }
     // The window manager gives a window back to the root as it handles the
-    // unmap, so the compositor handles `focus` after that. The list can lose
-    // the window before, because XWayland takes its surface on another
-    // connection.
+    // unmap, and hears that the window maps again only after that.
     let root = display.setup().roots[screen].root;
-    while display.query_tree(window).unwrap().reply().unwrap().parent != root {}
-    ask(&call("focus", r#"{"window":2}"#));
-    // X itself gives the focus to none once the window unmaps, and the
-    // compositor to the other client's window, after all it did for the
-    // unmap.
-    let elsewhere = |focus| focus != x11rb::NONE && focus != window;
-    while !elsewhere(display.get_input_focus().unwrap().reply().unwrap().focus) {}
-    assert!(!active(&display, window), "the unmapped window is active");
-    // The clients keep their windows until the machine powers off, so
-    // nothing waits for them.
-    drop((x11, said));
+    while display.query_tree(second).unwrap().reply().unwrap().parent != root {}
+    display.map_window(second).unwrap().check().unwrap();
+    focused(&display, second);
+    // The second window is over the first, and the third over both.
+    ask(&call("launch", r#"{"command":["/x11-client"]}"#));
+    let third = other(&[window, second]);
+    let (name, kind) = (AtomEnum::WM_TRANSIENT_FOR, AtomEnum::WINDOW);
+    (display.change_property32(PropMode::REPLACE, third, name, kind, &[window])).unwrap();
+    // The compositor asks X for each property as it hears that it changed,
+    // in order, so once it has the class, it has what the window is for.
+    let (name, class) = (AtomEnum::WM_CLASS, b"third\0third\0");
+    (display.change_property8(PropMode::REPLACE, third, name, AtomEnum::STRING, class)).unwrap();
+    display.flush().unwrap();
+    windows_until(|said| said.contains(r#""app_id":"third""#));
+    display.destroy_window(third).unwrap().check().unwrap();
+    focused(&display, window);
+    answers.push(ask(&call("key", r#"{"keys":"b"}"#)));
+    answers.push(ask(&call("windows", "{}")));
+    answers.push(ask(&call("click", r#"{"x":10,"y":10}"#)));
+    for answer in answers {
+        stdout.extend(framed("answer", &answer));
+    }
+    // The click ends the first client.
+    said.read_to_string(&mut heard).unwrap();
+    x11.wait().unwrap();
+    stdout.extend(framed("x11", heard.as_bytes()));
     stdout
 }
 

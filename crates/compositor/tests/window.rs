@@ -316,6 +316,22 @@ impl Opened {
         self.queue.roundtrip(&mut self.client).unwrap();
     }
 
+    /// Opens another window of the app, 40 by 40, which belongs to its
+    /// first, and shows a buffer from the file at `pool`. Returns once the
+    /// compositor has handled it.
+    fn dialog(&mut self, pool: &Path) -> (WlSurface, XdgSurface, XdgToplevel) {
+        let surface = self.wl_compositor.create_surface(&self.handle, ());
+        let xdg_surface = (self.wm_base).get_xdg_surface(&surface, &self.handle, ());
+        let toplevel = xdg_surface.get_toplevel(&self.handle, ());
+        toplevel.set_parent(Some(&self.toplevel));
+        surface.commit();
+        self.queue.roundtrip(&mut self.client).unwrap();
+        surface.attach(Some(&self.buffer(pool, 40, 40, 0)), 0, 0);
+        surface.commit();
+        self.queue.roundtrip(&mut self.client).unwrap();
+        (surface, xdg_surface, toplevel)
+    }
+
     /// Destroys the window. Returns once the compositor has handled it.
     fn close(mut self) {
         self.toplevel.destroy();
@@ -1424,6 +1440,7 @@ fn a_click_outside_a_menu_s_window_and_another_window_s_focus_dismiss_the_menu()
     let menu = open(&mut window);
     assert_eq!(window.focus(&compositor), Some(menu.surface.clone()));
     window.close();
+    assert_eq!(opened.focus(&compositor), Some(opened.surface.clone()));
     other.pointed(&compositor);
     click(&compositor, 210, 210);
     assert_eq!(other.pointed(&compositor), ["enter", "press", "release"]);
@@ -1438,6 +1455,82 @@ fn a_click_outside_a_menu_s_window_and_another_window_s_focus_dismiss_the_menu()
     other.pointed(&compositor);
     compositor.input(moved_and((210, 210), 0));
     assert_eq!(other.pointed(&compositor), ["enter"]);
+    compositor.stop();
+}
+
+// spec(OS): When the window that has the keyboard closes, or its app hides it, the window that its app says it belongs to is raised and gets the keyboard, or else the topmost window left gets it.
+// spec(OS): Any other window that closes leaves the keyboard where it was.
+#[test]
+fn another_window_gets_the_keyboard_once_the_one_that_has_it_closes_or_hides() {
+    let compositor = Compositor::start("compositor-closed");
+    let directory = &compositor.directory.link;
+    let mut main = Opened::new(&compositor, "main", None);
+    main.show(&directory.join("main"), 100, 80, 0);
+    let mut over = Opened::new(&compositor, "over", None);
+    over.show(&directory.join("over"), 40, 40, 0);
+    let focused = || -> Vec<(u32, bool)> {
+        (compositor.windows().iter())
+            .map(|window| (window.id, window.focused))
+            .collect()
+    };
+
+    // The main window's dialog closes. The main window is under the other
+    // app's, and gets the keyboard and the keys, and a click where both are.
+    let (surface, xdg_surface, toplevel) = main.dialog(&directory.join("dialog"));
+    assert_eq!(main.focus(&compositor), Some(surface.clone()));
+    toplevel.destroy();
+    xdg_surface.destroy();
+    surface.destroy();
+    assert_eq!(main.focus(&compositor), Some(main.surface.clone()));
+    assert_eq!(focused(), [(1, true), (2, false)]);
+    press_keys(&compositor, &[KEY_Y]);
+    main.hear(&compositor);
+    assert_eq!(main.client.typed, "y");
+    click(&compositor, 10, 10);
+    // The key's report told it of the pointer, before the click moved it.
+    let clicked = ["enter", "motion", "press", "release"];
+    assert_eq!(main.pointed(&compositor), clicked);
+
+    // A window that doesn't have the keyboard closes.
+    let mut other = Opened::new(&compositor, "other", None);
+    other.show(&directory.join("other"), 40, 40, 0);
+    let main_again = ask(&compositor, ToCompositor::Focus(1));
+    assert_eq!(main_again, Ok(Carried::Settled));
+    main.activated(&compositor);
+    other.close();
+    assert_eq!(main.focus(&compositor), Some(main.surface.clone()));
+    assert!(main.activated(&compositor).is_empty());
+
+    // The main window belongs to none, and hides, then shows and closes.
+    main.surface.attach(None, 0, 0);
+    main.surface.commit();
+    assert_eq!(main.focus(&compositor), None);
+    assert_eq!(over.focus(&compositor), Some(over.surface.clone()));
+    assert_eq!(focused(), [(2, true)]);
+    press_keys(&compositor, &[KEY_Y]);
+    over.hear(&compositor);
+    assert_eq!(over.client.typed, "y");
+    main.surface.commit();
+    main.queue.roundtrip(&mut main.client).unwrap();
+    main.redraw(100, 80);
+    assert_eq!(main.focus(&compositor), Some(main.surface.clone()));
+    assert_eq!(over.focus(&compositor), None);
+    main.close();
+    assert_eq!(over.focus(&compositor), Some(over.surface.clone()));
+
+    // The last window closes, and the next one to open gets the keyboard.
+    over.close();
+    let mut next = Opened::new(&compositor, "next", None);
+    next.show(&directory.join("next"), 40, 40, 0);
+    assert_eq!(next.focus(&compositor), Some(next.surface.clone()));
+
+    // It hides, with no other left to get the keyboard, and is active no
+    // more.
+    assert_eq!(next.activated(&compositor), [true]);
+    next.surface.attach(None, 0, 0);
+    next.surface.commit();
+    assert_eq!(next.focus(&compositor), None);
+    assert_eq!(next.activated(&compositor), [false]);
     compositor.stop();
 }
 

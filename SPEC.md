@@ -3520,7 +3520,7 @@ those can run commands.
   each command lists them and exits 1, without a prompt. The list is newest
   first. A run has pending changes once its agent changes a file in a
   copy-on-write share, even if it changes the file back.
-- If a run's record no longer says which agent it started, `ap diff`,
+- If a run's record no longer says which agent it started, or when, `ap diff`,
   `ap apply`, and `ap discard` of an agent leave that run out, and name it on
   standard error if it has pending changes. With that run's own name, they act
   on it, but `ap diff` and `ap apply` fail if the root of one of its

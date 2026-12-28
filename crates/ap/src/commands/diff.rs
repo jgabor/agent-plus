@@ -52,7 +52,10 @@ fn diff(name: &str) -> Result<(), String> {
 /// Writes the changes of each of the run's shares to `out`.
 fn read(runs: &Runs, run: &str, out: &mut Held) -> Result<(), String> {
     let shares = (runs.pending_shares(run)).map_err(|error| format!("run {run}: {error}"))?;
-    let record = runs.get(run).map_err(|error| error.to_string())?;
+    let record = runs.get(run).unwrap_or_else(|error| {
+        warn(&error);
+        None
+    });
     let agent = record.as_ref().map(|record| record.agent.as_str());
     let mut ignored = 0;
     for share in &shares {
@@ -74,9 +77,16 @@ fn read(runs: &Runs, run: &str, out: &mut Held) -> Result<(), String> {
     Ok(())
 }
 
+/// Says on standard error why a run's record can't be read.
+fn warn(error: &io::Error) {
+    output::eprintln(format_args!("ap: {}", ap::store::warning(error)));
+}
+
 /// The store's root, and the run that `name` means: an agent's single run
 /// with pending changes, if it has one, or else the run with that name. An
-/// agent with several fails, and lists them.
+/// agent with several fails, and lists them. A run whose record can't be
+/// read is no agent's, and is named on standard error if it has pending
+/// changes, because they may be this agent's.
 pub fn resolve(name: &str) -> Result<(PathBuf, Option<String>), String> {
     let root = ap::store::default_root(
         std::env::var_os("XDG_DATA_HOME").as_deref(),
@@ -89,7 +99,7 @@ pub fn resolve(name: &str) -> Result<(PathBuf, Option<String>), String> {
         store::valid_name(name) && (store::Agents::new(&root).get(name).map_err(failed)?).is_some();
     if !is_agent {
         let known = store::valid_run_name(name)
-            && (runs.get(name).map_err(failed)?.is_some()
+            && (!matches!(runs.get(name), Ok(None))
                 || runs
                     .list_pending()
                     .map_err(failed)?
@@ -102,11 +112,16 @@ pub fn resolve(name: &str) -> Result<(PathBuf, Option<String>), String> {
     }
     let mut pending = Vec::new();
     for run in runs.list_pending().map_err(failed)? {
-        if let Some(record) = runs.get(&run).map_err(failed)?
-            && record.agent == name
-            && runs.has_pending(&run).map_err(failed)?
-        {
-            pending.push(record);
+        match runs.get(&run) {
+            Ok(Some(record)) if record.agent == name => {
+                if runs.has_pending(&run).map_err(failed)? {
+                    pending.push(record);
+                }
+            }
+            Ok(_) => {}
+            // Changes that can't be looked for may be there.
+            Err(error) if runs.has_pending(&run).unwrap_or(true) => warn(&error),
+            Err(_) => {}
         }
     }
     match pending.len() {

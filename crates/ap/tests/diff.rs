@@ -1901,7 +1901,7 @@ fn run_with_a_lost_record(scratch: &Scratch) -> String {
     run
 }
 
-// spec(SHARE): If a run's record no longer says which agent it started, `ap diff`, `ap apply`, and `ap discard` of an agent leave that run out, and name it on standard error if it has pending changes.
+// spec(SHARE): If a run's record no longer says which agent it started, or when, `ap diff`, `ap apply`, and `ap discard` of an agent leave that run out, and name it on standard error if it has pending changes.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_run_whose_record_names_no_agent_stops_no_command_of_an_agent() {

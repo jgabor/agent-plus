@@ -1494,6 +1494,7 @@ fn a_link_to_a_file_in_nested_shares_reaches_the_run_in_the_innermost_one() {
     };
     let fake = Arc::new(Fake {
         shares: vec![
+            share("/home/agent/docs", "/src/project/docs"),
             share("/work", "/src"),
             share("/home/agent/project", "/src/project"),
             share("/home/agent/notes.txt", "/src/notes.txt"),
@@ -1503,10 +1504,11 @@ fn a_link_to_a_file_in_nested_shares_reaches_the_run_in_the_innermost_one() {
     let mut client = Client::initialized(&fake);
     let session_id = client.new_session(1, "coder", "/src/project");
     let (_, run) = fake.run(0);
-    let links = |uris: [&str; 3]| {
+    let links = |uris: [&str; 4]| {
         json!(uris.map(|uri| json!({"type": "resource_link", "uri": uri, "name": "a"})))
     };
     let sent = links([
+        "file:///src/project/docs/a.md",
         "file:///src/project/a.rs",
         "file:///src/notes.txt",
         "file:///src/other.txt",
@@ -1514,6 +1516,7 @@ fn a_link_to_a_file_in_nested_shares_reaches_the_run_in_the_innermost_one() {
     let params = json!({"sessionId": session_id, "prompt": sent});
     client.send(json!({"jsonrpc": "2.0", "id": 2, "method": "session/prompt", "params": params}));
     let reached = links([
+        "/home/agent/docs/a.md",
         "/home/agent/project/a.rs",
         "/home/agent/notes.txt",
         "/work/other.txt",

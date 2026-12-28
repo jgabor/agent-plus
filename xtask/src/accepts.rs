@@ -658,7 +658,8 @@ pub struct Scoring<'a> {
     /// What `Decision::Ready` says of the PR's owner actions.
     pub actions: &'a [String],
     pub gated: &'a str,
-    /// The record whose budgets stand in for a bench.
+    /// The record at the tip of the PR's branch, whose budgets stand in for a
+    /// bench while they are still those of `main` plus the PR.
     pub kept: Option<&'a Record>,
     /// The merge slot, when this process holds it, so that the proof's place
     /// comes ahead of every run that waits for one.
@@ -736,7 +737,7 @@ pub fn prove(
     // The base of a revert may be what doesn't build, and a revert puts back a
     // tree that was already measured.
     let revert = prepare && base::is_exact_revert(tree, &stack.main)?;
-    let benched = !revert && top.kept.is_none() && stack.bencher.is_some();
+    let benched = !revert && stack.kept.is_none() && stack.bencher.is_some();
     // A bench asks for the activity lock as the journey starts, so that most
     // of its wait for other runs is over by the time its builds are done.
     let bench = if benched {
@@ -811,6 +812,8 @@ struct Stack<'s, 'a> {
     /// The place of the one PR whose diff can change a budget, if one can,
     /// whose budgets the bench measures on the top, as the walker's journey.
     bencher: Option<usize>,
+    /// The record whose budgets stand in for that bench, if one does.
+    kept: Option<&'a Record>,
 }
 
 impl<'s, 'a> Stack<'s, 'a> {
@@ -883,6 +886,10 @@ impl<'s, 'a> Stack<'s, 'a> {
                 stack[*first].number, stack[*second].number
             )),
         };
+        let kept = match stack.last().and_then(|top| top.kept) {
+            Some(kept) if still_measures(tree, kept, &main)? => Some(kept),
+            _ => None,
+        };
         let places = place(&walkers, "change what the journey reads")
             .and_then(|walker| Ok((walker, place(&benchers, "can change a budget")?)));
         Ok(places.map(|(walker, bencher)| Stack {
@@ -895,6 +902,7 @@ impl<'s, 'a> Stack<'s, 'a> {
             untested,
             walker,
             bencher,
+            kept,
         }))
     }
 
@@ -1035,7 +1043,7 @@ impl<'s, 'a> Stack<'s, 'a> {
         let mut top = self.compose(tree, lower.len(), top_score, walked, true)?;
         // A PR that can't change a budget, or an exact revert, has no bench to
         // stand in for: the kept record only holds what an older `main` had.
-        if let Some(kept) = self.bencher.filter(|_| !revert).and(self.top().kept) {
+        if let Some(kept) = self.bencher.filter(|_| !revert).and(self.kept) {
             // A pinned size is the same on every machine, and the spec score
             // is the rebased tree's, so those of the rebased tree stand, and
             // the bench's results are kept.
@@ -1475,6 +1483,28 @@ fn affects_a_budget(path: &str) -> bool {
         ],
         path,
     )
+}
+
+/// Whether what the bench measured for `kept` still holds on `main`: no commit
+/// that `main` has gained since the one it measured can change a budget. With
+/// no such commit here, nothing says what `main` has gained.
+fn still_measures(tree: &Path, kept: &Record, main: &str) -> Result<bool, Problem> {
+    if !base::commit_exists(tree, &kept.commit)? {
+        return Ok(false);
+    }
+    let since = format!("{}..{main}", kept.commit);
+    let args = [
+        "log",
+        "--name-only",
+        "--no-renames",
+        "--format=",
+        "-z",
+        &since,
+    ];
+    let listing = base::git_text(tree, &args)?;
+    Ok(!listing
+        .split('\0')
+        .any(|path| affects_a_budget(path.trim())))
 }
 
 /// Whether the change from `from` to `to` changes the xtask that proves it.

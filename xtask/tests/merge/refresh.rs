@@ -92,8 +92,13 @@ impl Repo {
     /// Adds the record that an earlier `prepare` leaves at the tip of a branch.
     fn prepared(&self, branch: &str, issue: u64, reason: &str) {
         self.git(&["checkout", "-q", branch]);
-        let record =
-            record(0, 1, KEPT).replace("reason = \"\"", &format!("reason = {}", quoted(reason)));
+        let measured = self.git(&["rev-parse", "HEAD"]);
+        let record = record(0, 1, KEPT)
+            .replace(
+                "commit = \"c\"",
+                &format!("commit = {}", quoted(measured.trim())),
+            )
+            .replace("reason = \"\"", &format!("reason = {}", quoted(reason)));
         self.write(&format!("harness/ledger/{issue}.toml"), &record);
         self.commit();
         self.git(&["push", "-q", "origin", branch]);
@@ -651,6 +656,61 @@ fn a_refresh_keeps_the_branchs_budgets_and_runs_no_bench() {
     assert!(record.contains(&format!("base = \"{main}\"\n")), "{record}");
 }
 
+/// A branch that can change a budget, with its record at its tip. The record
+/// has the bench's results on the `main` that the branch was cut from.
+fn benched_earlier(name: &str) -> Repo {
+    let base = record(0, 1, KEPT);
+    let repo = Repo::with(
+        name,
+        &[("harness/ledger/3.toml", base.as_str())],
+        &[("crates/ap/src/main.rs", "fn main() {\n    println!();\n}\n")],
+    );
+    repo.prepared(BRANCH, 7, "earlier");
+    repo
+}
+
+/// The refresh merges the branch, whose new record has what a bench measured
+/// in this run, and none of `stale`.
+fn assert_benched_again(repo: &Repo, stale: &[&str]) {
+    repo.set_open_prs(&[listed(9, BRANCH, &repo.head(), 7, false)]);
+    repo.set_land_needed(&[7]);
+
+    let (output, _) = repo.refresh_standing_in();
+    let (out, head) = (stdout(&output), repo.head());
+    let record = repo.origin(&["show", &format!("{head}:harness/ledger/7.toml")]);
+    for budgets in stale {
+        assert!(!record.contains(budgets), "{record}");
+    }
+    assert!(record.contains("\n[budgets]\nversion_ms = "), "{record}");
+    assert!(record.contains("reason = \"\"\n"), "{record}");
+    assert!(out.contains("bench: pass"), "{out}");
+    assert_eq!(output.status.code(), Some(0), "{out}{}", stderr(&output));
+    assert!(repo.calls().contains(&merged(9, &head)), "{}", repo.calls());
+}
+
+/// The bench measured the branch on an older `main`, so keeping its results
+/// would wind the ledger back past what `main` has merged since.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_refresh_keeps_no_budgets_from_before_main_could_change_one() {
+    let repo = benched_earlier("refresh-wound-back");
+    let newest = "version_ms = 5\n";
+    repo.advance_main("crates/ap/src/later.rs", "// later\n");
+    repo.advance_main("harness/ledger/3.toml", &record(0, 1, newest));
+    assert_benched_again(&repo, &[KEPT, newest]);
+}
+
+/// Nothing says what `main` has merged since a commit that the repository
+/// doesn't have, as after a rebase by hand.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_refresh_keeps_no_budgets_of_a_commit_that_is_gone() {
+    let repo = benched_earlier("refresh-commit-gone");
+    repo.change_branch("harness/ledger/7.toml", &record(0, 1, KEPT));
+    repo.advance_main("later.txt", "x\n");
+    assert_benched_again(&repo, &[KEPT]);
+}
+
 /// A record at the tip of a branch that can't change a budget only carried over
 /// the budgets of the `main` it was proven on, so the refresh takes those of
 /// the `main` it merges onto, and no count falls.
@@ -693,14 +753,14 @@ fn a_refresh_of_a_pr_that_can_not_change_a_budget_records_those_of_the_newest_ma
 /// A kernel that the fixture's tests fetch where a record reads it.
 fn fetching(kernel: &str) -> String {
     format!(
-        "pub fn f() {{}}\n\n#[test]\nfn fetch() {{\n    let guest = concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/../../target/guest\");\n    std::fs::create_dir_all(guest).unwrap();\n    std::fs::write(format!(\"{{guest}}/vmlinux\"), {kernel:?}).unwrap();\n}}\n"
+        "#[test]\nfn fetch() {{\n    let guest = concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/../../target/guest\");\n    std::fs::create_dir_all(guest).unwrap();\n    std::fs::write(format!(\"{{guest}}/vmlinux\"), {kernel:?}).unwrap();\n}}\n"
     )
 }
 
 /// A pinned size is the same on every machine, so it follows the rebased tree.
 #[cfg(target_os = "linux")]
 #[test]
-fn a_kept_record_has_the_sizes_that_the_rebased_tree_pins() {
+fn a_refresh_after_main_pins_another_kernel_records_its_size_and_runs_the_bench() {
     let (old, new) = ("an old kernel\n", "a new kernel, larger\n");
     let pin = |sha256: &str| format!("version = \"1\"\nsha256 = \"{sha256}\"\n");
     let budgets = format!("{BUDGETS}\n[[budget]]\nkey = \"kernel_bytes\"\nname = \"Kernel\"\n");
@@ -710,31 +770,30 @@ fn a_kept_record_has_the_sizes_that_the_rebased_tree_pins() {
         fetching(old),
     );
     let repo = Repo::with(
-        "prepare-kept-pinned",
+        "prepare-pinned-since",
         &[
             ("harness/ledger/3.toml", base.as_str()),
             ("harness/budgets.toml", budgets.as_str()),
             ("guest/kernel/pin.toml", old_pin.as_str()),
-            ("crates/demo/src/lib.rs", old_fetch.as_str()),
+            ("crates/demo/tests/fetch.rs", old_fetch.as_str()),
         ],
-        &[("crates/ap/src/main.rs", SLOW)],
+        &[("crates/ap/src/main.rs", "fn main() {\n    println!();\n}\n")],
     );
-    let kept = format!("kernel_bytes = {}\n{KEPT}", old.len());
-    repo.change_branch("harness/ledger/7.toml", &record(0, 1, &kept));
+    repo.prepared(BRANCH, 7, "");
     repo.advance_main(
         "guest/kernel/pin.toml",
         &pin("083c89b4717f7e0be368ddf18af5cc26fb24ccd6c4e7f070226d37225b35b1b2"),
     );
-    repo.advance_main("crates/demo/src/lib.rs", &fetching(new));
+    // It can't change a budget, so only the pin makes the bench run.
+    repo.advance_main("crates/demo/tests/fetch.rs", &fetching(new));
 
     let output = repo.xtask(&["prepare", "9", "--keep-budgets"]);
     assert_prepared(&repo, &output);
     let record = repo.origin(&["show", &format!("{}:harness/ledger/7.toml", repo.head())]);
-    let budgets = format!(
-        "\n[budgets]\nkernel_bytes = {}\n{KEPT}\n[seconds]\n",
-        new.len()
-    );
+    let budgets = format!("\n[budgets]\nkernel_bytes = {}\nversion_ms = ", new.len());
     assert!(record.contains(&budgets), "{record}");
+    assert!(!record.contains(KEPT), "{record}");
+    assert!(stdout(&output).contains("bench: pass"), "{output:?}");
 }
 
 /// Commits after the record mean that it doesn't describe this branch, so

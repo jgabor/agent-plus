@@ -113,24 +113,30 @@ impl Runs for Scratch {
     }
 }
 
-/// The guest's attempts. Each prints one line: its label and the line the
-/// destination sent back, or its label and `failed`. A UDP answer is read
-/// with one call, because `read` takes a byte at a time, and the rest of
-/// the datagram with it.
+/// The guest's attempts. Each prints one line: its label, and the line the
+/// destination sent back, `failed`, or that no answer came. So a hang never
+/// passes for a refusal. The error of one that failed is on standard error.
+/// A UDP answer is read with one call, because `read` takes a byte at a time,
+/// and the rest of the datagram with it.
+///
+/// `LIMIT` is how many seconds anything in the guest may take: a guard
+/// against a hang, and past the 60 seconds after which the proxy drops a UDP
+/// answer.
 const TRY: &str = r#"
+LIMIT=120
+try() {
+  out=$(timeout $LIMIT bash -c 'exec 3<>"/dev/$0/$1/$2" && printf "ping\n" >&3 && '"$5" "$1" "$3" "$4")
+  case $? in
+    0) echo "$2 $out" ;;
+    124) echo "$2 got no answer in $LIMIT seconds" ;;
+    *) echo "$2 failed" ;;
+  esac
+}
 tcp() {
-  if out=$(timeout 20 bash -c 'exec 3<>"/dev/tcp/$0/$1" && printf "ping\n" >&3 && read -r -t 10 reply <&3 && echo "$reply"' "$2" "$3" 2>/dev/null); then
-    echo "$1 $out"
-  else
-    echo "$1 failed"
-  fi
+  try tcp "$@" 'read -r reply <&3 && echo "$reply"'
 }
 udp() {
-  if out=$(timeout 20 bash -c 'exec 3<>"/dev/udp/$0/$1" && printf "ping\n" >&3 && reply=$(timeout 5 dd bs=512 count=1 status=none <&3) && [ -n "$reply" ] && echo "$reply"' "$2" "$3" 2>/dev/null); then
-    echo "$1 $out"
-  else
-    echo "$1 failed"
-  fi
+  try udp "$@" 'reply=$(dd bs=512 count=1 status=none <&3) && [ -n "$reply" ] && echo "$reply"'
 }
 "#;
 
@@ -274,7 +280,9 @@ fn tcp_echo(listener: TcpListener, tag: &'static str) -> Seen {
     })
 }
 
-/// Answers each datagram with `<tag>:<datagram>`, and notes it.
+/// Answers each datagram with `<tag>:<datagram>`, and notes it. It prints it
+/// too, so a check that fails for want of an answer says whether the datagram
+/// came.
 fn udp_echo(socket: UdpSocket, tag: &'static str) -> Seen {
     socket.set_read_timeout(Some(LOOK_EVERY)).unwrap();
     let answering = socket.try_clone().unwrap();
@@ -284,6 +292,7 @@ fn udp_echo(socket: UdpSocket, tag: &'static str) -> Seen {
         Ok((String::from_utf8_lossy(&buffer[..len]).into_owned(), from))
     };
     Seen::start(take, move |(text, from), note| {
+        println!("the {tag} listener got {text:?} over UDP");
         note(format!("udp {}", text.trim_end()));
         let _ = answering.send_to(format!("{tag}:{text}").as_bytes(), from);
     })
@@ -487,7 +496,7 @@ fn send(host: &str, port: u16, parts: &[&[u8]]) -> String {
         .map(|part| format!("printf \"{part}\" >&3 && sleep 1"))
         .collect();
     format!(
-        "timeout 20 bash -c 'exec 3<>/dev/tcp/{host}/{port} && {}' 2>/dev/null; true\n",
+        "timeout $LIMIT bash -c 'exec 3<>/dev/tcp/{host}/{port} && {}' 2>/dev/null; true\n",
         sends.join(" && ")
     )
 }
@@ -519,7 +528,7 @@ fn a_host_rule_s_connection_reaches_its_destination_only_when_its_name_agrees() 
     let lines = scratch.try_network(
         &name,
         &format!(
-            "timeout 20 bash -c 'exec 3<>/dev/tcp/{host}/{greeter_port} && read -r -t 10 line <&3 \
+            "timeout $LIMIT bash -c 'exec 3<>/dev/tcp/{host}/{greeter_port} && read -r line <&3 \
              && printf \"EHLO x\\r\\n\" >&3 && echo \"$line\" && sleep 1'\n"
         ),
     );
@@ -612,7 +621,7 @@ fn a_network_that_reaches_nothing_still_answers_the_guest() {
     let lines = scratch.try_network(
         &name,
         &side_by_side(&[
-            "timeout 10 getent ahostsv4 api.anthropic.com; echo \"lookup $?\"\n".to_owned(),
+            "timeout $LIMIT getent ahostsv4 api.anthropic.com; echo \"lookup $?\"\n".to_owned(),
             "tcp tcp 192.0.2.1 443\n".to_owned(),
         ]),
     );
@@ -674,7 +683,7 @@ fn a_guest_holds_more_flows_than_the_soft_limit_on_open_files() {
             "held=0\n\
              while [ $held -lt 300 ]; do\n\
                exec {{flow}}<>/dev/udp/host.ap.internal/{port} && echo ping >&$flow\n\
-               [ \"$(timeout 20 dd bs=512 count=1 status=none <&$flow)\" = host:ping ] || break\n\
+               [ \"$(timeout $LIMIT dd bs=512 count=1 status=none <&$flow)\" = host:ping ] || break\n\
                held=$((held + 1))\n\
              done\n\
              echo \"held $held\"\n\
@@ -747,7 +756,7 @@ fn a_run_that_ends_lists_the_hosts_it_blocked() {
          tcp denied-again denied.example 443\n\
          tcp literal 192.0.2.7 443\n\
          tcp literal-v6 2001:db8::7 443\n\
-         timeout 20 getent ahosts looked-up.example >/dev/null; echo \"lookup $?\"\n"
+         timeout $LIMIT getent ahosts looked-up.example >/dev/null; echo \"lookup $?\"\n"
     );
     let blocked = |host: &str| (host.to_owned(), format!("NETWORK +{host}"));
     let denied = [
@@ -914,9 +923,9 @@ fn a_url_rule_decides_each_https_request_to_your_host() {
     // git's client trusts the guest's bundle, which holds the run's
     // authority.
     let script = format!(
-        "echo \"allowed $(timeout 20 git ls-remote {url}/allowed/repo 2>&1 | head -1)\"\n\
-         echo \"denied $(timeout 20 git ls-remote {url}/denied/repo 2>&1 | head -1)\"\n\
-         timeout 20 bash -c 'exec 3<>/dev/tcp/host.ap.internal/{port}' 2>/dev/null\n\
+        "echo \"allowed $(timeout $LIMIT git ls-remote {url}/allowed/repo 2>&1 | head -1)\"\n\
+         echo \"denied $(timeout $LIMIT git ls-remote {url}/denied/repo 2>&1 | head -1)\"\n\
+         timeout $LIMIT bash -c 'exec 3<>/dev/tcp/host.ap.internal/{port}' 2>/dev/null\n\
          tcp not-http host.ap.internal {port}\n"
     );
     // Without the listener's authority in `SSL_CERT_FILE`, nothing reaches
@@ -1018,7 +1027,7 @@ fn a_hidden_secret_s_value_reaches_its_bound_host_from_the_network_process_alone
     let url = format!("https://host.ap.internal:{port}/repo");
     let script = format!(
         "echo \"held ${{#API_TOKEN}}\"\n\
-         timeout 20 git -c \"http.extraHeader=Authorization: Bearer $API_TOKEN\" \
+         timeout $LIMIT git -c \"http.extraHeader=Authorization: Bearer $API_TOKEN\" \
          ls-remote {url} 2>&1 | head -1\n"
     );
     let lines = scratch.try_network(&name, &script);
@@ -1130,7 +1139,9 @@ fn inside(scratch: &Scratch) {
     };
     configure("nsswitch.conf", "hosts: dns\n");
     configure("hosts", &format!("{PUBLIC} hosts.test\n"));
-    let resolv = configure("resolv.conf", &format!("nameserver {FIRST_DNS}\n"));
+    // `ap run` would give up on a lookup after 5 seconds otherwise.
+    let server = |at: Ipv4Addr| format!("nameserver {at}\noptions timeout:60\n");
+    let resolv = configure("resolv.conf", &server(FIRST_DNS));
     dns(FIRST_DNS, FIRST);
     dns(SECOND_DNS, SECOND);
     let first = tcp_echo(TcpListener::bind((FIRST, PORT)).unwrap(), "first");
@@ -1178,7 +1189,7 @@ fn inside(scratch: &Scratch) {
         ]
     );
     // The host moves to another network, with another resolver.
-    fs::write(&resolv, format!("nameserver {SECOND_DNS}\n")).unwrap();
+    fs::write(&resolv, server(SECOND_DNS)).unwrap();
     let lines = scratch.try_network(&name, &format!("tcp svc svc.test {PORT}\n"));
     assert_eq!(lines, ["svc second:ping"]);
 

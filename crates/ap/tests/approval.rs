@@ -617,6 +617,28 @@ fn the_prompt_escapes_what_would_hide() {
     assert!(!run.screen.contains('\u{202e}'), "{}", run.screen);
 }
 
+// spec(Grants): Approval prompts also escape each character that you can't see: whitespace other than a space, the blank braille pattern, and what Unicode calls a format character or default ignorable, such as a zero width space.
+#[test]
+fn the_prompt_tells_two_paths_apart_by_a_character_you_cant_see() {
+    let scratch = Scratch::new("unseen");
+    // APFS takes the two names for one, so each is in its own directory.
+    for (parent, name) in [("a", "notes.txt"), ("b", "notes\u{200b}.txt")] {
+        fs::create_dir(scratch.root.join(parent)).unwrap();
+        fs::write(scratch.root.join(parent).join(name), "two").unwrap();
+    }
+    let dir = scratch.project(
+        "notes",
+        "AGENT claude\nOS minimal\nADD ../a/notes.txt /x\nADD ../b/notes\u{200b}.txt /y\nNETWORK -\n",
+    );
+    let run = scratch.on_terminal(&dir, &["build"], "n\n");
+    assert_eq!(run.code, Some(1), "{}", run.screen);
+    for name in ["a/notes.txt", "b/notes\\u{200b}.txt"] {
+        let shown = format!("  PATH {}/{name}\n", scratch.root.display());
+        assert!(run.screen.contains(&shown), "{}", run.screen);
+    }
+    assert!(!run.screen.contains('\u{200b}'), "{}", run.screen);
+}
+
 // spec(Grants): The approval is stored with the Agentfile's canonical path, not with the agent's name, so another directory never inherits it.
 #[test]
 fn a_linked_agentfile_is_approved_by_where_it_really_is() {

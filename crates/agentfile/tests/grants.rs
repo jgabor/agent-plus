@@ -5,6 +5,7 @@ use agentfile::{
     Auth, Destination, Error, Grants, Harness, Location, Network, NetworkRule, PathGrant, Policy,
     Reserved, Secret, Sign, Widening, parse,
 };
+use regex_syntax::hir::{Class, HirKind};
 
 /// Resolves a host path the way a build in `/ctx` with home `/home/u` would,
 /// without symlinks: relative paths land inside the build context.
@@ -524,6 +525,50 @@ fn control_characters_and_bidirectional_overrides_are_escaped() {
         text.lines().all(|line| line.chars().all(printable)),
         "{text}"
     );
+}
+
+/// The characters in the regular expression class `class`, by the tables of
+/// `regex-syntax`, which come from Unicode's own files.
+fn characters(class: &str) -> Vec<char> {
+    let class = regex_syntax::parse(class).unwrap();
+    let HirKind::Class(Class::Unicode(class)) = class.kind() else {
+        panic!("{class:?}");
+    };
+    (class.iter())
+        .flat_map(|range| range.start()..=range.end())
+        .collect()
+}
+
+/// The characters that `escape` doesn't leave as they are.
+fn escaped(escape: fn(&str) -> String) -> Vec<char> {
+    ('\0'..=char::MAX)
+        .filter(|c| {
+            let text = c.to_string();
+            escape(&text) != text
+        })
+        .collect()
+}
+
+// spec(Grants): Approval prompts also escape each character that you can't see: whitespace other than a space, the blank braille pattern, and what Unicode calls a format character or default ignorable, such as a zero width space.
+#[test]
+fn every_character_you_cant_see_is_escaped() {
+    let unseen = r"[\p{Cc}\p{Cf}\p{White_Space}\p{Default_Ignorable_Code_Point}\x{2800}--\x20]";
+    assert_eq!(escaped(agentfile::printable), characters(unseen));
+}
+
+#[test]
+fn prose_escapes_only_controls_whitespace_and_what_changes_direction() {
+    let disruptive = r"[\p{Cc}\p{White_Space}\p{Bidi_Control}--\x20]";
+    assert_eq!(escaped(agentfile::printable_prose), characters(disruptive));
+}
+
+#[test]
+fn the_ignorable_characters_are_unicode_s() {
+    let ignorable: Vec<char> = ('\0'..=char::MAX)
+        .filter(|c| agentfile::ignorable(*c))
+        .collect();
+    let unicode_s = characters(r"\p{Default_Ignorable_Code_Point}");
+    assert_eq!(ignorable, unicode_s);
 }
 
 #[test]

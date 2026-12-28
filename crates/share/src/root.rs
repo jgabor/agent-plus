@@ -2,6 +2,7 @@
 //! also holds how the names git finds a repository by match, for the server
 //! and for `ap apply`.
 
+use agentfile::ignorable;
 use caseless::Caseless;
 use std::ffi::{CStr, CString, OsStr};
 use std::io;
@@ -436,37 +437,13 @@ pub fn bare(mut holds: impl FnMut(&CStr) -> bool) -> bool {
     holds(c"HEAD") && (holds(c"commondir") || holds(c"objects") && holds(c"refs"))
 }
 
-/// Whether HFS+, APFS, and Linux casefold ignore `c`, as they do Unicode's
-/// `Default_Ignorable_Code_Point`s.
-fn ignorable(c: char) -> bool {
-    matches!(
-        c,
-        '\u{00ad}'
-            | '\u{034f}'
-            | '\u{061c}'
-            | '\u{115f}'..='\u{1160}'
-            | '\u{17b4}'..='\u{17b5}'
-            | '\u{180b}'..='\u{180f}'
-            | '\u{200b}'..='\u{200f}'
-            | '\u{202a}'..='\u{202e}'
-            | '\u{2060}'..='\u{206f}'
-            | '\u{3164}'
-            | '\u{fe00}'..='\u{fe0f}'
-            | '\u{feff}'
-            | '\u{ffa0}'
-            | '\u{fff0}'..='\u{fff8}'
-            | '\u{1bca0}'..='\u{1bca3}'
-            | '\u{1d173}'..='\u{1d17a}'
-            | '\u{e0000}'..='\u{e0fff}'
-    )
-}
-
 /// Appends `name` as a case-insensitive filesystem compares it: without the
-/// code points it ignores, decomposed, case folded in full, and its marks in
-/// canonical order. The order comes last, as in Linux, because U+0345 is a
-/// mark that folds to a letter, and no mark moves past a letter. APFS moves
-/// it as a mark all the same, so there, two names with it can be one that
-/// this tells apart.
+/// code points it ignores, which HFS+, APFS, and Linux casefold take from
+/// Unicode's `Default_Ignorable_Code_Point`s, decomposed, case folded in full,
+/// and its marks in canonical order. The order comes last, as in Linux,
+/// because U+0345 is a mark that folds to a letter, and no mark moves past a
+/// letter. APFS moves it as a mark all the same, so there, two names with it
+/// can be one that this tells apart.
 fn fold_str(name: &str, out: &mut Vec<u8>) {
     if name.is_ascii() {
         out.extend(name.bytes().map(|byte| byte.to_ascii_lowercase()));

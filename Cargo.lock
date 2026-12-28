@@ -161,6 +161,9 @@ dependencies = [
 [[package]]
 name = "agentfile"
 version = "0.0.0"
+dependencies = [
+ "regex-syntax",
+]
 
 [[package]]
 name = "aho-corasick"
@@ -2885,6 +2888,7 @@ dependencies = [
 name = "share"
 version = "0.0.0"
 dependencies = [
+ "agentfile",
  "caseless",
  "git",
  "landlock",

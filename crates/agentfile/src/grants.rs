@@ -22,8 +22,8 @@
 //!
 //! In each argument, `\\` is a backslash, and `\u{<hex>}` is the character
 //! with that code. Printing uses `\u{<hex>}` for control characters,
-//! bidirectional controls, and whitespace other than a space, so a grant
-//! shows as it is.
+//! bidirectional controls, and characters that you can't see but a space, so
+//! a grant shows as it is.
 //!
 //! `AGENT` names the harness, whose hosts stay allowed under `NETWORK -`, and
 //! whose key `AUTH key` reads. It is the Agentfile's own line, without the
@@ -820,10 +820,56 @@ fn agent_text((rule, name): &(Sign, String)) -> String {
     format!("{}{name}", sign(*rule))
 }
 
-/// Whether printing shows `c` as an escape: control characters,
-/// bidirectional controls, and whitespace other than a space.
-fn hidden(c: char) -> bool {
+/// Whether prose shows `c` as an escape: control characters, bidirectional
+/// controls, and whitespace other than a space.
+fn disruptive(c: char) -> bool {
     c.is_control() || (c.is_whitespace() && c != ' ') || changes_direction(c)
+}
+
+/// Whether a name shows `c` as an escape: what prose does, and each character
+/// that a terminal shows as nothing or as a blank, which are the blank braille
+/// pattern, and Unicode's format characters and `Default_Ignorable_Code_Point`s.
+fn hidden(c: char) -> bool {
+    disruptive(c)
+        || ignorable(c)
+        || matches!(
+            c,
+            '\u{0600}'..='\u{0605}'
+                | '\u{06dd}'
+                | '\u{070f}'
+                | '\u{0890}'..='\u{0891}'
+                | '\u{08e2}'
+                | '\u{2800}'
+                | '\u{fff9}'..='\u{fffb}'
+                | '\u{110bd}'
+                | '\u{110cd}'
+                | '\u{13430}'..='\u{1343f}'
+        )
+}
+
+/// Whether `c` is one of Unicode's `Default_Ignorable_Code_Point`s, which show
+/// as nothing where a font has no glyph for them.
+pub fn ignorable(c: char) -> bool {
+    matches!(
+        c,
+        '\u{00ad}'
+            | '\u{034f}'
+            | '\u{061c}'
+            | '\u{115f}'..='\u{1160}'
+            | '\u{17b4}'..='\u{17b5}'
+            | '\u{180b}'..='\u{180f}'
+            | '\u{200b}'..='\u{200f}'
+            | '\u{202a}'..='\u{202e}'
+            | '\u{2060}'..='\u{206f}'
+            | '\u{3164}'
+            | '\u{fe00}'..='\u{fe0f}'
+            | '\u{feff}'
+            | '\u{ffa0}'
+            | '\u{fff0}'..='\u{fff8}'
+            | '\u{1bca0}'..='\u{1bca3}'
+            | '\u{1d173}'..='\u{1d17a}'
+            | '\u{e0000}'..='\u{e0fff}'
+    )
 }
 
 /// Whether `c` changes the direction text is shown in: the Arabic letter
@@ -836,14 +882,27 @@ pub fn changes_direction(c: char) -> bool {
     )
 }
 
-/// `text` with each control character, bidirectional control, and
-/// whitespace other than a space as `\u{<hex>}`, as [`printed`] shows them,
-/// so that nothing a remote or an agent named can drive your terminal, or
-/// change how the text around it shows, when it is printed.
+/// `text`, which names something, with each control character, bidirectional
+/// control, and character that you can't see but a space as `\u{<hex>}`, as
+/// [`printed`] shows them, so that nothing a remote or an agent named can
+/// drive your terminal, change how the text around it shows, or look like
+/// another name, when it is printed.
 pub fn printable(text: &str) -> String {
+    escape(text, hidden)
+}
+
+/// `text`, which is prose, as [`printable`] shows it, but with the characters
+/// that only show as nothing or as a blank left as they are, because emoji
+/// and some scripts need them.
+pub fn printable_prose(text: &str) -> String {
+    escape(text, disruptive)
+}
+
+/// `text` with each character that `escapes` picks as `\u{<hex>}`.
+fn escape(text: &str, escapes: fn(char) -> bool) -> String {
     let mut escaped = String::new();
     for c in text.chars() {
-        match hidden(c) {
+        match escapes(c) {
             true => escaped.push_str(&format!("\\u{{{:x}}}", u32::from(c))),
             false => escaped.push(c),
         }

@@ -289,7 +289,7 @@ fn the_compositor_serves_on_when_xwayland_ends_and_no_thread_can_start() {
     check_says(
         Compositor::Ours,
         "no-thread-as-x11-ends",
-        "client shown 1280 300\nsame compositor\n",
+        "client shown 640 200\nsame compositor\n",
     );
 }
 
@@ -301,7 +301,7 @@ fn the_compositor_serves_on_when_xwayland_starts_and_no_thread_can_start() {
     check_says(
         Compositor::GatedXwayland,
         "no-thread-as-x11-starts",
-        "x11 2\nclient shown 1280 300\nsame compositor\n",
+        "x11 2\nclient shown 640 200\nsame compositor\n",
     );
 }
 

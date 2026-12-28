@@ -332,10 +332,11 @@ fn leave_no_thread() -> i32 {
     compositor
 }
 
-/// Shows a window, and says whether the compositor `was` serves it.
+/// Shows a window, and says whether the compositor `was` serves it. It is of
+/// another size than the first, which has the file of its size.
 #[cfg(target_os = "linux")]
 fn still_serves(was: i32) {
-    let (_client, _said, shown) = show("/window-client", &[]);
+    let (_client, _said, shown) = show("/window-client", &["640", "200"]);
     say(&format!("client {shown}"));
     let same = t1::compositors() == [was];
     say(&format!(

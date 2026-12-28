@@ -2322,6 +2322,24 @@ mod tests {
         );
     }
 
+    /// The first PR takes the last room under the target.
+    #[test]
+    fn a_pr_that_has_no_room_on_the_pr_below_it_doesnt_join() {
+        let budgets = "[[budget]]\nkey = \"spec_general\"\nname = \"g\"\ntarget = 4.0\n";
+        let levels: [&[(&str, &str)]; 2] = [
+            &[
+                ("harness/budgets.toml", budgets),
+                ("SPEC.md", "# A\n\nOne. Two. Three.\n"),
+            ],
+            &[("SPEC.md", "# A\n\nOne. Two. Three. Four.\n")],
+        ];
+        assert_eq!(joining("joins-first", &levels[..1], NO_HILL), None);
+        assert_eq!(
+            joining("joins-room", &levels, NO_HILL).as_deref(),
+            Some("on the level below it, it fails `spec-room`")
+        );
+    }
+
     /// The two would write one record, which is named by its issue.
     #[test]
     fn a_pr_that_closes_the_issue_of_a_pr_below_it_doesnt_join() {

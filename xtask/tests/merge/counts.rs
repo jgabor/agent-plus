@@ -162,6 +162,70 @@ fn a_change_no_count_comes_from_needs_a_hill_none_line_before_the_gate() {
     assert_eq!(last_post(&repo), "failure Failed: hill-line");
 }
 
+/// `BUDGETS`, with a target for the promises outside `Harnesses`, of which the
+/// fixture's SPEC.md has two.
+fn general_under(target: u32) -> String {
+    format!(
+        "{BUDGETS}\n[[budget]]\nkey = \"spec_general\"\nname = \"General\"\ntarget = {target}.0\n"
+    )
+}
+
+/// The first `main` is under its target, and the second is past it.
+#[test]
+fn a_pr_that_adds_general_promises_fails_at_their_target_and_past_it() {
+    for (name, target) in [("room-reached", 3), ("room-past", 1)] {
+        let budgets = general_under(target);
+        let repo = changing(
+            name,
+            &[("harness/budgets.toml", &budgets)],
+            &[("SPEC.md", "# A\n\nOne. Two. Three.\n")],
+        );
+        let why = format!(
+            "spec-room: the promises in SPEC.md outside `Harnesses` rise from 2 to 3, and `spec_general` has to stay under its target of {target}. Remove, merge, or move other promises first"
+        );
+        for output in [repo.merge(), repo.prepare()] {
+            assert_refused(&repo, &output, &why);
+            assert!(stdout(&output).contains("fail spec-room\n"));
+            assert_eq!(last_post(&repo), "failure Failed: spec-room");
+        }
+        assert_eq!(proofs(&repo), 0, "{}", repo.calls());
+        repo.set_held_issue(&["auto:merge", "in-progress"], HOLDER, LIVE);
+        let output = repo.xtask(&["hand-over", "9", "--thread", HOLDER]);
+        assert_refused(&repo, &output, &why);
+        assert!(!repo.bin.join("comment-40").exists(), "handed over");
+    }
+}
+
+/// A PR has room under the target. Past it, a promise under `Harnesses` takes
+/// none, and a PR that removes a promise makes some, though not enough.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_pr_that_adds_no_general_promise_passes_past_their_target() {
+    for (name, target, command, spec) in [
+        ("room-left", 4, "merge", "# A\n\nOne. Two. Three.\n"),
+        (
+            "room-level",
+            1,
+            "merge",
+            "# A\n\nOne. Two.\n\n# Harnesses\n\nThree.\n",
+        ),
+        ("room-made", 1, "prepare", "# A\n\nOne.\n"),
+    ] {
+        let budgets = general_under(target);
+        let repo = changing(
+            name,
+            &[("harness/budgets.toml", &budgets)],
+            &[("SPEC.md", spec)],
+        );
+        let output = repo.output(standing_in(&repo).args([command, "9"]));
+        if command == "merge" {
+            assert_merged(&repo, &output);
+        } else {
+            assert_prepared(&repo, &output);
+        }
+    }
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn a_change_that_raises_a_count_needs_no_hill_none_line() {

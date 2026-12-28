@@ -412,6 +412,30 @@ fn a_level_spec_count_says_the_pr_needs_a_hill_line() {
     }
 }
 
+/// The base makes three general promises. A target of 4 leaves room for none,
+/// and the base is past a target of 2, which fails only a change that adds one.
+#[test]
+fn a_promise_that_spec_md_has_no_room_for_fails() {
+    for target in [4, 2] {
+        let budgets = format!(
+            "[[budget]]\nkey = \"spec_general\"\nname = \"General\"\ntarget = {target}.0\n"
+        );
+        let repo = Repo::new(
+            &format!("room-{target}"),
+            NO_CHECK,
+            &[("harness/budgets.toml", budgets.as_str())],
+        );
+        let output = repo.gate();
+        assert_passes(&output);
+        assert!(stdout(&output).contains("pass spec-room\n"));
+        repo.write("SPEC.md", &format!("{SPEC}\nFour.\n"));
+        let why = format!(
+            "rise from 3 to 4, and `spec_general` has to stay under its target of {target}. Remove, merge, or move other promises first"
+        );
+        assert_fails(&repo.gate(), "spec-room", &why);
+    }
+}
+
 #[test]
 fn with_no_record_the_base_scores_zero() {
     let repo = Repo::new("hills-none", NO_CHECK, &[]);

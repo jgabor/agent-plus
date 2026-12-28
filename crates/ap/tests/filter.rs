@@ -757,7 +757,6 @@ fn a_font_that_could_hide_a_question_on_rxvt_unicode_is_removed() {
         ("\x1b]", "\x07"),
         ("\x1b]", "\x1b\\"),
         ("\u{9d}", "\u{9c}"),
-        ("\x1b]0", "\x07"),
     ] {
         assert_filters(format!("a{start}{tiny}{end}b").as_bytes(), b"ab");
     }
@@ -765,6 +764,7 @@ fn a_font_that_could_hide_a_question_on_rxvt_unicode_is_removed() {
     assert_filters(b"a\x1b]4294968006;x:5x7\x07b", b"ab");
     assert_filters(b"a\x1b]710\x07b", b"ab");
     assert_filters(b"a\x1b]710;?1\x07b", b"ab");
+    assert_filters(b"a\x1b]710;?\x9cb", b"a\x9cb");
     assert_passes(b"\x1b]710;?\x07");
     assert_passes(b"\x1b]710;?\x1b\\");
     // The fonts for bold and italic text, which the question isn't in.

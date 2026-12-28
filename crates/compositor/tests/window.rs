@@ -30,6 +30,7 @@ use wayland_client::protocol::wl_compositor::WlCompositor;
 use wayland_client::protocol::wl_keyboard::{self, KeyState, WlKeyboard};
 use wayland_client::protocol::wl_output::{self, WlOutput};
 use wayland_client::protocol::wl_pointer::{self, ButtonState, WlPointer};
+use wayland_client::protocol::wl_region::WlRegion;
 use wayland_client::protocol::wl_registry::WlRegistry;
 use wayland_client::protocol::wl_seat::WlSeat;
 use wayland_client::protocol::wl_shm::{self, WlShm};
@@ -179,6 +180,18 @@ impl Opened {
     /// A buffer of `width` by `height` pixels, each `pixel` as a
     /// little-endian XRGB number, from the file at `pool`.
     fn buffer(&self, pool: &Path, width: i32, height: i32, pixel: u32) -> WlBuffer {
+        self.buffer_in(wl_shm::Format::Xrgb8888, pool, width, height, pixel)
+    }
+
+    /// The buffer that [`Opened::buffer`] gives, in `format`.
+    fn buffer_in(
+        &self,
+        format: wl_shm::Format,
+        pool: &Path,
+        width: i32,
+        height: i32,
+        pixel: u32,
+    ) -> WlBuffer {
         let stride = width * 4;
         let mut pool_file = File::create_new(pool).unwrap();
         let pixels = pixel
@@ -186,7 +199,6 @@ impl Opened {
             .repeat(usize::try_from(width * height).unwrap());
         pool_file.write_all(&pixels).unwrap();
         let pool = (self.shm).create_pool(pool_file.as_fd(), stride * height, &self.handle, ());
-        let format = wl_shm::Format::Xrgb8888;
         pool.create_buffer(0, width, height, stride, format, &self.handle, ())
     }
 
@@ -194,9 +206,14 @@ impl Opened {
     /// little-endian XRGB number, from the file at `pool`. Returns once the
     /// compositor has handled it.
     fn show(&mut self, pool: &Path, width: i32, height: i32, pixel: u32) {
-        let buffer = self.buffer(pool, width, height, pixel);
+        self.show_buffer(self.buffer(pool, width, height, pixel));
+    }
+
+    /// Shows `buffer`, and says that everything changed, with no size, as
+    /// many apps do. Returns once the compositor has handled it.
+    fn show_buffer(&mut self, buffer: WlBuffer) {
         self.surface.attach(Some(&buffer), 0, 0);
-        self.surface.damage_buffer(0, 0, width, height);
+        self.surface.damage_buffer(0, 0, i32::MAX, i32::MAX);
         self.surface.commit();
         self.buffer = Some(buffer);
         // The compositor handles a client's requests in order, so it has
@@ -802,6 +819,162 @@ fn a_change_to_a_window_that_keeps_drawing_returns_at_the_limit_and_says_so() {
     if answer == Ok(Carried::Unsettled) {
         assert!(took >= LIMIT, "{took:?}");
     }
+    compositor.stop();
+}
+
+/// Checks that the screen shows `expected` at each `x` and `y`, as an RGB
+/// number.
+#[track_caller]
+fn assert_screen(compositor: &Compositor, expected: impl Fn(i32, i32) -> u32) {
+    let screen = compositor.screen();
+    assert_eq!((screen.width, screen.height), (1280, 800));
+    let places = (0..800).flat_map(|y| (0..1280).map(move |x| (x, y)));
+    for ((x, y), pixel) in places.zip(screen.pixels.as_chunks::<4>().0) {
+        let shown = u32::from_le_bytes(*pixel) & 0x00ff_ffff;
+        assert!(
+            shown == expected(x, y),
+            "{shown:06x} at {x}, {y}, not {:06x}",
+            expected(x, y)
+        );
+    }
+}
+
+// spec(OS): **Settled results.** An action returns once the screen has stopped changing, which is when the compositor has drawn nothing new for 250 milliseconds.
+#[test]
+fn a_window_that_draws_under_one_that_hides_it_does_not_keep_an_action_waiting() {
+    let compositor = Compositor::start("compositor-covered");
+    let directory = &compositor.directory.link;
+    let mut under = Opened::new(&compositor, "under", None);
+    // It changes size with its colour, as a window that lays itself out
+    // again does.
+    let frames = [
+        (
+            under.buffer(&directory.join("small"), 60, 40, 0x0011_2233),
+            60,
+        ),
+        (
+            under.buffer(&directory.join("large"), 90, 40, 0x0044_5566),
+            90,
+        ),
+    ];
+    under.show_buffer(frames[0].0.clone());
+    let mut over = Opened::new(&compositor, "over", None);
+    // The second says that it's opaque only by its opaque region, as an app
+    // that draws its own shadows does.
+    let opaque = over.buffer(&directory.join("opaque"), 100, 80, 0x00aa_bbcc);
+    let format = wl_shm::Format::Argb8888;
+    let shadowed = over.buffer_in(format, &directory.join("shadowed"), 100, 80, 0xffcc_bbaa);
+    let region = over.wl_compositor.create_region(&over.handle, ());
+    region.add(0, 0, 95, 80);
+    for (cover, region, shown) in [
+        (opaque, None, 0x00aa_bbcc),
+        (shadowed, Some(&region), 0x00cc_bbaa),
+    ] {
+        over.surface.set_opaque_region(region);
+        over.show_buffer(cover);
+        let focusing = asking(&compositor, ToCompositor::Focus(2));
+        let mut last = 0;
+        for next in [1, 0].into_iter().cycle() {
+            under.surface.frame(&under.handle, ());
+            // The window on top says that a part with no area changed.
+            over.surface.damage(50, 20, 0, 0);
+            over.surface.commit();
+            over.queue.roundtrip(&mut over.client).unwrap();
+            under.show_buffer(frames[next].0.clone());
+            under.told();
+            last = next;
+            if focusing.is_finished() {
+                break;
+            }
+        }
+        assert_eq!(focusing.join().unwrap().0, Ok(Carried::Settled));
+        let covered = |x, y| {
+            if (0..100).contains(&x) && y < 80 {
+                shown
+            } else {
+                0
+            }
+        };
+        assert_screen(&compositor, covered);
+
+        // What it drew last shows once the other moves away.
+        let (width, colour) = (frames[last].1, [0x0011_2233, 0x0044_5566][last]);
+        let behind = |x, y| if x < width && y < 40 { colour } else { 0 };
+        assert_eq!(
+            ask(&compositor, moved(2, 200, 0, None)),
+            Ok(Carried::Settled)
+        );
+        assert_screen(&compositor, |x, y| covered(x - 200, y).max(behind(x, y)));
+        assert_eq!(ask(&compositor, moved(2, 0, 0, None)), Ok(Carried::Settled));
+        assert_screen(&compositor, covered);
+    }
+
+    // And once the other closes.
+    under.show_buffer(frames[1].0.clone());
+    under.show_buffer(frames[0].0.clone());
+    assert_screen(
+        &compositor,
+        |x, y| if x < 100 && y < 80 { 0x00cc_bbaa } else { 0 },
+    );
+    over.close();
+    assert_screen(
+        &compositor,
+        |x, y| if x < 60 && y < 40 { 0x0011_2233 } else { 0 },
+    );
+    compositor.stop();
+}
+
+// spec(OS): **Settled results.** An action returns once the screen has stopped changing, which is when the compositor has drawn nothing new for 250 milliseconds.
+#[test]
+fn a_window_that_draws_under_one_that_hides_part_of_it_redraws_the_rest() {
+    let compositor = Compositor::start("compositor-part-covered");
+    let directory = &compositor.directory.link;
+    let mut under = Opened::new(&compositor, "under", None);
+    under.show(&directory.join("first"), 100, 80, 0x0010_2030);
+    let mut over = Opened::new(&compositor, "over", None);
+    over.show(&directory.join("opaque"), 40, 50, 0x00aa_bbcc);
+    assert_eq!(
+        ask(&compositor, moved(2, 30, 20, None)),
+        Ok(Carried::Settled)
+    );
+    under.show(&directory.join("second"), 100, 80, 0x0040_5060);
+    assert_screen(&compositor, |x, y| match (x, y) {
+        (30..70, 20..70) => 0x00aa_bbcc,
+        (0..100, 0..80) => 0x0040_5060,
+        _ => 0,
+    });
+
+    // One whose pixels are half see-through, with no opaque region, hides
+    // nothing.
+    let half = over.buffer_in(
+        wl_shm::Format::Argb8888,
+        &directory.join("half"),
+        40,
+        50,
+        0x8080_8080,
+    );
+    over.show_buffer(half.clone());
+    under.show(&directory.join("third"), 100, 80, 0x0020_4060);
+    // Each channel is half of 0x20, 0x40, or 0x60, and 0x80 more.
+    assert_screen(&compositor, |x, y| match (x, y) {
+        (30..70, 20..70) => 0x0090_a0b0,
+        (0..100, 0..80) => 0x0020_4060,
+        _ => 0,
+    });
+
+    // Nor does one that says it's opaque in a buffer that it scaled, which
+    // the screen shows as it is.
+    let region = over.wl_compositor.create_region(&over.handle, ());
+    region.add(0, 0, 20, 25);
+    over.surface.set_opaque_region(Some(&region));
+    over.surface.set_buffer_scale(2);
+    over.show_buffer(half);
+    under.show(&directory.join("fourth"), 100, 80, 0x0010_2030);
+    assert_screen(&compositor, |x, y| match (x, y) {
+        (30..70, 20..70) => 0x0088_9098,
+        (0..100, 0..80) => 0x0010_2030,
+        _ => 0,
+    });
     compositor.stop();
 }
 
@@ -1898,5 +2071,6 @@ delegate_noop!(Client: XdgPositioner);
 delegate_noop!(Client: WlShmPool);
 delegate_noop!(Client: ignore WlShm);
 delegate_noop!(Client: ignore WlSeat);
+delegate_noop!(Client: WlRegion);
 delegate_noop!(Client: ignore WlSurface);
 delegate_noop!(Client: ignore WlBuffer);

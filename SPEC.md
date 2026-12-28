@@ -1457,9 +1457,6 @@ Where `ap` keeps a transcript, and for how long:
   transcript is kept until `ap rm <agent>` or `ap reset <agent>` deletes it.
 - `ap` keeps no message longer than 4 MiB, as a session drops a longer
   update (see [Messages](#messages)).
-- Where a write to the transcript fails part way, as when the disk is full,
-  what was written of that message stays, and the next message starts on a
-  line of its own.
 - A run's transcript holds at most 256 MiB. `ap` keeps no message that
   would take it past that, and none after it, and the run goes on.
 - For a transcript that reached its limit, `ap trace` prints what it holds,
@@ -4524,13 +4521,6 @@ goes through a symlink.
 - A turn that fills the context window of Claude Code's model has stop reason
   `max_tokens`, and one that Claude Code gives a stop reason that ACP lacks has
   `end_turn`.
-- When you resume a session in an interactive Claude Code run, the run's
-  transcript holds only the turns that the run added, even when another run
-  started the session after this run started. Where `ap` can't tell which turns
-  the run added, the transcript can leave out some of them, and `ap trace` says
-  so on standard error. When the host is too busy for `ap` to look between the
-  harness's read of the session and its first write there, the transcript can
-  also hold turns that another run added.
 - When a prompt to Claude Code holds more than text, or Claude Code moves its
   session file to another directory's folder, `ap trace` says on standard error
   that the transcript leaves something out.
@@ -4733,13 +4723,6 @@ it there too.
   shares the sessions made that directory after this run started, the session
   is still in the transcript. The other run's sessions aren't. Until the run
   ends, `ap trace` can leave out turns of the run's session there.
-- When you resume a session in an interactive Codex run, the run's transcript
-  holds only the turns that the run added, even when another run started the
-  session after this run started. Where `ap` can't tell which turns the run
-  added, the transcript can leave out some of them, and `ap trace` says so on
-  standard error. When the host is too busy for `ap` to look between the
-  harness's read of the session and its first write there, the transcript can
-  also hold turns that another run added.
 
 #### ap acp under Codex
 

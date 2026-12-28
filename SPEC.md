@@ -3809,11 +3809,10 @@ itself. With `AUTH key`, the proxy allows only requests that carry the key's
 placeholder on the key's hosts. There, each header on the adapter's allowlist
 that a request carries must hold only the placeholder, which in an
 `Authorization` header can follow `Bearer` in any case, but never `Basic`. The
-proxy also refuses a request there with an `x-goog-api-key` header that isn't on
-the allowlist, because `opencode.ai` reads a key from it. The proxy also refuses
-a chunked request with trailers there, because they can hold a key of their own.
-The server can get what came before the last chunk of such a request, but never
-that chunk or the trailers. The other harness hosts stay an exfiltration path.
+proxy also refuses a chunked request with trailers there, because they can hold
+a key of their own. The server can get what came before the last chunk of such a
+request, but never that chunk or the trailers. The other harness hosts stay an
+exfiltration path.
 
 <!-- waived: pointer -->
 [Harnesses](#harnesses) says what each harness does differently.

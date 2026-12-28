@@ -2841,37 +2841,33 @@ fn a_key_s_host_refuses_a_key_beside_the_placeholder_in_one_header() {
 }
 
 // spec(NETWORK): There, each header on the adapter's allowlist that a request carries must hold only the placeholder, which in an `Authorization` header can follow `Bearer` in any case, but never `Basic`.
-// spec(NETWORK): The proxy also refuses a request there with an `x-goog-api-key` header that isn't on the allowlist, because `opencode.ai` reads a key from it.
 #[test]
-fn a_key_s_host_refuses_a_key_in_google_s_header_beside_the_placeholder() {
-    use agentfile::Harness::{Claude, Codex, OpenCode};
+fn opencode_s_key_host_refuses_a_key_in_google_s_header_beside_the_placeholder() {
+    let (root, config) = server();
+    let (port, seen) = recording(Some(config));
+    let rules = format!("NETWORK -\nNETWORK +{NAME}\n");
+    let injection = key_under(agentfile::Harness::OpenCode, NAME);
+    let mut guest = Guest::injecting(&rules, vec![root], port, injection);
 
-    // Of these, only OpenCode's allowlist has the header.
-    for harness in [Claude, Codex, OpenCode] {
-        let (root, config) = server();
-        let (port, seen) = recording(Some(config));
-        let rules = format!("NETWORK -\nNETWORK +{NAME}\n");
-        let mut guest = Guest::injecting(&rules, vec![root], port, key_under(harness, NAME));
+    // `opencode.ai` reads a key from the header even beside one in another.
+    let key = format!("X-Api-Key: {PLACEHOLDER}\r\n");
+    let answer = sent(&mut guest, &key);
+    assert!(answer.is_ok(), "{answer:?}");
+    let passed: Vec<_> = [
+        format!("{key}X-Goog-Api-Key: other\r\n"),
+        format!("x-goog-api-key: other\r\n{key}"),
+        format!("Authorization: Bearer {PLACEHOLDER}\r\nX-Goog-Api-Key: other\r\n"),
+    ]
+    .into_iter()
+    .filter(|headers| sent(&mut guest, headers).is_ok())
+    .collect();
+    assert!(passed.is_empty(), "{passed:?}");
 
-        let key = format!("X-Api-Key: {PLACEHOLDER}\r\n");
-        let answer = sent(&mut guest, &key);
-        assert!(answer.is_ok(), "{harness:?}: {answer:?}");
-        let passed: Vec<_> = [
-            format!("{key}X-Goog-Api-Key: other\r\n"),
-            format!("x-goog-api-key: other\r\n{key}"),
-            format!("Authorization: Bearer {PLACEHOLDER}\r\nX-Goog-Api-Key: other\r\n"),
-        ]
-        .into_iter()
-        .filter(|headers| sent(&mut guest, headers).is_ok())
-        .collect();
-        assert!(passed.is_empty(), "{harness:?}: {passed:?}");
-
-        // Only the first request reached the destination.
-        drop(guest);
-        let seen = settled(seen);
-        assert_eq!(seen.len(), 1, "{harness:?}: {seen:?}");
-        assert!(!seen[0].contains("other"), "{harness:?}: {seen:?}");
-    }
+    // Only the first request reached the destination.
+    drop(guest);
+    let seen = settled(seen);
+    assert_eq!(seen.len(), 1, "{seen:?}");
+    assert!(!seen[0].contains("other"), "{seen:?}");
 }
 
 // spec(NETWORK under Antigravity): With `AUTH key`, the proxy also refuses a request to the key's host whose query has a parameter named `access_token`, `bearer_token`, `oauth_token`, `key`, `$key`, `$ct`, `$httpHeaders`, or `$req`, because each can bring a credential to Google.

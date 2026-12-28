@@ -62,8 +62,8 @@ fn print(args: &Args) -> Result<(), String> {
     };
     let limited = has(TranscriptMark::Limited)?;
     let left_out = has(TranscriptMark::LeftOut)?;
-    // Read before the length: a run that isn't active by now adds nothing more,
-    // so a last message that isn't whole stays so.
+    // Read before the length, or a run that ends in between could seem to have
+    // cut its last message short.
     let active = runs.active(&args.name).map_err(|error| error.to_string())?;
     // An active run's transcript ends where it was when it was opened.
     let length = transcript

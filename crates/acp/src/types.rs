@@ -495,8 +495,8 @@ impl AvailableCommand {
     }
 }
 
-/// What a turn reports as it happens, the harness's commands, and `user_message_chunk` for
-/// `session/load` replay. Any other kind is refused.
+/// What a turn reports as it happens, the harness's commands, and
+/// `user_message_chunk` for `session/load` replay. Any other kind is refused.
 #[derive(Clone, Debug, PartialEq)]
 pub enum SessionUpdate {
     UserMessage(Content),

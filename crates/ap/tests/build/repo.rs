@@ -1329,12 +1329,10 @@ impl Fetching {
 
 impl Drop for Fetching {
     fn drop(&mut self) {
+        let group = -(self.ap.id() as i32);
         // SAFETY: this call takes plain integers, and `ap`, which nothing has
         // reaped, leads a process group of its own.
-        assert_eq!(
-            unsafe { libc::kill(-(self.ap.id() as i32), libc::SIGKILL) },
-            0
-        );
+        assert_eq!(unsafe { libc::kill(group, libc::SIGKILL) }, 0);
     }
 }
 

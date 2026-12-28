@@ -282,9 +282,13 @@ fn in_use(history: &Path) -> io::Result<bool> {
 }
 
 /// Opens the lock file of `history`, if a run made it, and takes its lock
-/// alone, unless a run holds it.
+/// alone, unless a run holds it. NFSv4 allows that only on a file that is
+/// open to write.
 fn hold_alone(history: &Path) -> Result<File, TryLockError> {
-    let lock = File::open(state_lock(history)).map_err(TryLockError::Error)?;
+    let lock = OpenOptions::new()
+        .write(true)
+        .open(state_lock(history))
+        .map_err(TryLockError::Error)?;
     lock.try_lock()?;
     Ok(lock)
 }
@@ -516,8 +520,8 @@ mod tests {
         assert_eq!(mode & 0o777, 0o700);
     }
 
-    /// NFSv4 makes a `flock` a lock on the file's bytes, and refuses one held
-    /// alone on a file that isn't open to write.
+    /// NFSv4 makes a `flock` a lock on the file's bytes, so it needs the file
+    /// open to write for one that is held alone.
     #[test]
     fn the_lock_that_a_move_takes_is_open_as_nfs_needs() {
         let dir = std::env::temp_dir().join(format!("ap-store-move-{}", std::process::id()));

@@ -546,7 +546,6 @@ fn a_run_suspended_while_it_starts_holds_up_no_other_agent() {
 // for good.
 //
 // spec(Run): **Suspended.** While job control suspends `ap run`, the whole run is paused: the harness and its VM, its shares, and its network.
-// spec(Run): When `ap run` resumes, the run goes on from where it was.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_run_suspended_as_it_starts_a_process_stops_and_goes_on() {

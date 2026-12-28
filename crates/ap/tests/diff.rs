@@ -1560,7 +1560,7 @@ fn a_name_the_agent_chose_prints_no_control_characters() {
     assert_eq!(shown.lines().count(), 1, "{shown:?}");
 }
 
-// spec(Grants): `ap` does the same with any name, path, host, or reason that it shows and that a source, an agent, or a guest chose, with the reason that it gives a client for a session it refuses to start, and with what the processes behind a run's VM, network, and shares write to standard error.
+// spec(Grants): `ap` does the same with any name, path, host, or reason that it shows and that a source, an agent, or a guest chose, with any other text that a source names in a build's warnings and errors, with the reason that it gives a client for a session it refuses to start, and with what the processes behind a run's VM, network, and shares write to standard error.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_path_the_agent_chose_prints_with_controls_and_overrides_escaped() {
@@ -1615,7 +1615,7 @@ fn a_path_the_agent_chose_prints_with_controls_and_overrides_escaped() {
 
 /// From #1917: the agent's `HEAD` names a ref that holds no commit, and
 /// whose name a right-to-left override shows as `exe.pdf`.
-// spec(Grants): `ap` does the same with any name, path, host, or reason that it shows and that a source, an agent, or a guest chose, with the reason that it gives a client for a session it refuses to start, and with what the processes behind a run's VM, network, and shares write to standard error.
+// spec(Grants): `ap` does the same with any name, path, host, or reason that it shows and that a source, an agent, or a guest chose, with any other text that a source names in a build's warnings and errors, with the reason that it gives a client for a session it refuses to start, and with what the processes behind a run's VM, network, and shares write to standard error.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_ref_the_agent_named_prints_with_its_override_escaped() {

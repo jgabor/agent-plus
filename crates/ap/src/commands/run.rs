@@ -5186,7 +5186,7 @@ mod tests {
     }
 
     // spec(Run): The question shows the URL escaped as approval prompts are (see [Grants](#grants)), on one line at the bottom of your terminal, and no is the default.
-    // spec(Run): The question is white on black, in your terminal's primary font, and nothing that the guest sends can hide, restyle, delay, or draw over it: not a string sequence that it hasn't finished, such as an OSC, not a color or a font that it set, not a synchronized update that it began, and not the harness's output, which waits while the question is open.
+    // spec(Run): While it is open, the harness's output waits, so that nothing draws over the question.
     #[test]
     fn the_question_is_on_the_bottom_row_and_output_waits_for_the_answer() {
         let (stdout, stderr) = (Sent::default(), Sent::default());
@@ -5239,7 +5239,7 @@ mod tests {
         before.to_owned()
     }
 
-    // spec(Run): The question is white on black, in your terminal's primary font, and nothing that the guest sends can hide, restyle, delay, or draw over it: not a string sequence that it hasn't finished, such as an OSC, not a color or a font that it set, not a synchronized update that it began, and not the harness's output, which waits while the question is open.
+    // spec(Run): The question is white on black, in exact colors that output from the guest can't change, and in your terminal's primary font, whatever font the guest selected.
     #[test]
     fn the_question_is_in_colors_the_guest_can_t_redefine() {
         // The guest sets your terminal's default foreground and background
@@ -5252,7 +5252,7 @@ mod tests {
         assert_eq!(last, "38;2;255;255;255;48;2;0;0;0m", "{before:?}");
     }
 
-    // spec(Run): The question is white on black, in your terminal's primary font, and nothing that the guest sends can hide, restyle, delay, or draw over it: not a string sequence that it hasn't finished, such as an OSC, not a color or a font that it set, not a synchronized update that it began, and not the harness's output, which waits while the question is open.
+    // spec(Run): The question is white on black, in exact colors that output from the guest can't change, and in your terminal's primary font, whatever font the guest selected.
     // spec(Run): `ap` doesn't select the guest's font again after the question.
     #[test]
     fn the_question_is_in_the_primary_font_and_the_guest_s_isn_t_put_back() {
@@ -5283,7 +5283,7 @@ mod tests {
             .collect()
     }
 
-    // spec(Run): The question is white on black, in your terminal's primary font, and nothing that the guest sends can hide, restyle, delay, or draw over it: not a string sequence that it hasn't finished, such as an OSC, not a color or a font that it set, not a synchronized update that it began, and not the harness's output, which waits while the question is open.
+    // spec(Run): It shows at once, even when the guest has begun a synchronized update or hasn't finished a string sequence, such as an OSC.
     #[test]
     fn the_question_ends_the_guest_s_synchronized_update() {
         // The guest begins an update and doesn't end it.
@@ -5291,7 +5291,7 @@ mod tests {
         assert!(before.contains("\x1b[?2026l"), "{before:?}");
     }
 
-    // spec(Run): The question is white on black, in your terminal's primary font, and nothing that the guest sends can hide, restyle, delay, or draw over it: not a string sequence that it hasn't finished, such as an OSC, not a color or a font that it set, not a synchronized update that it began, and not the harness's output, which waits while the question is open.
+    // spec(Run): It shows at once, even when the guest has begun a synchronized update or hasn't finished a string sequence, such as an OSC.
     #[test]
     fn the_question_ends_the_guest_s_unfinished_string_before_anything_else() {
         // The guest begins to set the window's title and doesn't finish.
@@ -5344,7 +5344,7 @@ mod tests {
         assert!(!asking.answer(b"y"));
     }
 
-    // spec(Run): Past 1 MiB of waiting output, the question closes as a no.
+    // spec(Run): Past 1 MiB of it, the question closes as a no.
     #[test]
     fn output_past_what_is_held_closes_the_question_as_a_no() {
         let (stdout, stderr) = (Sent::default(), Sent::default());

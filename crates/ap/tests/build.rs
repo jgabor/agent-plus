@@ -14947,7 +14947,7 @@ fn a_server_the_harness_doesn_t_register_has_no_host_listed() {
     );
 }
 
-// spec(Grants): `ap` does the same with any name, path, host, or reason that it shows and that a source, an agent, or a guest chose, with the reason that it gives a client for a session it refuses to start, and with what the processes behind a run's VM, network, and shares write to standard error.
+// spec(Grants): `ap` does the same with any name, path, host, or reason that it shows and that a source, an agent, or a guest chose, with any other text that a source names in a build's warnings and errors, with the reason that it gives a client for a session it refuses to start, and with what the processes behind a run's VM, network, and shares write to standard error.
 #[test]
 fn what_a_source_names_prints_escaped_in_build_messages() {
     // Each source names a text that would drive your terminal, or show a

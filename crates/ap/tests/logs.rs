@@ -98,7 +98,7 @@ fn logs_prints_a_run_under_a_name_shorter_or_longer_than_a_new_one() {
     }
 }
 
-// spec(Grants): `ap` does the same with any name, path, host, or reason that it shows and that a source, an agent, or a guest chose, with the reason that it gives a client for a session it refuses to start, and with what the processes behind a run's VM, network, and shares write to standard error.
+// spec(Grants): `ap` does the same with any name, path, host, or reason that it shows and that a source, an agent, or a guest chose, with any other text that a source names in a build's warnings and errors, with the reason that it gives a client for a session it refuses to start, and with what the processes behind a run's VM, network, and shares write to standard error.
 #[test]
 fn a_name_the_agent_chose_prints_with_controls_and_overrides_escaped() {
     let scratch = Scratch::new("escaped");

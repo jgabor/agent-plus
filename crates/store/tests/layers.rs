@@ -494,7 +494,7 @@ fn hold_back_frame(root: &Path) -> File {
         .unwrap()
 }
 
-// spec(Build): `ap rm`, and a rebuild that changes the agent, also remove each layer, of any agent, that a killed `ap` left unfinished in the store.
+// spec(Build): `ap rm`, and a rebuild that changes the agent, also remove each agent's layer, or copy of one, that a killed `ap` left unfinished in the store.
 #[test]
 fn a_writer_killed_midway_leaves_no_partial_layer() {
     let dir = empty_root("killed");
@@ -523,6 +523,7 @@ fn a_writer_killed_midway_leaves_no_partial_layer() {
     assert_eq!(files(&stored), finished);
 }
 
+// spec(Build): `ap rm`, and a rebuild that changes the agent, also remove each agent's layer, or copy of one, that a killed `ap` left unfinished in the store.
 #[test]
 fn a_copy_that_a_killed_run_left_unfinished_is_freed() {
     let dir = empty_root("killed-open");

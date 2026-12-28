@@ -410,11 +410,12 @@ How approval works:
   grants listed in `<file>`, in the format that `ap inspect --grants`
   prints, and fails if the Agentfile asks for more. <!-- waived: advice -->In
   CI, keep that file where the code under test can't change it.
-- Approval prompts escape control characters and bidirectional overrides
-  in paths, names, and hosts, so a grant shows as it is. `ap` does the same with
+- Approval prompts escape control characters and bidirectional overrides in
+  paths, names, and hosts, so a grant shows as it is. `ap` does the same with
   any name, path, host, or reason that it shows and that a source, an agent, or
-  a guest chose, with the reason that it gives a client for a session it refuses
-  to start, and with what the processes behind a run's VM, network, and shares
+  a guest chose, with any other text that a source names in a build's warnings
+  and errors, with the reason that it gives a client for a session it refuses to
+  start, and with what the processes behind a run's VM, network, and shares
   write to standard error.
 - Options you type on the command line (for example, `ap run --share .`)
   are already your decision and need no approval.
@@ -465,25 +466,25 @@ directory) and writes an image into the local store.
   harness configuration rendered from `SYSTEM`, `PROMPT`, and `MCP`, and
   from other instructions where the harness needs them, such as `MODE` for
   Claude Code and `PLUGIN` for Codex.
-- **Store.** Layers are stored by the digest of their uncompressed content
-  and shared across every agent in the store. A kernel, OS, or harness layer
-  is downloaded once, however many agents use it. When the connection ends
-  before a download is complete, or a server answers with status 618, which
-  GitHub sends for a download link that has expired, `ap` starts the download
-  over from its first URL and its first byte, at most 3 more times. If the last
-  try fails too, the error is that try's, and says so when the link expired.
-  When a connected server sends nothing for too long, the download fails, and
-  the error says how long that was and names the URL `ap` asked for first.
-  `ap rm` and rebuilds free a layer only when no agent or active run still needs
-  it, and no repository an agent kept still depends on it (see [REPO](#repo)).
-  `ap` checks a layer against its digest before the first run that needs it, and
-  later runs don't check it again. `ap rm`, and a rebuild that changes the
-  agent, also remove each layer, of any agent, that a killed `ap` left
-  unfinished in the store. When no other build is storing layers, they also free
-  every other layer that nothing needs, such as one that a failed or killed
-  build stored. Only you can read a store that `ap` makes, because its directory
-  has mode `0700`. `ap` makes each missing directory above it with that mode
-  too, and a directory that is already there keeps its mode.
+- **Store.** Layers are stored by the digest of their uncompressed content and
+  shared across every agent in the store. A kernel, OS, or harness layer is
+  downloaded once, however many agents use it. When the connection ends before a
+  download is complete, or a server answers with status 618, which GitHub sends
+  for a download link that has expired, `ap` starts the download over from its
+  first URL and its first byte, at most 3 more times. If the last try fails too,
+  the error is that try's, and says so when the link expired. When a connected
+  server sends nothing for too long, the download fails, and the error says how
+  long that was and names the URL `ap` asked for first. `ap rm` and rebuilds
+  free a layer only when no agent or active run still needs it, and no
+  repository an agent kept still depends on it (see [REPO](#repo)). `ap` checks
+  a layer against its digest before the first run that needs it, and later runs
+  don't check it again. `ap rm`, and a rebuild that changes the agent, also
+  remove each agent's layer, or copy of one, that a killed `ap` left unfinished
+  in the store. When no other build is storing layers, they also free every
+  other layer that nothing needs, such as one that a failed or killed build
+  stored. Only you can read a store that `ap` makes, because its directory has
+  mode `0700`. `ap` makes each missing directory above it with that mode too,
+  and a directory that is already there keeps its mode.
 - **Lockfile.** `ap build` writes `Agentfile.lock` next to the Agentfile. It
   records the resolved harness version and digest, the OS image digest, the
   commit for every source, and the digest of every file `ap`
@@ -640,45 +641,43 @@ directory) and writes an image into the local store.
   to within a second.
 - **Updates.** Harness self-updates are disabled. The harness version
   changes only through the Agentfile and the lockfile.
-- **Sign-in.** When the guest asks to open a URL, `ap run` asks you first.
-  The harness asks through `xdg-open`, which `ap` puts first on its `PATH`
-  and names in `BROWSER`. `ap run` asks only for a URL that starts with
-  `https://` and a host, names no user before the host, and has no character
-  that RFC 3986 doesn't allow, such as a space, a control character, or a
-  backslash. It refuses any other URL without asking. The question shows the URL
-  escaped as approval prompts are (see [Grants](#grants)), on one line at the
-  bottom of your terminal, and no is the default. The question is white on
-  black, in your terminal's primary font, and nothing that the guest sends can
-  hide, restyle, delay, or draw over it: not a string sequence that it hasn't
-  finished, such as an OSC, not a color or a font that it set, not a
-  synchronized update that it began, and not the harness's output, which waits
-  while the question is open. What the guest then sends of a sequence that the
-  question ended shows as text. `ap` doesn't select the guest's font again after
-  the question. The first key you type answers it, and reaches nothing else.
-  Past 1 MiB of waiting output, the question closes as a no. What your terminal
-  sends on its own, such as the reply to a guest's query or a report of the
-  focus or the mouse, doesn't answer the question, and is dropped while it is
-  open. What you type in the form of one, such as F3 with a modifier on some
-  terminals, counts as one. One question is
-  open at a time, and a request that arrives while one is open is dropped. A
-  program in the guest that starts to ask to open a URL, and hasn't finished
-  asking 5 seconds later, is refused, so it blocks other requests to open one
-  for 5 seconds at most. On yes, `ap` starts your host's opener, `xdg-open` on
-  Linux, with the URL as its one argument and no shell. On macOS, the opener is
-  `open`. `ap run` opens nothing when it has no terminal, or when the run is
-  headless, because then it reads none of your
+- **Sign-in.** When the guest asks to open a URL, `ap run` asks you first. The
+  harness asks through `xdg-open`, which `ap` puts first on its `PATH` and names
+  in `BROWSER`. `ap run` asks only for a URL that starts with `https://` and a
+  host, names no user before the host, and has no character that RFC 3986
+  doesn't allow, such as a space, a control character, or a backslash. It
+  refuses any other URL without asking. The question shows the URL escaped as
+  approval prompts are (see [Grants](#grants)), on one line at the bottom of
+  your terminal, and no is the default. The question is white on black, in exact
+  colors that output from the guest can't change, and in your terminal's primary
+  font, whatever font the guest selected. It shows at once, even when the guest
+  has begun a synchronized update or hasn't finished a string sequence, such as
+  an OSC. What the guest then sends of a sequence that the question ended shows
+  as text. `ap` doesn't select the guest's font again after the question. The
+  first key you type answers it, and reaches nothing else. While it is open, the
+  harness's output waits, so that nothing draws over the question. Past 1 MiB of
+  it, the question closes as a no. What your terminal sends on its own, such as
+  the reply to a guest's query or a report of the focus or the mouse, doesn't
+  answer the question, and is dropped while it is open. What you type in the
+  form of one, such as F3 with a modifier on some terminals, counts as one. One
+  question is open at a time, and a request that arrives while one is open is
+  dropped. A program in the guest that starts to ask to open a URL, and hasn't
+  finished asking 5 seconds later, is refused, so it blocks other requests to
+  open one for 5 seconds at most. On yes, `ap` starts your host's opener,
+  `xdg-open` on Linux, with the URL as its one argument and no shell. On macOS,
+  the opener is `open`. `ap run` opens nothing when it has no terminal, or when
+  the run is headless, because then it reads none of your
   keys. <!-- waived: vendor -->Sign-in pages often redirect to a local callback
-  (`http://localhost:<port>` or `http://127.0.0.1:<port>`). When the URL
-  names such a callback as its `redirect_uri`, as the harness's own sign-in
-  page and an MCP server's OAuth page do, `ap` binds that callback
-  port on the host's `127.0.0.1` and forwards one connection into the
-  guest, or gives up after five minutes. It relays that connection without
-  parsing it, so the guest sees whatever the browser sends, which can
-  include cookies your browser holds for other apps on `localhost`. The
-  guest chooses the port, through the URL. When another program on your
-  host holds that port, `ap` forwards nothing, and opens the page all the
-  same. This needs no grant, because it happens only for a page you
-  confirmed, and only once.
+  (`http://localhost:<port>` or `http://127.0.0.1:<port>`). When the URL names
+  such a callback as its `redirect_uri`, as the harness's own sign-in page and
+  an MCP server's OAuth page do, `ap` binds that callback port on the host's
+  `127.0.0.1` and forwards one connection into the guest, or gives up after five
+  minutes. It relays that connection without parsing it, so the guest sees
+  whatever the browser sends, which can include cookies your browser holds for
+  other apps on `localhost`. The guest chooses the port, through the URL. When
+  another program on your host holds that port, `ap` forwards nothing, and opens
+  the page all the same. This needs no grant, because it happens only for a page
+  you confirmed, and only once.
 - **Terminal output.** Bytes from the guest are filtered before they reach
   your terminal. Escape sequences that write or read your clipboard (OSC
   52), or that make your terminal reply with text the guest chose, such as
@@ -751,9 +750,9 @@ directory) and writes an image into the local store.
   your desktop draws none, the window has none. Closing the window leaves the
   run running, and the run's end closes the window. Nothing is copied between
   your clipboard and the guest's.
-- **Recording.** With `OS desktop`, `ap run --record=<path> <agent>` records
-  the agent's desktop to `<path>` as AV1 video in a WebM container. `ap` reads
-  the guest's framebuffer and encodes the video on your host, outside the guest.
+- **Recording.** With `OS desktop`, `ap run --record=<path> <agent>` records the
+  agent's desktop to `<path>` as AV1 video in a WebM container. `ap` reads the
+  guest's framebuffer and encodes the video on your host, outside the guest.
   `<path>` resolves against your current directory, with no `~` expansion. An
   empty `<path>`, or a second `--record=<path>`, is bad usage. If `<path>`
   already exists, including as a symlink, or can't be created, `--record=<path>`
@@ -762,19 +761,21 @@ directory) and writes an image into the local store.
   If the desktop never starts during the run, no file is left at `<path>`. If
   the compositor ends and starts again during the run, recording continues in
   the same file, and its clock runs through the gap. A recording shows what
-  changes on the screen at its time from the start of the recording. Its first
-  frame is a keyframe, and so is the next frame once 10 seconds have passed
-  since its last keyframe, apart from the one that it ends with. Unless
-  something cuts it short, such as a signal or a full disk, a recording lasts
-  until it stops, even when the screen settled long before, and a player can
-  seek in it without decoding it from the start. `--record=<path>` works on
-  headless and interactive runs, with or without `--gui`, and needs no Wayland
-  session on your host. A recording holds at most 256 MiB, and `ap` writes no
-  frame that would take it past that, keeping what it recorded while the run
-  goes on. If a recording stops before the run ends, because it holds 256 MiB or
-  can't be written, `ap` says why, and the run goes on. Once recording has
-  started, ending the run, including with `ap stop` or a signal, leaves a valid
-  WebM video at `<path>` up to the last completed frame.
+  changes on the screen at its time from the start of the recording. When the
+  screen settles, a recording writes at most one higher-quality frame for what
+  changed, and writes no more until the screen changes again. Its first frame is
+  a keyframe, and so is the next frame once 10 seconds have passed since its
+  last keyframe, apart from the one that it ends with. Unless something cuts it
+  short, such as a signal or a full disk, a recording lasts until it stops, even
+  when the screen settled long before, and a player can seek in it without
+  decoding it from the start. `--record=<path>` works on headless and
+  interactive runs, with or without `--gui`, and needs no Wayland session on
+  your host. A recording holds at most 256 MiB, and `ap` writes no frame that
+  would take it past that, keeping what it recorded while the run goes on. If a
+  recording stops before the run ends, because it holds 256 MiB or can't be
+  written, `ap` says why, and the run goes on. Once recording has started,
+  ending the run, including with `ap stop` or a signal, leaves a valid WebM
+  video at `<path>` up to the last completed frame.
 
 ## Commands
 

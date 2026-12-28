@@ -2460,6 +2460,7 @@ mod tests {
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 
+    // spec(Run): When the screen settles, a recording writes at most one higher-quality frame for what changed, and writes no more until the screen changes again.
     #[test]
     fn a_recording_snaps_settled_text_to_crisp_quality_and_emits_no_frames_once_settled() {
         let path = scratch("settle-quality").join("screen.webm");

@@ -1091,23 +1091,23 @@ fn plain(path: &str) -> Option<&Path> {
 }
 
 /// `path`, on the side of a share that `sides` gives first, at its place on
-/// the other side, if it is inside a share. A `/` that ends it is kept.
+/// the other side, if it is inside a share, and in the innermost one if it
+/// is inside several. A `/` that ends it is kept.
 fn across(
     path: &Path,
     shares: &[Share],
     sides: fn(&Share) -> (&PathBuf, &PathBuf),
 ) -> Option<String> {
-    shares.iter().find_map(|share| {
-        let (from, to) = sides(share);
-        let inside = path.strip_prefix(from).ok()?;
-        let mut across = match inside.as_os_str().is_empty() {
-            true => to.clone(),
-            false => to.join(inside),
-        };
-        if path.as_os_str().as_encoded_bytes().ends_with(b"/") {
-            // An empty name adds a `/`, unless one is there.
-            across.push("");
-        }
-        across.into_os_string().into_string().ok()
-    })
+    let (inside, to) = (shares.iter().map(sides))
+        .filter_map(|(from, to)| Some((path.strip_prefix(from).ok()?, to)))
+        .min_by_key(|(inside, _)| inside.as_os_str().len())?;
+    let mut across = match inside.as_os_str().is_empty() {
+        true => to.clone(),
+        false => to.join(inside),
+    };
+    if path.as_os_str().as_encoded_bytes().ends_with(b"/") {
+        // An empty name adds a `/`, unless one is there.
+        across.push("");
+    }
+    across.into_os_string().into_string().ok()
 }

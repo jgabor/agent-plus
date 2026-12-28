@@ -324,6 +324,7 @@ fn the_harness_s_other_requests_are_refused_and_its_answers_to_none_dropped() {
 #[test]
 fn a_request_too_long_to_pass_on_is_answered_without_the_host() {
     let long = "a".repeat(acp::MAX_MESSAGE);
+    let almost = &long[30..];
     let cancelled = Ok(json::parse(r#"{"outcome":{"outcome":"cancelled"}}"#).unwrap());
     let refused = Err(Error {
         code: Error::INVALID_REQUEST,
@@ -353,10 +354,21 @@ fn a_request_too_long_to_pass_on_is_answered_without_the_host() {
             Id::Number(4),
             &refused,
         ),
-        // A method too long to keep is still a request's.
+        // A method that is too long is still a request's, and so is one that
+        // would fit in a message by itself, on either side of the ID.
         (
             format!(r#"{{"jsonrpc":"2.0","method":"{long}","id":5}}"#),
             Id::Number(5),
+            &refused,
+        ),
+        (
+            format!(r#"{{"jsonrpc":"2.0","method":"{almost}","id":6}}"#),
+            Id::Number(6),
+            &refused,
+        ),
+        (
+            format!(r#"{{"jsonrpc":"2.0","id":7,"method":"{almost}"}}"#),
+            Id::Number(7),
             &refused,
         ),
     ] {
@@ -375,8 +387,10 @@ fn a_request_too_long_to_pass_on_is_answered_without_the_host() {
         assert_eq!(next, update.as_bytes());
     }
     // What asks nothing gets no answer, however long it is, and nor does a
-    // line that isn't a message.
+    // line that isn't a message, such as one with two IDs.
     for quiet in [
+        format!(r#"{{"jsonrpc":"2.0","id":9,"id":"{long}",{ask}}}"#),
+        format!(r#"{{"jsonrpc":"2.0","id":"{long}","id":9,{ask}}}"#),
         format!(r#"{{"jsonrpc":"2.0","method":"session/update","params":{{"x":"{long}"}}}}"#),
         format!(r#"{{"jsonrpc":"2.0","id":0,"result":{{"id":6,"method":"x","x":"{long}"}}}}"#),
         format!(r#"{{"id":7,"method":"x","params":{{"x":"{long}"}}}}"#),

@@ -57,6 +57,7 @@ use acp::{
 };
 use extensions::json;
 use extensions::plugin::{ANTIGRAVITY_SCHEMA, ROOT};
+use std::collections::BTreeMap;
 use std::mem;
 use std::path::Path;
 use std::time::Duration;
@@ -1031,8 +1032,8 @@ fn matches_setting(option: &ConfigOption, key: &ConfigKey) -> bool {
 }
 
 /// A harness's output, cut into lines. Of a line longer than an ACP message
-/// it keeps only the [`Outline`], which is no longer than one, so what a
-/// driver holds of a line has a limit.
+/// it keeps only the [`Outline`], which holds little more than an ID that is
+/// no longer than one, so what a driver holds of a line has a limit.
 pub(crate) struct Lines {
     /// The output since its last line feed, unless `long` has it.
     line: Vec<u8>,
@@ -1087,6 +1088,11 @@ impl Lines {
 /// The members that say whether a message is a request, and which one.
 const OUTLINED: [&str; 3] = ["jsonrpc", "id", "method"];
 
+/// How long a name or a value of a message's outline may be, apart from an
+/// ID. The longest that matters is `session/request_permission`, with every
+/// letter of it escaped.
+const MAX_OUTLINED: usize = 256;
+
 /// What a line longer than [`MAX_MESSAGE`] asks, read as the line comes: the
 /// message with only its [`OUTLINED`] members. It doesn't check that the rest
 /// of the line is JSON.
@@ -1103,8 +1109,11 @@ struct Outline {
     /// without what an object or array holds, or `None` once that is too
     /// long to keep.
     token: Option<Vec<u8>>,
-    /// The outlined members that have ended, each after a `{` or a `,`.
-    kept: Vec<u8>,
+    /// The values of the outlined members that have ended.
+    kept: BTreeMap<&'static str, Vec<u8>>,
+    /// Whether the line gets no answer whatever it asks, because it has an
+    /// outlined member twice, or an ID or a version too long to keep.
+    refused: bool,
 }
 
 impl Outline {
@@ -1115,7 +1124,8 @@ impl Outline {
             escaped: false,
             member: None,
             token: Some(Vec::new()),
-            kept: Vec::new(),
+            kept: BTreeMap::new(),
+            refused: false,
         }
     }
 
@@ -1151,10 +1161,14 @@ impl Outline {
 
     /// Adds `byte` to the token, if it is the message's own.
     fn keep(&mut self, byte: u8) {
+        let max = match self.member {
+            Some("id") => MAX_MESSAGE,
+            _ => MAX_OUTLINED,
+        };
         if self.depth == 1
             && let Some(token) = &mut self.token
         {
-            match self.kept.len() + token.len() < MAX_MESSAGE {
+            match token.len() < max {
                 true => token.push(byte),
                 false => self.token = None,
             }
@@ -1162,33 +1176,40 @@ impl Outline {
     }
 
     /// Ends the message's own member that the last byte was in, if it was in
-    /// one. An ID too long to keep is left out, and its request gets no
-    /// answer. A method too long to keep is one that nobody knows, so it is
-    /// as good as an empty one.
+    /// one. A method too long to keep is one that nobody knows, so it is as
+    /// good as an empty one.
     fn end_member(&mut self) {
         if self.depth != 1 {
             return;
         }
-        let value = match (self.member.take(), self.token.replace(Vec::new())) {
-            (Some(member), Some(value)) => Some((member, value)),
-            (Some("method"), None) => Some(("method", b"\"\"".to_vec())),
-            _ => None,
+        let value = self.token.replace(Vec::new());
+        let Some(member) = self.member.take() else {
+            return;
         };
-        if let Some((member, value)) = value {
-            self.kept.push(match self.kept.is_empty() {
+        let value = match member {
+            "method" => value.or_else(|| Some(b"\"\"".to_vec())),
+            _ => value,
+        };
+        self.refused |= value.is_none_or(|value| self.kept.insert(member, value).is_some());
+    }
+
+    /// The outline, once the line has ended. It is empty if the line gets no
+    /// answer.
+    fn end(self) -> Vec<u8> {
+        if self.refused {
+            return Vec::new();
+        }
+        let mut outline = Vec::new();
+        for (member, value) in self.kept {
+            outline.push(match outline.is_empty() {
                 true => b'{',
                 false => b',',
             });
-            self.kept.extend(format!("\"{member}\":").bytes());
-            self.kept.extend(value);
+            outline.extend(format!("\"{member}\":").bytes());
+            outline.extend(value);
         }
-    }
-
-    /// The outline, once the line has ended. It isn't JSON if none of the
-    /// outlined members came.
-    fn end(mut self) -> Vec<u8> {
-        self.kept.push(b'}');
-        self.kept
+        outline.push(b'}');
+        outline
     }
 }
 
@@ -1226,9 +1247,10 @@ pub(crate) fn refusal(id: Id, code: i32, why: &str) -> Message {
 
 /// What answers a message from the harness that is too long to read, whose
 /// [`Outline`] is `outline`, if it is a request: a no to a permission
-/// request, as SPEC.md's `Messages` says, and an error to any other.
+/// request, as SPEC.md's `Messages` says, and an error to any other. Nothing,
+/// if its ID leaves an answer no room.
 fn refuse_too_long(outline: &[u8]) -> Option<Out> {
-    let message = json::object(outline, MAX_MESSAGE).ok()?;
+    let message = json::object(outline, usize::MAX).ok()?;
     let Envelope::Request { id, method, .. } = Envelope::read(message).ok()? else {
         return None;
     };

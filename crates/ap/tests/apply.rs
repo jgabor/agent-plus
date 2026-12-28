@@ -2600,6 +2600,32 @@ fn an_object_fsck_refuses_keeps_everything_pending() {
     assert_eq!(repository.scratch.read("README"), "hello\n");
 }
 
+/// `git fsck --strict` only warns about a `.gitignore` that is a symlink, and
+/// passes, whether your objects are loose or packed.
+// spec(SHARE): Before the agent's objects or the branch move in, `ap apply` writes the objects to a quarantine directory and runs your host's `git fsck --strict` on them, against your repository.
+#[test]
+fn an_object_fsck_warns_about_is_imported() {
+    for packed in [false, true] {
+        let repository = Repository::new(&format!("warned-{packed}"), true, &[]);
+        let (share, guest) = (repository.share(), &repository.guest);
+        if packed {
+            repo::run(share, &["gc", "-q", "--prune=now"]);
+        }
+        symlink("README", guest.join(".gitignore")).unwrap();
+        repo::run(guest, &["add", ".gitignore"]);
+        repo::run(guest, &["commit", "-q", "-m", "link"]);
+        repository.land();
+
+        let output = repository.apply();
+
+        assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+        assert_eq!(
+            repo::history(share, &repository.branch()),
+            repo::history(guest, "HEAD")
+        );
+    }
+}
+
 // spec(SHARE): With no `git` on your host, or in a repository whose object format isn't SHA-1, `ap apply` refuses the branch import, says why, and everything stays pending.
 // spec(Host requirements): On every host, `ap apply` needs `git` to import a branch (see [SHARE](#share)).
 #[test]

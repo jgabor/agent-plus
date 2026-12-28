@@ -19,12 +19,13 @@
 //! in their place. Such a record still says whose run it is, and
 //! [`Run::damage`] what it lost.
 //!
-//! While a run is active, an exclusive lock on its record is held. `ap run`
-//! takes it with [`Runs::lock`], and its run process and the share server
-//! that keeps its pending changes each hold a copy of what it opened, which
-//! can only read the record. The kernel drops the lock when the last of
-//! them exits, for any reason, so a run whose processes are gone never
-//! reads as active.
+//! While a run is active, a lock on its record is held. `ap run` takes it
+//! with [`Runs::lock`], and its run process and the share server that keeps
+//! its pending changes each hold a copy of what it opened, which can only
+//! read the record. NFSv4 refuses an exclusive lock on such a file, so the
+//! lock is a shared one, and only an exclusive one can tell that it is held.
+//! The kernel drops the lock when the last of them exits, for any reason, so
+//! a run whose processes are gone never reads as active.
 //!
 //! A run's log is kept apart from its record, under `logs` with the run's
 //! name, and only `ap run` writes it. Its transcript is kept beside it under
@@ -301,11 +302,10 @@ impl Runs {
 
     /// The run with this name, if the store has one.
     pub fn get(&self, name: &str) -> io::Result<Option<Run>> {
-        let Some(file) = self.open(name)? else {
+        let Some(file) = self.open(name, OpenOptions::new().read(true))? else {
             return Ok(None);
         };
-        let text = io::read_to_string(file)
-            .map_err(|error| io::Error::new(error.kind(), format!("run {name}: {error}")))?;
+        let text = io::read_to_string(file).map_err(failed(name))?;
         read_record(name, &text).map(Some).map_err(|message| {
             io::Error::new(io::ErrorKind::InvalidData, format!("run {name}: {message}"))
         })
@@ -578,7 +578,7 @@ impl Runs {
     /// can add to the record, as [`record_exit`] does.
     pub fn hold(&self, name: &str) -> io::Result<Held> {
         let file = self.appending(name)?;
-        lock(name, &file)?;
+        file.lock().map_err(failed(name))?;
         Ok(Held(file))
     }
 
@@ -607,56 +607,57 @@ impl Runs {
         self.open_record(name, OpenOptions::new().read(true).append(true))
     }
 
-    /// Opens the record of the run with this name to read, and takes the
-    /// exclusive lock on what it opened. The lock belongs to the open file,
+    /// Opens the record of the run with this name to read, and takes a shared
+    /// lock on what it opened. The lock belongs to the open file,
     /// not to this process: each copy of the file, in any process, holds it
     /// until the last copy closes, so the run is active until then. No copy
     /// can add to the record, so a process that reads what the guest sends
     /// may hold one.
     pub fn lock(&self, name: &str) -> io::Result<File> {
         let file = self.open_record(name, OpenOptions::new().read(true))?;
-        lock(name, &file)?;
+        file.lock_shared().map_err(failed(name))?;
         Ok(file)
     }
 
     fn open_record(&self, name: &str, options: &OpenOptions) -> io::Result<File> {
-        check_run_name(name)?;
-        options
-            .open(self.dir.join(name))
-            .map_err(|error| match error.kind() {
-                io::ErrorKind::NotFound => {
-                    io::Error::new(error.kind(), format!("no run is named {name}"))
-                }
-                _ => io::Error::new(error.kind(), format!("run {name}: {error}")),
-            })
+        self.open(name, options)?.ok_or_else(|| {
+            io::Error::new(io::ErrorKind::NotFound, format!("no run is named {name}"))
+        })
     }
 
     /// Whether the run with this name is active: whether a process holds the
     /// lock on its record. A run the store doesn't have isn't.
     pub fn active(&self, name: &str) -> io::Result<bool> {
-        let Some(file) = self.open(name)? else {
+        let Some(record) = self.open(name, OpenOptions::new().read(true).append(true))? else {
             return Ok(false);
         };
-        match file.try_lock_shared() {
+        // The lock can be a shared one, so only an exclusive one finds it. Two
+        // that look at once would find each other's, so they take turns.
+        let turn = File::open(&self.dir)?;
+        turn.lock()?;
+        let _turn = Held(turn);
+        let record = Held(record);
+        match record.try_lock() {
             Ok(()) => Ok(false),
             Err(TryLockError::WouldBlock) => Ok(true),
             Err(TryLockError::Error(error)) => Err(error),
         }
     }
 
-    fn open(&self, name: &str) -> io::Result<Option<File>> {
+    /// Opens the record of the run with this name, if the store has it.
+    fn open(&self, name: &str, options: &OpenOptions) -> io::Result<Option<File>> {
         check_run_name(name)?;
-        match File::open(self.dir.join(name)) {
+        match options.open(self.dir.join(name)) {
             Ok(file) => Ok(Some(file)),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-            Err(error) => Err(io::Error::new(error.kind(), format!("run {name}: {error}"))),
+            Err(error) => Err(failed(name)(error)),
         }
     }
 }
 
-fn lock(name: &str, file: &File) -> io::Result<()> {
-    file.lock()
-        .map_err(|error| io::Error::new(error.kind(), format!("run {name}: {error}")))
+/// Says which run an error is about.
+fn failed(name: &str) -> impl Fn(io::Error) -> io::Error {
+    move |error| io::Error::new(error.kind(), format!("run {name}: {error}"))
 }
 
 fn check_run_name(name: &str) -> io::Result<()> {

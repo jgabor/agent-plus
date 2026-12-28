@@ -3641,9 +3641,12 @@ fn bind_ports<L>(
 /// `alone` and without waiting, which gives `None` while another run holds it. A run that
 /// resumes holds its history's alone, and shares it once it has read the
 /// history. A run holds its home's or its sign-in's alone. The lock lasts as long as the
-/// file is open, and a process that `ap run` starts doesn't inherit it.
+/// file is open, and a process that `ap run` starts doesn't inherit it. The
+/// file is open to read and to write, because NFSv4 needs the one to share
+/// the lock, and the other to hold it alone.
 fn hold_state(state: &Path, alone: bool) -> io::Result<Option<File>> {
     let file = File::options()
+        .read(true)
         .create(true)
         .append(true)
         .mode(0o600)

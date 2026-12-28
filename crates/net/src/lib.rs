@@ -174,9 +174,9 @@ pub enum Proxied<'a> {
     Decided(Decision<'a>),
     /// Allowed, because the name is a harness host that no rule decides.
     Harness,
-    /// Allowed by the default, because the name is a harness host that no
-    /// rule decides, and the real destination is a cloud metadata address or
-    /// a local one, which a harness host never allows.
+    /// Allowed by the default, where the name is a harness host, and the
+    /// real destination is a cloud metadata address or a local one, which
+    /// neither a harness host nor a host or URL rule ever allows.
     HarnessByDefault,
     /// Refused, because the real destination is a loopback or unspecified
     /// address that no `+` rule for [`YOUR_HOST`] reaches.
@@ -293,7 +293,7 @@ fn proxied_at<'a>(network: &'a Network, harness: &[&str], connection: &Asked) ->
         by_address if by_address.sign == Sign::Deny => refusal,
         Decision {
             by: By::Default, ..
-        } if proxied == Proxied::Harness => Proxied::HarnessByDefault,
+        } if harness_host => Proxied::HarnessByDefault,
         by_address => Proxied::Decided(by_address),
     }
 }

@@ -496,6 +496,11 @@ fn a_harness_host_that_the_default_allows_at_a_local_address_is_checked() {
     let harness = Some("api.anthropic.com");
     for address in ["10.0.0.1", "169.254.169.254", "fd00:ec2::254"] {
         assert!(checked("NETWORK +\n", harness, address), "{address}");
+        // A host rule never allows the address, so the default still decides.
+        assert!(
+            checked("NETWORK +\nNETWORK +anthropic.com\n", harness, address),
+            "{address}"
+        );
         // Any other name there, and an address alone, skip the check.
         for name in [Some("kagi.com"), None] {
             assert!(!checked("NETWORK +\n", name, address), "{address}");

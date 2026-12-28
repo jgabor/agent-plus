@@ -1980,7 +1980,7 @@ fn open_at(dir: &File, name: &CStr, flags: libc::c_int) -> io::Result<File> {
     Ok(unsafe { File::from_raw_fd(fd) })
 }
 
-fn stat_at(dir: &File, name: &CStr) -> io::Result<libc::stat> {
+pub(crate) fn stat_at(dir: &File, name: &CStr) -> io::Result<libc::stat> {
     let mut stat = MaybeUninit::<libc::stat>::uninit();
     // SAFETY: the descriptor is open, the name is a C string, and `stat`
     // has room for the result.

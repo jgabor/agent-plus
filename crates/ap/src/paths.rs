@@ -214,6 +214,14 @@ fn parent_beneath(dir: &File, path: &Path) -> io::Result<(File, CString)> {
     Ok((parent, last))
 }
 
+/// Fails unless something is at `path`, the names beneath `dir`, a directory
+/// that is open. It is reached as [`open_beneath`] reaches it, so the path can
+/// be longer than one call takes.
+pub fn find_beneath(dir: &File, path: &Path) -> io::Result<()> {
+    let (parent, last) = parent_beneath(dir, path)?;
+    crate::add::stat_at(&parent, &last).map(drop)
+}
+
 /// The target of the symlink at `path`, the names beneath `dir`, a directory
 /// that [`HostPath::open`] opened, if one is there. It is reached as
 /// [`open_beneath`] reaches it.

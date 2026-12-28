@@ -320,15 +320,25 @@ mod tests {
         fs::write(state.join("records"), records).unwrap();
         fs::create_dir_all(tree.join(&above)).unwrap();
         fs::create_dir_all(tree.join(&beneath)).unwrap();
-        fs::write(tree.join(&beneath).join("x"), "").unwrap();
-        fs::rename(tree.join(&first), tree.join(&above).join(&first)).unwrap();
-        let kept = Symlinks::kept(&state).map(|kept| kept.0.into_keys().collect::<Vec<_>>());
-        // It goes with a directory above it.
-        fs::remove_dir_all(tree.join(&above)).unwrap();
-        let lost = Symlinks::kept(&state).map(|kept| kept.0.len());
+        let (link, moved) = (
+            tree.join(&beneath).join("x"),
+            tree.join(&above).join(&first),
+        );
+        // Each half can be looked up, so the lower one is made, and loses the
+        // symlink, before it moves into place.
+        let mut kept = Vec::new();
+        for lost in [false, true] {
+            match lost {
+                false => fs::write(&link, "").unwrap(),
+                true => fs::remove_file(&link).unwrap(),
+            }
+            fs::rename(tree.join(&first), &moved).unwrap();
+            kept.push(Symlinks::kept(&state).map(|kept| kept.0.into_keys().collect::<Vec<_>>()));
+            fs::rename(&moved, tree.join(&first)).unwrap();
+        }
         fs::remove_dir_all(&state).unwrap();
-        assert_eq!(kept.unwrap(), [last.into_bytes()]);
-        assert_eq!(lost.unwrap(), 0);
+        let kept: Vec<_> = kept.into_iter().map(Result::unwrap).collect();
+        assert_eq!(kept, [vec![last.into_bytes()], vec![]]);
     }
 
     #[test]

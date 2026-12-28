@@ -2759,3 +2759,30 @@ fn a_change_in_a_directory_you_can_t_list_is_shown_and_applied() {
         );
     }
 }
+
+/// The agent deleted a file and a directory, each directly in one that you
+/// can't list.
+// spec(SHARE): A change in a directory that you can search and write in, but not list, is shown and applied as any other is, whether the directory is in the share or holds a shared file.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_deletion_in_a_directory_you_can_t_list_is_applied() {
+    let scratch = Scratch::new("unlistable-deletion");
+    let share = &scratch.share;
+    let data = share.join("data");
+    fs::create_dir_all(data.join("old")).unwrap();
+    yours(share, "data/gone.txt", b"one\n");
+    yours(share, "data/old/gone.txt", b"one\n");
+    let (run, pending) = scratch.run("notes", 1);
+    for path in ["data/gone.txt", "data/old/gone.txt", "data/old"] {
+        record(&pending, &base(share, path));
+        record(&pending, &format!("DELETE \"{path}\""));
+    }
+    fs::set_permissions(&data, fs::Permissions::from_mode(0o311)).unwrap();
+
+    let output = scratch.ap(&["apply", &run]);
+
+    fs::set_permissions(&data, fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(stdout(&output), "");
+    assert_eq!(fs::read_dir(&data).unwrap().count(), 0);
+}

@@ -587,7 +587,7 @@ fn controls_after_the_esc_do_not_lift_the_limit_on_a_sequence() {
 #[test]
 fn a_bel_past_the_limit_still_ends_the_sequence() {
     for start in [&b"]1337;"[..], b"P"] {
-        let controls = [b'\n'].repeat(256 - start.len());
+        let controls = b"\n".repeat(256 - start.len());
         let input = [b"a\x1b", &controls[..], start, b"\x07b"].concat();
         assert_filters(&input, b"ab");
     }

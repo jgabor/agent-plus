@@ -198,11 +198,14 @@ pub(crate) fn answered(
 
 /// The files in the directories that a harness keeps its sessions in, and how
 /// much of each is read. Each path is below the one directory held open, or
-/// leads from it to one beside it.
+/// starts with `..` and is below the one above it.
 pub struct Follower {
     /// Held open, so that its files are read there whatever its path leads to
     /// by then.
     directory: fs::File,
+    /// The one above it, held open too, so that the harness's user can't lead
+    /// the guest elsewhere by moving `directory`.
+    above: fs::File,
     watch: Watch,
     /// The directories that the watch is on, by the number it gives each.
     watched: BTreeMap<i32, PathBuf>,
@@ -320,9 +323,11 @@ impl Follower {
         };
         // The dot refuses what another run puts there instead, such as a FIFO,
         // whose opening would wait.
+        let above = fs::File::open(directory.parent().unwrap_or(directory).join("."))?;
         let directory = fs::File::open(directory.join("."))?;
         let mut follower = Follower {
             directory,
+            above,
             watch,
             watched: BTreeMap::new(),
             refused: false,
@@ -494,14 +499,16 @@ impl Follower {
             return None;
         }
         let name = name_of(path);
-        let beside = fs::read_dir(path_of(&self.directory).join("..")).ok()?;
+        let beside = fs::read_dir(path_of(&self.above)).ok()?;
         for entry in beside.flatten() {
             self.left = self.left.saturating_sub(SEARCHED);
             if self.left == 0 {
                 return None;
             }
             let directory = Path::new("..").join(entry.file_name());
-            if self.metadata(&directory.join(name)).is_none() {
+            if !entry.file_type().is_ok_and(|kind| kind.is_dir())
+                || self.metadata(&directory.join(name)).is_none()
+            {
                 continue;
             }
             // One made again since at the path of one that was watched has
@@ -545,10 +552,14 @@ impl Follower {
         metadata.is_file().then_some(metadata)
     }
 
-    /// Opens what is at `path` from the directory held open, through no
-    /// symlink.
+    /// Opens what is at `path` below the directory held open, or beside it,
+    /// through no symlink.
     fn open(&self, path: &Path) -> io::Result<fs::File> {
-        let mut opened = self.directory.try_clone()?;
+        let (from, path) = match path.strip_prefix("..") {
+            Ok(beside) => (&self.above, beside),
+            Err(_) => (&self.directory, path),
+        };
+        let mut opened = from.try_clone()?;
         for name in path {
             opened = open_unfollowed(&path_of(&opened).join(name))?;
         }
@@ -682,11 +693,15 @@ impl Follower {
                     if noted.is_none() || !made && !written {
                         self.note(path.clone(), &metadata);
                     }
-                    if written && length > 0 && noted.is_none_or(|noted| noted == length) {
+                    let unsure = match noted {
+                        Some(noted) => written && noted == length,
+                        None => written || went,
+                    };
+                    if unsure && length > 0 {
                         // Nothing says how long it was before.
                         taker.left_out()?;
                     }
-                    if (made || written)
+                    if (made || written || went)
                         && let Some(file) = self.files.get_mut(&path)
                     {
                         file.ours = true;
@@ -750,9 +765,13 @@ impl Follower {
         for path in known.into_iter().chain(new) {
             self.find(&path);
             let opened = self.open(&path);
-            // One that is gone again before it was read has no turns here.
+            // One that only passed here is followed where it was before.
             if !self.files.contains_key(&path)
                 && (opened.as_ref()).is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
+                && self
+                    .files
+                    .keys()
+                    .any(|known| name_of(known) == name_of(&path))
             {
                 continue;
             }
@@ -1639,6 +1658,80 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_new_session_that_moves_as_the_guest_looks_is_read() {
+        // The other folder is watched already, or not yet.
+        for watched in [false, true] {
+            const OTHER: &str = "7fcfb75c-1296-44b4-819a-93aed013361c.acp.jsonl";
+            let above = Sessions::new("moves-new");
+            fs::create_dir(above.0.join("b")).unwrap();
+            let home = above.0.join("a");
+            let mut follower = Follower::before_run(&home, SessionFormat::Claude).unwrap();
+            if watched {
+                above.add(&format!("a/{OTHER}"), "");
+                fs::rename(home.join(OTHER), above.0.join("b").join(OTHER)).unwrap();
+                assert_eq!(sent(&mut follower), []);
+            }
+            above.add(&format!("a/{SESSION}"), format!("{PROMPT}\n"));
+            let changes = follower.watch.changes().unwrap();
+            // It moves before the guest acts on what the kernel told.
+            fs::rename(home.join(SESSION), above.0.join("b").join(SESSION)).unwrap();
+            assert_eq!(sent_of(&mut follower, changes), [], "{watched}");
+            above.add(&format!("b/{SESSION}"), format!("{ANSWER}\n"));
+            let expected = [acp(PROMPT), acp(ANSWER)];
+            assert_eq!(sent(&mut follower), expected, "{watched}");
+        }
+    }
+
+    // spec(ap trace under Claude Code): Where `ap` can't tell which turns the run added, the transcript can leave out some of them, and `ap trace` says so on standard error.
+    #[test]
+    fn another_run_s_session_that_moves_before_the_guest_looks_is_left_out() {
+        // It goes to a folder that isn't watched, and then back.
+        for back in [false, true] {
+            let above = Sessions::new("moves-other");
+            let (home, other) = (Sessions(above.0.join("a")), above.0.join("b"));
+            fs::create_dir(&other).unwrap();
+            let mut follower = Follower::before_run(&home.0, SessionFormat::Claude).unwrap();
+            let (mut from, mut to) = (home.0.join(SESSION), other.join(SESSION));
+            if back {
+                home.add(SESSION, "");
+                fs::rename(&from, &to).unwrap();
+                assert_eq!(sent(&mut follower), []);
+                fs::remove_file(&to).unwrap();
+                follower.files.clear();
+                mem::swap(&mut from, &mut to);
+            }
+            fs::write(&from, format!("{PROMPT}\n")).unwrap();
+            follower.watch.changes().unwrap();
+            fs::rename(&from, &to).unwrap();
+            let add = |text: &str| {
+                (fs::File::options().append(true).open(&to))
+                    .and_then(|mut file| file.write_all(text.as_bytes()))
+                    .unwrap();
+            };
+            add(&format!("{SAID}\n"));
+            assert_eq!(sent(&mut follower), [ToHost::LeftOut], "{back}");
+            add(&format!("{ANSWER}\n"));
+            assert_eq!(sent(&mut follower), [acp(ANSWER)], "{back}");
+        }
+    }
+
+    #[test]
+    fn a_moved_session_is_looked_for_where_the_folders_were_before_the_run() {
+        let above = Sessions::new("moves-elsewhere");
+        for folder in ["a", "b", "elsewhere"] {
+            fs::create_dir(above.0.join(folder)).unwrap();
+        }
+        let home = above.0.join("a");
+        let mut follower = Follower::before_run(&home, SessionFormat::Claude).unwrap();
+        above.add(&format!("a/{SESSION}"), format!("{PROMPT}\n"));
+        let elsewhere = above.0.join("elsewhere/a");
+        fs::rename(&home, &elsewhere).unwrap();
+        fs::rename(elsewhere.join(SESSION), above.0.join("b").join(SESSION)).unwrap();
+        above.add(&format!("b/{SESSION}"), format!("{ANSWER}\n"));
+        assert_eq!(sent(&mut follower), [acp(PROMPT), acp(ANSWER)]);
+    }
+
     // The entries have no time, as if each were newer than the run's start.
     #[test]
     fn a_fork_of_a_resumed_session_that_moved_gives_only_what_the_run_added() {
@@ -1650,6 +1743,7 @@ mod tests {
             fs::create_dir(above.0.join(folder)).unwrap();
         }
         above.add(&format!("a/{NAME}"), format!("{ASKED}\n{DONE}\n"));
+        above.date(&format!("a/{NAME}"), SystemTime::now() + DAY);
         let mut follower = Follower::before_run(&home, SessionFormat::Claude).unwrap();
         fs::rename(home.join(NAME), above.0.join("b").join(NAME)).unwrap();
         assert_eq!(sent(&mut follower), []);

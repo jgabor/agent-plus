@@ -607,7 +607,7 @@ fn x11_menu() -> Vec<u8> {
     stdout
 }
 
-/// Clicks the window of an X11 client that holds the X server until then, as
+/// Clicks the window of an X11 client that grabs the X server until then, as
 /// the module says, and returns what it prints.
 #[cfg(target_os = "linux")]
 fn x11_grab() -> Vec<u8> {

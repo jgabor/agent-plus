@@ -894,9 +894,12 @@ fn keys_reach_an_x11_window_and_focus_moves_them_between_it_and_a_wayland_one() 
     );
 }
 
-// spec(OS): An X11 app that grabs the X server doesn't stop the desktop, because the compositor ends a grab that keeps it waiting for X.
+// spec(OS): **Compositor.** The desktop runs our own Wayland compositor, built on Smithay, with XWayland for X11 apps.
 #[test]
-fn a_click_reaches_an_x11_app_that_holds_the_x_server_until_a_button_is_released() {
+fn a_click_reaches_an_x11_app_that_grabs_the_x_server_until_a_button_is_released() {
+    // XWayland takes the grab, and ignores it, unless it is the window
+    // manager's. The window manager waits for X as a window opens, so a grab
+    // that held would stop the desktop here.
     let (status, stdout, stderr) = boot_compositor("x11-grab", &["x11-client"]);
     let (answers, rest) = frames(&stdout, "answer");
     let (x11, rest) = frames(rest, "x11");

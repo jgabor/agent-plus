@@ -139,7 +139,7 @@ use std::fs::{self, File};
 use std::io::{self, IsTerminal, PipeReader, PipeWriter, Read, Write};
 use std::mem;
 use std::net::{Ipv4Addr, Ipv6Addr, Shutdown, SocketAddr, TcpStream};
-use std::os::fd::{AsFd, OwnedFd, RawFd};
+use std::os::fd::{AsFd, BorrowedFd, OwnedFd, RawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{
     FileExt, MetadataExt, OpenOptionsExt, PermissionsExt, chown, fchown, lchown, symlink,
@@ -2391,7 +2391,12 @@ fn run_in_terminal(
     follower: Option<Follower>,
     replay: Option<ReplayRun>,
 ) -> Result<(), ProtocolError> {
-    let (controller, terminal) = match linux::open_terminal(size) {
+    let opened = linux::open_terminal(size).and_then(|pair| {
+        // For `type_all`. `forward` reads only what is there.
+        linux::never_block(pair.0.as_fd())?;
+        Ok(pair)
+    });
+    let (controller, terminal) = match opened {
         Ok(pair) => pair,
         Err(error) => {
             let reason = format!("can't open a terminal: {error}");
@@ -2447,18 +2452,14 @@ fn run_in_terminal(
 
 /// Passes what the host types to the terminal, and resizes it, until the
 /// host sends something else or hangs up. The end of input changes nothing,
-/// as a terminal's own input has no end. A write blocks while the program
-/// doesn't read, which holds back the host in turn. Then it tells `hung_up`,
+/// as a terminal's own input has no end. While the program doesn't read, the
+/// typing waits, which holds back the host in turn. Then it tells `hung_up`,
 /// so that [`forward`] lets go of the terminal too, which closes it.
-fn type_into(
-    mut from_host: impl Read + Send + 'static,
-    mut terminal: File,
-    hung_up: Option<PipeWriter>,
-) {
+fn type_into(mut from_host: File, mut terminal: File, hung_up: Option<PipeWriter>) {
     thread::spawn(move || {
         while let Ok(Some(message)) = ToGuest::read(&mut from_host) {
             let typed = match message {
-                ToGuest::Input(bytes) => terminal.write_all(&bytes),
+                ToGuest::Input(bytes) => type_all(&bytes, &mut terminal, from_host.as_fd()),
                 ToGuest::Resize(size) => linux::resize(terminal.as_fd(), size),
                 ToGuest::EndOfInput => Ok(()),
                 _ => break,
@@ -2471,6 +2472,23 @@ fn type_into(
             tell(hung_up);
         }
     });
+}
+
+/// Types `bytes` as the terminal has room for them. Fails if the host hangs
+/// up while it has none, because the program may never read.
+fn type_all(mut bytes: &[u8], terminal: &mut File, from_host: BorrowedFd) -> io::Result<()> {
+    while !bytes.is_empty() {
+        if !linux::has_room_unless_hung_up(terminal.as_fd(), from_host)? {
+            return Err(io::ErrorKind::BrokenPipe.into());
+        }
+        match terminal.write(bytes) {
+            Ok(typed) => bytes = &bytes[typed..],
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(())
 }
 
 /// Sends the program's output as it arrives, then, if it succeeds, what

@@ -33,9 +33,11 @@ const AF_VSOCK: c_int = 40;
 const SOCK_STREAM: c_int = 1;
 const HOST_CID: u32 = 2;
 const POLLIN: c_short = 1;
+const POLLOUT: c_short = 4;
 const POLLRDHUP: c_short = 0x2000;
 const F_SETFD: c_int = 2;
 const FIONREAD: c_ulong = 0x541B;
+const FIONBIO: c_ulong = 0x5421;
 /// What a [`Watch`] asks the kernel for, and what it can say besides.
 const IN_MODIFY: u32 = 0x2;
 const IN_CLOSE_NOWRITE: u32 = 0x10;
@@ -566,6 +568,29 @@ pub fn hung_up(socket: BorrowedFd) -> io::Result<bool> {
 /// closed, or `socket` has [`hung_up`].
 pub fn wait_readable_or_hung_up(fd: BorrowedFd, socket: BorrowedFd) -> io::Result<()> {
     poll_retrying(&mut [waiting_on(fd), hang_up_of(socket)], FOREVER).map(drop)
+}
+
+/// Waits until `fd` has room for a write, which includes having closed, or
+/// `socket` has [`hung_up`]. Returns whether `fd` has room. A write of more
+/// than the room blocks all the same, unless [`never_block`] is set.
+pub fn has_room_unless_hung_up(fd: BorrowedFd, socket: BorrowedFd) -> io::Result<bool> {
+    let room = PollFd {
+        events: POLLOUT,
+        ..waiting_on(fd)
+    };
+    let mut fds = [room, hang_up_of(socket)];
+    poll_retrying(&mut fds, FOREVER)?;
+    Ok(fds[0].revents != 0)
+}
+
+/// Makes a read or a write that would block on `fd`, or on a duplicate of
+/// it, fail with [`io::ErrorKind::WouldBlock`]. A write that has some room
+/// writes that much.
+pub fn never_block(fd: BorrowedFd) -> io::Result<()> {
+    let on: c_int = 1;
+    // SAFETY: `FIONBIO` reads one `int` through this pointer, which is valid
+    // for the whole call.
+    checked(unsafe { ioctl(fd.as_raw_fd(), FIONBIO, &on as *const c_int) }).map(drop)
 }
 
 /// A watch on what programs in the guest do to the files of some directories.
@@ -1393,7 +1418,7 @@ mod oracle {
     constants! {
         WNOHANG ECHILD ESRCH ELOOP RB_AUTOBOOT
         AF_VSOCK AF_INET AF_INET6 SOCK_STREAM SOCK_DGRAM SOCK_CLOEXEC
-        POLLIN POLLRDHUP F_SETFD FIONREAD
+        POLLIN POLLOUT POLLRDHUP F_SETFD FIONREAD FIONBIO
         IN_MODIFY IN_CLOSE_NOWRITE IN_MOVED_TO IN_CREATE IN_Q_OVERFLOW IN_ONLYDIR IN_ISDIR IN_ONESHOT
         MS_RDONLY MS_MOVE MS_NOSUID MS_NODEV MS_REMOUNT MS_BIND MNT_DETACH
         O_RDWR O_NOCTTY O_CLOEXEC O_NOFOLLOW O_NONBLOCK O_PATH

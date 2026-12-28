@@ -731,6 +731,13 @@ fn a_rename_over_a_directory_records_what_it_replaced() {
     assert!(cleared < last(r#"DIR "target" 755"#), "{records:#?}");
 }
 
+/// The type and mode the guest sees of `node`.
+fn mode_of(guest: &mut Guest, node: u64) -> u32 {
+    let (error, attr) = guest.call(GETATTR, node, &[0; 16]);
+    assert_eq!(error, 0);
+    u32::from_le_bytes(attr[16 + 60..16 + 64].try_into().unwrap())
+}
+
 #[test]
 fn every_handle_of_a_removed_file_sees_its_mode() {
     let tree = Tree::new("cow-handle-modes");
@@ -739,16 +746,7 @@ fn every_handle_of_a_removed_file_sees_its_mode() {
     let second = guest.open(file, O_RDWR).unwrap();
     assert_eq!(guest.setattr(file, FATTR_MODE, 0, 0o640), 0);
     assert_eq!(guest.remove(UNLINK, 1, b"temp"), 0);
-    let mode_of = |guest: &mut Guest, handle: u64| {
-        // `struct fuse_getattr_in`, with `FUSE_GETATTR_FH`.
-        let mut body = 1u32.to_le_bytes().to_vec();
-        body.extend([0; 4]);
-        body.extend(handle.to_le_bytes());
-        let (error, attr) = guest.call(GETATTR, file, &body);
-        assert_eq!(error, 0);
-        u32::from_le_bytes(attr[16 + 60..16 + 64].try_into().unwrap())
-    };
-    assert_eq!(mode_of(&mut guest, second), S_IFREG | 0o640);
+    assert_eq!(mode_of(&mut guest, file), S_IFREG | 0o640);
     let mut body = (FATTR_MODE | 64).to_le_bytes().to_vec();
     body.extend([0; 4]);
     body.extend(first.to_le_bytes());
@@ -756,7 +754,10 @@ fn every_handle_of_a_removed_file_sees_its_mode() {
     body.extend(0o600u32.to_le_bytes());
     body.resize(88, 0);
     assert_eq!(guest.call(SETATTR, file, &body).0, 0);
-    assert_eq!(mode_of(&mut guest, second), S_IFREG | 0o600);
+    for handle in [first, second] {
+        assert_eq!(mode_of(&mut guest, file), S_IFREG | 0o600);
+        guest.release(handle);
+    }
 }
 
 #[test]
@@ -1062,6 +1063,30 @@ fn an_open_for_writing_that_races_your_replacement_of_a_file_it_reads_copies_not
     assert_eq!(guest.read(READ, writer, 0, 64), (0, b"new".to_vec()));
     assert_eq!(size_of(&mut guest, new, Some(writer)), Ok(3));
     assert_eq!(guest.read(READ, reader, 0, 64), (0, INSIDE.to_vec()));
+}
+
+#[test]
+fn every_handle_of_a_removed_file_sees_the_mode_its_copy_took() {
+    let tree = Tree::new("cow-copied-mode");
+    let root = cow_root(&tree.root, &pending(&tree));
+    let path = tree.root.join("hello.txt");
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+    let mut guest = Guest::made(move || {
+        // You change your file's mode once the open has seen the old one.
+        share::when_a_write_opens(Some(Box::new(move || {
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        })));
+        Server::new(vec![root]).unwrap()
+    });
+    let hello = guest.walk("hello.txt").unwrap();
+    let reader = guest.open(hello, 0).unwrap();
+    let writer = guest.open(hello, O_RDWR).unwrap();
+    assert_eq!(mode_of(&mut guest, hello), S_IFREG | 0o600);
+    assert_eq!(guest.remove(UNLINK, 1, b"hello.txt"), 0);
+    for handle in [reader, writer] {
+        assert_eq!(mode_of(&mut guest, hello), S_IFREG | 0o600);
+        guest.release(handle);
+    }
 }
 
 #[test]

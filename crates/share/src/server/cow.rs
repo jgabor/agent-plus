@@ -287,7 +287,7 @@ struct Dirent {
 enum Handle {
     /// An open file: the agent's copy, or with `lower`, yours, which is
     /// open for reading alone. `mode` is what the guest saw when it opened
-    /// it.
+    /// it, or has seen since of the agent's copy.
     File {
         fd: OwnedFd,
         node: u64,
@@ -2203,12 +2203,14 @@ impl Cow {
         for (id, fd) in moves.readers {
             if let Some(Handle::File {
                 fd: open,
+                mode,
                 lower,
                 kept,
                 ..
             }) = self.handles.get_mut(&id)
             {
                 *kept = Some(std::mem::replace(open, fd));
+                *mode = stat.st_mode;
                 *lower = false;
             }
         }
@@ -2447,7 +2449,7 @@ impl Cow {
         if self.reads_another(node, &stat)? {
             return Err(libc::ESTALE);
         }
-        let mode = stat.st_mode;
+        let mut mode = stat.st_mode;
         if !is(mode, libc::S_IFREG) {
             return Err(libc::EINVAL);
         }
@@ -2455,11 +2457,12 @@ impl Cow {
         let fd = if writes(flags) {
             WRITING.with(|hook| hook.borrow_mut().as_mut().map(|hook| hook()));
             self.copy_up(path)?;
-            // You may have replaced your file since the look above, and
-            // then the copy is a placeholder for what replaced it.
-            if !matches!(self.entries.get(path), Some(Entry::File { .. })) {
+            // You may have changed your file's mode since the look above, or
+            // replaced it, and then the copy can be a placeholder.
+            let Some(Entry::File { mode: copied }) = self.entries.get(path) else {
                 return Err(libc::EINVAL);
-            }
+            };
+            mode = libc::S_IFREG | copied;
             let fd = self.open_copy(path, open_flags(flags))?;
             if flags & libc::O_TRUNC != 0 {
                 sys::ftruncate(fd.as_fd(), 0).map_err(errno)?;

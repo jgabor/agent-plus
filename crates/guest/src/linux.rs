@@ -954,7 +954,8 @@ pub fn group_runs(group: u32) -> bool {
 pub fn groups_beneath(pid: u32) -> BTreeSet<u32> {
     let mut groups = BTreeSet::from([pid]);
     // To signal group 1 is to signal every process.
-    let beneath = beneath(pid).into_iter().map(|[_, _, group]| group);
+    let beneath = beneath(&[pid], &processes()).into_iter();
+    let beneath = beneath.map(|[_, _, group]| group);
     groups.extend(beneath.filter(|group| *group > 1));
     groups
 }
@@ -970,9 +971,14 @@ pub fn children_of(pid: u32) -> Vec<u32> {
 /// Kills the process `pid`, and each process beneath it. One that has ended
 /// meanwhile needs nothing.
 pub fn kill_tree(pid: u32) {
+    kill_tree_among(pid, processes);
+}
+
+/// [`kill_tree`], where `look` lists each process, as [`processes`] does.
+fn kill_tree_among(pid: u32, mut look: impl FnMut() -> Vec<[u32; 3]>) {
     // All are found first, because a process whose parent has ended is no
     // longer beneath it.
-    let beneath = beneath(pid).into_iter().map(|[own, _, _]| own);
+    let beneath = beneath(&[pid], &look()).into_iter().map(|[own, _, _]| own);
     for pid in [pid].into_iter().chain(beneath) {
         if let Ok(pid) = c_int::try_from(pid) {
             let _ = send_signal(pid, SIGKILL);
@@ -1058,13 +1064,15 @@ fn remote_address(text: &str) -> Option<SocketAddr> {
     Some(SocketAddr::new(address.to_canonical(), port))
 }
 
-/// Each process beneath the process `pid`, as [`processes`] gives it.
-fn beneath(pid: u32) -> Vec<[u32; 3]> {
-    let processes = processes();
+/// Each of `processes` that is beneath one of `above`, and isn't one of them.
+/// Each comes after its parent.
+fn beneath(above: &[u32], processes: &[[u32; 3]]) -> Vec<[u32; 3]> {
     let mut beneath = Vec::new();
-    let mut parents = vec![pid];
+    let mut parents = above.to_vec();
     while let Some(of) = parents.pop() {
-        for process in processes.iter().filter(|[_, parent, _]| *parent == of) {
+        let of_it =
+            (processes.iter()).filter(|[own, parent, _]| *parent == of && !above.contains(own));
+        for process in of_it {
             parents.push(process[0]);
             beneath.push(*process);
         }
@@ -1461,6 +1469,39 @@ mod oracle {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(target_os = "linux")]
+    use std::{io::Write, process::Stdio};
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_process_started_after_the_look_is_killed_with_its_tree() {
+        const LASTS: u64 = 60;
+        let script = format!("sh -c 'echo; read go; sleep {LASTS} & echo; wait'; :");
+        let mut root = Command::new("sh")
+            .args(["-c", &script])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut go = root.stdin.take();
+        let mut output = root.stdout.take().unwrap();
+        let start = Instant::now();
+        output.read_exact(&mut [0]).unwrap();
+        kill_tree_among(root.id(), || {
+            let found = processes();
+            // The first look is over, and only now does the tree grow.
+            if let Some(mut go) = go.take() {
+                go.write_all(b"\n").unwrap();
+                output.read_exact(&mut [0]).unwrap();
+            }
+            found
+        });
+        root.wait().unwrap();
+        // What the tree started holds this open until it ends.
+        output.read_to_end(&mut Vec::new()).unwrap();
+        let took = start.elapsed();
+        assert!(took < Duration::from_secs(LASTS), "{took:?}");
+    }
 
     #[test]
     fn shared_tmpfs_dirs_map_tmp_and_dev_shm_alone() {

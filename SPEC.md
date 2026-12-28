@@ -3990,7 +3990,9 @@ address that a name resolves to as one of them.
   query. It doesn't take the other bytes that RFC 3986 leaves out of a `:path`,
   such as `{` and `|`, as malformed, because some clients send them unescaped.
   It passes the guest's frames on without priority signals, frames of a type it
-  doesn't know, or the debug data of `GOAWAY`.
+  doesn't know, or the debug data of `GOAWAY`. On one connection, the guest can
+  have at most 1,024 HTTP/2 requests that it has neither ended nor reset, and
+  the proxy resets the connection when it opens one more.
 - **Harness hosts are never decrypted for a rule.** A rule set that would
   need it, such as a URL rule for a harness host or `-console.anthropic.com`
   under `+anthropic.com`, is a build error, because those connections can

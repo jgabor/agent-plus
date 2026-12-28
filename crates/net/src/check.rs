@@ -28,6 +28,11 @@ const LONGEST_FRAME: u32 = (1 << 24) - 1;
 /// Once this many bytes of HTTP/2 have passed, no other frame does until the
 /// server has taken them.
 const PASSED_LIMIT: usize = 64 * 1024;
+/// The most HTTP/2 streams that the guest may have neither ended nor reset.
+/// Common servers allow 100 to 256 at once. The rest is for streams that the
+/// server reset, which the check never sees, so they count until the guest
+/// ends or resets them too.
+const OPEN_LIMIT: u32 = 1024;
 
 /// Reads what the guest sends on one connection, and passes the bytes on
 /// once they agree with the name.
@@ -564,11 +569,13 @@ impl Http2 {
             (h2::HEADER_TABLE_SIZE, HEAD_LIMIT as u32),
             (h2::MAX_FRAME_SIZE_SETTING, LONGEST_FRAME),
         ]);
+        let mut streams = h2::Connection::watching();
+        streams.apply(&[(h2::MAX_CONCURRENT_STREAMS, OPEN_LIMIT)]);
         let mut writer = h2::Writer::new();
         writer.apply(&[(h2::HEADER_TABLE_SIZE, 0)]);
         Http2 {
             reader,
-            streams: h2::Connection::watching(),
+            streams,
             writer,
             lengths: BTreeMap::new(),
             started: false,

@@ -94,7 +94,11 @@ pub fn run_notices(source: &Path, package: &str, features: &[&str]) -> Result<Ve
     let Some(notices) = Notices::of(&root, &source, &crates, &license)? else {
         return Ok(Verdict::Fail);
     };
-    let about = format!("`{package}` is built from these crates, and the Rust standard library.\n");
+    // The MPL, which some crates in uv have, asks to say where their source is.
+    let about = format!(
+        "`{package}` is built from these crates, and the Rust standard library. The source\n\
+         of each crate that isn't its own is on https://crates.io, at its version.\n"
+    );
     print!("{}", notices.text(&about, &crates));
     Ok(Verdict::Pass)
 }

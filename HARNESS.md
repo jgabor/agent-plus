@@ -1346,7 +1346,9 @@ A guest artifact and an exported agent hold code that the archive doesn't.
 Each copy has to carry this for what it holds. A program that links other code
 needs that code's notices too, as `NOTICES` has them for `ap`. `cargo xtask
 notices` writes the compositor's for `guest/os/compositor.sh`, and uv's and
-rustup's for `guest/os/standard.sh`, from their source.
+rustup's for `guest/os/standard.sh`, from their source. These also say where
+the source of each crate is, because some crates in uv are under the MPL-2.0,
+which asks for that.
 
 | Part | Where | License | What goes with it |
 |---|---|---|---|

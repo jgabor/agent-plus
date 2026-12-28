@@ -2390,9 +2390,10 @@ mod tests {
 
     /// A fetch without credentials drops the variables that name your
     /// configuration directory, your netrc file, and your Kerberos principal,
-    /// and names an empty Kerberos ticket cache and keytab. One with yours
-    /// keeps them all.
+    /// and names an empty Kerberos ticket cache and keytab, and an empty list
+    /// of GSSAPI plugins. One with yours keeps them all.
     // spec(Sources): Without your credentials, `git` finds no Kerberos ticket, so a fetch through a proxy that asks for one fails.
+    // spec(Sources): On Linux, without them it loads no GSSAPI plugin, which could send an NTLM login that your host has stored.
     #[test]
     fn git_finds_what_your_environment_names_only_with_your_credentials() {
         let dir = std::env::temp_dir().join(format!("ap-source-names-{}", std::process::id()));
@@ -2406,6 +2407,7 @@ mod tests {
                 "KRB5CCPRINCIPAL",
                 "KRB5CCNAME",
                 "KRB5_CLIENT_KTNAME",
+                "GSS_MECH_CONFIG",
             ]
             .map(|wanted| {
                 let mut envs = command.get_envs();
@@ -2426,9 +2428,10 @@ mod tests {
                 Some(None),
                 named("MEMORY:none"),
                 named("FILE:/dev/null"),
+                named("/dev/null"),
             ]
         );
-        assert_eq!(yours, [None, None, None, None, None]);
+        assert_eq!(yours, [None, None, None, None, None, None]);
     }
 
     /// Whether macOS stops `git`, as [`Work::remote`] gives it, from asking

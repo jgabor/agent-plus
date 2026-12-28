@@ -49,7 +49,9 @@
 //!   files, it also syncs what the records say is in the tree before it
 //!   syncs them, whichever path the sync is for: the name of each copy, and
 //!   what each copy of your file holds. What the agent wrote and didn't
-//!   sync can still be lost, as on any disk.
+//!   sync can still be lost, as on any disk. In a share of kept state, a
+//!   group with no `MOVED` tells the next server, or another run's, that
+//!   the directory may not be synced, so that one syncs it too.
 //!
 //!   A removal is recorded before the copy goes from the tree, so a record
 //!   never names a copy that a server removed before it stopped. A sync of
@@ -410,9 +412,10 @@ pub(super) struct Cow {
     /// Each directory in the tree that the server put a name in, and each
     /// copy it made of your file, unless it was synced since. The records
     /// rely on them, and the guest can't know to sync them all. A share of
-    /// kept state has only the directories that a move failed to sync,
-    /// because it has no copy of your files, and its next server drops the
-    /// record of a file the tree lacks.
+    /// kept state has only the directories that a move failed to sync, or
+    /// that another server's move may not have synced, because it has no
+    /// copy of your files, and its next server drops the record of a file
+    /// the tree lacks.
     unsynced: BTreeSet<Vec<u8>>,
     /// Each path recorded since the records were last synced, and not there
     /// before, so the server has synced no record that names its copy. A
@@ -669,9 +672,43 @@ struct Kept {
     entries: BTreeMap<Vec<u8>, Entry>,
     xattrs: BTreeMap<Vec<u8>, Xattrs>,
     len: u64,
+    /// Each move read with no `MOVED` after its group.
+    moves: Vec<Move>,
+}
+
+/// A move, as its group of records is read.
+struct Move {
+    /// Where its `MOVE` says that a copy goes.
+    to: Vec<u8>,
+    /// How many records of its group are still to come.
+    left: u64,
+    /// The path of the last `DELETE` in its group.
+    dropped: Option<Vec<u8>>,
+    /// Each directory in the tree that it gives a new name.
+    names: Vec<Vec<u8>>,
+}
+
+impl Move {
+    /// Reads a record of its group, which makes `path` `entry`. An exchange
+    /// of two paths in one group says what is at the second one now after a
+    /// `DELETE` of it. So does a rename that leaves a whiteout, which the
+    /// next server makes if the tree lacks it, so its name needs no sync.
+    fn read(&mut self, path: &[u8], entry: &Entry) {
+        if *entry == Entry::Deleted {
+            self.dropped = Some(path.to_vec());
+        } else if self.dropped.as_deref() == Some(path) && *entry != WHITEOUT {
+            self.names.push(split(path).0.to_vec());
+        }
+    }
 }
 
 impl Kept {
+    /// Each directory in the tree that a move without a `MOVED` gave a name,
+    /// which the server that made it may not have synced.
+    fn unsynced(&mut self) -> impl Iterator<Item = Vec<u8>> {
+        (self.moves.drain(..)).flat_map(|unfinished| unfinished.names)
+    }
+
     /// Reads what `records` holds past what has been read, in order, with
     /// its `flock` held, and returns each path a `DELETE` removed. What
     /// doesn't count of it, by `tree`, is then what a server that stopped
@@ -728,6 +765,10 @@ impl Kept {
             return None;
         }
         let ours = ours(&path);
+        let mut group = self.moves.last_mut().filter(|group| group.left > 0);
+        if let Some(group) = &mut group {
+            group.left -= 1;
+        }
         let entry = match word {
             b"FILE" => Entry::File {
                 mode: mode(words.bare()?)?,
@@ -765,13 +806,21 @@ impl Kept {
             // It heads the records of a move, which say what it changed.
             b"MOVE" => {
                 number(words.bare()?)?;
-                number(words.bare()?)?;
+                let left = number(words.bare()?)?;
                 words.end()?;
+                self.moves.push(Move {
+                    names: vec![split(&path).0.to_vec()],
+                    to: path,
+                    left,
+                    dropped: None,
+                });
                 return Some(None);
             }
-            // It says that the tree shows the move.
+            // It says that the tree shows the move, and the disk too. It
+            // comes right after the move's group, so it ends that one alone.
             b"MOVED" => {
                 words.end()?;
+                self.moves.pop_if(|last| last.to == path);
                 return Some(None);
             }
             b"XATTR" => {
@@ -802,6 +851,11 @@ impl Kept {
             _ => return None,
         };
         words.end()?;
+        // An fsync syncs the records that aren't ours too, so it syncs what
+        // they rely on.
+        if let Some(group) = group {
+            group.read(&path, &entry);
+        }
         if !ours {
             return Some(None);
         }
@@ -1521,11 +1575,12 @@ impl Cow {
         git: Option<Git>,
         store: Store,
         listed: Option<(BTreeSet<Vec<u8>>, Store)>,
-        kept: Kept,
+        mut kept: Kept,
     ) -> io::Result<Self> {
         let stat = root.as_ref().map(|root| sys::fstat(root.as_fd()));
         let numbers = |stat: libc::stat| RefCell::new(inodes::Inodes::new(stat.st_dev));
         let inodes = stat.transpose()?.map(numbers);
+        let unsynced = kept.unsynced().collect();
         Ok(Self {
             root,
             only: None,
@@ -1536,7 +1591,7 @@ impl Cow {
             entries: kept.entries,
             xattrs: kept.xattrs,
             based: BTreeSet::new(),
-            unsynced: BTreeSet::new(),
+            unsynced,
             made: BTreeSet::new(),
             removed: BTreeMap::new(),
             moved: None,
@@ -1635,12 +1690,14 @@ impl Cow {
             entries: std::mem::take(&mut self.entries),
             xattrs: std::mem::take(&mut self.xattrs),
             len: self.shared().recorded.get(),
+            moves: Vec::new(),
         };
         let ours = |path: &[u8]| self.is_shared(path);
         let shared = self.shared();
         let read = kept.read(shared.records.as_fd(), shared.tree.as_fd(), &ours);
-        (self.entries, self.xattrs) = (kept.entries, kept.xattrs);
         self.shared().recorded.set(kept.len);
+        self.unsynced.extend(kept.unsynced());
+        (self.entries, self.xattrs) = (kept.entries, kept.xattrs);
         match read {
             Ok(deleted) => {
                 for path in deleted {

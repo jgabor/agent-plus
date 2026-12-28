@@ -43,6 +43,19 @@ fn serve_stopping(dir: &Path, stop: Stop) -> Guest {
     Guest::stopping(Root::new(root, Mode::State), stop)
 }
 
+/// Serves the share of kept state in `dir`, and logs what the server syncs
+/// and the steps of its moves, with each path from `dir`.
+fn serve_logging(dir: &Path) -> (Guest, Log) {
+    let root = OwnedFd::from(File::open(dir).unwrap());
+    Guest::logging(Root::new(root, Mode::State), dir)
+}
+
+/// An fsync of the share's root, which has to succeed.
+fn sync_root(guest: &mut Guest) {
+    let listing = guest.opendir(1).unwrap();
+    assert_eq!(guest.fsync(FSYNCDIR, 1, listing), 0);
+}
+
 fn getxattr(guest: &mut Guest, node: u64, name: &[u8], size: u32) -> Reply {
     let mut body = size.to_le_bytes().to_vec();
     body.extend([0; 4]);
@@ -995,18 +1008,10 @@ struct Move<'a> {
 // inside the removal.
 #[test]
 fn a_removal_is_in_the_records_on_disk_before_any_server_syncs_anything_else() {
-    let logging = |dir: &Path| {
-        let root = Root::new(OwnedFd::from(File::open(dir).unwrap()), Mode::State);
-        Guest::logging(root, dir)
-    };
-    let sync_root = |guest: &mut Guest| {
-        let listing = guest.opendir(1).unwrap();
-        assert_eq!(guest.fsync(FSYNCDIR, 1, listing), 0);
-    };
     let records_first = ["sync records", "sync ", "sync tree"];
 
     let dir = state("remove-syncs");
-    let (mut guest, log) = logging(&dir);
+    let (mut guest, log) = serve_logging(&dir);
     make(&mut guest, &[("x", Some("X"))]);
     sync_root(&mut guest);
     log.take();
@@ -1018,13 +1023,13 @@ fn a_removal_is_in_the_records_on_disk_before_any_server_syncs_anything_else() {
         let dir = state(&format!("remove-syncs-stopped-{next}"));
         let stop = Stop::default();
         let mut one = serve_stopping(&dir, stop.clone());
-        let other = (!next).then(|| logging(&dir));
+        let other = (!next).then(|| serve_logging(&dir));
         make(&mut one, &[("x", Some("X"))]);
         sync_root(&mut one);
         stop.at(1);
         assert_eq!(one.remove_or_stop(UNLINK, 1, b"x"), None);
         assert!(dir.join("tree/x").exists());
-        let (mut two, log) = other.unwrap_or_else(|| logging(&dir));
+        let (mut two, log) = other.unwrap_or_else(|| serve_logging(&dir));
         assert_eq!(two.walk("x"), Err(ENOENT));
         assert!(!dir.join("tree/x").exists());
         sync_root(&mut two);
@@ -1034,7 +1039,7 @@ fn a_removal_is_in_the_records_on_disk_before_any_server_syncs_anything_else() {
     // What takes the place of a removed file or directory doesn't hide the
     // removal, from this server or the next.
     let dir = state("remove-syncs-remade");
-    let (mut guest, log) = logging(&dir);
+    let (mut guest, log) = serve_logging(&dir);
     make(
         &mut guest,
         &[("x", Some("X")), ("d", None), ("d/y", Some("Y"))],
@@ -1050,7 +1055,7 @@ fn a_removal_is_in_the_records_on_disk_before_any_server_syncs_anything_else() {
     assert_eq!(guest.remove(RMDIR, 1, b"d"), 0);
     guest.mkdir(1, b"d").unwrap();
     drop(guest);
-    let (mut guest, log) = logging(&dir);
+    let (mut guest, log) = serve_logging(&dir);
     sync_root(&mut guest);
     assert_eq!(log.take(), records_first);
 
@@ -1058,7 +1063,7 @@ fn a_removal_is_in_the_records_on_disk_before_any_server_syncs_anything_else() {
     // after the other server removes one. Either server can have synced the
     // record of the other's file.
     let dir = state("remove-syncs-open");
-    let ((mut one, first), (mut two, second)) = (logging(&dir), logging(&dir));
+    let ((mut one, first), (mut two, second)) = (serve_logging(&dir), serve_logging(&dir));
     let (z, handle) = two.create(1, b"z", 0).unwrap();
     make(&mut one, &[("x", Some("X")), ("y", Some("Y"))]);
     let listing = one.opendir(1).unwrap();
@@ -1325,6 +1330,14 @@ fn a_server_stopped_inside_a_rename_to_a_kept_name_keeps_the_old_file_or_the_new
     }
 }
 
+/// Files in two directories, for a move from one to the other.
+const APART: &[(&str, Option<&str>)] = &[
+    ("d", None),
+    ("d/a", Some("A")),
+    ("e", None),
+    ("e/b", Some("B")),
+];
+
 /// Makes `before` in a share of `root`, whose directory is `dir`, and
 /// renames there as `rename` says. Returns what the server did for it, as
 /// [`Guest::logging`] gives it.
@@ -1355,12 +1368,6 @@ fn log_of(
 #[test]
 fn a_rename_is_on_disk_before_the_records_say_it_was_made() {
     let both = &[("a", Some("A")), ("b", Some("B"))][..];
-    let sides = &[
-        ("d", None),
-        ("d/a", Some("A")),
-        ("e", None),
-        ("e/b", Some("B")),
-    ][..];
     let file = &[
         "step",
         "sync tree/a",
@@ -1375,7 +1382,7 @@ fn a_rename_is_on_disk_before_the_records_say_it_was_made() {
         ("replacing", both, ("a", "b", 0), file),
         (
             "directories",
-            sides,
+            APART,
             ("d/a", "e/b", 0),
             &[
                 "step",
@@ -1396,7 +1403,7 @@ fn a_rename_is_on_disk_before_the_records_say_it_was_made() {
         ),
         (
             "exchange",
-            sides,
+            APART,
             ("d/a", "e/b", RENAME_EXCHANGE),
             &[
                 "step",
@@ -1458,8 +1465,7 @@ fn a_rename_syncs_only_what_the_share_keeps() {
 #[test]
 fn an_fsync_after_a_rename_that_failed_syncs_the_records() {
     let dir = state("failed-then-fsync");
-    let root = Root::new(OwnedFd::from(File::open(&*dir).unwrap()), Mode::State);
-    let (mut guest, log) = Guest::logging(root, &dir);
+    let (mut guest, log) = serve_logging(&dir);
     make(&mut guest, &[("a", Some("A")), ("b", Some("B"))]);
     let records = || fs::read_to_string(dir.join("records")).unwrap();
     let before = records();
@@ -1494,12 +1500,6 @@ fn an_fsync_after_a_rename_that_failed_syncs_the_records() {
 // can leave the copy at its old name alone, where no record names it.
 #[test]
 fn an_fsync_syncs_the_directories_of_a_rename_that_failed_to() {
-    let before = &[
-        ("d", None),
-        ("d/a", Some("A")),
-        ("e", None),
-        ("e/b", Some("B")),
-    ][..];
     let cases = [
         (
             "rename",
@@ -1521,9 +1521,8 @@ fn an_fsync_syncs_the_directories_of_a_rename_that_failed_to() {
     ];
     for (label, flags, named, after) in cases {
         let dir = state(&format!("unsynced-{label}"));
-        let root = Root::new(OwnedFd::from(File::open(&*dir).unwrap()), Mode::State);
-        let (mut guest, log) = Guest::logging(root, &dir);
-        make(&mut guest, before);
+        let (mut guest, log) = serve_logging(&dir);
+        make(&mut guest, APART);
         let (d, e) = (guest.walk("d").unwrap(), guest.walk("e").unwrap());
         // The server can move a file into a directory that it can't read,
         // and can't open the directory to sync it.
@@ -1534,8 +1533,7 @@ fn an_fsync_syncs_the_directories_of_a_rename_that_failed_to() {
         mode(0o700).unwrap();
         make(&mut guest, &[("later", Some("L"))]);
         log.take();
-        let listing = guest.opendir(1).unwrap();
-        assert_eq!(guest.fsync(FSYNCDIR, 1, listing), 0, "{label}");
+        sync_root(&mut guest);
         let log = log.take();
         let at = |line: &str| log.iter().position(|done| done == line);
         for name in named {
@@ -1549,4 +1547,90 @@ fn an_fsync_syncs_the_directories_of_a_rename_that_failed_to() {
         after.insert("later".to_owned(), Some("L".to_owned()));
         assert_eq!(shown(&mut serve(&dir)), after, "{label}");
     }
+}
+
+/// Moves `d/a` to `e/b` with `flags`, in a share in `dir` that holds
+/// [`APART`], through a server that stops at the `step`th step.
+fn stop_between_directories(dir: &Path, flags: u32, step: usize) {
+    let stop = Stop::default();
+    let mut guest = serve_stopping(dir, stop.clone());
+    make(&mut guest, APART);
+    let (d, e) = (guest.walk("d").unwrap(), guest.walk("e").unwrap());
+    stop.at(step);
+    assert_eq!(guest.rename_or_stop(d, b"a", e, b"b", flags), None);
+}
+
+// A server that stopped after it moved a copy, and before `MOVED`, may not
+// have synced the directory that names it. Its records count for the next
+// server, and for another run's that was there all along. So their next
+// fsync syncs that directory, and before the records, which a later record
+// makes count whatever the tree holds. The old name's directory can wait: a
+// disk that has the removal alone has the copy at no name.
+#[test]
+fn an_fsync_syncs_the_directories_of_a_rename_that_another_server_left() {
+    let cases = [
+        ("rename", 0, 2, &["sync tree/e"][..]),
+        ("whiteout", RENAME_WHITEOUT, 2, &["sync tree/e"]),
+        (
+            "exchange",
+            RENAME_EXCHANGE,
+            2,
+            &["sync tree/d", "sync tree/e"],
+        ),
+        // The third step is `MOVED`, which follows the sync.
+        ("moved", 0, 3, &[]),
+        ("exchanged", RENAME_EXCHANGE, 3, &[]),
+    ];
+    for (label, flags, step, named) in cases {
+        for there in [false, true] {
+            let label = format!("left-{label}-{there}");
+            let dir = state(&label);
+            let other = there.then(|| serve_logging(&dir));
+            stop_between_directories(&dir, flags, step);
+            let (mut guest, log) = other.unwrap_or_else(|| serve_logging(&dir));
+            log.take();
+            sync_root(&mut guest);
+            let expected = [named, &["sync records", "sync ", "sync tree"]].concat();
+            assert_eq!(log.take(), expected, "{label}");
+            // They are synced once.
+            sync_root(&mut guest);
+            assert_eq!(log.take(), ["sync tree"], "{label}");
+        }
+    }
+}
+
+// An fsync syncs all the records of a share, those of names that another
+// run keeps and this one doesn't included, so it syncs what they rely on.
+#[test]
+fn an_fsync_syncs_the_directories_of_a_rename_of_names_it_does_not_keep() {
+    let dir = state("left-names");
+    let (kept, run) = (dir.join("kept"), dir.join("run"));
+    for made in [&kept, &run] {
+        fs::create_dir(made).unwrap();
+    }
+    stop_between_directories(&kept, RENAME_EXCHANGE, 2);
+    let (mut guest, log) = Guest::logging(names_root(&kept, &run, &["x"]), &kept);
+    sync_root(&mut guest);
+    let expected = [
+        "sync tree",
+        "sync tree/d",
+        "sync tree/e",
+        "sync records",
+        "sync ",
+    ];
+    assert_eq!(log.take(), expected);
+}
+
+// `ap` can add records for the path that a server left a rename to. Their
+// `MOVED` says nothing of the other directory of that rename.
+#[test]
+fn a_later_move_to_the_same_path_leaves_the_earlier_one_to_sync() {
+    let dir = state("left-then-added");
+    stop_between_directories(&dir, RENAME_EXCHANGE, 2);
+    let line = b"FILE \"e/b\" 600\n".to_vec();
+    share::records::add(&dir, b"e/b", &[line]).unwrap();
+    let (mut guest, log) = serve_logging(&dir);
+    sync_root(&mut guest);
+    let log = log.take();
+    assert!(log.starts_with(&["sync tree/d".to_owned()]), "{log:?}");
 }

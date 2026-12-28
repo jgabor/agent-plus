@@ -611,6 +611,11 @@ impl Repository {
         std::iter::once(&self.own).chain(found.into_iter().flatten())
     }
 
+    /// The directories its objects are in: its own, and then its alternates.
+    pub fn object_dirs(&self) -> impl Iterator<Item = &Path> {
+        self.stores().map(|store| &*store.dir)
+    }
+
     /// The object named `id`, loose or packed, or `None` if there is none.
     pub fn object(&self, id: &Id) -> Result<Option<Object>, Error> {
         let object = match self.loose_object(id)? {

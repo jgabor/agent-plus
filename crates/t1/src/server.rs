@@ -15,10 +15,15 @@ pub const ASK: &str = "exec 3<>/dev/tcp/127.0.0.1/999 && printf %s \"$1\" >&3 &&
 /// A request to the server with `body` and the header lines in `headers`,
 /// after which it closes the connection.
 pub fn post(headers: &str, body: &str) -> String {
+    post_and_go_on(&format!("{headers}Connection: close\r\n"), body)
+}
+
+/// A request as [`post`] makes one, after which the connection stays open
+/// for the next.
+pub fn post_and_go_on(headers: &str, body: &str) -> String {
     format!(
         "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:999\r\n{headers}Content-Type: application/json\r\n\
-         Accept: application/json, text/event-stream\r\nConnection: close\r\n\
-         Content-Length: {}\r\n\r\n{body}",
+         Accept: application/json, text/event-stream\r\nContent-Length: {}\r\n\r\n{body}",
         body.len()
     )
 }

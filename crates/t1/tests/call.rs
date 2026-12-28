@@ -386,28 +386,36 @@ fn modern_call(tool: &str, arguments: &str) -> String {
 /// Calls `wait_agent` from inside the run `from`, for the turn of the run
 /// `run`, which goes on, on more connections than the server holds at once,
 /// a half of them at a time, and closes each half once all of it is open.
-/// Then it waits until the server answers another call, which it does only
-/// if the calls given up on hold none of its connections.
+/// The server frees a connection a little after its client closes it, and
+/// closes one past its limit, maybe before the request is written. So each
+/// call goes on a connection that the server holds already, and it has room
+/// for the second half only once it freed most of the first.
 fn give_up_on_waits(scratch: &Scratch, from: &str, run: &str) {
     const SCRIPT: &str = r#"
-answers() {
-  [[ "$(exec 3<>/dev/tcp/127.0.0.1/999 && printf %s "$1" >&3 && head -n 1 <&3)" == *" 200 "* ]]
+trap '' PIPE
+hold() {
+  until exec {fd}<>/dev/tcp/127.0.0.1/999 && printf %s "$1" >&"$fd" &&
+    read -r line <&"$fd" && [[ "$line" == *" 202 "* ]]; do
+    exec {fd}>&-
+  done
+  while [[ "$line" != $'\r' ]] && read -r line <&"$fd"; do :; done
 }
 for _ in 1 2; do
   open=()
   for _ in {1..12}; do
-    exec {fd}<>/dev/tcp/127.0.0.1/999 && printf %s "$1" >&"$fd" && open+=("$fd")
+    hold "$2"
+    printf %s "$1" >&"$fd" || exit
+    open+=("$fd")
   done
-  until answers "$2"; do :; done
   for fd in "${open[@]}"; do exec {fd}>&-; done
 done
-until answers "$2"; do :; done
+hold "$2"
 echo answered
 "#;
-    let wait = modern_call("wait_agent", &naming(run, None));
-    let list = r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#;
-    let (wait, list) = (server::post("", &wait), server::post("", list));
-    let tried = scratch.ap(&["exec", from, "bash", "-c", SCRIPT, "bash", &wait, &list]);
+    let wait = server::post("", &modern_call("wait_agent", &naming(run, None)));
+    let quiet = r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#;
+    let quiet = server::post_and_go_on("", quiet);
+    let tried = scratch.ap(&["exec", from, "bash", "-c", SCRIPT, "bash", &wait, &quiet]);
     let stdout = String::from_utf8_lossy(&tried.stdout);
     assert_eq!(stdout, "answered\n", "{tried:?}");
 }

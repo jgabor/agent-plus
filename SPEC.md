@@ -411,12 +411,15 @@ How approval works:
   prints, and fails if the Agentfile asks for more. <!-- waived: advice -->In
   CI, keep that file where the code under test can't change it.
 - Approval prompts escape control characters and bidirectional overrides in
-  paths, names, and hosts, so a grant shows as it is. `ap` does the same with
-  any name, path, host, or reason that it shows and that a source, an agent, or
-  a guest chose, with any other text that a source names in a build's warnings
-  and errors, with the reason that it gives a client for a session it refuses to
-  start, and with what the processes behind a run's VM, network, and shares
-  write to standard error.
+  paths, names, and hosts, so a grant shows as it is. Approval prompts also
+  escape each character that you can't see: whitespace other than a space, the
+  blank braille pattern, and what Unicode calls a format character or default
+  ignorable, such as a zero width space. `ap` does the same with any name, path,
+  host, or reason that it shows and that a source, an agent, or a guest chose,
+  with any other text that a source names in a build's warnings and errors, with
+  the reason that it gives a client for a session it refuses to start, and with
+  what the processes behind a run's VM, network, and shares write to standard
+  error.
 - Options you type on the command line (for example, `ap run --share .`)
   are already your decision and need no approval.
 - Images that weren't built from a local Agentfile (pulled or exported)

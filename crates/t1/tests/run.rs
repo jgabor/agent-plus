@@ -1828,6 +1828,70 @@ fn an_interactive_run_asks_a_called_run_s_question_on_its_bottom_line() {
     assert_eq!(run.exit_status().code(), Some(STATUS));
 }
 
+/// Every character that a terminal of 24 rows and 80 columns shows once it
+/// has drawn `shown`, but for its last column, row after row.
+fn cells(shown: &str) -> String {
+    let mut terminal = vt100::Parser::new(24, 80, 0);
+    terminal.process(shown.as_bytes());
+    let screen = terminal.screen();
+    (0..24)
+        .flat_map(|row| (0..79).map(move |column| (row, column)))
+        .map(|(row, column)| match screen.cell(row, column) {
+            Some(cell) if cell.has_contents() => cell.contents().to_owned(),
+            _ => " ".to_owned(),
+        })
+        .collect()
+}
+
+// spec(Agents calling agents): A called run's question that is longer than that line also takes the lines above it, as many as it needs, so that all of it shows.
+// spec(Agents calling agents): One that needs more lines than the terminal has is denied, and `ap` warns how to approve it.
+#[test]
+fn an_interactive_run_shows_all_of_the_grant_that_a_called_run_asks_for() {
+    let scratch = scratch("called-grant");
+    scratch.build("boss", &fake("POLICY +helper\n"));
+    let context = scratch.root.join("helper");
+    fs::create_dir_all(context.join("data")).unwrap();
+    scratch.build("helper", &fake("SHARE data /data\n"));
+    // Once `helper` is built, `data` becomes a link to a directory outside
+    // its build context, which you haven't approved. Its path alone is wider
+    // than the terminal.
+    let elsewhere = scratch.root.join(format!("elsewhere-{}", "e".repeat(80)));
+    fs::create_dir(&elsewhere).unwrap();
+    fs::remove_dir(context.join("data")).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, context.join("data")).unwrap();
+    let start = |boss: &str| {
+        let arguments = r#"{"agent":"helper","prompt":"put made.txt x"}"#;
+        server::call(&scratch, boss, "start_agent", arguments)
+    };
+
+    // On two lines, the question doesn't fit, so it is denied. Once the run
+    // has ended, `ap` says how to approve it.
+    let mut run = Interactive::start(&scratch, &["boss"], size(2, 80));
+    run.wait_for_report();
+    let (why, failed) = start(&only_run(&scratch));
+    assert!(failed, "{why}");
+    run.type_line("exit");
+    assert_eq!(run.exit_status().code(), Some(STATUS));
+    let screen = run.wait_for("or start the agent yourself with `ap run helper`");
+    assert!(!screen.contains("[y/N]"), "{screen:?}");
+
+    // On 24 lines, the screen shows the whole grant, and a yes approves it.
+    let mut run = Interactive::start(&scratch, &["boss"], size(24, 80));
+    run.wait_for_report();
+    let boss = only_run(&scratch);
+    thread::scope(|scope| {
+        let started = scope.spawn(|| start(&boss));
+        let grant = format!("PATH {}", elsewhere.display());
+        let asked = format!(r"more than you approved:\u{{a}}  {grant}\u{{a}}Approve them?");
+        run.wait_until(&asked, |screen| cells(screen).contains(&asked));
+        run.controller.write_all(b"y").unwrap();
+        let (text, failed) = started.join().unwrap();
+        assert!(!failed, "{text}");
+    });
+    run.type_line("exit");
+    assert_eq!(run.exit_status().code(), Some(STATUS));
+}
+
 /// An MCP server that writes a line to standard error, in red, and opens a
 /// connection that `NETWORK -` blocks.
 const LOUD_SERVER: &str = "#!/bin/sh\nprintf '\\033[31mloud\\n' >&2\nbash -c 'exec 3<>/dev/tcp/blocked.example/443' 2>/dev/null\nexit 0\n";

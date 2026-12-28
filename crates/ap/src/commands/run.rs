@@ -1206,7 +1206,9 @@ fn asker(asking: Option<&Arc<Asking>>, client: Option<&Arc<AskingClient>>) -> As
     match (asking, client) {
         (Some(asking), _) => {
             let asking = Arc::clone(asking);
-            Box::new(move |question| asking.ask_called(question, terminal_size()))
+            Box::new(move |question| {
+                let _ = asking.ask_called(question, terminal_size());
+            })
         }
         (None, Some(client)) => {
             let client = Arc::clone(client);
@@ -2316,14 +2318,15 @@ impl<O: Write, E: Write> Asking<O, E> {
     /// Asks you a called run's question on the bottom row of a terminal of
     /// `size`, unless one is open, or nothing reads your keys, which drops
     /// it, so it says no.
-    fn ask_called(&self, question: calls::Question, size: Size) {
+    fn ask_called(&self, question: calls::Question, size: Size) -> Option<String> {
         let mut asked = self.open();
         if asked.ended {
-            return;
+            return None;
         }
         if let Some((asks, what)) = asked.opening.ask_called(question) {
             asked.show_question(&format!("{asks} [y/N] {what}"), size);
         }
+        None
     }
 
     /// Takes the next `bytes` from your terminal, and returns whether a
@@ -2541,6 +2544,15 @@ fn bottom_line(row: u16, text: &str, columns: u16) -> String {
         "\x1b\\\x1b[?2026l\x1b7\x1b[?6l\x1b[0;10m\x1b(B\x0f\x1b[{row};1H\x1b[2K\
          \x1b[38;2;255;255;255;48;2;0;0;0m{shown}\x1b8"
     )
+}
+
+#[cfg(test)]
+fn wrapped(text: &str, columns: u16) -> Vec<String> {
+    vec![
+        text.chars()
+            .take(columns.saturating_sub(1).into())
+            .collect(),
+    ]
 }
 
 /// Writes output to the run's log, then shows it on `terminal`, so that
@@ -5454,11 +5466,16 @@ mod tests {
     /// A question of `run`, the run `helper-1` of `helper`, that asks a line
     /// feed too.
     fn called_question(run: &Arc<CalledRun>) -> calls::Question {
+        called_question_about(run, "Run `ls`\n")
+    }
+
+    /// A question of `run`, the run `helper-1` of `helper`, about `title`.
+    fn called_question_about(run: &Arc<CalledRun>, title: &str) -> calls::Question {
         let asked = acp::RequestPermission {
             session_id: "helper-1".to_owned(),
             tool_call: acp::ToolCallUpdate {
                 id: "c1".to_owned(),
-                title: Some("Run `ls`\n".to_owned()),
+                title: Some(title.to_owned()),
                 kind: Some(acp::ToolKind::Execute),
                 raw_input: Some(acp::Value::String("ls /home/agent".to_owned())),
                 ..acp::ToolCallUpdate::default()
@@ -5530,6 +5547,65 @@ mod tests {
         asking.ask_called(called_question(&late), SIZE);
         assert_eq!(late.answered().as_deref(), Some("reject_once"));
         assert_eq!(stdout.take(), "");
+    }
+
+    // spec(Agents calling agents): A called run's question that is longer than that line also takes the lines above it, as many as it needs, so that all of it shows.
+    // spec(Agents calling agents): One that needs more lines than the terminal has is denied, and `ap` warns how to approve it.
+    #[test]
+    fn a_called_run_s_question_shows_whole_or_is_denied() {
+        let stdout = Sent::default();
+        let asking = Asking::new(stdout.clone(), Sent::default(), None);
+        // The Agentfile's path fills a line of its own, before the grant.
+        let agentfile = format!("/home/me/{}/Agentfile", "a".repeat(80));
+        let title = format!(
+            "{agentfile} asks for more than you approved:\n  PATH /home/me/private\nApprove them?"
+        );
+        let question = format!(
+            "ap: approve for agent helper, run helper-1? [y/N] {}",
+            title.replace('\n', r"\u{a}")
+        );
+        // Each line stops before the last column.
+        let lines = [&question[..79], &question[79..158], &question[158..]];
+        let drawn = |rows: u16, lines: [&str; 3]| -> String {
+            (rows - 2..)
+                .zip(lines)
+                .map(|(row, line)| on_row(row, line))
+                .collect()
+        };
+
+        // On 24 rows, and on 3, which it fills.
+        for size in [SIZE, Size { rows: 3, ..SIZE }] {
+            let run = Arc::default();
+            let denied = asking.ask_called(called_question_about(&run, &title), size);
+            assert_eq!(denied, None);
+            assert_eq!(stdout.take(), drawn(size.rows, lines));
+            assert_eq!(run.answered(), None);
+            // Your key answers it, and clears each of its lines.
+            assert!(asking.answer(b"y"));
+            assert_eq!(run.answered().as_deref(), Some("allow_once"));
+            assert_eq!(stdout.take(), drawn(size.rows, [""; 3]));
+        }
+
+        // On 2 rows it is denied, and draws nothing, so no key says yes to it.
+        let run = Arc::default();
+        let small = Size { rows: 2, ..SIZE };
+        let denied = asking.ask_called(called_question_about(&run, &title), small);
+        assert_eq!(
+            denied.as_deref(),
+            Some(
+                "ap: denied what agent helper asked in run helper-1, because the question doesn't fit your terminal. To approve it, use a larger terminal, or start the agent yourself with `ap run helper`"
+            )
+        );
+        assert_eq!(run.answered().as_deref(), Some("reject_once"));
+        assert_eq!(stdout.take(), "");
+        assert!(!asking.answer(b"y"));
+    }
+
+    #[test]
+    fn a_line_of_wide_characters_stops_before_the_last_column_too() {
+        // Each takes 2 columns, so 4 fill 8 of the 9 before the last.
+        assert_eq!(wrapped("界界界界界a", 10), ["界界界界", "界a"]);
+        assert_eq!(wrapped("a界界界界b", 10), ["a界界界界", "b"]);
     }
 
     // spec(Agents calling agents): One question is open at a time, and a called run's question that arrives while one is open is denied.

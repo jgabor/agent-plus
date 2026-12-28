@@ -299,9 +299,9 @@ hold text that the source sends, and an error shows no more of them than
 that. When `git` lists more than 16 MiB of refs for a source, the build fails
 with an error that says so.
 
-On Linux, `git` holds no more than 3 GiB of data in memory for a source, and
-neither does any program that it starts. A source that needs more, such as one
-that lists 100 million refs, fails with an error that says so.
+`git` holds no more than 3 GiB of data in memory for a source, and neither
+does any program that it starts. A source that needs more, such as one that
+lists 100 million refs, fails with an error that says so.
 
 A subdirectory that a remote source's commit doesn't have is an error that
 names it. `ap build` does not fetch a remote source's submodules, so what it

@@ -18,8 +18,8 @@
 //! downloads no pack from a URI that the remote names. Either way `git` may
 //! use only the `https` and `ssh` transports, asks no other remote for an
 //! object, checks every object it receives, checks nothing out, runs no
-//! hook, and holds no object larger than [`MAX_OBJECT`] in memory. On Linux,
-//! no `git` holds more than [`MAX_DATA`] in all. Of what `git` writes, `ap`
+//! hook, and holds no object larger than [`MAX_OBJECT`] in memory, and no
+//! `git` holds more than [`MAX_DATA`] in all. Of what `git` writes, `ap`
 //! holds the last [`MAX_SAID`] of its messages, and at most [`MAX_PRINTED`]
 //! of the rest.
 //!
@@ -109,6 +109,11 @@ const MAX_PRINTED: usize = 16 << 20;
 /// then each takes twice as much. The limit also covers an object of
 /// [`MAX_OBJECT`], its base, and its delta.
 const MAX_DATA: u64 = 3 << 30;
+
+/// How often macOS checks the physical memory footprint of `git` and the
+/// programs that it starts.
+#[cfg(target_os = "macos")]
+const WATCH_INTERVAL: std::time::Duration = std::time::Duration::from_millis(10);
 
 /// The least that an object takes in a clone: 28 bytes in the pack's index,
 /// and in the pack a byte before a zlib stream, which is at least 8.
@@ -530,7 +535,7 @@ impl Work {
     /// certificates you trust, stays. It speaks English, so that [`ASKED`],
     /// [`REDIRECTED`], and [`NO_MEMORY`] read what it says, and holds no more
     /// than an object of [`MAX_OBJECT`], its base, and its delta at once,
-    /// beside a cache of 96 MiB. On Linux, it holds at most [`MAX_DATA`].
+    /// beside a cache of 96 MiB, and holds at most [`MAX_DATA`] in all.
     fn with(&self, mut command: Command, credentials: Credentials) -> Command {
         crate::unblock_signals(&mut command);
         #[cfg(target_os = "linux")]
@@ -717,7 +722,8 @@ impl Drop for Work {
 /// Limits the data that the process `command` starts, and each that it starts
 /// in turn, holds in memory to [`MAX_DATA`], or to less if `ap` has a lower
 /// limit. A limit on the address space would also count what a credential
-/// helper's runtime reserves and never uses. macOS counts that in both.
+/// helper's runtime reserves and never uses. macOS counts that in both, so
+/// [`watch`] limits it there instead.
 #[cfg(target_os = "linux")]
 fn limit_data(command: &mut Command) {
     use std::os::unix::process::CommandExt;
@@ -742,15 +748,182 @@ fn limit_data(command: &mut Command) {
     }
 }
 
+/// Calls one of `libproc`'s PID-listing functions (`proc_listpgrppids` or
+/// `proc_listchildpids`), which returns the number of `pid_t` values written,
+/// growing the buffer if it fills.
+#[cfg(target_os = "macos")]
+fn list_pids(call: impl Fn(*mut libc::c_void, libc::c_int) -> libc::c_int) -> Vec<libc::pid_t> {
+    const MAX_PIDS: usize = 1 << 16;
+    let mut pids = vec![0 as libc::pid_t; 64];
+    loop {
+        let Ok(bytes) = libc::c_int::try_from(
+            pids.len()
+                .saturating_mul(std::mem::size_of::<libc::pid_t>()),
+        ) else {
+            return Vec::new();
+        };
+        let count = call(pids.as_mut_ptr().cast(), bytes);
+        if count <= 0 {
+            return Vec::new();
+        }
+        let count = count as usize;
+        if count < pids.len() || pids.len() >= MAX_PIDS {
+            pids.truncate(count.min(pids.len()));
+            pids.retain(|&pid| pid > 0);
+            return pids;
+        }
+        pids.resize(pids.len().saturating_mul(2).min(MAX_PIDS), 0);
+    }
+}
+
+/// The physical memory footprint of `pid`, in bytes, or `None` when `pid` is
+/// gone or can't be read.
+#[cfg(target_os = "macos")]
+fn footprint(pid: libc::pid_t) -> Option<u64> {
+    // SAFETY: `rusage_info_v0` is a plain C struct of integers.
+    let mut info: libc::rusage_info_v0 = unsafe { std::mem::zeroed() };
+    let buffer = (&raw mut info).cast::<libc::rusage_info_t>();
+    // SAFETY: `info` matches `RUSAGE_INFO_V0` and outlives the call.
+    let ok = unsafe { libc::proc_pid_rusage(pid, libc::RUSAGE_INFO_V0, buffer) };
+    (ok == 0).then_some(info.ri_phys_footprint)
+}
+
+/// `root`, every process in its process group or any group a descendant moved
+/// into, and every descendant started by any of them.
+#[cfg(target_os = "macos")]
+fn tracked_pids(
+    root: libc::pid_t,
+    own_pid: libc::pid_t,
+    own_group: libc::pid_t,
+    groups: &mut BTreeSet<libc::pid_t>,
+) -> Vec<libc::pid_t> {
+    fn push(
+        found: &mut Vec<libc::pid_t>,
+        seen: &mut BTreeSet<libc::pid_t>,
+        own_pid: libc::pid_t,
+        pid: libc::pid_t,
+    ) {
+        if pid > 0 && pid != own_pid && seen.insert(pid) {
+            found.push(pid);
+        }
+    }
+    let mut found = Vec::new();
+    let mut seen = BTreeSet::new();
+    push(&mut found, &mut seen, own_pid, root);
+    let mut empty = Vec::new();
+    for &group in groups.iter() {
+        // SAFETY: `list_pids` passes a valid writable buffer of `bytes` bytes.
+        let members = list_pids(|buf, bytes| unsafe { libc::proc_listpgrppids(group, buf, bytes) });
+        if members.is_empty() && group != root {
+            empty.push(group);
+        }
+        for pid in members {
+            push(&mut found, &mut seen, own_pid, pid);
+        }
+    }
+    for group in empty {
+        groups.remove(&group);
+    }
+    let mut index = 0;
+    while index < found.len() {
+        let parent = found[index];
+        index += 1;
+        // SAFETY: `getpgid` takes any pid and returns -1 on error.
+        let group = unsafe { libc::getpgid(parent) };
+        if group > 0 && group != own_group && groups.insert(group) {
+            // SAFETY: `list_pids` passes a valid writable buffer of `bytes` bytes.
+            for pid in list_pids(|buf, bytes| unsafe { libc::proc_listpgrppids(group, buf, bytes) })
+            {
+                push(&mut found, &mut seen, own_pid, pid);
+            }
+        }
+        // SAFETY: `list_pids` passes a valid writable buffer of `bytes` bytes.
+        for child in list_pids(|buf, bytes| unsafe { libc::proc_listchildpids(parent, buf, bytes) })
+        {
+            push(&mut found, &mut seen, own_pid, child);
+        }
+    }
+    found
+}
+
+/// Stops every process in `groups` and every descendant of `root`.
+///
+/// On macOS, a signal to a process group reaches members one at a time, so
+/// holding each group still with `SIGSTOP` first keeps a shell from seeing a
+/// child die and starting another before its own kill.
+#[cfg(target_os = "macos")]
+fn stop_all(
+    root: libc::pid_t,
+    own_pid: libc::pid_t,
+    own_group: libc::pid_t,
+    groups: &mut BTreeSet<libc::pid_t>,
+) {
+    for &group in groups.iter() {
+        // SAFETY: `group` is positive and never `own_group`.
+        unsafe { libc::killpg(group, libc::SIGSTOP) };
+    }
+    let pids = tracked_pids(root, own_pid, own_group, groups);
+    for &group in groups.iter() {
+        // SAFETY: `group` is positive and never `own_group`.
+        unsafe { libc::killpg(group, libc::SIGSTOP) };
+    }
+    for &pid in &pids {
+        // SAFETY: `pid` is positive and never `own_pid`.
+        unsafe { libc::kill(pid, libc::SIGKILL) };
+    }
+    for &group in groups.iter() {
+        // SAFETY: `group` is positive and never `own_group`.
+        while unsafe { libc::killpg(group, libc::SIGKILL) } == 0 {
+            thread::yield_now();
+        }
+    }
+}
+
+/// Watches the physical memory footprint of `root` and every program it starts,
+/// stopping them all and returning `true` if any goes past `limit`.
+#[cfg(target_os = "macos")]
+fn watch(root: libc::pid_t, limit: u64, stop: std::sync::mpsc::Receiver<()>) -> bool {
+    let own_pid = std::process::id() as libc::pid_t;
+    // SAFETY: `getpgrp` has no preconditions.
+    let own_group = unsafe { libc::getpgrp() };
+    let mut groups = BTreeSet::from([root]);
+    loop {
+        let pids = tracked_pids(root, own_pid, own_group, &mut groups);
+        if pids
+            .iter()
+            .any(|&pid| footprint(pid).is_some_and(|used| used > limit))
+        {
+            stop_all(root, own_pid, own_group, &mut groups);
+            return true;
+        }
+        match stop.recv_timeout(WATCH_INTERVAL) {
+            Ok(()) | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return false,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+        }
+    }
+}
+
 /// What `git <what>` printed, once it succeeded. More than [`MAX_PRINTED`]
 /// is an error, and an error holds the last [`MAX_SAID`] of its messages.
-fn run(mut command: Command, what: &str) -> io::Result<Vec<u8>> {
+fn run(command: Command, what: &str) -> io::Result<Vec<u8>> {
+    run_with_limit(command, what, MAX_DATA)
+}
+
+/// [`run`], enforcing `limit` bytes of physical memory per process on macOS.
+fn run_with_limit(mut command: Command, what: &str, limit: u64) -> io::Result<Vec<u8>> {
+    #[cfg(not(target_os = "macos"))]
+    let _ = limit;
     let none = || {
         Err(io::Error::new(
             io::ErrorKind::NotFound,
             "`ap build` needs `git` on your host to fetch a remote source, and there is none",
         ))
     };
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::unix::process::CommandExt;
+        command.process_group(0);
+    }
     command.stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut git = match command.spawn() {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return none(),
@@ -759,22 +932,49 @@ fn run(mut command: Command, what: &str) -> io::Result<Vec<u8>> {
     let (Some(stdout), Some(stderr)) = (git.stdout.take(), git.stderr.take()) else {
         return Err(io::Error::other("git has no output to read"));
     };
+    #[cfg(target_os = "macos")]
+    let pid = git.id();
     let mut printed = Vec::new();
-    let (read, said) = thread::scope(|scope| {
+    let (read, said, exited, exceeded) = thread::scope(|scope| {
         let said = scope.spawn(|| last(stderr, MAX_SAID));
+        #[cfg(target_os = "macos")]
+        let (stop_tx, stop_rx) = std::sync::mpsc::channel();
+        #[cfg(target_os = "macos")]
+        let watched = scope.spawn(move || watch(pid as libc::pid_t, limit, stop_rx));
         // This closes the pipe, so a `git` with more to print ends.
         let read = stdout
             .take(MAX_PRINTED as u64 + 1)
             .read_to_end(&mut printed);
-        (read, said.join())
+        let said = said.join();
+        #[cfg(target_os = "macos")]
+        let (exited, exceeded) = {
+            // Wait without reaping so `pid` and its process group stay
+            // reserved until `watch` stops.
+            let exited = crate::runs::wait_for_exit(pid, None);
+            drop(stop_tx);
+            let exceeded = watched
+                .join()
+                .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+            (exited, exceeded)
+        };
+        #[cfg(not(target_os = "macos"))]
+        let (exited, exceeded): (io::Result<bool>, bool) = (Ok(true), false);
+        (read, said, exited, exceeded)
     });
     let status = git.wait()?;
+    exited?;
     read?;
     let (said, cut) = said.unwrap_or_else(|panic| std::panic::resume_unwind(panic))?;
     if printed.len() > MAX_PRINTED {
         return Err(io::Error::other(format!(
             "git {what} printed more than {} MiB, the most that `ap` reads",
             MAX_PRINTED >> 20
+        )));
+    }
+    if exceeded {
+        return Err(io::Error::other(format!(
+            "git {what} used more than {} GiB of memory, the most that `ap` allows",
+            MAX_DATA >> 30
         )));
     }
     if !status.success() {
@@ -790,9 +990,7 @@ fn run(mut command: Command, what: &str) -> io::Result<Vec<u8>> {
         };
         let because = if own().any(|line| line.contains(REDIRECTED)) {
             ", because the source redirected".to_string()
-        } else if cfg!(target_os = "linux")
-            && own().any(|line| line.to_ascii_lowercase().contains(NO_MEMORY))
-        {
+        } else if own().any(|line| line.to_ascii_lowercase().contains(NO_MEMORY)) {
             // `ap` may itself have a lower limit, or the host less left.
             let most = MAX_DATA >> 30;
             format!(", because it ran out of memory, and may have at most {most} GiB")
@@ -2408,17 +2606,14 @@ mod tests {
         const REDIRECTS: &str = "The requested URL returned error: 302";
         const ELSEWHERE: &str = ", because the source redirected";
         const TAKES: &str = "fatal: Out of memory, calloc failed";
-        let took = match cfg!(target_os = "linux") {
-            true => ", because it ran out of memory, and may have at most 3 GiB",
-            false => "",
-        };
+        const TOOK: &str = ", because it ran out of memory, and may have at most 3 GiB";
         let lines = "yes 'remote: noise' | head -c 100000; echo";
         let line = "printf 'remote: '; head -c 100000 /dev/zero | tr '\\0' x";
         for (long, last, asks, because) in [
             (lines, ASKS, true, ""),
             (lines, REDIRECTS, false, ELSEWHERE),
-            (lines, TAKES, false, took),
-            (lines, "xmalloc: out of memory", false, took),
+            (lines, TAKES, false, TOOK),
+            (lines, "xmalloc: out of memory", false, TOOK),
             (line, ASKS, false, ""),
             (line, REDIRECTS, false, ""),
             (line, TAKES, false, ""),
@@ -2794,6 +2989,82 @@ mod tests {
         assert_eq!(
             check("0123456789abcdef0123456789abcdef01234567 is larger than the limit"),
             object
+        );
+    }
+
+    /// On macOS, [`run_with_limit`] stops a process that goes past the memory
+    /// limit, stops a descendant that moved into its own session, and lets a
+    /// process within the limit finish.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn watch_stops_processes_past_the_memory_limit() {
+        use std::os::unix::process::CommandExt;
+
+        const MODE: &str = "AP_SOURCE_WATCH_MODE";
+        const TEST: &str = "source::tests::watch_stops_processes_past_the_memory_limit";
+        let exe = std::env::current_exe().unwrap();
+        if let Ok(mode) = std::env::var(MODE) {
+            match mode.as_str() {
+                "hold" => {
+                    let mut held = vec![1u8; 48 << 20];
+                    std::hint::black_box(&mut held);
+                    // Guard against a hang if the watcher didn't stop us.
+                    let (_keep, wait) = std::sync::mpsc::channel::<()>();
+                    let _ = wait.recv_timeout(std::time::Duration::from_secs(60));
+                }
+                "fit" => {
+                    let mut held = vec![1u8; 8 << 20];
+                    std::hint::black_box(&mut held);
+                    crate::output::println("ok");
+                }
+                "setsid-child" => {
+                    let mut child = Command::new(&exe);
+                    child
+                        .args(["--exact", "--nocapture", TEST])
+                        .env(MODE, "hold")
+                        .stdin(Stdio::null());
+                    // SAFETY: `setsid` is async-signal-safe and takes no pointers.
+                    unsafe {
+                        child.pre_exec(|| {
+                            if libc::setsid() == -1 {
+                                return Err(io::Error::last_os_error());
+                            }
+                            Ok(())
+                        });
+                    }
+                    let mut spawned = child.spawn().unwrap();
+                    let _ = spawned.wait();
+                }
+                other => panic!("unexpected mode {other}"),
+            }
+            return;
+        }
+
+        let helper = |mode: &str| {
+            let mut command = Command::new(&exe);
+            command
+                .args(["--exact", "--nocapture", TEST])
+                .env(MODE, mode)
+                .stdin(Stdio::null());
+            command
+        };
+
+        let expected = "git ls-remote used more than 3 GiB of memory, the most that `ap` allows";
+        // Direct child past the limit.
+        let error = run_with_limit(helper("hold"), "ls-remote", 32 << 20).unwrap_err();
+        assert_eq!(error.to_string(), expected);
+
+        // Descendant in a new session past the limit; it inherits stderr, so
+        // `run_with_limit` returning proves it was stopped too.
+        let error = run_with_limit(helper("setsid-child"), "ls-remote", 32 << 20).unwrap_err();
+        assert_eq!(error.to_string(), expected);
+
+        // Within the limit succeeds.
+        let out = run_with_limit(helper("fit"), "ls-remote", 64 << 20).unwrap();
+        assert!(
+            String::from_utf8_lossy(&out).contains("ok"),
+            "{}",
+            String::from_utf8_lossy(&out)
         );
     }
 }

@@ -327,61 +327,364 @@ fn list_refs(scratch: &Scratch, remote: &Remote, refs: u32) {
     file.flush().unwrap();
 }
 
-/// A remote lists as many refs as 19 million here to a `git` that asks which
-/// commit a ref names. A server that speaks only git's first protocol, over
-/// `ssh`, lists them to one that fetches a commit too.
-// spec(Sources): On Linux, `git` holds no more than 3 GiB of data in memory for a source, and neither does any program that it starts.
+/// Serializes the macOS multi-GiB ref-list tests so they don't peak at once.
+#[cfg(target_os = "macos")]
+static REFS_MEMORY: Mutex<()> = Mutex::new(());
+
+/// Encodes `body` as one git pkt-line.
+#[cfg(target_os = "macos")]
+fn pkt_line(body: &[u8]) -> Vec<u8> {
+    let mut line = format!("{:04x}", body.len() + 4).into_bytes();
+    line.extend_from_slice(body);
+    line
+}
+
+/// Streams `refs` synthetic refs of the form `refs/changes/<n>/1` for `head`,
+/// invoking `emit` with each batch of pkt-lines.
+#[cfg(target_os = "macos")]
+fn stream_refs(
+    head: &str,
+    refs: u32,
+    mut emit: impl FnMut(&[u8]) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    use std::io::Write;
+
+    let mut batch = Vec::with_capacity(64 << 10);
+    for change in 0..refs {
+        // 4 hex length + 40 hex oid + ' ' + "refs/changes/" (13) + 8 digits + "/1\n" (3) = 69 = 0x0045.
+        writeln!(batch, "0045{head} refs/changes/{change:08}/1").unwrap();
+        if batch.len() >= 60 << 10 {
+            emit(&batch)?;
+            batch.clear();
+        }
+    }
+    if !batch.is_empty() {
+        emit(&batch)?;
+    }
+    Ok(())
+}
+
+/// Serves `remote` over HTTPS with git's protocol v2, streaming `refs`
+/// synthetic refs on `ls-refs` and answering `fetch` from `remote.bare`.
+#[cfg(target_os = "macos")]
+fn many_refs_https(remote: &Remote, refs: u32) -> String {
+    use std::net::TcpListener;
+    use std::thread;
+
+    use rustls::{ServerConnection, StreamOwned};
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let bare = remote.bare.clone();
+    let head = remote.head().to_string();
+    let config = common::tls_config();
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(stream) = stream else { continue };
+            let config = config.clone();
+            let bare = bare.clone();
+            let head = head.clone();
+            thread::spawn(move || {
+                let connection = ServerConnection::new(config).unwrap();
+                let mut tls = StreamOwned::new(connection, stream);
+                let _ = serve_many_refs_https(&mut tls, &bare, &head, refs);
+            });
+        }
+    });
+    format!("https://localhost:{port}/tools.git")
+}
+
+#[cfg(target_os = "macos")]
+fn serve_many_refs_https(
+    stream: &mut (impl std::io::Read + std::io::Write),
+    bare: &Path,
+    head: &str,
+    refs: u32,
+) -> std::io::Result<()> {
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::process::Stdio;
+    use std::thread;
+
+    let mut reader = BufReader::new(stream);
+    loop {
+        let mut request = String::new();
+        if reader.read_line(&mut request)? == 0 {
+            return Ok(());
+        }
+        let method = request.split_whitespace().next().unwrap_or("").to_string();
+        let mut content_length = None;
+        let mut chunked = false;
+        loop {
+            let mut header = String::new();
+            reader.read_line(&mut header)?;
+            let header = header.trim_end();
+            if header.is_empty() {
+                break;
+            }
+            if let Some((name, value)) = header.split_once(':') {
+                let value = value.trim();
+                if name.eq_ignore_ascii_case("content-length") {
+                    content_length = value.parse::<usize>().ok();
+                } else if name.eq_ignore_ascii_case("transfer-encoding")
+                    && value.to_ascii_lowercase().contains("chunked")
+                {
+                    chunked = true;
+                }
+            }
+        }
+        let mut body = Vec::new();
+        if chunked {
+            loop {
+                let mut size = String::new();
+                reader.read_line(&mut size)?;
+                let size = usize::from_str_radix(size.trim(), 16).unwrap_or(0);
+                let mut chunk = vec![0; size + 2];
+                reader.read_exact(&mut chunk)?;
+                if size == 0 {
+                    break;
+                }
+                body.extend_from_slice(&chunk[..size]);
+            }
+        } else if let Some(length) = content_length {
+            body.resize(length, 0);
+            reader.read_exact(&mut body)?;
+        }
+
+        let stream = reader.get_mut();
+        if method == "GET" {
+            let mut advertisement = Vec::new();
+            advertisement.extend_from_slice(&pkt_line(b"# service=git-upload-pack\n"));
+            advertisement.extend_from_slice(b"0000");
+            advertisement.extend_from_slice(&pkt_line(b"version 2\n"));
+            advertisement.extend_from_slice(&pkt_line(b"ls-refs\n"));
+            advertisement.extend_from_slice(&pkt_line(b"fetch=shallow\n"));
+            advertisement.extend_from_slice(b"0000");
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\n\
+                 Content-Type: application/x-git-upload-pack-advertisement\r\n\
+                 Content-Length: {}\r\n\r\n",
+                advertisement.len()
+            )?;
+            stream.write_all(&advertisement)?;
+            stream.flush()?;
+        } else if body
+            .windows(b"command=ls-refs".len())
+            .any(|window| window == b"command=ls-refs")
+        {
+            stream.write_all(
+                b"HTTP/1.1 200 OK\r\n\
+                  Content-Type: application/x-git-upload-pack-result\r\n\
+                  Transfer-Encoding: chunked\r\n\r\n",
+            )?;
+            let mut send_chunk = |data: &[u8]| -> std::io::Result<()> {
+                write!(stream, "{:x}\r\n", data.len())?;
+                stream.write_all(data)?;
+                stream.write_all(b"\r\n")
+            };
+            send_chunk(&pkt_line(
+                format!("{head} HEAD symref-target:refs/heads/main\n").as_bytes(),
+            ))?;
+            stream_refs(head, refs, &mut send_chunk)?;
+            send_chunk(&pkt_line(format!("{head} refs/heads/main\n").as_bytes()))?;
+            send_chunk(b"0000")?;
+            stream.write_all(b"0\r\n\r\n")?;
+            stream.flush()?;
+        } else {
+            let mut child = Command::new("git")
+                .args(["upload-pack", "--stateless-rpc"])
+                .arg(bare)
+                .env("GIT_PROTOCOL", "version=2")
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .spawn()?;
+            let mut stdin = child.stdin.take().unwrap();
+            let writer = thread::spawn(move || stdin.write_all(&body));
+            let output = child.wait_with_output()?;
+            let _ = writer.join();
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\n\
+                 Content-Type: application/x-git-upload-pack-result\r\n\
+                 Content-Length: {}\r\n\r\n",
+                output.stdout.len()
+            )?;
+            stream.write_all(&output.stdout)?;
+            stream.flush()?;
+        }
+    }
+}
+
+/// Streams `refs` synthetic refs in git's first protocol over loopback TCP,
+/// for `git fetch` via a fake `ssh`.
+#[cfg(target_os = "macos")]
+fn many_refs_ssh_v0(head: &str, refs: u32) -> u16 {
+    use std::io::Write;
+    use std::net::TcpListener;
+    use std::thread;
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let head = head.to_string();
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { continue };
+            let head = head.clone();
+            thread::spawn(move || {
+                let first = format!(
+                    "{head} HEAD\0multi_ack thin-pack side-band side-band-64k ofs-delta \
+                     shallow deepen-since deepen-not deepen-relative no-progress include-tag \
+                     multi_ack_detailed allow-tip-sha1-in-want allow-reachable-sha1-in-want \
+                     symref=HEAD:refs/heads/main\n"
+                );
+                if stream.write_all(&pkt_line(first.as_bytes())).is_err() {
+                    return;
+                }
+                if stream_refs(&head, refs, |batch| stream.write_all(batch)).is_err() {
+                    return;
+                }
+                let _ = stream.write_all(&pkt_line(format!("{head} refs/heads/main\n").as_bytes()));
+                let _ = stream.write_all(b"0000");
+                let _ = stream.flush();
+            });
+        }
+    });
+    port
+}
+
+/// A remote lists more refs than the 3 GiB limit allows to a `git` that asks
+/// which commit a ref names, and to one that fetches a commit over git's first
+/// protocol. A program that `git` starts is held to the same limit.
+// spec(Sources): `git` holds no more than 3 GiB of data in memory for a source, and neither does any program that it starts.
 // spec(Sources): A source that needs more, such as one that lists 100 million refs, fails with an error that says so.
-#[cfg(target_os = "linux")]
 #[test]
 fn the_refs_a_source_lists_can_t_use_up_the_memory() {
-    let scratch = Scratch::new("repo-refs-too-many");
-    let remote = Remote::new(&scratch, "tools");
-    list_refs(&scratch, &remote, 600_000);
-    let limit = scratch.root.join("limit");
-    let ssh = scratch.root.join("bin/ssh");
-    fs::write(
-        &ssh,
-        format!(
-            "#!/bin/sh\n\
-             ulimit -Hd > {}\n\
-             unset GIT_PROTOCOL\n\
-             for command; do :; done\n\
-             exec sh -c \"git ${{command#git-}}\"\n",
-            limit.display()
-        ),
-    )
-    .unwrap();
-    fs::set_permissions(&ssh, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
-    let first = format!("ssh://localhost{}", remote.bare.display());
-    let pinned = format!("{first}@{}", remote.head());
-    for (url, source, what) in [
-        (&remote.url, &remote.url, "ls-remote"),
-        (&first, &pinned, "fetch"),
-    ] {
-        let dir = scratch.project("notes", &with_repo(&format!("REPO {source}\n")));
+    #[cfg(target_os = "macos")]
+    if let Some(bytes) = std::env::var("AP_HOLD_MEMORY")
+        .ok()
+        .and_then(|value| value.parse::<usize>().ok())
+    {
+        let mut held = vec![1u8; bytes];
+        std::hint::black_box(&mut held);
+        // Guard against a hang if the limit didn't stop this process.
+        let (_keep, wait) = std::sync::mpsc::channel::<()>();
+        let _ = wait.recv_timeout(std::time::Duration::from_secs(60));
+        return;
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        let scratch = Scratch::new("repo-refs-too-many");
+        let remote = Remote::new(&scratch, "tools");
+        list_refs(&scratch, &remote, 600_000);
+        let limit = scratch.root.join("limit");
+        let ssh = scratch.root.join("bin/ssh");
+        fs::write(
+            &ssh,
+            format!(
+                "#!/bin/sh\n\
+                 ulimit -Hd > {}\n\
+                 unset GIT_PROTOCOL\n\
+                 for command; do :; done\n\
+                 exec sh -c \"git ${{command#git-}}\"\n",
+                limit.display()
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&ssh, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        let first = format!("ssh://localhost{}", remote.bare.display());
+        let pinned = format!("{first}@{}", remote.head());
+        for (url, source, what) in [
+            (&remote.url, &remote.url, "ls-remote"),
+            (&first, &pinned, "fetch"),
+        ] {
+            let dir = scratch.project("notes", &with_repo(&format!("REPO {source}\n")));
+            let output = scratch.ap_granting(&dir, &["build"], &[], "");
+            let message = stderr(&output);
+            assert_eq!(output.status.code(), Some(1), "{message}");
+            let failed = format!(
+                "Agentfile:3: {url}: git {what} failed, because it ran out of memory, and may have at most 3 GiB: "
+            );
+            assert!(message.starts_with(&failed), "{message}");
+            assert!(source_lines(&dir).is_empty());
+        }
+        // What `git` starts has its limit.
+        assert_eq!(fs::read_to_string(&limit).unwrap(), "98304\n");
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        let _guard = REFS_MEMORY.lock().unwrap_or_else(|e| e.into_inner());
+        let scratch = Scratch::new("repo-refs-too-many");
+        let remote = Remote::new(&scratch, "tools");
+        let https = many_refs_https(&remote, 18_000_000);
+        let port = many_refs_ssh_v0(remote.head(), 9_000_000);
+        let ssh = scratch.root.join("bin/ssh");
+        fs::write(
+            &ssh,
+            format!("#!/bin/sh\nexec /usr/bin/nc 127.0.0.1 {port}\n"),
+        )
+        .unwrap();
+        fs::set_permissions(&ssh, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        let first = "ssh://localhost/tools.git".to_string();
+        let pinned = format!("{first}@{}", remote.head());
+        for (url, source, what) in [(&https, &https, "ls-remote"), (&first, &pinned, "fetch")] {
+            let dir = scratch.project("notes", &with_repo(&format!("REPO {source}\n")));
+            let output = scratch.ap_granting(&dir, &["build"], &[], "");
+            let message = stderr(&output);
+            assert_eq!(output.status.code(), Some(1), "{message}");
+            let expected = format!(
+                "Agentfile:3: {url}: git {what} used more than 3 GiB of memory, the most that `ap` allows\n"
+            );
+            assert_eq!(message, expected);
+            assert!(source_lines(&dir).is_empty());
+        }
+
+        // A program that `git` starts is stopped past the same 3 GiB limit.
+        // Redirecting the test binary's stdout keeps the harness banner from
+        // ending `git fetch` with a protocol error while the shell holds the
+        // pipe open.
+        let exe = std::env::current_exe().unwrap();
+        fs::write(
+            &ssh,
+            format!(
+                "#!/bin/sh\nAP_HOLD_MEMORY={} '{}' --exact the_refs_a_source_lists_can_t_use_up_the_memory --nocapture >/dev/null\n",
+                (3usize << 30) + (128 << 20),
+                exe.display()
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&ssh, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        let dir = scratch.project("child", &with_repo(&format!("REPO {pinned}\n")));
         let output = scratch.ap_granting(&dir, &["build"], &[], "");
         let message = stderr(&output);
         assert_eq!(output.status.code(), Some(1), "{message}");
-        let failed = format!(
-            "Agentfile:3: {url}: git {what} failed, because it ran out of memory, and may have at most 3 GiB: "
+        let expected = format!(
+            "Agentfile:3: {first}: git fetch used more than 3 GiB of memory, the most that `ap` allows\n"
         );
-        assert!(message.starts_with(&failed), "{message}");
+        assert_eq!(message, expected);
         assert!(source_lines(&dir).is_empty());
     }
-    // What `git` starts has its limit.
-    assert_eq!(fs::read_to_string(&limit).unwrap(), "98304\n");
 }
 
 /// In December 2026, chromium/src listed 10.4 million refs, the most of the
 /// repositories that were counted. This one lists as many as 10.5 million.
-#[cfg(target_os = "linux")]
 #[test]
 fn a_source_with_as_many_refs_as_the_largest_still_builds() {
+    #[cfg(target_os = "macos")]
+    let _guard = REFS_MEMORY.lock().unwrap_or_else(|e| e.into_inner());
     let scratch = Scratch::new("repo-refs-many");
     let remote = Remote::new(&scratch, "tools");
-    list_refs(&scratch, &remote, 328_125);
-    let url = &remote.url;
+    #[cfg(target_os = "linux")]
+    let url = {
+        list_refs(&scratch, &remote, 328_125);
+        remote.url.clone()
+    };
+    #[cfg(target_os = "macos")]
+    let url = many_refs_https(&remote, 10_500_000);
     let dir = scratch.project("notes", &with_repo(&format!("REPO {url}\n")));
     let output = scratch.ap_granting(&dir, &["build"], &[], "");
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));

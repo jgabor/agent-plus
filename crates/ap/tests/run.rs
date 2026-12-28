@@ -1379,6 +1379,38 @@ impl KeptRepo {
         );
     }
 
+    /// Writes the agent's file at `path` in the home's tree, with a record
+    /// for it and for each directory above it. Unlike `agent`, this reads
+    /// nothing back, so the file can be a large sparse one.
+    fn write(&self, path: &str, data: &[u8]) -> File {
+        let mut lines = String::new();
+        for (end, _) in path.match_indices('/') {
+            lines += &format!("DIR \"{}\" 755\n", &path[..end]);
+        }
+        self.record(&(lines + &format!("FILE \"{path}\" 644\n")));
+        let to = self.home().join("tree").join(path);
+        fs::create_dir_all(to.parent().unwrap()).unwrap();
+        fs::write(&to, data).unwrap();
+        File::options().write(true).open(to).unwrap()
+    }
+
+    /// Checks whether the next rebuild `keeps` the agent's copy or moves it
+    /// to the new commit.
+    fn settles(&self, what: &str, keeps: bool) {
+        println!("{what}");
+        self.rebuild();
+        self.run();
+        assert_eq!(self.moved_in(), keeps, "{what}");
+        assert_eq!(self.records().is_empty(), !keeps, "{what}");
+    }
+
+    /// Starts over with no state, at a new commit.
+    fn start_over(&self) {
+        self.reset();
+        self.rebuild();
+        self.run();
+    }
+
     /// Adds `lines` to the home's records.
     fn record(&self, lines: &str) {
         let records = File::options()
@@ -1528,13 +1560,7 @@ fn a_repository_with_no_work_moves_to_the_rebuild_s_commit() {
         fs::write(repo.join(".git/info/attributes"), "* filter=run\n").unwrap();
     });
     // The agent's own git ignores this everywhere.
-    let ignore = "upper/.config/git/ignore";
-    let tree = kept.home().join("tree");
-    fs::create_dir_all(tree.join(ignore).parent().unwrap()).unwrap();
-    fs::write(tree.join(ignore), "*~\n").unwrap();
-    kept.record(&format!(
-        "DIR \"upper/.config\" 755\nDIR \"upper/.config/git\" 755\nFILE \"{ignore}\" 644\n"
-    ));
+    kept.write("upper/.config/git/ignore", b"*~\n");
     assert!(!kept.records().is_empty());
     let commit = kept.rebuild();
     assert!(old.exists(), "the home still shows the old layer");
@@ -1568,9 +1594,7 @@ fn keeps_the_copy(name: &str, works: &[Work]) {
     for (n, (what, work, status)) in works.iter().enumerate() {
         println!("{what}");
         if n > 0 {
-            kept.reset();
-            kept.rebuild();
-            kept.run();
+            kept.start_over();
         }
         let old = kept.layer().unwrap();
         kept.agent(work);
@@ -1813,6 +1837,115 @@ fn a_repository_that_may_hold_work_is_kept() {
             ),
         ],
     );
+}
+
+/// The agent left no work, and its `HEAD`, index, and exclude file, which are
+/// each far smaller than the limit or below it, reach it together.
+// spec(REPO): | The agent's files that hold its refs, its index, and its files that say what git ignores, and then the paths in its index, with each path counted in full | 512 MiB for each of the two |
+#[cfg(target_os = "linux")]
+#[test]
+fn an_agent_s_refs_index_and_ignore_files_share_one_limit() {
+    const EXCLUDE: &[u8] = b"*.tmp\n";
+    let kept = KeptRepo::new("repo-limit-files");
+    for past in [0, 1] {
+        if past > 0 {
+            kept.start_over();
+        }
+        let layer = kept.scratch.root.join("layer");
+        kept.unpack(&layer);
+        let head = fs::read(layer.join(".git/HEAD")).unwrap();
+        let mut index = fs::read(layer.join(".git/index")).unwrap();
+        // The index says the same, with an extension that git skips.
+        let len = (512 << 20) - head.len() - EXCLUDE.len() + past;
+        index.truncate(index.len() - 20);
+        let extension = len - index.len() - 8 - 20;
+        index.extend_from_slice(b"ZERO");
+        index.extend_from_slice(&u32::try_from(extension).unwrap().to_be_bytes());
+        kept.write(&format!("{UPPER}/.git/HEAD"), &head);
+        let index = kept.write(&format!("{UPPER}/.git/index"), &index);
+        index.set_len(len as u64).unwrap();
+        kept.write(&format!("{UPPER}/.git/info/exclude"), EXCLUDE);
+        kept.write(&format!("{UPPER}/new.tmp"), b"new\n");
+        kept.settles(&format!("{past} bytes past 512 MiB"), past > 0);
+    }
+}
+
+// spec(REPO): | The files that say what git ignores, the agent's and the `REPO`'s own | 4 MiB in all, and 4,096 bytes for each line |
+#[cfg(target_os = "linux")]
+#[test]
+fn what_git_ignores_is_read_within_its_limits() {
+    let kept = KeptRepo::new("repo-limit-ignore");
+    // The origin's `.gitignore`, which the agent didn't change, counts too.
+    let theirs = fs::read(kept.origin.join(".gitignore")).unwrap();
+    let own = b"*~\n";
+    for past in [0, 1] {
+        let left = (4 << 20) - theirs.len() - own.len() + past;
+        let mut exclude = "#\n".repeat(left / 2);
+        exclude += &"\n".repeat(left % 2);
+        kept.write("upper/.config/git/ignore", own);
+        kept.write(&format!("{UPPER}/.git/info/exclude"), exclude.as_bytes());
+        kept.write(&format!("{UPPER}/new.log"), b"log\n");
+        kept.settles(&format!("{past} bytes past 4 MiB"), past > 0);
+        kept.start_over();
+    }
+    for past in [0, 1] {
+        if past > 0 {
+            kept.start_over();
+        }
+        let line = "a".repeat(4096 + past) + "\n";
+        kept.write(&format!("{UPPER}/.git/info/exclude"), line.as_bytes());
+        kept.write(&format!("{UPPER}/new.log"), b"log\n");
+        kept.settles(&format!("a line {past} bytes past 4,096"), past > 0);
+    }
+}
+
+/// Each path takes a step for each of a million patterns, and one more to
+/// compare its one byte, so the limit is between 134 and 135 paths. The
+/// repository's two directories are paths too.
+// spec(REPO): | The paths that it matches with those lines | 268,435,455 steps in all, where each byte of a line that it compares takes at least one |
+#[cfg(target_os = "linux")]
+#[test]
+fn matching_what_git_ignores_takes_limited_steps() {
+    let kept = KeptRepo::new("repo-limit-steps");
+    // The last pattern that matches decides, so the first is matched last.
+    let exclude = "*.tmp\n".to_owned() + &"q\n".repeat(1_000_000);
+    for (paths, keeps) in [(134, false), (135, true)] {
+        if keeps {
+            kept.start_over();
+        }
+        kept.write(&format!("{UPPER}/.git/info/exclude"), exclude.as_bytes());
+        for n in 0..paths - 2 {
+            kept.write(&format!("{UPPER}/{n}.tmp"), b"");
+        }
+        kept.settles(&format!("{paths} paths"), keeps);
+    }
+}
+
+/// The agent's git holds an object that no ref names, a byte larger than
+/// 512 MiB, and the tree of `HEAD` a path longer than 1,024 bytes, beside a
+/// new file that git ignores.
+// spec(REPO): An object larger than 512 MiB isn't past a limit here, because `ap` reads only the type of each object that the agent wrote, and neither is a tree of `HEAD` past SHARE's limits, because `ap` doesn't read that tree.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_large_object_or_a_long_path_in_head_is_no_work() {
+    let kept = KeptRepo::new("repo-limit-unread");
+    let dir = format!("{}/", "d".repeat(200)).repeat(5);
+    let long = dir.clone() + &"f".repeat(100);
+    assert!(long.len() > 1024);
+    common::repo::commit(&kept.origin, &long, "long\n", "long");
+    kept.rebuild();
+    kept.run();
+    kept.agent(|repo| {
+        let zeros = repo.parent().unwrap().join("zeros");
+        let size = (512 << 20) + 1;
+        File::create(&zeros).unwrap().set_len(size).unwrap();
+        // Git writes a larger one than this to a pack.
+        let loose = format!("core.bigFileThreshold={size}");
+        let zeros = zeros.to_str().unwrap();
+        in_repo(repo, &["-c", &loose, "hash-object", "-w", zeros]);
+    });
+    kept.write(&format!("{UPPER}/{dir}new.log"), b"log\n");
+    kept.settles("a large object, and a long path", false);
 }
 
 // spec(REPO): Once `ap` has moved a repository into the persisted home, it stays the agent's copy through every later rebuild.

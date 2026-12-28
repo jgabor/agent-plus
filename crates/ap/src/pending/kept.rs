@@ -74,8 +74,10 @@ pub fn settle(root: &Path, agent: &str, mut shown: BTreeMap<String, String>) -> 
         // The copy can take a file of the layer to a lost path, so the
         // records lose the path first. What they said of it, such as its
         // attributes, would come back with that file, even if this is
-        // killed before the file has a record.
+        // killed before the file has a record. The `DELETE` of a directory
+        // covers what was in it.
         let lines: Vec<_> = (lost.range(below(&upper)))
+            .filter(|path| !parents(path).any(|above| lost.contains(above)))
             .map(|path| line(path, &Entry::Deleted))
             .collect();
         if !lines.is_empty() {
@@ -1020,7 +1022,8 @@ mod tests {
             STEPS.set(steps);
             let stopped = settle(&root, AGENT, shown(&new));
             STEPS.set(usize::MAX);
-            if stopped.is_err() {
+            if let Err(error) = &stopped {
+                assert_eq!(error.kind(), io::ErrorKind::Interrupted, "{error}");
                 settle(&root, AGENT, shown(&new)).unwrap();
             }
             assert_eq!(recorded(&root).1, Some(true));

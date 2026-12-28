@@ -22,10 +22,11 @@
 //! mounts it. Those are mounted before every other share, so each other
 //! share shows over them. Before them, the root gets each other share's
 //! mountpoint where it can have one, so an overlay that doesn't hide it
-//! shows it from below, and keeps none. `agent` owns the directories made
-//! above one in its home. A share or a path from the image
-//! beneath an overlay fails when the overlay has a symlink on the way to
-//! it, or a file above it.
+//! shows it from below, and keeps none. One that hides it gets a mountpoint
+//! of its own, and the next run that mounts the overlay removes it. `agent`
+//! owns the directories made above one in its home. A share or a path from
+//! the image beneath an overlay fails when the overlay has a symlink on the
+//! way to it, or a file above it.
 //!
 //! A directory share can list paths beneath it that show the image's own
 //! files, not the share's. Before it mounts any share, the guest keeps
@@ -960,16 +961,74 @@ fn plain_beneath(path: &Path, overlays: &[&Path]) -> io::Result<()> {
     Ok(())
 }
 
-/// Makes what a share mounts on at `target` in the root, as
-/// [`linux::make_mountpoint`] says, and gives `agent` each directory it makes
-/// above it in the home, so the harness can keep its state beside the share.
-fn make_mountpoint_in_root(target: &Path, file: bool) -> io::Result<()> {
+/// Makes what a share mounts on at `target`, with the directories above it,
+/// where nothing is there: a directory, or an empty file for a `file` share.
+/// It gives `agent` each directory it makes above it in the home, so the
+/// harness can keep its state beside the share. With an overlay on the home,
+/// it first names what it makes there in `made`, which is the overlay's
+/// [`share::MADE`], for [`remove_made`].
+///
+/// [`share::MADE`]: crate::share::MADE
+fn make_mountpoint(target: &Path, file: bool, made: Option<&File>) -> io::Result<()> {
     let home = Path::new(HOME);
-    let made: Vec<&Path> = (target.ancestors().skip(1))
-        .take_while(|above| above.starts_with(home) && *above != home && !above.exists())
+    let missing: Vec<&Path> = (target.ancestors())
+        .take_while(|path| path.starts_with(home) && *path != home && !path.exists())
         .collect();
-    linux::make_mountpoint(target, file)?;
-    (made.iter()).try_for_each(|above| lchown(above, Some(ID), Some(ID)))
+    if let Some(mut made) = made.filter(|_| !missing.is_empty()) {
+        let names = missing.iter().map(|path| path.as_os_str().as_bytes());
+        let names: Vec<u8> = names.flat_map(|name| [name, b"\0"].concat()).collect();
+        made.write_all(&names)?;
+    }
+    if let Some(directory) = if file { target.parent() } else { Some(target) } {
+        fs::create_dir_all(directory)?;
+    }
+    if file && !target.exists() {
+        File::create(target)?;
+    }
+    for above in missing.iter().skip(1) {
+        match lchown(above, Some(ID), Some(ID)) {
+            // A symlink on the way led into another share, which keeps the
+            // owner of what it holds.
+            Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {}
+            given => given?,
+        }
+    }
+    Ok(())
+}
+
+/// Removes from the overlay at `overlay` what an earlier run's
+/// [`make_mountpoint`] named in `made`, and then those names. It leaves what
+/// the agent has put something in, or something else in place of. The overlay
+/// itself removes each, so what it hides of the root stays hidden.
+fn remove_made(overlay: &Path, mut made: &File) -> io::Result<()> {
+    let mut names = Vec::new();
+    made.read_to_end(&mut names)?;
+    let mut paths: Vec<&Path> = (names.split(|byte| *byte == 0))
+        .filter(|name| !name.is_empty())
+        .map(|name| Path::new(OsStr::from_bytes(name)))
+        .filter(|path| plain_beneath(path, &[overlay]).is_ok())
+        .collect();
+    // What is in a directory goes before it.
+    paths.sort();
+    for path in paths.into_iter().rev() {
+        let removed = fs::symlink_metadata(path).and_then(|there| match there.is_dir() {
+            true => fs::remove_dir(path),
+            false if there.is_file() && there.len() == 0 => fs::remove_file(path),
+            false => Ok(()),
+        });
+        match removed {
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::NotFound | io::ErrorKind::DirectoryNotEmpty
+                ) => {}
+            removed => removed?,
+        }
+    }
+    if !names.is_empty() {
+        made.set_len(0)?;
+    }
+    Ok(())
 }
 
 /// Binds `image` over `target`, which it makes, empty, if nothing is there,
@@ -1347,23 +1406,33 @@ fn harness(start: &Start, session: bool, resolved: Resolved) -> Result<Command, 
     // After the images, which skip what the root doesn't have, and before
     // the overlays, so an overlay shows a share's mountpoint from the root
     // below it, and its upper layer, which the host keeps, gets none. Where
-    // the root can't have one, or the overlay hides it, the share's mount
-    // makes it.
+    // the root can't have one, or the overlay hides it, the loop below makes
+    // it.
     for (_, share) in shares.iter().filter(|(_, share)| !share.overlay) {
         let path = Path::new(OsStr::from_bytes(&share.path));
-        let _ = make_mountpoint_in_root(path, share.file.is_some());
+        let _ = make_mountpoint(path, share.file.is_some(), None);
     }
+    let mut made = None;
     for ((index, share), kept) in shares.into_iter().zip(images) {
         let path = Path::new(OsStr::from_bytes(&share.path));
         let tag = crate::share::tag(index);
-        let overlays = if share.overlay { &[][..] } else { &mounted[..] };
-        plain_beneath(path, overlays)
-            .and_then(|()| match &share.file {
-                None if share.overlay => linux::mount_overlay_share(&tag, path),
+        let mut mount = || {
+            if share.overlay {
+                let names = linux::mount_overlay_share(&tag, path)?;
+                remove_made(path, &names)?;
+                made = Some(names);
+                return Ok(());
+            }
+            plain_beneath(path, &mounted)?;
+            make_mountpoint(path, share.file.is_some(), made.as_ref())?;
+            match &share.file {
                 None => linux::mount_share(&tag, path),
                 Some(name) => linux::mount_file_share(&tag, OsStr::from_bytes(name), path),
-            })
-            .map_err(|error| format!("can't mount the share at {}: {error}", path.display()))?;
+            }
+        };
+        mount().map_err(|error: io::Error| {
+            format!("can't mount the share at {}: {error}", path.display())
+        })?;
         for (target, image) in kept {
             plain_beneath(&target, &mounted)
                 .and_then(|()| show_from_image(&image, &target))
@@ -2233,7 +2302,7 @@ pub fn add_project_servers(
         return Ok(None);
     };
     if before.is_none() {
-        make_mountpoint_in_root(&path, true)?;
+        make_mountpoint(&path, true, None)?;
     }
     let file = (File::options().write(true))
         .custom_flags(O_NOFOLLOW)
@@ -2717,6 +2786,40 @@ mod tests {
         }
         fs::remove_dir_all(&home).unwrap();
     }
+
+    #[test]
+    fn what_was_made_to_mount_on_is_removed_unless_the_agent_uses_it() {
+        let root = std::env::temp_dir().join(format!("ap-made-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let home = root.join("home");
+        for path in ["home/new/app", "home/used/app", "outside/app"] {
+            fs::create_dir_all(root.join(path)).unwrap();
+        }
+        for (path, text) in [("new/file", ""), ("used/own", ""), ("written", "own")] {
+            fs::write(home.join(path), text).unwrap();
+        }
+        symlink(root.join("outside"), home.join("link")).unwrap();
+        // The directories above come first, and one path is gone already.
+        let made = [
+            "new", "new/app", "new/file", "used", "used/app", "written", "link", "link/app", "gone",
+        ];
+        let made = made.map(|path| format!("{}\0", home.join(path).display()));
+        let names = root.join("made");
+        fs::write(&names, made.concat()).unwrap();
+        let file = (File::options().read(true).append(true))
+            .open(&names)
+            .unwrap();
+        remove_made(&home, &file).unwrap();
+        for removed in ["home/new", "home/used/app"] {
+            assert!(!root.join(removed).exists(), "{removed}");
+        }
+        for left in ["home/used/own", "home/written", "home/link", "outside/app"] {
+            assert!(root.join(left).exists(), "{left}");
+        }
+        assert_eq!(fs::read_to_string(&names).unwrap(), "");
+        fs::remove_dir_all(&root).unwrap();
+    }
+
     #[cfg(target_os = "linux")]
     use std::io::pipe;
     use std::sync::atomic::AtomicUsize;

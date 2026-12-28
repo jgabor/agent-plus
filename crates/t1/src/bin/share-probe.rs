@@ -52,8 +52,14 @@ fn walk(directory: &Path, out: &mut String) {
     }
 }
 
+/// Mounts the share at `index` at `path`, which it makes.
+fn mount(index: usize, path: &str) -> io::Result<()> {
+    fs::create_dir_all(path)?;
+    guest::linux::mount_share(&guest::share::tag(index), Path::new(path))
+}
+
 fn main() {
-    let mounted = guest::linux::mount_share(&guest::share::tag(0), Path::new(SHARE));
+    let mounted = mount(0, SHARE);
     let mut out = format!("mount: {}\n", done(mounted));
     let share = Path::new(SHARE);
     for (name, result) in [
@@ -77,7 +83,7 @@ fn main() {
     ] {
         out.push_str(&format!("{name}: {result}\n"));
     }
-    let mounted = guest::linux::mount_share(&guest::share::tag(1), Path::new(STATE));
+    let mounted = mount(1, STATE);
     out.push_str(&format!("state mount: {}\n", done(mounted)));
     let state = Path::new(STATE);
     for (name, result) in [

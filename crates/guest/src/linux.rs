@@ -719,35 +719,18 @@ fn poll_retrying(fds: &mut [PollFd], milliseconds: c_int) -> io::Result<bool> {
     }
 }
 
-/// Makes what a share mounts on at `target`, with the directories above it,
-/// where nothing is there: a directory, or an empty file for a `file` share.
-pub fn make_mountpoint(target: &Path, file: bool) -> io::Result<()> {
-    if !file {
-        return fs::create_dir_all(target);
-    }
-    if let Some(parent) = target.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    if !target.exists() {
-        File::create(target)?;
-    }
-    Ok(())
-}
-
-/// Mounts the share whose device has `tag` at `target`, which it makes as
-/// [`make_mountpoint`] says. Its files keep their modes, but the guest makes
-/// no device of a device file, and runs no program as its owner.
+/// Mounts the share whose device has `tag` on the directory `target`. Its
+/// files keep their modes, but the guest makes no device of a device file,
+/// and runs no program as its owner.
 pub fn mount_share(tag: &str, target: &Path) -> io::Result<()> {
-    make_mountpoint(target, false)?;
     mount_with(tag, &text(target)?, "virtiofs", MS_NOSUID | MS_NODEV, "")
 }
 
-/// Mounts the one file `name` of the share whose device has `tag` at
-/// `target`, which it makes as [`make_mountpoint`] says, as [`mount_share`]
-/// mounts a directory. The share's root is mounted only on the way, as
-/// [`staged`] says, so nothing in the guest can reach it.
+/// Mounts the one file `name` of the share whose device has `tag` on the file
+/// `target`, as [`mount_share`] mounts a directory. The share's root is
+/// mounted only on the way, as [`staged`] says, so nothing in the guest can
+/// reach it.
 pub fn mount_file_share(tag: &str, name: &OsStr, target: &Path) -> io::Result<()> {
-    make_mountpoint(target, true)?;
     let target = text(target)?;
     staged(tag, |stage| {
         let file = text(&stage.join(name))?;
@@ -763,8 +746,9 @@ pub fn mount_file_share(tag: &str, name: &OsStr, target: &Path) -> io::Result<()
 /// which it makes with `target`'s mode if it is missing. Overlayfs works in
 /// the share's [`share::WORK`] directory, which it makes too. The share's
 /// root is mounted only on the way, as [`staged`] says, because the overlay
-/// keeps a mount of its own.
-pub fn mount_overlay_share(tag: &str, target: &Path) -> io::Result<()> {
+/// keeps a mount of its own. Returns the share's [`share::MADE`], which it
+/// makes if it is missing, to read and to add to.
+pub fn mount_overlay_share(tag: &str, target: &Path) -> io::Result<File> {
     let target = text(target)?;
     staged(tag, |stage| {
         let (upper, work) = (stage.join(share::UPPER), stage.join(share::WORK));
@@ -782,15 +766,16 @@ pub fn mount_overlay_share(tag: &str, target: &Path) -> io::Result<()> {
             "overlay",
             MS_NOSUID | MS_NODEV,
             &options,
-        )
+        )?;
+        (File::options().read(true).append(true).create(true)).open(stage.join(share::MADE))
     })
 }
 
 /// Mounts the share whose device has `tag` in a directory of its own in
 /// `/run`, calls `mount` with that directory, then detaches the share there,
-/// and removes the directory. SPEC.md reserves `/run`, so no share is
-/// mounted there.
-fn staged(tag: &str, mount: impl FnOnce(&Path) -> io::Result<()>) -> io::Result<()> {
+/// and removes the directory. Returns what `mount` did. SPEC.md reserves
+/// `/run`, so no share is mounted there.
+fn staged<T>(tag: &str, mount: impl FnOnce(&Path) -> io::Result<T>) -> io::Result<T> {
     let stage = format!("/run/{tag}");
     fs::create_dir_all(&stage)?;
     mount_with(tag, &stage, "virtiofs", MS_NOSUID | MS_NODEV, "")?;
@@ -799,7 +784,9 @@ fn staged(tag: &str, mount: impl FnOnce(&Path) -> io::Result<()>) -> io::Result<
     // SAFETY: the path is a `CString` that outlives the call.
     let detached = checked(unsafe { umount2(staged.as_ptr(), MNT_DETACH) });
     // The mount's own error says more than what fails after it.
-    mounted.and(detached).and_then(|_| fs::remove_dir(&stage))
+    let mounted = mounted?;
+    detached.and_then(|_| fs::remove_dir(&stage))?;
+    Ok(mounted)
 }
 
 /// `path` as text, which `mount` takes.

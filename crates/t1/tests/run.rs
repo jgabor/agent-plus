@@ -6629,6 +6629,65 @@ fn persist_home_keeps_nothing_where_a_share_was() {
     wait_within(&mut run, Duration::from_secs(60));
 }
 
+// Where the home hides what the image has at a share's destination, the root
+// can't show the share a mountpoint through it, so the guest makes one in the
+// home. The home hides the image's `work` with an opaque directory, its
+// `gone` with a whiteout, and its file `flat` with a directory.
+// spec(PERSIST): A share isn't part of a persisted home: its destination always shows the share, and its changes follow [SHARE](#share).
+#[test]
+fn persist_home_keeps_nothing_where_a_share_was_when_it_hides_the_image() {
+    let scratch = scratch("persist-home-hidden");
+    let context = scratch.root.join("home");
+    for path in ["seed/work", "seed/gone/app", "app"] {
+        fs::create_dir_all(context.join(path)).unwrap();
+    }
+    for (path, text) in [
+        ("seed/work/old.txt", "image\n"),
+        ("seed/gone/app/old.txt", "image\n"),
+        ("seed/flat", "image\n"),
+        ("app/mine.txt", "shared\n"),
+    ] {
+        fs::write(context.join(path), text).unwrap();
+    }
+    let agentfile = "PERSIST home\nADD ./seed /home/agent\nENV FAKE_HARNESS_SLEEP 300\n";
+    // What a shell prints in the home of a run of the agent.
+    let shell = |script: &str| {
+        let (mut run, name, _) = start_reporting(&scratch, "home", &[]);
+        let script = format!("set -e; cd /home/agent; {script}");
+        let shown = scratch.exec(&name, &["sh", "-c", &script], b"");
+        printed(&scratch.ap(&["stop", &name]), "");
+        wait_within(&mut run, Duration::from_secs(60));
+        assert!(shown.stderr.is_empty(), "{shown:?}");
+        String::from_utf8(shown.stdout).unwrap()
+    };
+    scratch.build("home", &fake(agentfile));
+    let hide = "cat work/old.txt gone/app/old.txt flat; rm -r work gone flat; mkdir work flat";
+    assert_eq!(shell(hide), "image\n".repeat(3));
+
+    // The agent can keep its own files beside a share in the home.
+    let shares = "SHARE ./app ~/work/app ro\nSHARE ./app ~/gone/app ro\n\
+                  SHARE ./app/mine.txt ~/flat/deep/mine.txt ro\n";
+    scratch.build("home", &fake(&format!("{agentfile}{shares}")));
+    let look = "cat work/app/mine.txt gone/app/mine.txt flat/deep/mine.txt; ls -A work gone; \
+                echo own >> flat/deep/own.txt";
+    for _ in 0..2 {
+        let shown = "work:\napp\n";
+        assert_eq!(
+            shell(look),
+            format!("{}gone:\napp\n\n{shown}", "shared\n".repeat(3))
+        );
+    }
+
+    // A run without the shares finds what it would have without the ones
+    // before it: the agent's own files, and nothing of the image's.
+    scratch.build("home", &fake(agentfile));
+    let left = "[ ! -e gone ] && ls -A work flat flat/deep && cat flat/deep/own.txt";
+    assert_eq!(
+        shell(left),
+        "flat:\ndeep\n\nflat/deep:\nown.txt\n\nwork:\nown\nown\n"
+    );
+}
+
 // spec(PERSIST under Claude Code): `PERSIST home` then keeps the rest of that directory too.
 // spec(PERSIST): With `PERSIST home`, the home keeps the sign-in from `AUTH login`, so you sign in again after you add `PERSIST home`, and a run after you remove `PERSIST home` has the sign-in from before.
 // spec(PERSIST): Removing `AUTH login` deletes the sign-in from the home, and the rest of the home stays.

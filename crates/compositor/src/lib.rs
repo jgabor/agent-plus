@@ -756,16 +756,15 @@ fn start_xwayland(
         Stdio::inherit(),
         |_| (),
     )?;
+    // It never drops, because Smithay starts a thread as it does.
+    let mut xwayland = mem::ManuallyDrop::new(xwayland);
     // XWayland holds the only copies now.
     drop((x11, init));
     // XWayland writes to this pipe once it is ready, or closes it as it
     // ends. Smithay's own source takes a closed pipe for one that isn't
     // ready yet, and wakes the loop without end, so the compositor waits
     // for the pipe itself, once.
-    let ready = xwayland.poll_fd().try_clone_to_owned();
-    // Before anything can fail, because it must not go.
-    state.xwayland = Some(xwayland);
-    let ready = ready?;
+    let ready = xwayland.poll_fd().try_clone_to_owned()?;
     let data =
         (unserved.backend_handle().get_client_data(client.id())).map_err(io::Error::other)?;
     let client = state.display.insert_client(wayland, data)?;
@@ -773,8 +772,8 @@ fn start_xwayland(
     let windows = handle.clone();
     handle
         .insert_source(readable(ready), move |_, pipe, state: &mut State| {
-            match state.xwayland.as_mut().map(XWayland::take_socket) {
-                Some(Ok(Some(x11_socket))) => {
+            match xwayland.take_socket() {
+                Ok(Some(x11_socket)) => {
                     let early = early.take();
                     match manage_windows(&windows, early, x11_socket, &client) {
                         Ok((redirect, wm)) => {
@@ -789,7 +788,7 @@ fn start_xwayland(
                     }
                 }
                 // XWayland writes the number and the newline apart.
-                Some(Ok(None)) if !hung_up(pipe.as_fd()) => return Ok(PostAction::Continue),
+                Ok(None) if !hung_up(pipe.as_fd()) => return Ok(PostAction::Continue),
                 _ => {
                     eprintln!("compositor: XWayland ended as it started");
                     state.end_xwayland();
@@ -1230,9 +1229,6 @@ struct State {
     compositor: CompositorState,
     xdg_shell: XdgShellState,
     xwayland_shell: XWaylandShellState,
-    /// XWayland, once it has started. It stays when XWayland ends, because
-    /// Smithay starts a thread as it goes.
-    xwayland: Option<XWayland>,
     /// XWayland's end of its Wayland connection, which the compositor holds
     /// too, as the module says, while XWayland runs.
     xwayland_end: Option<UnixStream>,
@@ -1351,7 +1347,6 @@ impl State {
             compositor: CompositorState::new::<Self>(&handle),
             xdg_shell: XdgShellState::new::<Self>(&handle),
             xwayland_shell: XWaylandShellState::new::<Self>(&handle),
-            xwayland: None,
             xwayland_end: None,
             ended_xwayland: None,
             xwm: None,

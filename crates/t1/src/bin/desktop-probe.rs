@@ -340,7 +340,9 @@ fn no_thread_as_x11_ends() {
     // It names its menu once the window manager has mapped its window, so
     // the window manager's thread runs by then.
     let (mut x11, mut said, _named) = show("/x11-client", &["0", "0", "10", "10"]);
-    said.read_line(&mut String::new()).unwrap();
+    let mut menu = String::new();
+    said.read_line(&mut menu).unwrap();
+    assert!(menu.starts_with("menu "), "{menu:?}");
     let compositor = leave_no_thread();
     let threads = || fs::read_dir(format!("/proc/{compositor}/task")).map_or(0, Iterator::count);
     let before = threads();

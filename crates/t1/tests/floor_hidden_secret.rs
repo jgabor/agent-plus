@@ -222,7 +222,7 @@ fn check_hidden_secret(test_name: &str, harness: &str, swaps_goog: bool) {
 
     // The bound host got the value in the allowed headers, and the
     // placeholder in the query, `X-Other`, the body, and `X-Goog-Api-Key`
-    // unless the harness is Antigravity. A request whose `Host` names another
+    // unless `swaps_goog` is true. A request whose `Host` names another
     // host got the placeholder in every place.
     let requests = upstream::kept(&directory, 2);
     let bound = (requests.iter())
@@ -288,9 +288,10 @@ fn floor_hidden_secret_antigravity_swaps_x_goog_api_key() {
     );
 }
 
+// spec(SECRET): The allowlist is `Authorization` and `x-api-key` for every adapter, and Antigravity's and OpenCode's add `x-goog-api-key`.
 #[test]
-fn floor_hidden_secret_opencode_leaves_x_goog_api_key_unswapped() {
-    check_hidden_secret("floor-hidden-secret-opencode", "opencode:2.5.1", false);
+fn floor_hidden_secret_opencode_swaps_x_goog_api_key() {
+    check_hidden_secret("floor-hidden-secret-opencode", "opencode:2.5.1", true);
 }
 
 /// On the host, no process that `ap run` started holds the value in its

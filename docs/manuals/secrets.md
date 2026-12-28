@@ -161,8 +161,8 @@ curl -H "Authorization: Bearer $STRIPE_API_KEY" https://api.stripe.com/v1/charge
 The proxy puts the real value in place of the placeholder only:
 
 - on TLS connections to the secret's bound hosts, and
-- in the `Authorization` and `x-api-key` headers, and for Antigravity,
-  `x-goog-api-key`, never in a URL's query or a request's body.
+- in the `Authorization` and `x-api-key` headers, and for Antigravity and
+  OpenCode, `x-goog-api-key`, never in a URL's query or a request's body.
 
 Anywhere else, the placeholder passes through as it is, so the real value
 never reaches another host. In an `Authorization: Basic` header, which `git`

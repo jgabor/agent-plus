@@ -51,7 +51,8 @@ placeholder only:
 
 - on TLS connections to the secret's bound hosts
 - in the `Authorization` and `x-api-key` request headers, and for
-  Antigravity, `x-goog-api-key`, never in a query string or a body
+  Antigravity and OpenCode, `x-goog-api-key`, never in a query string or a
+  body
 
 A connection counts as one to a bound host only when the name behind the
 address it connects to, its TLS server name, and the `Host` of each

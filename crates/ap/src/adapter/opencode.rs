@@ -377,8 +377,10 @@ pub fn provider(name: &str) -> Option<&'static Provider> {
 }
 
 /// The request headers that the proxy may put a hidden secret's value in,
-/// from SPEC.md's SECRET section.
-pub const HEADERS: &[&str] = &["Authorization", "X-Api-Key"];
+/// from SPEC.md's SECRET section. OpenCode 2.5.1's `opencode` and
+/// `opencode-go` providers send the key for a model in Google's format only in
+/// `X-Goog-Api-Key`.
+pub const HEADERS: &[&str] = &["Authorization", "X-Api-Key", "X-Goog-Api-Key"];
 
 /// Whether a run of OpenCode with `provider` turns OpenCode's free models off.
 fn disables_free_models(provider: Option<&str>) -> bool {

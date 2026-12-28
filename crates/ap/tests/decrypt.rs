@@ -458,7 +458,15 @@ struct Seen {
 /// A fake destination on this host's loopback, which gives each connection
 /// to `serve` on a thread of its own.
 fn serving(serve: impl Fn(TcpStream, &Noted) + Send + Sync + 'static) -> (u16, Seen) {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    serving_at(Ipv4Addr::LOCALHOST.into(), serve)
+}
+
+/// A fake destination as [`serving`]'s, at `address`.
+fn serving_at(
+    address: IpAddr,
+    serve: impl Fn(TcpStream, &Noted) + Send + Sync + 'static,
+) -> (u16, Seen) {
+    let listener = TcpListener::bind((address, 0)).unwrap();
     let address = listener.local_addr().unwrap();
     let (noted, last) = (Noted::default(), Arc::<Mutex<_>>::default());
     let (noting, ending) = (Arc::clone(&noted), Arc::clone(&last));
@@ -598,9 +606,15 @@ fn server() -> (CertificateDer<'static>, Arc<ServerConfig>) {
 /// A certificate authority and a TLS server as [`server`]'s, which agrees
 /// only `protocols`.
 fn server_offering(protocols: &[&[u8]]) -> (CertificateDer<'static>, Arc<ServerConfig>) {
+    server_for(NAME, protocols)
+}
+
+/// A certificate authority and a TLS server as [`server_offering`]'s, for
+/// `name`.
+fn server_for(name: &str, protocols: &[&[u8]]) -> (CertificateDer<'static>, Arc<ServerConfig>) {
     let now = SystemTime::now();
     let authority = Authority::generate(now).unwrap();
-    let leaf = authority.issue(NAME, now).unwrap();
+    let leaf = authority.issue(name, now).unwrap();
     let provider = Arc::new(rustls_graviola::default_provider());
     let mut config = ServerConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()
@@ -2042,6 +2056,38 @@ const V6: [IpAddr; 2] = [
 const V4: IpAddr = IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1));
 const PORT: u16 = 8080;
 
+/// `ap run`'s end of a proxy's lookups, whose reads don't wait, and the
+/// proxy's.
+fn lookups() -> (UnixDatagram, UnixDatagram) {
+    let (ap_run, proxy) = link();
+    let ap_run = UnixDatagram::from(ap_run);
+    ap_run.set_nonblocking(true).unwrap();
+    (ap_run, UnixDatagram::from(proxy))
+}
+
+/// Answers the lookup that the proxy of `guest` asks `ap_run` for with
+/// `addresses`.
+fn answer_lookup(guest: &mut Guest, ap_run: &UnixDatagram, addresses: &[IpAddr]) {
+    let mut question = [0; 512];
+    assert!(until(guest, |_| ap_run.recv(&mut question).is_ok()));
+    // A question is a mark, an id, and the name. Its answer is the id, and
+    // each address after its family.
+    let mut answer = question[1..5].to_vec();
+    for address in addresses {
+        match address {
+            IpAddr::V4(v4) => {
+                answer.push(4);
+                answer.extend(v4.octets());
+            }
+            IpAddr::V6(v6) => {
+                answer.push(6);
+                answer.extend(v6.octets());
+            }
+        }
+    }
+    ap_run.send(&answer).unwrap();
+}
+
 /// A guest that opens a connection to `example.com`.
 struct Raced {
     guest: Guest,
@@ -2055,9 +2101,7 @@ impl Raced {
     /// One whose lookup found `addresses`, and whose proxy has taken a turn
     /// since.
     fn new(addresses: &[IpAddr]) -> Raced {
-        let (ap_run, lookups) = link();
-        let (ap_run, lookups) = (UnixDatagram::from(ap_run), UnixDatagram::from(lookups));
-        ap_run.set_nonblocking(true).unwrap();
+        let (ap_run, lookups) = lookups();
         let clock = Clock::new();
         let read = clock.clone();
         let configure = move |proxy: Proxy| proxy.clocked(move || read.now());
@@ -2072,24 +2116,7 @@ impl Raced {
             configure,
         );
         let connection = guest.connect();
-        let mut question = [0; 512];
-        assert!(until(&mut guest, |_| ap_run.recv(&mut question).is_ok()));
-        // A question is a mark, an id, and the name. Its answer is the id,
-        // and each address after its family.
-        let mut answer = question[1..5].to_vec();
-        for address in addresses {
-            match address {
-                IpAddr::V4(v4) => {
-                    answer.push(4);
-                    answer.extend(v4.octets());
-                }
-                IpAddr::V6(v6) => {
-                    answer.push(6);
-                    answer.extend(v6.octets());
-                }
-            }
-        }
-        ap_run.send(&answer).unwrap();
+        answer_lookup(&mut guest, &ap_run, addresses);
         clock.advance(Duration::ZERO);
         Raced {
             guest,
@@ -2354,7 +2381,12 @@ fn without_placeholder(host: &str) -> Vec<u8> {
 /// request: its head, and the body that its `Content-Length` gives. It notes
 /// a chunked request's head alone, and then its chunks and trailers.
 fn recording(tls: Option<Arc<ServerConfig>>) -> (u16, Seen) {
-    serving(move |stream, noted| {
+    recording_at(Ipv4Addr::LOCALHOST.into(), tls)
+}
+
+/// A fake destination as [`recording`]'s, at `address`.
+fn recording_at(address: IpAddr, tls: Option<Arc<ServerConfig>>) -> (u16, Seen) {
+    serving_at(address, move |stream, noted| {
         stream.set_read_timeout(Some(WAIT)).unwrap();
         match &tls {
             Some(config) => {
@@ -2808,11 +2840,13 @@ fn a_key_s_host_refuses_a_key_beside_the_placeholder_in_one_header() {
     assert_eq!(seen.len(), alone.len(), "{seen:?}");
 }
 
+// spec(NETWORK): There, each header on the adapter's allowlist that a request carries must hold only the placeholder, which in an `Authorization` header can follow `Bearer` in any case, but never `Basic`.
 // spec(NETWORK): The proxy also refuses a request there with an `x-goog-api-key` header that isn't on the allowlist, because `opencode.ai` reads a key from it.
 #[test]
 fn a_key_s_host_refuses_a_key_in_google_s_header_beside_the_placeholder() {
     use agentfile::Harness::{Claude, Codex, OpenCode};
 
+    // Of these, only OpenCode's allowlist has the header.
     for harness in [Claude, Codex, OpenCode] {
         let (root, config) = server();
         let (port, seen) = recording(Some(config));
@@ -2934,23 +2968,47 @@ fn a_key_s_host_refuses_a_chunked_request_with_trailers() {
     assert_eq!(seen[1], "4\r\ndata\r\n0\r\n\r\n");
 }
 
+// spec(AUTH under OpenCode): That header is on the adapter's allowlist (see [SECRET](#secret)), so `AUTH key` works for such a model too.
 #[test]
-fn opencode_s_key_host_refuses_a_request_with_the_placeholder_in_google_s_header_alone() {
-    let (root, config) = server();
-    let (port, seen) = recording(Some(config));
-    let rules = format!("NETWORK -\nNETWORK +{NAME}\n");
-    let injection = key_under(agentfile::Harness::OpenCode, NAME);
-    let mut guest = Guest::injecting(&rules, vec![root], port, injection);
-    // The header that real OpenCode sends such a model's key in, as T2 proves,
-    // isn't on the adapter's list.
-    let answer = sent(&mut guest, &format!("X-Goog-Api-Key: {PLACEHOLDER}\r\n"));
-    assert!(answer.is_err(), "{answer:?}");
-    let answer = sent(&mut guest, &format!("X-Api-Key: {PLACEHOLDER}\r\n"));
-    assert!(answer.is_ok(), "{answer:?}");
-    drop(guest);
-    let seen = settled(seen);
-    assert_eq!(seen.len(), 1, "{seen:?}");
-    assert!(seen[0].contains(VALUE), "{seen:?}");
+fn the_key_for_opencode_s_gemini_model_reaches_opencode_ai_alone() {
+    if !inside("the_key_for_opencode_s_gemini_model_reaches_opencode_ai_alone") {
+        return;
+    }
+    // The proxy refuses a name's connection to loopback, so this is routed
+    // there.
+    ip(&["route", "add", "local", &V4.to_string(), "dev", "lo"]);
+    let harness = agentfile::Harness::OpenCode;
+    let key = ap::adapter::sign_in(harness, Some("opencode"), agentfile::Auth::Key).unwrap();
+    for (name, expected) in [("opencode.ai", VALUE), ("example.com", PLACEHOLDER)] {
+        let (root, config) = server_for(name, &[b"http/1.1"]);
+        let (port, seen) = recording_at(V4, Some(config));
+        let (ap_run, lookups) = lookups();
+        let injection = key_under(harness, key.hosts[0]);
+        let configure = move |proxy: Proxy| proxy.injecting(injection);
+        let roots = vec![root.clone()];
+        let rules = "NETWORK +";
+        let mut guest = Guest::reaching(name, lookups, rules, roots, port, Vec::new(), configure);
+        let connection = guest.connect();
+        answer_lookup(&mut guest, &ap_run, &[V4]);
+        // The proxy decrypts a connection to the key's host alone. On any
+        // other, the guest sees the server's own certificate.
+        let signer = match name == key.hosts[0] {
+            true => guest.authority.clone(),
+            false => root,
+        };
+        let mut tls = Guest::tls_for(&signer, &[b"http/1.1"], name);
+        // Real OpenCode sends the key for such a model in this header alone,
+        // as T2 proves.
+        let request = format!(
+            "POST /zen/v1/models/gemini-4-argon:streamGenerateContent?alt=sse HTTP/1.1\r\n\
+             Host: {name}\r\nX-Goog-Api-Key: {PLACEHOLDER}\r\nContent-Length: 4\r\n\r\ndata"
+        );
+        let answer = guest.exchange(connection, Some(&mut tls), request.as_bytes());
+        assert!(answer.is_ok(), "{name}: {answer:?}");
+        drop(guest);
+        let sent = request.replace(PLACEHOLDER, expected);
+        assert_eq!(settled(seen), [sent], "{name}");
+    }
 }
 
 #[test]

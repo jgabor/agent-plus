@@ -15478,7 +15478,7 @@ fn remote_mcp_hidden_secret_header_warns_on_unbound_host_or_disallowed_header() 
         ("claude", false),
         ("codex:0.171.0", false),
         ("antigravity:1.5.30", true),
-        ("opencode:2.5.1", false),
+        ("opencode:2.5.1", true),
     ] {
         let tag = harness.split(':').next().unwrap();
         let dir = scratch.project(
@@ -15584,13 +15584,11 @@ fn remote_mcp_hidden_secret_header_warns_on_unbound_host_or_disallowed_header() 
 
     // 2. Clean cases: bound host (case-insensitive, trailing dot) + allowlisted header,
     // visible secret, ENV variable, and variable host with allowlisted header.
+    let google = r#", "X-Goog-Api-Key": "${API_TOKEN}""#;
     for (harness, extra_header) in [
         ("claude", ""),
-        (
-            "antigravity:1.5.30",
-            r#", "X-Goog-Api-Key": "${API_TOKEN}""#,
-        ),
-        ("opencode:2.5.1", ""),
+        ("antigravity:1.5.30", google),
+        ("opencode:2.5.1", google),
     ] {
         let tag = harness.split(':').next().unwrap();
         let dir = scratch.project(

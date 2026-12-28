@@ -58,8 +58,8 @@ each run. The proxy puts the real value in place of the placeholder only:
 
 - on TLS connections to the secret's bound hosts
 - in the request headers the adapter allows, `Authorization`, `x-api-key`,
-  and for Antigravity, `x-goog-api-key`, and never in a query string or a
-  body
+  and for Antigravity and OpenCode, `x-goog-api-key`, and never in a query
+  string or a body
 
 A connection counts as one to a bound host only when the name behind the
 address it connects to, its TLS server name, and each request's `Host` or

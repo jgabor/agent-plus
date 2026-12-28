@@ -22,7 +22,7 @@ use std::time::{Duration, Instant};
 
 use t1::report::seen;
 use t1::scratch::Scratch;
-use t1::started::Started;
+use t1::started::{Started, descendants};
 use t1::{guest_binary, os, upstream};
 
 /// How long `ap` may take before `timeout` stops it, and the VM it holds
@@ -52,24 +52,6 @@ fn scratch(test: &str) -> Scratch {
 /// A harness agent with `lines` too, whose fake harness reports, then sleeps.
 fn agentfile_for(harness: &str, lines: &str) -> String {
     format!("AGENT {harness}\nOS minimal\n{lines}ENV FAKE_HARNESS_SLEEP 300\n")
-}
-
-/// The processes `pid` started, and theirs, as `/proc` lists them.
-fn descendants(pid: u32) -> Vec<u32> {
-    let mut found = Vec::new();
-    let mut next = vec![pid];
-    while let Some(pid) = next.pop() {
-        let tasks = fs::read_dir(format!("/proc/{pid}/task"));
-        for task in tasks.into_iter().flatten() {
-            let children = fs::read_to_string(task.unwrap().path().join("children"));
-            for child in children.unwrap_or_default().split_whitespace() {
-                let child = child.parse().unwrap();
-                found.push(child);
-                next.push(child);
-            }
-        }
-    }
-    found
 }
 
 /// The one process under `root` with this `argv[0]`.

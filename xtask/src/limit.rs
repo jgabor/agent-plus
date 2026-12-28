@@ -469,47 +469,54 @@ fn stopped(pid: u32) {
 }
 
 /// Every process under the process `pid`, as `/proc` lists them now.
+///
+/// Each process names its parent, whichever of the parent's threads started
+/// it. The threads list their children too, but once a thread ends, its
+/// children move to another, which a walk may have read already.
 pub fn descendants(pid: u32) -> Vec<u32> {
-    descendants_among(ids(&format!("/proc/{pid}/task")))
+    let entries = fs::read_dir("/proc").into_iter().flatten().flatten();
+    let processes = entries.filter_map(|entry| entry.file_name().to_str()?.parse().ok());
+    descendants_among(processes, pid)
 }
 
-/// The old walk, which reads the children of each of `threads` in turn.
-fn descendants_among(threads: impl Iterator<Item = u32>) -> Vec<u32> {
+/// Every process under the process `pid` among `processes`.
+fn descendants_among(processes: impl Iterator<Item = u32>, pid: u32) -> Vec<u32> {
+    let parent = |process| field(&stat(process)?, 1)?.parse().ok();
+    let parents: Vec<(u32, u32)> = processes
+        .filter_map(|process| Some((process, parent(process)?)))
+        .collect();
     let mut found = Vec::new();
-    for thread in threads {
-        let children = fs::read_to_string(format!("/proc/{thread}/task/{thread}/children"));
-        for child in children.unwrap_or_default().split_whitespace() {
-            let child = child.parse().expect("a process ID");
-            found.push(child);
-            found.extend(descendants(child));
+    let mut next = vec![pid];
+    while let Some(pid) = next.pop() {
+        for (child, _) in parents.iter().filter(|(_, parent)| *parent == pid) {
+            found.push(*child);
+            next.push(*child);
         }
     }
     found
 }
 
-/// The processes or threads that the directory `dir` in `/proc` lists, read
-/// as the caller takes them, or none once it has gone.
-fn ids(dir: &str) -> impl Iterator<Item = u32> + use<> {
-    let entries = fs::read_dir(dir).into_iter().flatten().flatten();
-    entries.filter_map(|entry| entry.file_name().to_str()?.parse().ok())
-}
-
 /// The state of the process `pid`, such as `Z` for a zombie, or `None` if it
 /// is gone.
 pub fn state(pid: u32) -> Option<char> {
-    state_in(&fs::read_to_string(format!("/proc/{pid}/stat")).ok()?)
+    state_in(&stat(pid)?)
 }
 
-/// The state in a line of `/proc/<pid>/stat`, which reads `pid (name) state
-/// ...`. A name can hold spaces and parentheses, so the state is the first
-/// field after its last `)`.
+/// The line of `/proc/<pid>/stat`, or `None` if the process `pid` is gone.
+fn stat(pid: u32) -> Option<String> {
+    fs::read_to_string(format!("/proc/{pid}/stat")).ok()
+}
+
+/// The state in a line of `/proc/<pid>/stat`.
 fn state_in(stat: &str) -> Option<char> {
-    stat.rsplit_once(')')?
-        .1
-        .split_whitespace()
-        .next()?
-        .chars()
-        .next()
+    field(stat, 0)?.chars().next()
+}
+
+/// Field `index` in a line of `/proc/<pid>/stat`, which reads `pid (name)
+/// state parent ...`, where 0 is the state. A name can hold spaces and
+/// parentheses, so the state is the first field after its last `)`.
+fn field(stat: &str, index: usize) -> Option<&str> {
+    stat.rsplit_once(')')?.1.split_whitespace().nth(index)
 }
 
 /// Runs `program` in `root`, sending its output to stderr. If `xtask` dies, the
@@ -602,8 +609,8 @@ mod tests {
     }
 
     /// Linux gives a child to another thread of its process once the thread
-    /// that started it has ended, which here is after the walk has read one
-    /// entry, and before it reads the next.
+    /// that started it has ended, which here is after the walk has read the
+    /// process, and before it reads the child.
     #[cfg(target_os = "linux")]
     #[test]
     fn a_process_whose_starting_thread_ends_during_the_walk_is_found() {
@@ -621,8 +628,9 @@ mod tests {
         let (mut sleeper, thread) = told.recv().unwrap();
 
         let mut end = Some(end);
-        let walk = super::ids("/proc/self/task").enumerate().map(|(read, id)| {
-            if read == 1 {
+        let us = std::process::id();
+        let walk = [us, sleeper.id()].into_iter().map(|id| {
+            if id != us {
                 drop(end.take());
                 // Only a guard against a hang.
                 let deadline = Instant::now() + Duration::from_secs(180);
@@ -636,7 +644,7 @@ mod tests {
             }
             id
         });
-        let found = super::descendants_among(walk);
+        let found = super::descendants_among(walk, us);
         let ended = !thread.exists();
         sleeper.kill().unwrap();
         sleeper.wait().unwrap();

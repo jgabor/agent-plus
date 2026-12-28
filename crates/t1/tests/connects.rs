@@ -31,7 +31,7 @@ use std::time::{Duration, Instant};
 
 use guest::net;
 use t1::scratch::{Run, Scratch};
-use t1::started::Started;
+use t1::started::{Started, descendants};
 use t1::{guest_binary, one_port, os, outward_address, running, upstream};
 
 /// How long `ap` may take before `timeout` stops it, and the VM it holds
@@ -577,24 +577,6 @@ fn a_connection_no_name_rule_decides_skips_the_name_check() {
     scratch.stop(&name, run);
     let known: [(&str, &[u8]); 2] = [("disagrees", DISAGREES), ("hello", &other)];
     assert_eq!(labels(&seen.all(), &known), ["disagrees", "hello"]);
-}
-
-/// The processes `pid` started, and theirs, as `/proc` lists them.
-fn descendants(pid: u32) -> Vec<u32> {
-    let mut found = Vec::new();
-    let mut next = vec![pid];
-    while let Some(pid) = next.pop() {
-        let tasks = fs::read_dir(format!("/proc/{pid}/task"));
-        for task in tasks.into_iter().flatten() {
-            let children = fs::read_to_string(task.unwrap().path().join("children"));
-            for child in children.unwrap_or_default().split_whitespace() {
-                let child = child.parse().unwrap();
-                found.push(child);
-                next.push(child);
-            }
-        }
-    }
-    found
 }
 
 /// The processes under `root` that started as the network process.

@@ -30,7 +30,7 @@ use t1::client::runs_of;
 use t1::remote::Remote;
 use t1::report::{array, seen, sessions, shown, string};
 use t1::scratch::{Run, Scratch, opened_once};
-use t1::started::{Started, stopped};
+use t1::started::{Started, descendants, stopped};
 use t1::{guest_binary, os, reserve, running, server, sha256, upstream};
 
 #[expect(dead_code, reason = "a push needs only some of this module")]
@@ -147,26 +147,6 @@ impl Runs for Scratch {
         assert!(stdout.starts_with("{\"arguments\":"), "{output:?}");
         stdout
     }
-}
-
-/// The processes `pid` started, and theirs, as `/proc` lists them.
-fn descendants(pid: u32) -> Vec<u32> {
-    let mut found = Vec::new();
-    let mut next = vec![pid];
-    while let Some(pid) = next.pop() {
-        for task in fs::read_dir(format!("/proc/{pid}/task"))
-            .into_iter()
-            .flatten()
-        {
-            let children = fs::read_to_string(task.unwrap().path().join("children"));
-            for child in children.unwrap_or_default().split_whitespace() {
-                let child = child.parse().unwrap();
-                found.push(child);
-                next.push(child);
-            }
-        }
-    }
-    found
 }
 
 /// How long a failed [`ended`] watches the processes that outlived it.
@@ -3889,10 +3869,10 @@ fn type_until_held_back(ap_run: u32, taker: u32, mut to: impl Write + Send + 'st
 /// isn't asleep, and one that ran between the two looks shows it.
 fn held_back(ap_run: u32, taker: u32) -> bool {
     let all = on_the_way(ap_run, taker);
+    let takers = [vec![taker], descendants(taker)].concat();
     let Some(before) = asleep(&all) else {
         return false;
     };
-    let takers = [vec![taker], descendants(taker)].concat();
     let writing = takers.into_iter().flat_map(threads).any(|task| {
         let call = proc_text(&format!("{task}/syscall"));
         let number = call.split(' ').next().and_then(|call| call.parse().ok());

@@ -30,6 +30,7 @@ use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::process::{self, Command, Stdio};
 use std::time::Duration;
+use t1::started::children;
 use t1::{guest_binary, kernel};
 use vmm::deadline::Deadline;
 use vmm::initramfs::Entry;
@@ -204,22 +205,6 @@ fn floor_share_root() {
     let _ = fs::remove_dir_all(&base);
 }
 
-/// The children of every thread of `pid`.
-fn children(pid: u32) -> Vec<String> {
-    let Ok(tasks) = fs::read_dir(format!("/proc/{pid}/task")) else {
-        return Vec::new();
-    };
-    tasks
-        .flatten()
-        .filter_map(|task| fs::read_to_string(task.path().join("children")).ok())
-        .flat_map(|list| {
-            list.split_whitespace()
-                .map(String::from)
-                .collect::<Vec<_>>()
-        })
-        .collect()
-}
-
 #[test]
 fn a_machine_with_no_share_starts_no_share_server() {
     let home =
@@ -255,5 +240,5 @@ fn a_machine_with_no_share_starts_no_share_server() {
     };
     let _ = fs::remove_dir_all(&home);
     assert!(exit.success(), "{exit:?}");
-    assert_eq!(started, Vec::<String>::new());
+    assert_eq!(started, Vec::<u32>::new());
 }

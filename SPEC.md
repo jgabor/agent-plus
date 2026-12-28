@@ -522,15 +522,15 @@ directory) and writes an image into the local store.
   model that the agent's harness reported. A lockfile holds one `MODEL` line at
   most, and a build records no model. The line is part of no layer's key, so a
   build after a session adds it builds no layer again. A build keeps the line
-  only while its name is the one that the Agentfile's `MODEL` gives, or `-` for
-  none, and while the lockfile's harness is the one that `AGENT` names, at any
-  version. `ap update` drops it, so the next session records the model again. A
-  layer that captures the lockfile, such as one from `ADD .`, holds it as the
-  build leaves it, so the next build with nothing changed builds no layer
-  again. <!-- waived: advice -->Commit the lockfile for reproducible
-  builds. <!-- waived: summary -->Apart from the model that a session records,
-  the lockfile covers what `ap` installs at build time, not what the agent
-  downloads while it runs.
+  while its name is the one that the Agentfile's `MODEL` gives, or `-` for none,
+  and while the lockfile's harness is the one that `AGENT` names, at any
+  version. Otherwise, the build drops the line. `ap update` drops it too, so the
+  next session records the model again. A layer that captures the lockfile, such
+  as one from `ADD .`, holds it as the build leaves it, so the next build with
+  nothing changed builds no layer again. <!-- waived: advice -->Commit the
+  lockfile for reproducible builds. <!-- waived: summary -->Apart from the model
+  that a session records, the lockfile covers what `ap` installs at build time,
+  not what the agent downloads while it runs.
 - **No compiler.** `ap build` never invokes a compiler. An Agentfile with no
   remote source needs nothing beyond the `ap` binary to build (see [Host
   requirements](#host-requirements)).
@@ -761,20 +761,21 @@ directory) and writes an image into the local store.
   the compositor ends and starts again during the run, recording continues in
   the same file, and its clock runs through the gap. A recording shows what
   changes on the screen at its time from the start of the recording. When the
-  screen settles, a recording writes at most one higher-quality frame for what
-  changed, and writes no more until the screen changes again. Its first frame is
-  a keyframe, and so is the next frame once 10 seconds have passed since its
-  last keyframe, apart from the one that it ends with. Unless something cuts it
-  short, such as a signal or a full disk, a recording lasts until it stops, even
-  when the screen settled long before, and a player can seek in it without
-  decoding it from the start. `--record=<path>` works on headless and
-  interactive runs, with or without `--gui`, and needs no Wayland session on
-  your host. A recording holds at most 256 MiB, and `ap` writes no frame that
-  would take it past that, keeping what it recorded while the run goes on. If a
-  recording stops before the run ends, because it holds 256 MiB or can't be
-  written, `ap` says why, and the run goes on. Once recording has started,
-  ending the run, including with `ap stop` or a signal, leaves a valid WebM
-  video at `<path>` up to the last completed frame.
+  screen settles (see [OS](#os)), a recording writes at most one higher-quality
+  frame for what changed, and writes no more until the screen changes again. A
+  recording's first frame is a keyframe, and so is the next frame, at that
+  higher quality, once 10 seconds have passed since its last keyframe, apart
+  from the one that it ends with. Unless something cuts a recording short, such
+  as a signal or a full disk, its video lasts until it stops, even when the
+  screen settled long before, and a player can seek in it without decoding it
+  from the start. `--record=<path>` works on headless and interactive runs, with
+  or without `--gui`, and needs no Wayland session on your host. A recording
+  holds at most 256 MiB, and `ap` writes no frame that would take it past that,
+  keeping what it recorded while the run goes on. If a recording stops before
+  the run ends, because it holds 256 MiB or can't be written, `ap` says why, and
+  the run goes on. Once recording has started, ending the run, including with
+  `ap stop` or a signal, leaves a valid WebM video at `<path>` up to the last
+  completed frame.
 
 ## Commands
 

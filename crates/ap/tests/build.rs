@@ -15109,7 +15109,7 @@ fn a_session_model_line_is_part_of_no_layer_key() {
     }
 }
 
-// spec(Build): A build keeps the line only while its name is the one that the Agentfile's `MODEL` gives, or `-` for none, and while the lockfile's harness is the one that `AGENT` names, at any version.
+// spec(Build): A build keeps the line while its name is the one that the Agentfile's `MODEL` gives, or `-` for none, and while the lockfile's harness is the one that `AGENT` names, at any version.
 #[test]
 fn build_keeps_matching_model_line_across_harness_version_change() {
     let digest = common::digest(common::HARNESS);
@@ -15144,7 +15144,7 @@ fn build_keeps_matching_model_line_across_harness_version_change() {
     }
 }
 
-// spec(Build): A build keeps the line only while its name is the one that the Agentfile's `MODEL` gives, or `-` for none, and while the lockfile's harness is the one that `AGENT` names, at any version.
+// spec(Build): Otherwise, the build drops the line.
 #[test]
 fn build_drops_nonmatching_model_line() {
     let scratch = Scratch::new("model-line-drop");
@@ -15209,7 +15209,7 @@ fn build_drops_nonmatching_model_line() {
     }
 }
 
-// spec(Build): `ap update` drops it, so the next session records the model again.
+// spec(Build): `ap update` drops it too, so the next session records the model again.
 #[test]
 fn update_drops_the_model_line() {
     let scratch = Scratch::new("model-line-update");

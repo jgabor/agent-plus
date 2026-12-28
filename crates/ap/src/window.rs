@@ -2046,7 +2046,7 @@ mod tests {
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 
-    // spec(Run): Unless something cuts it short, such as a signal or a full disk, a recording lasts until it stops, even when the screen settled long before, and a player can seek in it without decoding it from the start.
+    // spec(Run): Unless something cuts a recording short, such as a signal or a full disk, its video lasts until it stops, even when the screen settled long before, and a player can seek in it without decoding it from the start.
     #[test]
     fn a_recording_lasts_until_it_stops_though_the_screen_settled() {
         let path = scratch("lasts").join("screen.webm");
@@ -2389,8 +2389,8 @@ mod tests {
         times
     }
 
-    // spec(Run): Its first frame is a keyframe, and so is the next frame once 10 seconds have passed since its last keyframe, apart from the one that it ends with.
-    // spec(Run): Unless something cuts it short, such as a signal or a full disk, a recording lasts until it stops, even when the screen settled long before, and a player can seek in it without decoding it from the start.
+    // spec(Run): A recording's first frame is a keyframe, and so is the next frame, at that higher quality, once 10 seconds have passed since its last keyframe, apart from the one that it ends with.
+    // spec(Run): Unless something cuts a recording short, such as a signal or a full disk, its video lasts until it stops, even when the screen settled long before, and a player can seek in it without decoding it from the start.
     #[test]
     fn a_recording_holds_a_keyframe_each_interval_that_a_player_seeks_to() {
         assert_eq!(RECORDING_KEYFRAMES, Duration::from_secs(10));
@@ -2460,7 +2460,7 @@ mod tests {
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 
-    // spec(Run): When the screen settles, a recording writes at most one higher-quality frame for what changed, and writes no more until the screen changes again.
+    // spec(Run): When the screen settles (see [OS](#os)), a recording writes at most one higher-quality frame for what changed, and writes no more until the screen changes again.
     #[test]
     fn a_recording_snaps_settled_text_to_crisp_quality_and_emits_no_frames_once_settled() {
         let path = scratch("settle-quality").join("screen.webm");

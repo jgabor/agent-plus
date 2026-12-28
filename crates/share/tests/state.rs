@@ -1330,6 +1330,14 @@ fn a_server_stopped_inside_a_rename_to_a_kept_name_keeps_the_old_file_or_the_new
     }
 }
 
+/// Files in two directories, for a move from one to the other.
+const APART: &[(&str, Option<&str>)] = &[
+    ("d", None),
+    ("d/a", Some("A")),
+    ("e", None),
+    ("e/b", Some("B")),
+];
+
 /// Makes `before` in a share of `root`, whose directory is `dir`, and
 /// renames there as `rename` says. Returns what the server did for it, as
 /// [`Guest::logging`] gives it.
@@ -1360,12 +1368,6 @@ fn log_of(
 #[test]
 fn a_rename_is_on_disk_before_the_records_say_it_was_made() {
     let both = &[("a", Some("A")), ("b", Some("B"))][..];
-    let sides = &[
-        ("d", None),
-        ("d/a", Some("A")),
-        ("e", None),
-        ("e/b", Some("B")),
-    ][..];
     let file = &[
         "step",
         "sync tree/a",
@@ -1380,7 +1382,7 @@ fn a_rename_is_on_disk_before_the_records_say_it_was_made() {
         ("replacing", both, ("a", "b", 0), file),
         (
             "directories",
-            sides,
+            APART,
             ("d/a", "e/b", 0),
             &[
                 "step",
@@ -1401,7 +1403,7 @@ fn a_rename_is_on_disk_before_the_records_say_it_was_made() {
         ),
         (
             "exchange",
-            sides,
+            APART,
             ("d/a", "e/b", RENAME_EXCHANGE),
             &[
                 "step",
@@ -1498,12 +1500,6 @@ fn an_fsync_after_a_rename_that_failed_syncs_the_records() {
 // can leave the copy at its old name alone, where no record names it.
 #[test]
 fn an_fsync_syncs_the_directories_of_a_rename_that_failed_to() {
-    let before = &[
-        ("d", None),
-        ("d/a", Some("A")),
-        ("e", None),
-        ("e/b", Some("B")),
-    ][..];
     let cases = [
         (
             "rename",
@@ -1526,7 +1522,7 @@ fn an_fsync_syncs_the_directories_of_a_rename_that_failed_to() {
     for (label, flags, named, after) in cases {
         let dir = state(&format!("unsynced-{label}"));
         let (mut guest, log) = serve_logging(&dir);
-        make(&mut guest, before);
+        make(&mut guest, APART);
         let (d, e) = (guest.walk("d").unwrap(), guest.walk("e").unwrap());
         // The server can move a file into a directory that it can't read,
         // and can't open the directory to sync it.
@@ -1552,15 +1548,6 @@ fn an_fsync_syncs_the_directories_of_a_rename_that_failed_to() {
         assert_eq!(shown(&mut serve(&dir)), after, "{label}");
     }
 }
-
-/// Files in two directories, for a server that stops while it moves one to
-/// the other.
-const APART: &[(&str, Option<&str>)] = &[
-    ("d", None),
-    ("d/a", Some("A")),
-    ("e", None),
-    ("e/b", Some("B")),
-];
 
 /// Moves `d/a` to `e/b` with `flags`, in a share in `dir` that holds
 /// [`APART`], through a server that stops at the `step`th step.
@@ -1632,4 +1619,18 @@ fn an_fsync_syncs_the_directories_of_a_rename_of_names_it_does_not_keep() {
         "sync ",
     ];
     assert_eq!(log.take(), expected);
+}
+
+// `ap` can add records for the path that a server left a rename to. Their
+// `MOVED` says nothing of the other directory of that rename.
+#[test]
+fn a_later_move_to_the_same_path_leaves_the_earlier_one_to_sync() {
+    let dir = state("left-then-added");
+    stop_between_directories(&dir, RENAME_EXCHANGE, 2);
+    let line = b"FILE \"e/b\" 600\n".to_vec();
+    share::records::add(&dir, b"e/b", &[line]).unwrap();
+    let (mut guest, log) = serve_logging(&dir);
+    sync_root(&mut guest);
+    let log = log.take();
+    assert!(log.starts_with(&["sync tree/d".to_owned()]), "{log:?}");
 }

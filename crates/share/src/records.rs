@@ -3,11 +3,13 @@
 //! what each record means.
 
 use std::collections::BTreeSet;
-use std::ffi::OsStr;
+use std::ffi::{CString, OsStr};
 use std::fs::{self, File};
 use std::io::{self, Read};
+use std::mem::MaybeUninit;
 #[cfg(target_os = "linux")]
 use std::os::fd::AsFd;
+use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{FileExt, MetadataExt};
 use std::path::Path;
@@ -147,9 +149,48 @@ pub fn counted(text: &[u8], holds: impl Fn(&[u8], u64) -> bool) -> usize {
 /// counts, as [`counted`] says.
 pub fn counted_in(text: &[u8], tree: &Path) -> usize {
     counted(text, |path, ino| {
-        let copy = fs::symlink_metadata(tree.join(OsStr::from_bytes(path)));
-        copy.is_ok_and(|copy| copy.ino() == ino)
+        inode_beneath(tree, path).is_ok_and(|copy| copy == ino)
     })
+}
+
+/// The inode of what is at `path` beneath the directory `tree`. Each name is
+/// looked up in the one before it, following no symlink, as the server does,
+/// so the path can be longer than one call takes.
+fn inode_beneath(tree: &Path, path: &[u8]) -> io::Result<u64> {
+    #[cfg(target_os = "linux")]
+    const SEARCH: libc::c_int = libc::O_PATH | libc::O_DIRECTORY;
+    #[cfg(target_os = "macos")]
+    const SEARCH: libc::c_int = libc::O_SEARCH;
+    let flags = SEARCH | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+    let mut dir = File::open(tree)?;
+    let mut names = path.split(|&byte| byte == b'/');
+    let last = CString::new(names.next_back().unwrap_or_default())?;
+    for name in names {
+        let name = CString::new(name)?;
+        // SAFETY: the descriptor is open, and the name is a C string.
+        let fd = unsafe { libc::openat(dir.as_raw_fd(), name.as_ptr(), flags) };
+        if fd < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: `openat` returned a new descriptor that nothing else owns.
+        dir = unsafe { File::from_raw_fd(fd) };
+    }
+    let mut stat = MaybeUninit::<libc::stat>::uninit();
+    // SAFETY: the descriptor is open, the name is a C string, and `stat` has
+    // room for the result.
+    let done = unsafe {
+        libc::fstatat(
+            dir.as_raw_fd(),
+            last.as_ptr(),
+            stat.as_mut_ptr(),
+            libc::AT_SYMLINK_NOFOLLOW,
+        )
+    };
+    if done != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: the call succeeded, so it wrote the whole struct.
+    Ok(unsafe { stat.assume_init() }.st_ino)
 }
 
 /// The path, the inode, and the count of a `MOVE` record.
@@ -384,5 +425,40 @@ mod tests {
         }
         // Only a last group may be one whose move didn't happen.
         assert!(!asked.get());
+    }
+
+    // A share server reaches a path one name at a time, so the agent can move
+    // a file to one that is too long for the host to look up at once.
+    #[test]
+    fn a_last_move_to_a_path_too_long_to_look_up_counts_while_the_tree_holds_it() {
+        let state = std::env::temp_dir().join(format!("ap-records-long-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&state);
+        let tree = state.join("tree");
+        let half = |name: &str| vec![name.repeat(100); libc::PATH_MAX as usize / 200 + 1].join("/");
+        let (above, beneath) = (half("a"), half("b"));
+        let first = "b".repeat(100);
+        fs::create_dir_all(tree.join(&above)).unwrap();
+        fs::create_dir_all(tree.join(&beneath)).unwrap();
+        let copy = tree.join(&beneath).join("x");
+        fs::write(&copy, "").unwrap();
+        let ino = fs::symlink_metadata(&copy).unwrap().ino();
+        let path = format!("{above}/{beneath}/x");
+        let before = "FILE \"a\" 644\n";
+        let text = |ino| format!("{before}MOVE \"{path}\" {ino} 1\nFILE \"{path}\" 644\n");
+        let (held, other) = (text(ino), text(ino + 1));
+        // Each half can be looked up, so the lower one is made, and loses the
+        // copy, before it moves into place.
+        let moved = tree.join(&above).join(&first);
+        fs::rename(tree.join(&first), &moved).unwrap();
+        let whole = fs::symlink_metadata(tree.join(&path)).map_err(|error| error.kind());
+        let there = [&held, &other].map(|text| counted_in(text.as_bytes(), &tree));
+        fs::rename(&moved, tree.join(&first)).unwrap();
+        fs::remove_file(&copy).unwrap();
+        fs::rename(tree.join(&first), &moved).unwrap();
+        let gone = counted_in(held.as_bytes(), &tree);
+        fs::remove_dir_all(&state).unwrap();
+        assert_eq!(whole.unwrap_err(), io::ErrorKind::InvalidFilename);
+        assert_eq!(there, [held.len(), before.len()]);
+        assert_eq!(gone, before.len());
     }
 }

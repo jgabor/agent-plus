@@ -1,6 +1,6 @@
 //! `cargo xtask dist`: a release's archive for a host, which is the same
 //! bytes each time one commit is built, and the script that installs it. It
-//! also writes the notices that go with the compositor, in its OS layer.
+//! also writes the notices that go with a Rust program in an OS layer.
 
 use crate::workspace::{self, no_cargo};
 use crate::{Problem, Verdict, base, bench, floors, journey, lock};
@@ -19,6 +19,9 @@ const OURS: &str = "Apache-2.0";
 /// The musl that Rust's target links. Rust ships its code, but not its
 /// notices, which are in [`LICENSES`].
 const MUSL: &str = "musl-1.2.5";
+/// The crate that has the text of every license as data, so only the ones at its
+/// root cover it.
+const SPDX: &str = "spdx";
 /// The script that installs a release, once [`fill`] names the release in it.
 const INSTALLER: &str = "install.sh";
 /// Texts that nothing we build from ships.
@@ -29,7 +32,7 @@ const LICENSES: &str = "harness/licenses";
 /// `ap` has no license text.
 pub fn run(tag: Option<&str>) -> Result<Verdict, Problem> {
     let root = workspace::root()?;
-    let crates = crates_in(&root, "ap", LINUX)?;
+    let crates = crates_in(&root, "ap", &[], LINUX)?;
     let version = crates
         .iter()
         .find(|package| package.name == "ap")
@@ -43,7 +46,7 @@ pub fn run(tag: Option<&str>) -> Result<Verdict, Problem> {
     let tag = tag.map_or_else(|| format!("v{version}"), str::to_string);
     let installer = read(&root.join(INSTALLER))?;
     let license = read(&root.join("LICENSE"))?;
-    let Some(mut notices) = Notices::of(&root, &crates, &license)? else {
+    let Some(mut notices) = Notices::of(&root, &root, &crates, &license)? else {
         return Ok(Verdict::Fail);
     };
     notices.add_static(&root, &license)?;
@@ -77,20 +80,22 @@ pub fn run(tag: Option<&str>) -> Result<Verdict, Problem> {
     Ok(Verdict::Pass)
 }
 
-/// Prints the notices of the compositor that this machine builds, which
-/// `guest/os/compositor.sh` puts in its layer. It links the C library and the
-/// unwinder of the guest's Debian, so they aren't in it. Fails when a crate in
-/// it has no license text.
-pub fn run_notices() -> Result<Verdict, Problem> {
+/// Prints the notices of the `package` in the workspace at `source`, built for
+/// this machine with the `cargo` arguments `features`, which the scripts in
+/// `guest/os/` put in an OS layer. It links the C library and the unwinder of
+/// the guest's Debian, so they aren't in it. Fails when a crate in it has no
+/// license text.
+pub fn run_notices(source: &Path, package: &str, features: &[&str]) -> Result<Verdict, Problem> {
     let root = workspace::root()?;
+    let source = root.join(source);
     let target = format!("{}-unknown-linux-gnu", std::env::consts::ARCH);
-    let crates = crates_in(&root, "compositor", &target)?;
+    let crates = crates_in(&source, package, features, &target)?;
     let license = read(&root.join("LICENSE"))?;
-    let Some(notices) = Notices::of(&root, &crates, &license)? else {
+    let Some(notices) = Notices::of(&root, &source, &crates, &license)? else {
         return Ok(Verdict::Fail);
     };
-    let about = "The compositor is built from these crates, and the Rust standard library.\n";
-    print!("{}", notices.text(about, &crates));
+    let about = format!("`{package}` is built from these crates, and the Rust standard library.\n");
+    print!("{}", notices.text(&about, &crates));
     Ok(Verdict::Pass)
 }
 
@@ -130,28 +135,44 @@ struct Package {
     directory: PathBuf,
 }
 
-/// The crates whose code is in a `program` that is built for `target`, in name
-/// order. A proc macro, a build script, and what they use run only while the
-/// program builds.
-fn crates_in(root: &Path, program: &str, target: &str) -> Result<Vec<Package>, Problem> {
-    let output = Command::new("cargo")
-        .args(["tree", "--locked", "--package", program, "--target", target])
-        .args(["--edges", "normal,no-proc-macro"])
-        .args(["--prefix", "none", "--format", "{p}"])
-        .current_dir(root)
-        .output()
-        .map_err(no_cargo)?;
-    if !output.status.success() {
-        return Err(Problem(format!(
-            "`cargo tree` failed: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        )));
-    }
-    let built = String::from_utf8_lossy(&output.stdout)
-        .lines()
-        .filter(|line| !line.is_empty())
-        .map(floors::tree_line_key)
-        .collect::<Result<HashSet<_>, _>>()?;
+/// The crates whose code is in a `program` of the workspace at `root` that is
+/// built for `target`, with the `cargo` arguments `features`, in name order. A
+/// proc macro, a build script, and what they use run only while the program
+/// builds. Of those, a crate named `<library>-src` holds the C source that a
+/// build script compiles into the program, as `openssl-src` does.
+fn crates_in(
+    root: &Path,
+    program: &str,
+    features: &[&str],
+    target: &str,
+) -> Result<Vec<Package>, Problem> {
+    let tree = |edges: &str| {
+        let output = Command::new("cargo")
+            .args(["tree", "--locked", "--package", program, "--target", target])
+            .args(["--edges", edges, "--prefix", "none", "--format", "{p}"])
+            .args(features)
+            .current_dir(root)
+            .output()
+            .map_err(no_cargo)?;
+        if !output.status.success() {
+            return Err(Problem(format!(
+                "`cargo tree` failed: {}",
+                String::from_utf8_lossy(&output.stderr).trim()
+            )));
+        }
+        String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .filter(|line| !line.is_empty())
+            .map(floors::tree_line_key)
+            .collect::<Result<HashSet<_>, _>>()
+    };
+    let mut built = tree("normal,no-proc-macro")?;
+    let is_source = |key: &String| key.split(' ').next().is_some_and(|n| n.ends_with("-src"));
+    built.extend(
+        tree("normal,build,no-proc-macro")?
+            .into_iter()
+            .filter(is_source),
+    );
     let metadata = floors::read_metadata(root, Some(target))?;
     let unexpected = |e: String| Problem(format!("unexpected `cargo metadata` output: {e}"));
     let mut known = HashSet::new();
@@ -175,10 +196,11 @@ fn crates_in(root: &Path, program: &str, target: &str) -> Result<Vec<Package>, P
 }
 
 /// The license texts of a crate, each with the path of its file. There are
-/// none unless one covers the whole crate: a license file at its root, or for
-/// a crate that ships none, the one that [`LICENSES`] has from its repository
-/// for this version, or `ours`, when it offers our license. Files deeper in it
-/// cover what it took from elsewhere.
+/// none unless one covers the whole crate: a license file at its root, which
+/// can have the name of the license, as `MPL-2.0.txt` does, or for a crate that
+/// ships none, the one that [`LICENSES`] has from its repository for this
+/// version, or `ours`, when it offers our license. Files deeper in it cover
+/// what it took from elsewhere.
 fn license_texts(
     root: &Path,
     package: &Package,
@@ -186,15 +208,26 @@ fn license_texts(
 ) -> Result<Vec<(String, String)>, Problem> {
     let mut files = Vec::new();
     find_notices(&package.directory, "", &mut files)?;
+    if package.name == SPDX {
+        files.retain(|file| !file.contains('/'));
+    }
+    let licenses = package.license.as_deref().unwrap_or_default();
+    let mut named: Vec<_> = licenses
+        .split([' ', '/', '(', ')'])
+        .map(|license| format!("{license}.txt"))
+        .filter(|file| package.directory.join(file).exists())
+        .collect();
+    let covered = !named.is_empty() || files.iter().any(|file| covers_the_crate(file));
+    files.append(&mut named);
     files.sort();
     let mut texts = Vec::new();
-    if !files.iter().any(|file| covers_the_crate(file)) {
+    if !covered {
         let kept = root
             .join(LICENSES)
             .join(format!("{}-{}.txt", package.name, package.version));
         if kept.exists() {
             texts.push(("LICENSE in its repository".to_string(), read(&kept)?));
-        } else if package.license.as_deref().is_some_and(offers_ours) {
+        } else if offers_ours(licenses) {
             texts.push((OURS.to_string(), ours.to_string()));
         } else {
             return Ok(texts);
@@ -284,9 +317,14 @@ struct Notices(Vec<(Vec<String>, String)>);
 
 impl Notices {
     /// The texts of `crates`, and of the Rust standard library, which every
-    /// program has in it. There are none when a crate has no text, which this
-    /// names.
-    fn of(root: &Path, crates: &[Package], ours: &str) -> Result<Option<Notices>, Problem> {
+    /// program has in it, from the toolchain that builds `source`. There are
+    /// none when a crate has no text, which this names.
+    fn of(
+        root: &Path,
+        source: &Path,
+        crates: &[Package],
+        ours: &str,
+    ) -> Result<Option<Notices>, Problem> {
         let mut notices = Notices::default();
         let bare = notices.add_crates(root, crates, ours)?;
         if !bare.is_empty() {
@@ -295,7 +333,7 @@ impl Notices {
             }
             return Ok(None);
         }
-        let library = read(&sysroot(root)?.join("share/doc/rust/COPYRIGHT-library.html"))?;
+        let library = read(&sysroot(source)?.join("share/doc/rust/COPYRIGHT-library.html"))?;
         notices.add(
             "the Rust standard library, and the crates in it".to_string(),
             &plain(&library),
@@ -494,10 +532,11 @@ fn pack(
 #[cfg(test)]
 mod tests {
     use super::{
-        LINUX, MUSL, Notices, covers_the_crate, crates_in, fill, is_tag_of, offers_ours, plain,
-        protocol_notice,
+        LINUX, MUSL, Notices, Package, covers_the_crate, crates_in, fill, is_tag_of, offers_ours,
+        plain, protocol_notice,
     };
     use crate::workspace;
+    use std::{env, fs};
 
     #[test]
     fn a_tag_is_its_versions_or_a_candidates() {
@@ -599,7 +638,7 @@ mod tests {
     #[test]
     fn the_keymap_the_keysyms_and_the_protocols_in_ap_have_their_notices() {
         let root = workspace::root().unwrap();
-        let crates = crates_in(&root, "ap", LINUX).unwrap();
+        let crates = crates_in(&root, "ap", &[], LINUX).unwrap();
         let mut notices = Notices::default();
         let bare = notices.add_crates(&root, &crates, "Ours.").unwrap();
         let bare: Vec<_> = bare.iter().map(|package| &package.name).collect();
@@ -633,8 +672,8 @@ mod tests {
     #[test]
     fn each_crate_in_seal_has_a_text_and_cookie_factorys_is_kept_here() {
         let root = workspace::root().unwrap();
-        let crates = crates_in(&root, "seal", LINUX).unwrap();
-        let notices = Notices::of(&root, &crates, "Ours.").unwrap();
+        let crates = crates_in(&root, "seal", &[], LINUX).unwrap();
+        let notices = Notices::of(&root, &root, &crates, "Ours.").unwrap();
         let notices = notices.expect("each crate has a text").0;
         let covers = "cookie-factory 0.3.3 (LICENSE in its repository)".to_string();
         let kept = notices
@@ -649,8 +688,8 @@ mod tests {
     fn the_compositors_notices_have_each_crate_in_it_and_no_musl() {
         let root = workspace::root().unwrap();
         for target in ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu"] {
-            let crates = crates_in(&root, "compositor", target).unwrap();
-            let notices = Notices::of(&root, &crates, "Ours.").unwrap();
+            let crates = crates_in(&root, "compositor", &[], target).unwrap();
+            let notices = Notices::of(&root, &root, &crates, "Ours.").unwrap();
             let text = notices.expect("each crate has a text").text("", &crates);
             for words in [
                 "\ncompositor 0.0.0: Apache-2.0\n",
@@ -661,6 +700,85 @@ mod tests {
             }
             assert!(!text.contains(MUSL), "{target}");
         }
+    }
+
+    /// A workspace like those of the programs in the standard OS layer. Its
+    /// build script compiles the C source in `lib-src`, and only one of its
+    /// features brings `extra`.
+    #[test]
+    fn another_workspaces_program_has_its_features_and_the_c_source_in_it() {
+        let root = env::temp_dir().join(format!("xtask-dist-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let root = root.canonicalize().unwrap();
+        let mut lock = "version = 4\n".to_string();
+        for (name, license, file, dependencies) in [
+            ("bare", "MIT", "README", ""),
+            ("extra", "LGPL-3.0-or-later OR MPL-2.0", "MPL-2.0.txt", ""),
+            ("lib-src", "MIT", "LICENSE", ""),
+            (
+                "program",
+                "MIT",
+                "LICENSE",
+                "[features]\nmore = [\"dep:extra\"]\n\
+                 [dependencies]\nspdx = { path = \"../spdx\" }\n\
+                 extra = { path = \"../extra\", optional = true }\n\
+                 [build-dependencies]\nlib-src = { path = \"../lib-src\" }\n\
+                 tool = { path = \"../tool\" }\n",
+            ),
+            ("spdx", "Apache-2.0", "text/LICENSE", ""),
+            ("tool", "MIT", "LICENSE", ""),
+        ] {
+            let package = root.join(name);
+            fs::create_dir_all(package.join("src")).unwrap();
+            fs::write(package.join("src/lib.rs"), "").unwrap();
+            let file = package.join(file);
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(file, format!("The text of {name}.")).unwrap();
+            let manifest = format!(
+                "[package]\nname = \"{name}\"\nversion = \"1.0.0\"\nlicense = \"{license}\"\n\
+                 build = false\n{dependencies}"
+            );
+            fs::write(package.join("Cargo.toml"), manifest).unwrap();
+            lock += &format!("\n[[package]]\nname = \"{name}\"\nversion = \"1.0.0\"\n");
+            if name == "program" {
+                lock += "dependencies = [\"extra\", \"lib-src\", \"spdx\", \"tool\"]\n";
+            }
+        }
+        fs::write(root.join("Cargo.lock"), lock).unwrap();
+        fs::write(
+            root.join("Cargo.toml"),
+            "[workspace]\nresolver = \"3\"\nmembers = [\"*\"]\n",
+        )
+        .unwrap();
+
+        let crates = |package: &str, features: &[&str]| -> Vec<Package> {
+            crates_in(&root, package, features, LINUX).unwrap()
+        };
+        let plain = crates("program", &[]);
+        let plain: Vec<_> = plain.iter().map(|package| &package.name).collect();
+        assert_eq!(plain, ["lib-src", "program", "spdx"]);
+        let with_extra = crates("program", &["--features", "more"]);
+        let mut notices = Notices::default();
+        let bare = notices.add_crates(&root, &with_extra, "Ours.").unwrap();
+        assert!(bare.is_empty());
+        let given: Vec<_> = notices
+            .0
+            .iter()
+            .map(|(covers, text)| (covers[0].as_str(), text.as_str()))
+            .collect();
+        assert_eq!(
+            given,
+            [
+                ("extra 1.0.0 (MPL-2.0.txt)", "The text of extra."),
+                ("lib-src 1.0.0 (LICENSE)", "The text of lib-src."),
+                ("program 1.0.0 (LICENSE)", "The text of program."),
+                ("spdx 1.0.0 (Apache-2.0)", "Ours."),
+            ]
+        );
+        let bare = Notices::of(&root, &root, &crates("bare", &[]), "Ours.").unwrap();
+        assert!(bare.is_none(), "a crate with no text fails");
+        fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

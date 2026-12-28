@@ -5,7 +5,7 @@
 //! Its tests read the whole tree, because one hashes what the compositor is
 //! built from.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::ffi::OsStr;
 use std::fs;
 use std::io::{self, Cursor, Read};
@@ -1297,7 +1297,9 @@ fn setting(root: &Tree, path: &str, key: &str) -> String {
 
 /// `guest/os/build.sh` runs this on the standard layer above minimal. Each
 /// program is where the PATH that `guest/os/standard.sh` names finds it, and
-/// the ones whose downloads hold no license have theirs beside Debian's.
+/// the ones whose downloads hold no license have theirs beside Debian's, with
+/// the notices of the crates in them. A Rust program has the paths of some of
+/// its crates in it, and those say what its notices must have.
 #[test]
 #[ignore = "needs AP_OS_IMAGE and AP_OS_LOWER, which guest/os/build.sh sets"]
 fn the_standard_layer_holds_each_toolchain() {
@@ -1348,16 +1350,68 @@ fn the_standard_layer_holds_each_toolchain() {
     ] {
         holds_text(&root, &format!("usr/share/doc/{path}"), words);
     }
+    for (path, programs) in [
+        ("rustup", &[".cargo/bin/rustup"][..]),
+        ("uv", &[".local/bin/uv", ".local/bin/uvx"]),
+    ] {
+        let path = format!("usr/share/doc/{path}/NOTICES");
+        let library = "the Rust standard library, and the crates in it\n";
+        let notices = holds_text(&root, &path, library);
+        // A text covers `<name> <version> (<file>)`.
+        let covered: Vec<_> = notices
+            .lines()
+            .filter_map(|line| Some(line.split_once(" (")?.0.replace(' ', "-")))
+            .collect();
+        let mut named = BTreeSet::new();
+        for program in programs {
+            let Some(Tree::File(_, data)) = resolve(&root, &format!("{home}/{program}")) else {
+                panic!("{program} is a file");
+            };
+            named.append(&mut crates_named_in(data));
+        }
+        assert!(named.len() > 50, "{path} is for {named:?}");
+        named.retain(|name| !covered.contains(name));
+        assert!(named.is_empty(), "{path} leaves out {named:?}");
+    }
 }
 
-/// Fails unless `path` in `root` is a file that anyone can read, and that has
-/// `words` in it.
-fn holds_text(root: &Tree, path: &str, words: &str) {
+/// The `<name>-<version>` of each crate from crates.io whose path is in
+/// `program`, a Rust program, where a panic says where it is from. It is after
+/// `registry/`, or after the directory there of crates.io's index.
+fn crates_named_in(program: &[u8]) -> BTreeSet<String> {
+    let after = b"registry/";
+    let starts = (0..program.len()).filter(|&at| program[at..].starts_with(after));
+    starts
+        .filter_map(|at| {
+            let path = &program[at + after.len()..];
+            let path = String::from_utf8_lossy(&path[..path.len().min(200)]).into_owned();
+            let path = path.strip_prefix("src/").unwrap_or(&path);
+            let mut names = path.split('/');
+            let name = names.next()?;
+            let name = if name.starts_with("index.crates.io-") {
+                names.next()?
+            } else {
+                name
+            };
+            // What has no more path after it isn't a crate's directory.
+            names.next()?;
+            let (_, version) = name.rsplit_once('-')?;
+            let is_version =
+                version.split('.').count() > 2 && version.starts_with(|c: char| c.is_ascii_digit());
+            is_version.then(|| name.to_string())
+        })
+        .collect()
+}
+
+/// The text of the file at `path` in `root`. Fails unless anyone can read it,
+/// and it has `words` in it.
+fn holds_text(root: &Tree, path: &str, words: &str) -> String {
     let Some(Tree::File(0o644, data)) = resolve(root, path) else {
         panic!("{path} is a file with mode 644");
     };
     let text = String::from_utf8_lossy(data);
     assert!(text.contains(words), "{path} says {words:?}");
+    text.into_owned()
 }
 
 /// `guest/os/build.sh` runs this on the standard layer, whose files in the
@@ -1627,8 +1681,8 @@ fn compositor_sources(root: &Path) -> String {
     );
     // A package of the workspace is printed with its directory.
     let ours = format!(" ({}/", root.display());
-    let mut packages = std::collections::BTreeSet::new();
-    let mut dirs = std::collections::BTreeSet::new();
+    let mut packages = BTreeSet::new();
+    let mut dirs = BTreeSet::new();
     for line in String::from_utf8_lossy(&tree.stdout).lines() {
         let line = line.trim_end_matches(" (*)").replace(" (proc-macro)", "");
         match line.split_once(&ours) {

@@ -1034,7 +1034,7 @@ fn fsck(root: &Path, quarantine: &Path, head: Id, yours: &Repository) -> io::Res
         // Only missing objects, each of which it names on standard output. An
         // error in an object gives another status. Standard error may hold
         // its warnings, and what it says of an alternate of yours.
-        Some(2) => stdout.lines().all(yours_missing),
+        Some(2) => !stdout.is_empty() && stdout.lines().all(yours_missing),
         _ => false,
     };
     if passed {

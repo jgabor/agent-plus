@@ -2199,10 +2199,11 @@ fn a_repository_that_borrows_its_objects_gets_the_agent_s_branch() {
     }
 }
 
-/// From #3601: git prints an error about your alternates each time it reads
-/// them, though it finds all that your repository needs. One names a
-/// directory that is gone, as after `git clone --reference`, or your objects
-/// are in the last of the six that git follows, one after the other.
+/// From #3601: `git fsck` prints an error about your alternates, though your
+/// repository has all that it needs. One names a directory that is gone, as
+/// after `git clone --reference`, or your objects are in the last of the six
+/// that git follows, one after the other, which is too far from the
+/// quarantine.
 // spec(SHARE): When the share's root on your host holds a `.git` directory, the agent's commits, and the files it wrote but didn't commit, land as a new branch, `ap/<agent>/<run>`, imported as git objects and checked with `git fsck`.
 #[test]
 fn an_error_about_your_alternates_refuses_no_import() {

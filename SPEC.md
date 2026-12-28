@@ -339,7 +339,9 @@ own programs on its `PATH`, and not where `git --exec-path` says. With them,
 configuration. Without your credentials, `git` finds no Kerberos ticket, so a
 fetch through a proxy that asks for one fails. On macOS, without them it also
 finds no NTLM login that your Mac has stored. A fetch without them fails when
-`ap` runs in a macOS sandbox that lets it reach those logins.
+`ap` runs in a macOS sandbox that lets it reach those logins. On Linux,
+without them it loads no GSSAPI plugin, which could send an NTLM login that
+your host has stored.
 
 ## Grants
 

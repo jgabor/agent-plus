@@ -10,8 +10,8 @@
 //! what they fetched. Each runs with the [`Credentials`] it is given. With
 //! them off, `git` has no configuration but its defaults, no credential
 //! helper, no `.netrc` or file that `NETRC` names, no Kerberos ticket, no
-//! NTLM login that a Mac has stored, no ssh key or agent, and no prompt, and
-//! a remote that asks for credentials fails it with an error that
+//! NTLM login that your host has stored, no ssh key or agent, and no prompt,
+//! and a remote that asks for credentials fails it with an error that
 //! [`needs_credentials`] tells apart. With yours, it also has your home and
 //! your system and global configuration, so their credential helpers find
 //! what they keep, and your ssh-agent, and it follows no redirect, and
@@ -521,6 +521,12 @@ impl Work {
                     .env_remove("KRB5CCPRINCIPAL")
                     .env("KRB5CCNAME", "MEMORY:none")
                     .env("KRB5_CLIENT_KTNAME", "FILE:/dev/null")
+                    // `Negotiate` can also carry NTLM, when Kerberos loads a
+                    // plugin for it. That one sends the login in the file
+                    // that `NTLM_USER_FILE` names, or one that winbind
+                    // keeps. So Kerberos reads an empty list of plugins in
+                    // place of the system's.
+                    .env("GSS_MECH_CONFIG", "/dev/null")
                     .env_remove("SSH_AUTH_SOCK")
                     .env("GIT_CONFIG_GLOBAL", "/dev/null")
                     // A git older than 2.32 doesn't know the one above, and

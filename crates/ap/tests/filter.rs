@@ -753,11 +753,7 @@ fn a_font_that_could_hide_a_question_is_removed() {
 fn a_font_that_could_hide_a_question_on_rxvt_unicode_is_removed() {
     // A font one pixel high.
     let tiny = "710;xft:DejaVu Sans Mono:pixelsize=1";
-    for (start, end) in [
-        ("\x1b]", "\x07"),
-        ("\x1b]", "\x1b\\"),
-        ("\u{9d}", "\u{9c}"),
-    ] {
+    for (start, end) in [("\x1b]", "\x07"), ("\x1b]", "\x1b\\"), ("\u{9d}", "\u{9c}")] {
         assert_filters(format!("a{start}{tiny}{end}b").as_bytes(), b"ab");
     }
     // 2^32 + 710, which wraps at 32 bits.

@@ -1358,7 +1358,7 @@ fn the_standard_layer_holds_each_toolchain() {
         let library = "the Rust standard library, and the crates in it\n";
         let notices = holds_text(&root, &path, library);
         // A text covers `<name> <version> (<file>)`.
-        let covered: Vec<_> = notices
+        let covered: BTreeSet<_> = notices
             .lines()
             .filter_map(|line| Some(line.split_once(" (")?.0.replace(' ', "-")))
             .collect();
@@ -1384,7 +1384,8 @@ fn crates_named_in(program: &[u8]) -> BTreeSet<String> {
     starts
         .filter_map(|at| {
             let path = &program[at + after.len()..];
-            let path = String::from_utf8_lossy(&path[..path.len().min(200)]).into_owned();
+            let string = path[..path.len().min(200)].split(|b| *b == 0).next()?;
+            let path = String::from_utf8_lossy(string);
             let path = path.strip_prefix("src/").unwrap_or(&path);
             let mut names = path.split('/');
             let name = names.next()?;

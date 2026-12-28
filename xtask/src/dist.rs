@@ -224,6 +224,7 @@ fn license_texts(
     let covered = !named.is_empty() || files.iter().any(|file| covers_the_crate(file));
     files.append(&mut named);
     files.sort();
+    files.dedup();
     let mut texts = Vec::new();
     if !covered {
         let kept = root
@@ -718,7 +719,7 @@ mod tests {
         let mut lock = "version = 4\n".to_string();
         for (name, license, file, dependencies) in [
             ("bare", "MIT", "README", ""),
-            ("extra", "LGPL-3.0-or-later OR MPL-2.0", "MPL-2.0.txt", ""),
+            ("extra", "MPL-2.0 AND (MIT OR MPL-2.0)", "MPL-2.0.txt", ""),
             ("lib-src", "MIT", "LICENSE", ""),
             (
                 "program",
@@ -769,15 +770,24 @@ mod tests {
         let given: Vec<_> = notices
             .0
             .iter()
-            .map(|(covers, text)| (covers[0].as_str(), text.as_str()))
+            .map(|(covers, text)| (covers.join(", "), text.as_str()))
             .collect();
         assert_eq!(
             given,
             [
-                ("extra 1.0.0 (MPL-2.0.txt)", "The text of extra."),
-                ("lib-src 1.0.0 (LICENSE)", "The text of lib-src."),
-                ("program 1.0.0 (LICENSE)", "The text of program."),
-                ("spdx 1.0.0 (Apache-2.0)", "Ours."),
+                (
+                    "extra 1.0.0 (MPL-2.0.txt)".to_string(),
+                    "The text of extra."
+                ),
+                (
+                    "lib-src 1.0.0 (LICENSE)".to_string(),
+                    "The text of lib-src."
+                ),
+                (
+                    "program 1.0.0 (LICENSE)".to_string(),
+                    "The text of program."
+                ),
+                ("spdx 1.0.0 (Apache-2.0)".to_string(), "Ours."),
             ]
         );
         let bare = Notices::of(&root, &root, &crates("bare", &[]), "Ours.").unwrap();

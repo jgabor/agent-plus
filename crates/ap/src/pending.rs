@@ -511,6 +511,8 @@ fn openat2(_directory: i32, _name: &CStr, _flags: i32, _resolve: u64) -> io::Res
 /// through a symlink.
 #[derive(Default)]
 struct Host {
+    /// Opened with [`O_PATH`], because you may be able to search it and not
+    /// list it.
     root: Option<OwnedFd>,
     /// While `ap apply` changes your files, its journal.
     journal: Option<std::cell::RefCell<Journal>>,
@@ -525,7 +527,8 @@ impl Host {
     /// way, as the run that recorded it found it.
     fn new(root: &Path) -> io::Result<Host> {
         let name = CString::new(root.as_os_str().as_bytes()).map_err(io::Error::other)?;
-        match openat2(libc::AT_FDCWD, &name, libc::O_DIRECTORY, NO_SYMLINKS) {
+        let flags = O_PATH | libc::O_DIRECTORY;
+        match openat2(libc::AT_FDCWD, &name, flags, NO_SYMLINKS) {
             Ok(root) => Ok(Host {
                 root: Some(root),
                 ..Host::default()
@@ -576,8 +579,7 @@ impl Host {
             Err(error) if error.raw_os_error() == Some(libc::ENAMETOOLONG) => Ok(None),
             opened => opened,
         };
-        let dir = if dir.is_empty() { b"." } else { dir };
-        let Some(dir) = if_it_fits(self.open(dir, O_PATH | libc::O_DIRECTORY))? else {
+        let Some(dir) = if_it_fits(self.dir(dir, O_PATH))? else {
             return Ok(false);
         };
         let dir = Host {
@@ -689,10 +691,12 @@ impl Host {
         Ok(())
     }
 
-    /// Your directory at `path`, if a path with no symlink in it reaches one.
-    fn dir(&self, path: &[u8]) -> io::Result<Option<OwnedFd>> {
+    /// Your directory at `path`, if a path with no symlink in it reaches
+    /// one. It is opened with `access`: [`O_PATH`] is enough to change what
+    /// it holds, and `O_RDONLY` is for its own mode, or to sync it.
+    fn dir(&self, path: &[u8], access: i32) -> io::Result<Option<OwnedFd>> {
         let path = if path.is_empty() { b"." } else { path };
-        self.open(path, libc::O_RDONLY | libc::O_DIRECTORY)
+        self.open(path, access | libc::O_DIRECTORY)
     }
 
     /// Opens your directory at `path`, through no symlink, and makes each
@@ -703,7 +707,7 @@ impl Host {
         if path.is_empty() {
             return Ok(dir);
         }
-        let flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW;
+        let flags = O_PATH | libc::O_DIRECTORY | libc::O_NOFOLLOW;
         let mut end = 0;
         for name in path.split(|&byte| byte == b'/') {
             end += name.len();
@@ -755,7 +759,7 @@ impl Host {
     /// one.
     fn remove(&self, path: &[u8]) -> io::Result<()> {
         let (parent, name) = split(path);
-        let Some(dir) = self.dir(parent)? else {
+        let Some(dir) = self.dir(parent, O_PATH)? else {
             return Ok(());
         };
         self.touch(parent);
@@ -771,7 +775,7 @@ impl Host {
     fn prune(&self, going: &BTreeSet<Vec<u8>>) {
         for path in going.iter().rev() {
             let (parent, name) = split(path);
-            if let Ok(Some(dir)) = self.dir(parent)
+            if let Ok(Some(dir)) = self.dir(parent, O_PATH)
                 && unlink(&dir, name, libc::AT_REMOVEDIR).is_ok()
             {
                 self.touch(parent);
@@ -915,12 +919,21 @@ impl Host {
 
     /// Syncs each directory of yours in `dirs`, so that a crash can't undo
     /// what `ap apply` changed there. One that is gone went with a change to
-    /// the directory above it.
+    /// the directory above it. One you can't list can't be opened to sync it,
+    /// so then every filesystem is synced.
     fn sync(&self, dirs: &BTreeSet<Vec<u8>>) -> io::Result<()> {
+        let mut unlisted = false;
         for path in dirs {
-            if let Some(dir) = self.dir(path)? {
-                sync(&File::from(dir))?;
+            match self.dir(path, libc::O_RDONLY) {
+                Ok(Some(dir)) => sync(&File::from(dir))?,
+                Ok(None) => {}
+                Err(error) if error.kind() == io::ErrorKind::PermissionDenied => unlisted = true,
+                Err(error) => return Err(error),
             }
+        }
+        if unlisted {
+            // SAFETY: `sync` takes nothing, and can't fail.
+            unsafe { libc::sync() };
         }
         Ok(())
     }
@@ -972,7 +985,7 @@ impl Host {
             {
                 continue;
             }
-            if let Ok(Some(dir)) = self.dir(path) {
+            if let Ok(Some(dir)) = self.dir(path, libc::O_RDONLY) {
                 let dir = File::from(dir);
                 let _ = (dir.set_permissions(fs::Permissions::from_mode(*mode)))
                     .and_then(|()| sync(&dir));

@@ -2691,3 +2691,98 @@ fn a_directory_you_can_t_list_doesn_t_stop_the_diff() {
         )
     );
 }
+
+/// From #3138: a run can share a file whose directory you can search but not
+/// list. Such a directory can't be synced by itself, so everything is, after
+/// the agent's file lands there and before the records let go of it. In one
+/// you can't write in, the file stays pending.
+// spec(SHARE): A change in a directory that you can search and write in, but not list, is shown and applied as any other is, whether the directory is in the share or holds a shared file.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_change_in_a_directory_you_can_t_list_is_shown_and_applied() {
+    for one_file in [true, false] {
+        let scratch = Scratch::new(&format!("unlistable-change-{one_file}"));
+        let dir = scratch.share.join("data");
+        fs::create_dir(&dir).unwrap();
+        yours(&dir, "notes.txt", b"one\n");
+        let (above, path, root) = match one_file {
+            true => (&dir, "notes.txt", dir.join("notes.txt")),
+            false => (&scratch.share, "data/notes.txt", scratch.share.clone()),
+        };
+        let (run, pending) = scratch.run_sharing("notes", 1, &root);
+        if one_file {
+            ap::pending::mark_file(&pending).unwrap();
+        }
+        record(&pending, &base(above, path));
+        write(&pending, path, 0o644, b"two\n");
+        let with_mode = |mode, command: &mut Command| {
+            fs::set_permissions(&dir, fs::Permissions::from_mode(mode)).unwrap();
+            let output = command.output();
+            fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
+            output.unwrap()
+        };
+
+        let output = with_mode(0o311, &mut scratch.command(&["diff", &run]));
+
+        assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+        assert_eq!(
+            stdout(&output),
+            format!(
+                "diff --git a/{path} b/{path}\n--- a/{path}\n+++ b/{path}\n@@ -1 +1 @@\n-one\n+two\n"
+            )
+        );
+
+        let mut apply = scratch.command(&["apply", &run]);
+        let output = with_mode(0o111, &mut apply);
+
+        assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
+        assert_eq!(
+            stdout(&output),
+            format!("failed {path}: Permission denied (os error 13)\n")
+        );
+        assert_eq!(fs::read(dir.join("notes.txt")).unwrap(), b"one\n");
+
+        let trace = scratch.root.join("trace");
+        let calls = "trace=?rename,?renameat,renameat2,sync";
+        let options = ["-e", "status=successful", "-e", calls];
+        let output = with_mode(0o311, &mut repo::strace(&apply, &options, &trace));
+
+        assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+        assert_eq!(fs::read(dir.join("notes.txt")).unwrap(), b"two\n");
+        assert!(!pending.exists());
+        let trace = fs::read_to_string(trace).unwrap();
+        let at = |what: &str| trace.lines().position(|line| line.contains(what));
+        let order = [at("\"notes.txt\""), at("sync()"), at("records.new")];
+        assert!(
+            order[0].is_some() && order.is_sorted_by(|a, b| a < b),
+            "{trace}"
+        );
+    }
+}
+
+/// The agent deleted a file and a directory, each directly in one that you
+/// can't list.
+// spec(SHARE): A change in a directory that you can search and write in, but not list, is shown and applied as any other is, whether the directory is in the share or holds a shared file.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_deletion_in_a_directory_you_can_t_list_is_applied() {
+    let scratch = Scratch::new("unlistable-deletion");
+    let share = &scratch.share;
+    let data = share.join("data");
+    fs::create_dir_all(data.join("old")).unwrap();
+    yours(share, "data/gone.txt", b"one\n");
+    yours(share, "data/old/gone.txt", b"one\n");
+    let (run, pending) = scratch.run("notes", 1);
+    for path in ["data/gone.txt", "data/old/gone.txt", "data/old"] {
+        record(&pending, &base(share, path));
+        record(&pending, &format!("DELETE \"{path}\""));
+    }
+    fs::set_permissions(&data, fs::Permissions::from_mode(0o311)).unwrap();
+
+    let output = scratch.ap(&["apply", &run]);
+
+    fs::set_permissions(&data, fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(stdout(&output), "");
+    assert_eq!(fs::read_dir(&data).unwrap().count(), 0);
+}

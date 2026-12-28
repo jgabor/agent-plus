@@ -414,6 +414,12 @@ impl<'a> Agent<'a> {
         if self.replacing.dirs.contains(path) {
             return Ok(head);
         }
+        // Git keeps no `.git`, and the agent's history comes as commits.
+        // Only what the agent touched is looked up among your files.
+        let untouched = yours && !recorded && !swept && !removed;
+        if !root && (untouched || host.is_git(path)?) {
+            return Ok(head);
+        }
         let head_tree = matches!(head, Some((TREE, _)));
         let dir = root
             || match view {
@@ -477,8 +483,7 @@ impl<'a> Agent<'a> {
         if !root && matches!(head, Some((GITLINK, _))) && !matches!(view, View::Absent) {
             return Ok(head);
         }
-        let untouched = yours && !recorded && !swept && !removed;
-        if !root && (untouched || ignore.is_ignored_below(path, true)) {
+        if !root && ignore.is_ignored_below(path, true) {
             return Ok(head);
         }
         let mut entries: BTreeMap<Vec<u8>, Option<(u32, Id)>> = BTreeMap::new();
@@ -498,11 +503,7 @@ impl<'a> Agent<'a> {
         for (name, head) in entries {
             let mut inner = path.to_vec();
             join(&mut inner, &name);
-            // Git keeps no `.git`, and the agent's history comes as commits.
-            let left = match is_dot_git(&name) {
-                true => head,
-                false => self.left_at(host, ignore, &inner, within, head, removed, keep)?,
-            };
+            let left = self.left_at(host, ignore, &inner, within, head, removed, keep)?;
             if let Some((mode, id)) = left {
                 tree.push(git::TreeEntry { mode, name, id });
             }
@@ -1225,10 +1226,7 @@ mod tests {
             head = tree(names, TREE, head);
         }
         head = tree(&["d"], TREE, head);
-        let host = Host {
-            root: None,
-            journal: None,
-        };
+        let host = Host::default();
 
         agent.replacing = agent.replacing_in(ignore, Some(head)).unwrap();
         (agent.left(&host, ignore, Some(head), &mut |object| Ok(object.id()))).unwrap();

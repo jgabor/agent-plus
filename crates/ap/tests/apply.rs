@@ -4548,6 +4548,93 @@ fn a_submodule_s_directory_and_an_ignored_file_land_as_committed() {
     );
 }
 
+/// A file the agent committed, and then deleted or put a directory in place
+/// of, where a hard link gives the `.git` file beside it that name too.
+// spec(SHARE): A second name in the same directory for your `.git` counts as `.git`, such as `GIT~1`, the short name that vfat gives it.
+// spec(SHARE): When nothing is uncommitted, there is no such commit.
+#[test]
+fn a_second_name_of_your_git_lands_as_committed() {
+    for name in ["second-git-deleted", "second-git-directory"] {
+        let repository = Repository::new(name, true, &[]);
+        let sub = repository.share().join("sub");
+        fs::create_dir(&sub).unwrap();
+        fs::write(sub.join(".git"), "gitdir: ../elsewhere\n").unwrap();
+        fs::hard_link(sub.join(".git"), sub.join("alias")).unwrap();
+        repository.commit("sub/alias", "the agent's\n");
+        repository.land();
+        record(&repository.pending, "DELETE \"sub/alias\"");
+        if name == "second-git-directory" {
+            record(&repository.pending, "DIR \"sub/alias\" 755 opaque");
+        }
+
+        let output = repository.apply();
+
+        assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+        let skipped = "skipped sub/alias: it is under .git\n";
+        assert_eq!(stdout(&output), skipped, "{name}");
+        assert_eq!(
+            repo::history(repository.share(), &repository.branch()),
+            repo::history(&repository.guest, "HEAD"),
+            "{name}"
+        );
+    }
+}
+
+/// The agent's `HEAD` holds names too long for your filesystem, at the root
+/// and in a directory the agent deleted, and each has a `.git` of yours
+/// beside it.
+#[test]
+fn a_name_too_long_for_your_filesystem_beside_your_git_lands() {
+    let repository = Repository::new("long-name", true, &[]);
+    let guest = &repository.guest;
+    let long = "x".repeat(300);
+    let gone = [format!("dir/{long}"), format!("dir/{long}y/file")];
+    for path in gone.iter().chain([&long]) {
+        let start = repo::run(guest, &["rev-parse", "HEAD:README"]);
+        let entry = format!("100644,{start},{path}");
+        repo::run(guest, &["update-index", "--add", "--cacheinfo", &entry]);
+    }
+    repo::run(guest, &["commit", "-q", "-m", "long names"]);
+    repository.land();
+    fs::create_dir(repository.share().join("dir")).unwrap();
+    fs::write(repository.share().join("dir/.git"), "yours\n").unwrap();
+    record(&repository.pending, "DELETE \"dir\"");
+    let tree = repository.tree_after(&[&["update-index", "--force-remove", &gone[0], &gone[1]]]);
+
+    let (output, during) = repository.apply_timed();
+
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    repository.assert_last_commit(&tree, during);
+}
+
+/// The agent changed only the mode of a directory that you can't search
+/// now, so what is in it lands as the agent's `HEAD` holds it.
+#[test]
+fn a_directory_you_can_t_search_lands_as_committed() {
+    let before = |share: &Path| {
+        repo::commit(share, "locked/a", "a\n", "locked");
+    };
+    let setup = Setup {
+        before: Some(&before),
+        ..Setup::default()
+    };
+    let repository = Repository::with("unsearchable", true, setup);
+    repository.commit("new", "the agent's\n");
+    repository.land();
+    record(&repository.pending, "DIR \"locked\" 700");
+    let locked = repository.share().join("locked");
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+
+    let output = repository.apply();
+
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(
+        repo::history(repository.share(), &repository.branch()),
+        repo::history(&repository.guest, "HEAD")
+    );
+}
+
 /// A directory the agent deleted, which held only git-ignored files in its
 /// `HEAD`, leaves out what was in it, as each file is left out.
 // spec(SHARE): When nothing is uncommitted, there is no such commit.

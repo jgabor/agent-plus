@@ -2786,6 +2786,40 @@ mod tests {
         }
         fs::remove_dir_all(&home).unwrap();
     }
+
+    #[test]
+    fn what_was_made_to_mount_on_is_removed_unless_the_agent_uses_it() {
+        let root = std::env::temp_dir().join(format!("ap-made-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let home = root.join("home");
+        for path in ["home/new/app", "home/used/app", "outside/app"] {
+            fs::create_dir_all(root.join(path)).unwrap();
+        }
+        for (path, text) in [("new/file", ""), ("used/own", ""), ("written", "own")] {
+            fs::write(home.join(path), text).unwrap();
+        }
+        symlink(root.join("outside"), home.join("link")).unwrap();
+        // The directories above come first, and one path is gone already.
+        let made = [
+            "new", "new/app", "new/file", "used", "used/app", "written", "link", "link/app", "gone",
+        ];
+        let made = made.map(|path| format!("{}\0", home.join(path).display()));
+        let names = root.join("made");
+        fs::write(&names, made.concat()).unwrap();
+        let file = (File::options().read(true).append(true))
+            .open(&names)
+            .unwrap();
+        remove_made(&home, &file).unwrap();
+        for removed in ["home/new", "home/used/app"] {
+            assert!(!root.join(removed).exists(), "{removed}");
+        }
+        for left in ["home/used/own", "home/written", "home/link", "outside/app"] {
+            assert!(root.join(left).exists(), "{left}");
+        }
+        assert_eq!(fs::read_to_string(&names).unwrap(), "");
+        fs::remove_dir_all(&root).unwrap();
+    }
+
     #[cfg(target_os = "linux")]
     use std::io::pipe;
     use std::sync::atomic::AtomicUsize;

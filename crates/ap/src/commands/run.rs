@@ -1162,8 +1162,9 @@ fn run_agent(
     for server in &mut servers {
         wait_or_kill(server, deadline);
     }
-    // No server writes the agent's files now, and `ap apply` waits until the
-    // run isn't active. The run ended as it did, whatever this says.
+    // No server writes the agent's files now. An `ap apply` that starts
+    // meanwhile syncs them itself. The run ended as it did, whatever this
+    // says.
     if let Err(error) = ap::pending::sync_run(&runs, &run.name) {
         output::eprintln(format_args!(
             "ap: can't sync the run's pending changes: {error}"

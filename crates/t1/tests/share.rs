@@ -1151,7 +1151,8 @@ fn what_the_agent_wrote_is_on_disk_once_the_run_ends() {
         .args(ap.get_args())
         .env_clear()
         .envs((ap.get_envs()).filter_map(|(name, value)| Some((name, value?))))
-        .env("PATH", std::env::var_os("PATH").unwrap());
+        .env("PATH", std::env::var_os("PATH").unwrap())
+        .stdin(Stdio::null());
 
     let (mut run, _, name) = scratch.start_command(&mut strace);
     printed(

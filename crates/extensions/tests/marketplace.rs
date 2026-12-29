@@ -494,7 +494,7 @@ fn a_codex_entry_is_the_manifest_of_a_plugin_with_none() {
                 r#""apps": "./a.json""#,
                 "one own Stop .codex-plugin/plugin.json",
             ),
-            (&all, "two entry SessionStart .codex-plugin/plugin.json"),
+            (&*all, "two entry SessionStart .codex-plugin/plugin.json"),
         ] {
             assert_eq!(components(target, keys), expected, "{target:?}: {keys}");
         }

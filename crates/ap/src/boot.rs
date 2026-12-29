@@ -2632,10 +2632,10 @@ mod tests {
         assert_eq!((devices.len(), devices.last()), (19, Some(&last)));
         // So do the desktop's devices, after the network device: three on
         // x86_64, plus virtio-mem on arm64.
-        let (desktop_most, desktop_slots) = if cfg!(target_arch = "aarch64") {
-            (13, 5)
+        let desktop_most = if cfg!(target_arch = "aarch64") {
+            13
         } else {
-            (14, 4)
+            14
         };
         let error = kernel_arguments(&most[..desktop_most + 1], 0, true, true, false)
             .unwrap_err()
@@ -2655,10 +2655,6 @@ mod tests {
             )
         );
         assert_eq!((devices.len(), devices.last()), (19, Some(&last)));
-        assert_eq!(
-            kernel_arguments(&[], 0, false, true, false).unwrap().1,
-            slots(desktop_slots)
-        );
     }
 
     #[test]

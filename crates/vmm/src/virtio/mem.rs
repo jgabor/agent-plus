@@ -14,9 +14,9 @@ const DEVICE_ID: u32 = 24;
 const QUEUE_SIZE: u16 = 128;
 const REQUESTS: usize = 0;
 
-/// The default granularity at which blocks are plugged or unplugged: 2 MiB,
-/// matching the virtio-mem convention and dividing Linux's 128 MiB memory
-/// blocks evenly.
+/// The granularity at which blocks are plugged or unplugged: 2 MiB, matching
+/// the virtio-mem convention and dividing Linux's 128 MiB memory blocks
+/// evenly.
 const BLOCK_SIZE: u64 = 2 << 20;
 
 const CONFIG_SIZE: usize = 56;
@@ -54,9 +54,8 @@ pub struct Mem {
 
 impl Mem {
     /// A device managing `region_size` bytes of already-mapped guest RAM from
-    /// `addr`, in blocks of [`BLOCK_SIZE`] bytes. Both `addr` and
-    /// `region_size` must be multiples of [`BLOCK_SIZE`], and their sum must
-    /// fit in `u64`.
+    /// `addr`, in 2 MiB blocks. Both `addr` and `region_size` must be
+    /// multiples of 2 MiB, and their sum must fit in `u64`.
     pub fn new(addr: u64, region_size: u64) -> Self {
         assert!(addr.is_multiple_of(BLOCK_SIZE));
         assert!(region_size.is_multiple_of(BLOCK_SIZE));

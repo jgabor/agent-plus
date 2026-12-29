@@ -80,6 +80,8 @@ impl Held {
         let mut until = Instant::now() + within;
         let listed = listed_servers(&self.servers, &self.directories);
         let started = |name: &str| Path::new(&self.servers.started).join(name).is_dir();
+        // With no stdio server, no process that the harness starts is a server.
+        let stdio = (listed.iter()).any(|(_, server)| server.get("command").is_some());
         // The servers that each process was started as, by its id, or its
         // command line when that is no server's.
         let mut processes: BTreeMap<u32, (BTreeSet<&str>, Option<Vec<String>>)> = BTreeMap::new();
@@ -89,7 +91,11 @@ impl Held {
         // Each HTTP server's, and whether the harness has connected to it.
         let mut addresses: BTreeMap<String, (Vec<SocketAddr>, bool)> = BTreeMap::new();
         while !listed.iter().all(|(name, _)| started(name)) {
-            let children = linux::children_of(harness);
+            let children = if stdio {
+                linux::children_of(harness)
+            } else {
+                Vec::new()
+            };
             processes.retain(|pid, _| children.contains(pid));
             for pid in children {
                 if !processes.contains_key(&pid)

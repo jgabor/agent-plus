@@ -172,7 +172,7 @@ fn a_hook_handler_codex_doesn_t_have_is_left_out_for_codex() {
 
 /// Hook handlers with a field that Codex can't parse, each with that field,
 /// and its value unless the handler lacks it.
-const UNPARSED_HANDLERS: [(&str, &str, Option<&str>); 17] = [
+const UNPARSED_HANDLERS: [(&str, &str, Option<&str>); 19] = [
     (r#"{"command": "true"}"#, "type", None),
     (r#"{"type": 5, "command": "true"}"#, "type", Some("5")),
     (r#"{"type": null}"#, "type", Some("null")),
@@ -192,6 +192,16 @@ const UNPARSED_HANDLERS: [(&str, &str, Option<&str>); 17] = [
         r#"{"type": "command", "command": "true", "command_windows": 1}"#,
         "command_windows",
         Some("1"),
+    ),
+    (
+        r#"{"type": "command", "command": "true", "commandWindows": "a", "command_windows": "b"}"#,
+        "command_windows",
+        Some(r#""b""#),
+    ),
+    (
+        r#"{"type": "command", "command": "true", "timeout": 18446744073709551616}"#,
+        "timeout",
+        Some("18446744073709551616"),
     ),
     (
         r#"{"type": "command", "command": "true", "timeout": "5"}"#,
@@ -249,7 +259,7 @@ fn a_hook_handler_codex_can_t_parse_is_left_out_for_codex() {
     let tools = dir.join("tools");
     claude_plugin(&tools, Some("tools"));
     fs::remove_dir_all(tools.join("commands")).unwrap();
-    // One handler that Codex parses is after each one that it can't, and the
+    // The handlers that Codex parses are among those that it can't, and the
     // hook with none that it parses goes.
     let mut handlers: Vec<&str> = UNPARSED_HANDLERS.map(|(handler, _, _)| handler).to_vec();
     for (at, handler) in PARSED.into_iter().enumerate() {
@@ -314,7 +324,15 @@ fn a_fraction_of_a_second_in_a_hook_s_timeout_is_rounded_up_for_codex() {
         handlers.join(", ")
     };
     // A whole number that Codex parses stays, even past 32 bits.
-    let written = hooks(&["1.5", "0.1", "2.0", "1e3", "7", "4294967296"]);
+    let written = hooks(&[
+        "1.5",
+        "0.1",
+        "2.0",
+        "1e3",
+        "7",
+        "4294967296",
+        "4294967296.5",
+    ]);
     fs::write(
         tools.join("hooks/hooks.json"),
         format!("{{\"hooks\": {{\"Stop\": [{{\"hooks\": [{written}]}}]}}}}\n"),
@@ -324,7 +342,7 @@ fn a_fraction_of_a_second_in_a_hook_s_timeout_is_rounded_up_for_codex() {
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
     let at = format!("{CODEX_PLUGINS}/tools/local");
     let found = plugin_files(&scratch, "notes", "PLUGIN ./tools", &at);
-    let rendered = hooks(&["2", "1", "2", "1000", "7", "4294967296"]);
+    let rendered = hooks(&["2", "1", "2", "1000", "7", "4294967296", "4294967297"]);
     assert_eq!(
         file_text(&found, "hooks/hooks.json"),
         format!("{{\n  \"hooks\": {{\n    \"Stop\": [{{\"hooks\": [{rendered}]}}]\n  }}\n}}\n")

@@ -491,7 +491,12 @@ fn unrun(harness: Harness, event: &str, handler: &Value) -> Option<(String, Stri
 /// The first field that keeps Codex from parsing `handler`, whose value it
 /// doesn't take, or which it needs and `handler` lacks.
 fn unparsed(handler: &Value) -> Option<&'static str> {
+    // Codex reads both as one field, and fails on a second one.
+    let both = ["commandWindows", "command_windows"].map(|field| handler.get(field).is_some());
     let fields: &[CodexField] = match handler.get("type") {
+        Some(Value::String(kind)) if kind == "command" && both == [true; 2] => {
+            return Some("command_windows");
+        }
         Some(Value::String(kind)) if kind == "command" => &CODEX_COMMAND_FIELDS,
         Some(Value::String(kind)) if kind == "mcp_tool" => &CODEX_MCP_TOOL_FIELDS,
         Some(Value::String(_)) => &[],
@@ -750,19 +755,25 @@ pub fn translate(harness: Harness, plugin: &Plugin) -> Result<Rendering, String>
             // What a handler without a `timeout` gets: 60 seconds, as
             // `agy plugin import claude` writes, where Antigravity 1.5.30
             // gives 30, or those 30, where Claude Code and Codex give 600.
-            // A handler that has one that Codex can't parse gets it in whole
-            // seconds.
+            // Codex gets a fraction of a second rounded up too.
             let given = (fields.iter()).find_map(|(key, it)| (key == "timeout").then_some(it));
             let seconds = given.and_then(whole_seconds);
+            let or = |missing| {
+                seconds
+                    .map_or(missing, |seconds| seconds as i32)
+                    .to_string()
+            };
             let timeout = match (harness, plugin.format) {
-                (Harness::Antigravity, _) => Some(seconds.unwrap_or(60)),
-                (_, Format::Antigravity) => Some(seconds.unwrap_or(30)),
-                (Harness::Codex, _) if !given.is_some_and(is_whole_or_null) => seconds,
+                (Harness::Antigravity, _) => Some(or(60)),
+                (_, Format::Antigravity) => Some(or(30)),
+                (Harness::Codex, _) if !given.is_some_and(is_whole_or_null) => seconds
+                    .filter(|&seconds| seconds < u64::MAX as f64)
+                    .map(|seconds| (seconds as u64).to_string()),
                 _ => None,
             };
             if let Some(timeout) = timeout {
                 fields.retain(|(key, _)| key != "timeout");
-                fields.push(("timeout".to_string(), Value::Number(timeout.to_string())));
+                fields.push(("timeout".to_string(), Value::Number(timeout)));
             }
             for (key, value) in fields {
                 if let ("command", Value::String(command)) = (key.as_str(), value) {
@@ -1615,12 +1626,12 @@ fn alternatives(text: &str) -> Option<Vec<&str>> {
 /// number above 0. Antigravity 1.5.30 skips a hooks file with a timeout that
 /// isn't a whole number of 32 bits, and Codex one whose timeout is negative or
 /// a fraction, because its `HookHandlerConfig` reads a `u64`.
-fn whole_seconds(timeout: &Value) -> Option<i32> {
+fn whole_seconds(timeout: &Value) -> Option<f64> {
     let Value::Number(number) = timeout else {
         return None;
     };
     let seconds: f64 = number.parse().ok()?;
-    (seconds > 0.0).then(|| seconds.ceil() as i32)
+    (seconds > 0.0).then(|| seconds.ceil())
 }
 
 /// `command`, from a hook of a plugin written for another harness, as

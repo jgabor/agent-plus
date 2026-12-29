@@ -838,6 +838,25 @@ fn a_font_that_could_hide_a_question_on_rxvt_unicode_is_removed() {
     assert_passes(b"\x1b]711;x:5x7\x07\x1b]712;x:5x7\x07\x1b]713;x:5x7\x07");
 }
 
+// spec(Run): Any OSC 7770 or 7777 is removed too, except the queries `7770;?` and `7777;?` that BEL or `ESC \` ends, because the font size it sets on mintty could make that question unreadable.
+#[test]
+fn a_font_size_that_could_hide_a_question_on_mintty_is_removed() {
+    for code in ["7770", "7777"] {
+        // The smallest size, set or reached by shrinking the font, and the
+        // default size, which can be one that the user zoomed away from.
+        for size in [";1", ";-99", ";", ""] {
+            for (start, end) in [("\x1b]", "\x07"), ("\x1b]", "\x1b\\"), ("\u{9d}", "\u{9c}")] {
+                assert_filters(format!("a{start}{code}{size}{end}b").as_bytes(), b"ab");
+            }
+        }
+        assert_filters(format!("a\x1b]{code};?1\x07b").as_bytes(), b"ab");
+        assert_passes(format!("\x1b]{code};?\x07").as_bytes());
+        assert_passes(format!("\x1b]{code};?\x1b\\").as_bytes());
+    }
+    // Reports which characters the font has, and changes nothing.
+    assert_passes(b"\x1b]7771;?;65\x07");
+}
+
 // spec(Run): Any OSC 720 or 721 is removed too, because the scrolling it does on rxvt-unicode could move that question out of view.
 #[test]
 fn scrolling_that_could_hide_a_question_on_rxvt_unicode_is_removed() {
@@ -1250,7 +1269,7 @@ fn sixel_graphics_and_other_lookalikes_pass() {
 }
 
 /// What the filter removes after an 8-bit introducer. A CSI ends by itself.
-const REMOVED: [(u8, &str); 19] = [
+const REMOVED: [(u8, &str); 21] = [
     (0x9b, "20t"),
     (0x9b, "21t"),
     (0x9b, "1337n"),
@@ -1264,6 +1283,8 @@ const REMOVED: [(u8, &str); 19] = [
     (0x9d, "710;x:5x7"),
     (0x9d, "720;50"),
     (0x9d, "721;-50"),
+    (0x9d, "7770;1"),
+    (0x9d, "7777;1"),
     (0x90, "$qm"),
     (0x90, "@kitty-cmd{}"),
     (0x90, "1000p"),

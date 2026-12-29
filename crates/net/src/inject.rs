@@ -104,9 +104,7 @@ fn rewrite(head: &[u8], headers: &[&str], swaps: &[Swap], out: &mut Vec<u8>) -> 
 /// once its escapes are decoded, in the same case. A byte order mark before
 /// the name doesn't count, because Google drops it.
 pub fn has_parameter(head: &[u8], names: &[&str]) -> bool {
-    let mut fields = [httparse::EMPTY_HEADER; crate::check::HEADERS];
-    let target = parsed(head, &mut fields).and_then(|request| request.path);
-    let query = target.and_then(|target| target.split_once('?'));
+    let query = target(head).and_then(|target| target.split_once('?'));
     query.is_some_and(|(_, query)| {
         query.split('&').any(|parameter| {
             let name = parameter.split('=').next().unwrap_or_default();
@@ -114,6 +112,26 @@ pub fn has_parameter(head: &[u8], names: &[&str]) -> bool {
                 .is_some_and(|name| names.contains(&name.trim_start_matches('\u{feff}')))
         })
     })
+}
+
+/// Whether the path of `head`'s target is one of `paths`, once its escapes
+/// are decoded, in the same case. A backslash counts as a slash, and an empty
+/// part of the path doesn't count, because Google reads a path so.
+pub fn has_path(head: &[u8], paths: &[&str]) -> bool {
+    let path = target(head).and_then(|target| target.split(['?', '#']).next());
+    path.and_then(agentfile::percent_decoded)
+        .is_some_and(|path| paths.iter().any(|named| parts(&path).eq(parts(named))))
+}
+
+/// The parts of `path` between its slashes, without the empty ones.
+fn parts(path: &str) -> impl Iterator<Item = &str> {
+    path.split(['/', '\\']).filter(|part| !part.is_empty())
+}
+
+/// The target of `head`, a whole request head, or `None` if it doesn't read.
+fn target(head: &[u8]) -> Option<&str> {
+    let mut fields = [httparse::EMPTY_HEADER; crate::check::HEADERS];
+    parsed(head, &mut fields).and_then(|request| request.path)
 }
 
 /// `head`, a whole request head, with its headers in `fields`, or `None` if

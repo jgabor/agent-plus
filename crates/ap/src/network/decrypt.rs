@@ -23,7 +23,8 @@
 //! must, anything else is refused: TLS that names another host or none,
 //! traffic that isn't TLS, a server that speaks first, and a request with
 //! more than the placeholder in a header that [`Injection`] allows, with no
-//! such header, with a query parameter that it refuses, or with trailers.
+//! such header, with a query parameter or a path that it refuses, or with
+//! trailers.
 
 use std::cell::Cell;
 use std::collections::VecDeque;
@@ -682,10 +683,11 @@ impl Decrypted {
         };
         let headers = injection.header_names();
         let parameters = injection.parameter_names();
+        let paths = injection.path_names();
         let name = &self.name;
         // Where `passed` ends at the first head that had to carry only the
         // placeholder in each header on the list, and didn't, or that has a
-        // parameter for another credential.
+        // parameter or a path for another credential.
         let required = injection.requires(name);
         let refused_at = Cell::new(None);
         let mut rewrite = |head: &[u8], out: &mut Vec<u8>| {
@@ -700,7 +702,8 @@ impl Decrypted {
                 }
                 false => net::inject(head, name, &headers, &swaps, out),
             };
-            if required && (!carried || net::has_parameter(head, &parameters)) {
+            let other = || net::has_parameter(head, &parameters) || net::has_path(head, &paths);
+            if required && (!carried || other()) {
                 out.truncate(start);
                 refused_at.set(Some(start));
             }

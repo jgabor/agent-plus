@@ -46,6 +46,8 @@ pub struct Injection {
     pub headers: Vec<String>,
     /// The query parameters that no request to a key's host may have.
     pub parameters: Vec<String>,
+    /// The paths that no request to a key's host may have.
+    pub paths: Vec<String>,
     pub secrets: Vec<Hidden>,
 }
 
@@ -67,6 +69,7 @@ impl Injection {
         Injection {
             headers: owned(adapter::headers(harness)),
             parameters: owned(adapter::parameters(harness)),
+            paths: owned(adapter::paths(harness)),
             secrets,
         }
     }
@@ -112,9 +115,14 @@ impl Injection {
         self.parameters.iter().map(String::as_str).collect()
     }
 
+    /// The paths, as [`net::has_path`] takes them.
+    pub fn path_names(&self) -> Vec<&str> {
+        self.paths.iter().map(String::as_str).collect()
+    }
+
     fn encode(&self) -> Vec<u8> {
         let mut out = Vec::new();
-        for names in [&self.headers, &self.parameters] {
+        for names in [&self.headers, &self.parameters, &self.paths] {
             count(&mut out, names.len());
             for name in names {
                 field(&mut out, name.as_bytes());
@@ -142,7 +150,7 @@ impl Injection {
                 .map(|_| text(bytes))
                 .collect::<Option<Vec<_>>>()
         };
-        let (headers, parameters) = (texts(bytes)?, texts(bytes)?);
+        let (headers, parameters, paths) = (texts(bytes)?, texts(bytes)?, texts(bytes)?);
         let secrets = (0..number(bytes)?)
             .map(|_| {
                 Some(Hidden {
@@ -157,6 +165,7 @@ impl Injection {
         bytes.is_empty().then_some(Injection {
             headers,
             parameters,
+            paths,
             secrets,
         })
     }
@@ -275,6 +284,7 @@ mod tests {
         let injection = Injection {
             headers: vec!["Authorization".into(), "x-api-key".into()],
             parameters: vec!["access_token".into()],
+            paths: vec!["/batch".into()],
             secrets: vec![
                 Hidden {
                     name: "STRIPE_API_KEY".into(),
@@ -335,6 +345,7 @@ mod tests {
         let injection = Injection {
             headers: vec!["Authorization".into()],
             parameters: Vec::new(),
+            paths: Vec::new(),
             secrets: vec![hidden.clone()],
         };
         let value_bytes = format!("{:?}", hidden.value);

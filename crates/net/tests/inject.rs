@@ -2,7 +2,7 @@
 //! SPEC.md. The proxy's own tests drive it over TLS. These check each
 //! header on its own.
 
-use net::{NameCheck, Swap, has_parameter, inject};
+use net::{NameCheck, Swap, has_parameter, has_path, inject};
 
 const NAME: &str = "api.example.com";
 const PLACEHOLDER: &[u8] = b"0123456789abcdef0123456789abcdef";
@@ -256,6 +256,53 @@ fn it_says_whether_the_query_has_a_parameter_of_a_name() {
     // An empty line before the request line is read as the server reads it.
     let late = format!("\r\nGET /?$key=1 HTTP/1.1\r\nHost: {NAME}\r\n\r\n");
     assert!(has_parameter(late.as_bytes(), &["$key"]));
+}
+
+#[test]
+fn it_says_whether_the_path_is_one_of_a_list() {
+    let has = |target: &str| {
+        let head = format!("POST {target} HTTP/1.1\r\nHost: {NAME}\r\nX-Other: /batch\r\n\r\n");
+        has_path(head.as_bytes(), &["/batch", "/upload/batch"])
+    };
+    for target in [
+        "/batch",
+        "/batch?a=1",
+        "/batch?%zz",
+        "/batch#a?b",
+        "/batch/",
+        "//batch//",
+        "/\\batch\\",
+        "/%62atch",
+        "/b%61%74ch",
+        "/upload/batch",
+        "/upload//%62atch",
+        "\\upload\\batch",
+        "/batch%2F",
+        "/upload%2Fbatch",
+        "/upload%5Cbatch",
+    ] {
+        assert!(has(target), "{target}");
+    }
+    for target in [
+        "/",
+        "/?/batch",
+        "/#/batch",
+        "/Batch",
+        "/batches",
+        "/batch/a",
+        "/a/batch",
+        "/upload",
+        "/uploadbatch",
+        "/%2562atch",
+        "/batch%zz",
+        "/batch;a=1",
+        "*",
+    ] {
+        assert!(!has(target), "{target}");
+    }
+    // An empty line before the request line is read as the server reads it.
+    let late = format!("\r\nPOST /batch HTTP/1.1\r\nHost: {NAME}\r\n\r\n");
+    assert!(has_path(late.as_bytes(), &["/batch"]));
 }
 
 #[test]

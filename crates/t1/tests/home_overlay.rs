@@ -62,7 +62,10 @@ echo \"replaced=$(ls -A replaced)\"
 /// Prints the device and the inode number of what the agent makes in the
 /// home, and of what the image has there, one `when name device inode` line
 /// each. It looks before and after the guest drops its caches, and again
-/// after each is changed or renamed and the caches are dropped once more.
+/// after what the agent made is changed and renamed, and the caches are
+/// dropped once more. The kernel can keep an entry that was used since it last
+/// looked, so `drop` goes on until a directory of the image has a new number,
+/// or 20 times.
 const NUMBERS: &str = "set -e
 cd /home/agent/seed
 look() {
@@ -74,15 +77,19 @@ look() {
 }
 drop() {
   sync
-  echo 3 > /proc/sys/vm/drop_caches
+  before=$(stat -c %i replaced)
+  for try in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+    echo 3 > /proc/sys/vm/drop_caches
+    [ $(stat -c %i replaced) = $before ] || break
+  done
 }
-look image changed.txt kept.txt replaced .
+look image changed.txt kept.txt replaced
 mkdir dir
 echo first > dir/file
 echo changed > changed.txt
-look first dir dir/file changed.txt kept.txt replaced .
+look made dir dir/file
 drop
-look dropped dir dir/file changed.txt kept.txt replaced .
+look dropped dir dir/file changed.txt replaced
 echo second > dir/file
 echo more > dir/more
 chmod 700 dir
@@ -90,7 +97,7 @@ mv dir/file dir/renamed
 mv dir moved
 look renamed moved moved/renamed
 drop
-look last moved moved/renamed changed.txt kept.txt replaced .
+look last moved moved/renamed
 ";
 
 /// How these checks boot the agent a [`Scratch`] builds.
@@ -283,22 +290,36 @@ replaced=new.txt
     assert!(whiteout.is_file() && whiteout.len() == 0, "{whiteout:?}");
 }
 
+// spec(PERSIST): With `PERSIST home`, a file or a directory that the agent makes in the home keeps its inode number while a run lasts, even once the agent changes or renames it, if its inode number on your host is below 2^62.
+// spec(PERSIST): With `PERSIST home`, a file of the image in the home can get a new inode number once the agent changes it, and a directory of the image can get one at any time.
+// spec(PERSIST): With `PERSIST home`, a file or a directory of the image that the agent hasn't changed has an inode number above 2^63 in the home, so a program that reads the number as a double can take two of them for one.
 #[test]
 fn what_the_agent_makes_in_a_persisted_home_keeps_its_inode_number() {
     let scratch = Scratch::new(env!("CARGO_TARGET_TMPDIR"), "home-inodes", os::put, BUILD);
     fs::create_dir_all(scratch.root.join("state")).unwrap();
-    let layers = scratch.build_layers();
-    let printed = scratch.boot(&layers, NUMBERS);
-    eprintln!("{printed}");
-    let number = |when: &str, name: &str| {
+    let printed = scratch.boot(&scratch.build_layers(), NUMBERS);
+    // The device and the inode number.
+    let found = |when: &str, name: &str| -> (u64, u64) {
         (printed.lines())
             .find_map(|line| line.strip_prefix(&format!("{when} {name} ")))
+            .and_then(|found| found.split_once(' '))
+            .map(|(device, inode)| (device.parse().unwrap(), inode.parse().unwrap()))
             .unwrap_or_else(|| panic!("no {when} {name} in\n{printed}"))
     };
     for (made, renamed) in [("dir", "moved"), ("dir/file", "moved/renamed")] {
-        let first = number("first", made);
-        assert_eq!(number("dropped", made), first, "{printed}");
-        assert_eq!(number("renamed", renamed), first, "{printed}");
-        assert_eq!(number("last", renamed), first, "{printed}");
+        let first = found("made", made);
+        assert_eq!(found("dropped", made), first, "{printed}");
+        assert_eq!(found("renamed", renamed), first, "{printed}");
+        assert_eq!(found("last", renamed), first, "{printed}");
     }
+
+    for name in ["changed.txt", "replaced"] {
+        assert_ne!(found("dropped", name), found("image", name), "{printed}");
+    }
+    let image = ["changed.txt", "kept.txt", "replaced"].map(|name| found("image", name).1);
+    assert!(image.iter().all(|&inode| inode > 1 << 63), "{printed}");
+    // Two files, whose numbers are one double.
+    let [changed, kept, _] = image;
+    assert_ne!(changed, kept, "{printed}");
+    assert_eq!(changed as f64, kept as f64, "{printed}");
 }

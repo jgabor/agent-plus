@@ -1073,10 +1073,13 @@ fn with_references(
     out
 }
 
+/// Variables of the guest and their values, of which the last with a name wins.
+pub type Variables = [(Vec<u8>, Vec<u8>)];
+
 /// Replaces the `${VAR}` and `${VAR:-default}` references in `text`, except
 /// those in `left`, in a single pass with their values in `env`, returning
 /// whether `text` changed.
-fn expand(text: &mut String, env: &[(Vec<u8>, Vec<u8>)], left: &[&str]) -> bool {
+fn expand(text: &mut String, env: &Variables, left: &[&str]) -> bool {
     let expanded = with_references(text, |whole, name, default| {
         let value = (env.iter().rev())
             .find(|(key, _)| key == name.as_bytes())

@@ -648,7 +648,7 @@ fn file(root: &Value, layout: Layout) -> Vec<u8> {
 }
 
 /// Expands the variables in each string in `value`, but in no key, against `env`.
-fn expand(value: &mut Value, env: &[(Vec<u8>, Vec<u8>)]) {
+fn expand(value: &mut Value, env: &super::Variables) {
     match value {
         Value::String(text) => {
             super::expand(text, env, &[]);
@@ -740,7 +740,7 @@ pub fn config(
     mode: Mode,
     directories: &[&str],
     plugin: bool,
-    image: Option<(&[u8], &[(Vec<u8>, Vec<u8>)])>,
+    image: Option<(&[u8], &super::Variables)>,
 ) -> Vec<u8> {
     let text = |text: &str| Value::String(text.to_owned());
     let model = reference(model, effort);

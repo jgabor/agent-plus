@@ -44,7 +44,7 @@ use std::collections::BTreeSet;
 use std::io;
 use std::path::Path;
 
-use agentfile::{Auth, Effort, Mode, Os, Settings};
+use agentfile::{Auth, Effort, Mode, Settings};
 use extensions::json::{self, Layout, Value};
 use extensions::mcp::{Server, Transport};
 use guest::protocol::{ConfigKey, ConfigSetting, PassThroughConfig, Servers};
@@ -629,7 +629,7 @@ pub fn mcp(servers: &[Server]) -> Vec<u8> {
 /// [`super::plugin::AGENT_PLUGINS_VARIABLES`] in a plugin's, so `ap run`
 /// runs this once the guest environment (including `ENV` values and hidden
 /// `SECRET` placeholders) is assembled, before starting the guest.
-pub fn expand_mcp(contents: &[u8], env: &[(Vec<u8>, Vec<u8>)], left: &[&str]) -> Option<Vec<u8>> {
+pub fn expand_mcp(contents: &[u8], env: &super::Variables, left: &[&str]) -> Option<Vec<u8>> {
     let text = std::str::from_utf8(contents).ok()?;
     let mut root = json::parse(text)?;
     let after = &text[text.trim_ascii_end().len()..];
@@ -769,7 +769,7 @@ pub(super) fn prepare_run(
 fn plugin_mcp(
     root: &Path,
     layers: &[::store::Layer],
-    env: &[(Vec<u8>, Vec<u8>)],
+    env: &super::Variables,
 ) -> io::Result<Vec<(String, Vec<u8>)>> {
     let store = ::store::Layers::new(root);
     let mut files = Vec::new();

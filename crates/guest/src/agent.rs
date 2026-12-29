@@ -2947,6 +2947,8 @@ mod tests {
         assert!(!kept.lock.exists());
     }
 
+    // `place_by_rename` reads `/proc/sys/kernel/random/uuid`.
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_kept_file_is_read_again_and_replaced_under_its_lock() {
         let kept = KeptFile::new("kept-lock");

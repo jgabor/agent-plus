@@ -477,48 +477,64 @@ fn a_refresh_whose_gate_of_main_hangs_stops_it_at_the_timeout() {
     assert!(!calls.contains("pr comment"), "{calls}");
 }
 
-/// The gate of `main` waits for a place off its limit, and ahead of the queue.
-/// The test holds the one place until the refresh has waited for it longer than
-/// the limit, so a limit that counts the wait has run out. The gate then has
-/// the whole limit, which is far more than it takes with cargo's work stood in
-/// for.
+/// The gate of `main` waits for its place ahead of the queue, and then runs in
+/// the one that the refresh took, because there is no other.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_refresh_whose_gate_of_main_waits_for_a_place_still_proves_it() {
-    const LIMIT: Duration = Duration::from_secs(30);
     let repo = Repo::armed_behind("refresh-main-place");
     // `prepare` refuses the PR before it needs a place.
     repo.set_pr(&Pr {
         reviews: &[("a", "CHANGES_REQUESTED")],
         ..Pr::default()
     });
-    let locks = repo.root.join(".git/xtask");
-    let place = repo.hold("place-0.lock");
-    let (output, ahead) = thread::scope(|scope| {
-        let holder = scope.spawn(move || {
-            common::wait_for_a_waiter(&locks.join("place-0.lock"));
-            let ahead = common::locked(&locks.join("nightly-place.lock"));
-            // The limit is what the test is about, so it waits for it to pass.
-            #[expect(clippy::disallowed_methods, reason = "the wait outlasts the limit")]
-            thread::sleep(LIMIT + Duration::from_secs(1));
-            place.unlock().unwrap();
-            ahead
-        });
-        let output = repo.output(
-            standing_in(&repo)
-                .arg("refresh")
-                .env("CARGO_HOME", own_cargo_home(&repo))
-                .env("XTASK_PLACES", "1")
-                .env("XTASK_MERGE_TIMEOUT_SECONDS", LIMIT.as_secs().to_string()),
-        );
-        (output, holder.join().unwrap())
-    });
+    let queue = repo.root.join(".git/xtask/nightly-place.lock");
+    let mut ahead = false;
+    let (output, _) = repo.refresh_waiting_for_a_place(
+        standing_in(&repo).env("CARGO_HOME", own_cargo_home(&repo)),
+        || ahead = common::locked(&queue),
+    );
     let said = stderr(&output);
     assert!(!said.contains("can't be proven on this machine"), "{said}");
     // `main` passes, so the failure is the PR's.
     let calls = repo.calls();
     assert!(calls.contains(&unlabeled(9)), "{calls}{said}");
     assert!(ahead, "the refresh waited in the queue");
+}
+
+/// The limit on the gate of `main` starts once the gate has its place. The test
+/// holds the one place for longer than the limit, so a limit that counts the
+/// wait has run out by then. The gate hangs, so only the limit ends it, and a
+/// refresh that ends sooner than a whole limit after the wait counted some of
+/// it. A slow machine only makes the refresh end later.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_refresh_gives_its_gate_of_main_the_whole_limit_after_the_wait_for_a_place() {
+    const LIMIT: Duration = Duration::from_secs(10);
+    let repo = Repo::armed_behind("refresh-main-limit");
+    // `prepare` refuses the PR before it needs a place.
+    repo.set_pr(&Pr {
+        reviews: &[("a", "CHANGES_REQUESTED")],
+        ..Pr::default()
+    });
+    let (output, had_it_for) = repo.refresh_waiting_for_a_place(
+        repo.command(env!("CARGO_BIN_EXE_xtask"))
+            .env("HANG_ON", "cargo fmt --version")
+            .env("HANG_FOR", (2 * HUNG.as_secs()).to_string())
+            .env("XTASK_MERGE_TIMEOUT_SECONDS", LIMIT.as_secs().to_string()),
+        || {
+            // The limit is what the test is about, so it waits for it to pass.
+            #[expect(clippy::disallowed_methods, reason = "the wait outlasts the limit")]
+            thread::sleep(LIMIT + Duration::from_secs(1));
+        },
+    );
+    let said = stderr(&output);
+    let why = "its gate ran past the 10 second timeout";
+    assert!(said.contains(why), "{said}");
+    assert!(
+        had_it_for >= LIMIT,
+        "the refresh ended {had_it_for:?} after its gate could have the place\n{said}"
+    );
 }
 
 /// A token that can't write issues can still unlabel the PR, and the comment
@@ -1002,6 +1018,32 @@ impl Repo {
         repo.set_land_needed(&[7]);
         repo.git(&["checkout", "-q", "main"]);
         repo
+    }
+
+    /// Runs `refresh` with `xtask` on a machine with one place, which the test
+    /// holds until the refresh waits for it and `meanwhile` has run. Also
+    /// gives how long the refresh ran after that.
+    #[cfg(target_os = "linux")]
+    fn refresh_waiting_for_a_place(
+        &self,
+        xtask: &mut Command,
+        meanwhile: impl FnOnce() + Send,
+    ) -> (Output, Duration) {
+        let place = self.hold("place-0.lock");
+        let lock = self.root.join(".git/xtask/place-0.lock");
+        thread::scope(|scope| {
+            let holder = scope.spawn(move || {
+                common::wait_for_a_waiter(&lock);
+                meanwhile();
+                let released = Instant::now();
+                place.unlock().unwrap();
+                released
+            });
+            let output = self.output(xtask.arg("refresh").env("XTASK_PLACES", "1"));
+            let ended = Instant::now();
+            let released = holder.join().unwrap();
+            (output, ended.saturating_duration_since(released))
+        })
     }
 
     /// A refresh that waits for the merge slot, which another run holds while

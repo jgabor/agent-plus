@@ -183,6 +183,97 @@ fn a_locked_commit_missing_from_the_cache_is_fetched_by_its_commit() {
     );
 }
 
+/// The one repository that the download cache of `scratch` holds.
+fn only_fetched(scratch: &Scratch) -> PathBuf {
+    let entries = fs::read_dir(scratch.cache().join("git")).unwrap();
+    let paths: Vec<PathBuf> = entries.map(|entry| entry.unwrap().path()).collect();
+    let [fetched] = &paths[..] else {
+        panic!("not one repository: {paths:?}");
+    };
+    fetched.clone()
+}
+
+/// From #3498: every later build trusts a repository with its final name, so
+/// a power loss must not leave one there that isn't on disk. git syncs its
+/// packs, and not its `shallow`.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_fetched_repo_is_on_disk_before_it_gets_its_name() {
+    let scratch = Scratch::new("repo-synced");
+    let remote = Remote::new(&scratch, "tools");
+    let dir = scratch.project("notes", &with_repo(&format!("REPO {}\n", remote.url)));
+    let trace = scratch.root.join("trace");
+    let calls = "trace=execve,?rename,?renameat,renameat2,fsync";
+    let options = ["-y", "-e", "status=successful", "-e", calls];
+    let output = common::repo::strace(
+        &scratch.command(&dir, &["build"], &[], ""),
+        &options,
+        &trace,
+    )
+    .output()
+    .expect("this test runs `ap` under strace, which must be on PATH");
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+
+    let fetched = only_fetched(&scratch);
+    let trace = fs::read_to_string(trace).unwrap();
+    let lines: Vec<&str> = trace.lines().collect();
+    let to = format!("\"{}\"", fetched.display());
+    let named = (lines.iter())
+        .position(|line| line.contains("rename") && line.contains(&to))
+        .unwrap();
+    // The last `git` before it has written all that the repository holds.
+    let written = lines[..named]
+        .iter()
+        .rposition(|line| line.contains("execve("));
+    let before = &lines[written.unwrap()..named];
+    let from = Path::new(lines[named].split('"').nth(1).unwrap());
+    let syncs = |lines: &[&str], path: &Path| {
+        let path = format!("<{}>)", path.display());
+        (lines.iter()).any(|line| line.contains("fsync(") && line.contains(&path))
+    };
+    let mut paths = vec![fetched.clone()];
+    let mut found = Vec::new();
+    while let Some(path) = paths.pop() {
+        if path.is_dir() {
+            paths.extend(fs::read_dir(&path).unwrap().map(|it| it.unwrap().path()));
+        }
+        found.push(path.strip_prefix(&fetched).unwrap().to_path_buf());
+    }
+    assert!(found.contains(&PathBuf::from("shallow")), "{found:?}");
+    // `Path::join` ends the path of the repository itself in a `/`.
+    found.retain(|path| !syncs(before, &from.join(path).components().collect::<PathBuf>()));
+    assert_eq!(found, [""; 0].map(PathBuf::from), "not synced:\n{trace}");
+    let after = &lines[named..];
+    assert!(syncs(after, fetched.parent().unwrap()), "{trace}");
+}
+
+/// From #3498: an `ap` that didn't sync what it fetched could leave an empty
+/// `shallow` after a power loss, and a clone whose history git can't read.
+#[test]
+fn a_fetched_repo_that_a_power_loss_broke_is_fetched_again() {
+    let scratch = Scratch::new("repo-power-loss");
+    let remote = Remote::new(&scratch, "tools");
+    let dir = scratch.project("notes", &with_repo(&format!("REPO {}\n", remote.url)));
+    scratch.build(&dir, &[]);
+    let shallow = only_fetched(&scratch).join("shallow");
+    let whole = fs::read_to_string(&shallow).unwrap();
+    assert_eq!(whole, format!("{}\n", remote.head()));
+    fs::write(&shallow, "").unwrap();
+    // A new destination misses the layer, so the build reads the fetch.
+    let line = format!("REPO {} ~/tools", remote.url);
+    scratch.write_agentfile(&dir, &with_repo(&format!("{line}\n")));
+
+    scratch.build(&dir, &[]);
+
+    assert_eq!(only_fetched(&scratch).join("shallow"), shallow);
+    assert_eq!(fs::read_to_string(&shallow).unwrap(), whole);
+    let image = layer_image(&scratch, "notes", &line);
+    let repo = unpacked(&scratch, &image, "/home/agent/tools");
+    check_clone(&repo, &remote.work, remote.head());
+    let log = common::repo::run(&repo, &["rev-list", "HEAD"]);
+    assert_eq!(log, remote.head());
+}
+
 /// Gives the remote `refs` more refs, and the `git` that `ap` starts a 32nd
 /// of the memory that `ap` gives it, so that a ref here stands for 32.
 #[cfg(target_os = "linux")]

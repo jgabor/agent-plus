@@ -956,8 +956,8 @@ fn a_ref_resolves_to_the_commit_it_names() {
 }
 
 /// `ap build` asks for the branches and the tags, and for `refs/<ref>`, and
-/// for no other ref. Only a ref that names neither a branch nor a tag takes a
-/// list of every ref. None of it fetches a commit, though `refs/<ref>` is there.
+/// for no other ref. Only a ref that names one of another kind takes a list of
+/// every ref. None of it fetches a commit, even when `refs/<ref>` is there.
 #[test]
 fn a_branch_or_a_tag_resolves_without_a_list_of_every_ref() {
     let scratch = Scratch::new("repo-ref-prefixes");

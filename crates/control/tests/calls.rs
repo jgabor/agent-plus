@@ -116,10 +116,15 @@ impl Chain {
         self.questions.recv_timeout(PATIENCE).unwrap()
     }
 
+    /// The first run ends.
+    fn hang_up(&mut self) {
+        drop(self.calls.take());
+    }
+
     /// The first run ends, and the chain with it, once each run it called
     /// has ended.
     fn end(&mut self) {
-        drop(self.calls.take());
+        self.hang_up();
         self.served.take().unwrap().join().unwrap();
     }
 }
@@ -577,6 +582,9 @@ fn a_turn_goes_on_after_its_caller_gives_up_on_a_message_or_a_wait() {
     // At most 64 calls wait on the run at once, and these no longer do.
     for id in 3..=67 {
         chain.call(id, wait(helper.name()));
+        // The chain takes calls in order, so the wait began by now.
+        chain.call(100 + id, Call::List);
+        chain.answer(100 + id);
         chain.give_up(id);
     }
     chain.call(68, wait(helper.name()));
@@ -588,6 +596,75 @@ fn a_turn_goes_on_after_its_caller_gives_up_on_a_message_or_a_wait() {
     assert!((2..=67).all(|id| !chain.answered(id)));
     assert!(!helper.stopped());
     chain.end();
+}
+
+// spec(Agents calling agents): A call that a chain's first run makes does nothing when its client gives up on it before `ap` starts on it.
+#[test]
+fn calls_that_a_guest_makes_and_gives_up_on_without_end_leave_nothing_queued() {
+    let fake = store(&[("boss", &[]), ("helper", &[])]);
+    let mut chain = Chain::serve(&fake, &["helper"]);
+    let helper = started(&mut chain, &fake, 1, "helper", 0);
+    // The chain can't end this call, so each one after it is queued.
+    let lists = fake.lists();
+    fake.hold_lists();
+    chain.call(2, Call::List);
+    fake.wait_lists(lists + 1);
+    for id in 3..=1000 {
+        let call = match id % 4 {
+            0 => Call::List,
+            1 => start("helper", "go"),
+            2 => message(helper.name(), "more"),
+            _ => stop(helper.name()),
+        };
+        chain.call(id, call);
+        chain.give_up(id);
+    }
+    chain.call(1001, Call::List);
+    fake.let_list();
+    let listed = [ToGuest::Agent("helper".into()), ToGuest::Done];
+    assert_eq!(chain.answer(2), listed);
+    assert_eq!(chain.answer(1001), listed);
+    assert!((3..=1000).all(|id| !chain.answered(id)));
+    // The chain took the calls that still had a caller, and no other.
+    assert_eq!(fake.lists(), lists + 2);
+    assert_eq!(fake.started(), 1);
+    assert_eq!(helper.sent_count(), 1);
+    assert!(!helper.stopped());
+    chain.end();
+}
+
+#[test]
+fn the_64_calls_that_a_guest_can_have_wait_at_once_are_each_answered() {
+    let fake = store(&[("boss", &[]), ("helper", &[])]);
+    let mut chain = Chain::serve(&fake, &["helper"]);
+    fake.hold_lists();
+    for id in 1..=64 {
+        chain.call(id, Call::List);
+    }
+    fake.wait_lists(1);
+    fake.let_list();
+    let listed = [ToGuest::Agent("helper".into()), ToGuest::Done];
+    for id in 1..=64 {
+        assert_eq!(chain.answer(id), listed);
+    }
+    chain.end();
+}
+
+#[test]
+fn a_run_that_ends_does_not_wait_for_the_calls_that_it_left_queued() {
+    let fake = store(&[("boss", &[]), ("helper", &[])]);
+    let mut chain = Chain::serve(&fake, &["helper"]);
+    fake.hold_lists();
+    chain.call(1, Call::List);
+    fake.wait_lists(1);
+    for id in 2..=64 {
+        chain.call(id, start("helper", "go"));
+    }
+    chain.hang_up();
+    fake.let_list();
+    chain.end();
+    assert_eq!(fake.lists(), 1);
+    assert_eq!(fake.started(), 0);
 }
 
 // spec(Agents calling agents): `start_agent`, `message_agent`, and `wait_agent` return a JSON object whose fields are `run`, the called run's name, `stop`, ACP's stop reason for the turn, or `null` while the turn goes on, and `text`, what the agent wrote in the turn so far.

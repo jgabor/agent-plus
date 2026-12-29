@@ -4170,7 +4170,9 @@ on a call, the server carries out no later step of its `batch`. It no longer
 waits for a called agent's turn either. When a client gives up on
 `start_agent`, the run that the call started stops, because its caller never
 got its name. When it gives up on `message_agent` or `wait_agent`, the turn
-goes on. A computer-use tool that has begun finishes.
+goes on. A call that a chain's first run makes does nothing when its client
+gives up on it before `ap` starts on it. A computer-use tool that has begun
+finishes.
 
 | Tool | Arguments | What it does |
 |---|---|---|

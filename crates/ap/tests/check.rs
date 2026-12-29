@@ -662,7 +662,10 @@ fn files_past_the_size_get_lint_findings_and_no_contract_finding() {
     );
     scratch.write(&[
         ("Agentfile", "AGENT claude\nPLUGIN ./tools\n"),
-        ("tools/.claude-plugin/plugin.json", "{\"name\": \"tools\"}\n"),
+        (
+            "tools/.claude-plugin/plugin.json",
+            "{\"name\": \"tools\"}\n",
+        ),
         ("tools/skills/big/SKILL.md", &big_broken),
     ]);
     let lint = printed(&scratch.ap(&["lint"]), 0);

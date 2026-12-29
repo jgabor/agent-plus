@@ -442,7 +442,8 @@ pub struct ModelRecorder {
 
 impl ModelRecorder {
     /// A recorder for the run `run` of an agent built from `directory`, whose
-    /// record holds `directory_id` for it, with `harness` and `configured` (from `MODEL`, or `None` for none).
+    /// record holds `directory_id` for it, with `harness` and `configured`
+    /// (from `MODEL`, or `None` for none).
     pub fn new(
         run: String,
         directory: &Path,

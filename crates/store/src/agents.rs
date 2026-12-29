@@ -19,9 +19,9 @@
 //! before editions were recorded have no `EDITION` line and default to edition
 //! `1`. `DIRECTORY` is the directory the agent was built from, and what
 //! [`directory_id`] gave for it, which older records lack. `AGENTFILE` is the
-//! canonical path of the Agentfile that the build read, which keys its approval. Each `KIND` holds a `SHARE` source, as written, and whether it
-//! was a `file` or a `directory` at build time. Each `LAYER` holds
-//! a layer's key and its digest, shortened here, and the instruction that
+//! canonical path of the Agentfile that the build read, which keys its
+//! approval. Each `KIND` holds a `SHARE` source, as written, and whether it was
+//! a `file` or a `directory` at build time. Each `LAYER` holds a layer's key and its digest, shortened here, and the instruction that
 //! made it, in the agent's order. Every other line is an instruction the Agentfile declared,
 //! with its arguments.
 //!

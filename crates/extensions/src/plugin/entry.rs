@@ -186,8 +186,10 @@ impl Components {
     }
 }
 
+/// The manifest is compact, because the reader's limit counts its spaces, and
+/// the publisher wrote none of them.
 fn merged(file: &'static str, manifest: &Value, removed: Vec<String>) -> Merged {
-    let mut manifest = json::text(manifest, Layout::Indented);
+    let mut manifest = json::text(manifest, Layout::Compact);
     manifest.push('\n');
     Merged {
         file,

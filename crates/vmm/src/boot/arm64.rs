@@ -32,6 +32,9 @@ const DISTRIBUTOR_SIZE: u64 = 0x1_0000;
 pub(crate) const REDISTRIBUTOR: u64 = 0xc200_0000;
 const REDISTRIBUTOR_SIZE: u64 = 0x2_0000;
 pub(crate) const SERIAL: u64 = 0xcf00_0000;
+/// The clock that keeps the date, a PL031, and its 4 KiB of registers.
+pub(crate) const CLOCK: u64 = 0xcf00_1000;
+pub(crate) const CLOCK_SIZE: u64 = PAGE_SIZE;
 
 /// How every command line starts: with the serial port as the console.
 const CONSOLE: &str = "console=ttyS0";
@@ -395,6 +398,16 @@ mod tests {
     }
 
     #[test]
+    fn the_device_tree_names_a_clock_that_keeps_the_date() {
+        let memory = memory();
+        load(&memory, &image(OFFSET, KERNEL_SIZE, 0), "", &[]).unwrap();
+        let tree = tree(&memory);
+        assert!(holds(&tree, b"rtc@cf001000\0"));
+        assert!(holds(&tree, b"arm,pl031\0arm,primecell\0"));
+        assert!(holds(&tree, &cells([0xcf00_1000, 0x1000])));
+    }
+
+    #[test]
     fn the_device_tree_has_room_for_every_line_and_the_longest_command_line() {
         let devices: Vec<Device> = (0..u32::from(LINES))
             .map(|line| Device {
@@ -453,6 +466,7 @@ mod tests {
             (DISTRIBUTOR, DISTRIBUTOR_SIZE),
             (REDISTRIBUTOR, 32 << 20),
             (SERIAL, u64::from(REGISTERS)),
+            (CLOCK, CLOCK_SIZE),
         ] {
             assert!(address >= end, "{address:#x} is taken");
             end = address + size;

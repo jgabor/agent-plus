@@ -74,6 +74,7 @@ use extensions::json::{self, Value};
 use graviola::hashing::sha2::Sha256Context;
 
 use crate::fetch::{self, Arch, Client, Pin};
+use crate::paths::{self, HostPath};
 use crate::store::{self, Store};
 
 /// Where Anthropic publishes Claude Code. `<base>/<channel>` holds a
@@ -1000,9 +1001,10 @@ pub fn settle(
 /// (`None` when the Agentfile has no `MODEL`).
 ///
 /// Refuses a `reported` model that fails [`is_valid_model`], or a `configured`
-/// name that is empty or `-`. Reads `path` non-blockingly as a regular file,
-/// and writes any new `MODEL` line atomically without following a symlink at
-/// `path`.
+/// name that is empty or `-`. Opens the directory that holds `path`, which is
+/// canonical, and fails if a symlink is on the way there. Reads the lockfile
+/// in it non-blockingly as a regular file, and writes any new `MODEL` line
+/// there atomically without following a symlink at `path`.
 pub fn record_model(
     path: &Path,
     harness: Harness,
@@ -1023,15 +1025,21 @@ pub fn record_model(
     }
     let shown = path.display();
     let failed = |error: io::Error| io::Error::new(error.kind(), format!("{shown}: {error}"));
-    let mut file = match open_regular(path) {
-        Ok(file) => file,
+    let opened = HostPath::recorded(path.to_owned())
+        .open_parent()
+        .and_then(|(dir, name)| {
+            let file = regular(paths::open_in(&dir, &name), path)?;
+            Ok((dir, name, file))
+        });
+    let (dir, name, mut file) = match opened {
+        Ok(opened) => opened,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(ModelRecord::Missing),
         Err(error) => return Err(error),
     };
     let mut text = String::new();
     file.read_to_string(&mut text).map_err(failed)?;
     let mut lock = Lock::read(&text)
-        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error.format_at(shown)))?;
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error.format_at(&shown)))?;
     if lock.harness.as_ref().map(|locked| locked.harness) != Some(harness) {
         return Ok(ModelRecord::Unmatched);
     }
@@ -1041,7 +1049,7 @@ pub fn record_model(
                 name: configured.map(str::to_string),
                 resolved: reported.to_string(),
             });
-            lock.write(path)?;
+            paths::replace_in(&dir, &name, lock.text().as_bytes()).map_err(failed)?;
             Ok(ModelRecord::Recorded)
         }
         Some(existing) if existing.name.as_deref() != configured => Ok(ModelRecord::Unmatched),
@@ -1077,14 +1085,19 @@ fn files<'a>(locked: &'a Locked, origins: &Origins) -> Vec<(String, &'a str, Str
 /// Opens `path` non-blockingly for reading and checks that it is a regular
 /// file, so a FIFO or directory fails instead of blocking or misreading.
 fn open_regular(path: &Path) -> io::Result<fs::File> {
-    let shown = path.display();
-    let failed = |error: io::Error| io::Error::new(error.kind(), format!("{shown}: {error}"));
     // Nonblocking, so that a FIFO fails the check instead of waiting.
-    let file = OpenOptions::new()
+    let opened = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
-        .open(path)
-        .map_err(failed)?;
+        .open(path);
+    regular(opened, path)
+}
+
+/// The file `opened` from `path`, which must be a regular one.
+fn regular(opened: io::Result<fs::File>, path: &Path) -> io::Result<fs::File> {
+    let shown = path.display();
+    let failed = |error: io::Error| io::Error::new(error.kind(), format!("{shown}: {error}"));
+    let file = opened.map_err(failed)?;
     if !file.metadata().map_err(failed)?.is_file() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,

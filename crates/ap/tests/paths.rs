@@ -9,7 +9,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 
-use ap::paths::{HostPath, NewFile};
+use ap::paths::{HostPath, NewFile, replace_in};
 
 /// A test's own directory, holding a build context and a home directory.
 struct Scratch {
@@ -291,6 +291,38 @@ fn a_new_file_is_made_in_the_directory_that_was_checked() {
     symlink(other.join("new"), old.join("new")).unwrap();
     assert_eq!(refused(&file), ErrorKind::AlreadyExists);
     assert!(!other.join("new").exists());
+}
+
+// spec(MODEL): When a symlink has taken the place of that directory since the build, or of one above it, `ap` neither reads nor writes a lockfile through it, says on standard error that the path changed, and goes on with the run.
+#[test]
+fn a_file_is_replaced_in_the_directory_that_was_opened() {
+    let scratch = Scratch::new("replace-in");
+    let [built, old, other] = ["built", "old", "other"].map(|name| scratch.root.join(name));
+    for dir in [&built, &other] {
+        fs::create_dir(dir).unwrap();
+        fs::write(dir.join("file"), "before").unwrap();
+    }
+    let file = HostPath::recorded(built.join("file"));
+    let (dir, name) = file.open_parent().unwrap();
+
+    // The directory is swapped between the read and the write.
+    fs::rename(&built, &old).unwrap();
+    symlink(&other, &built).unwrap();
+    // A killed process with the same ID left this name.
+    let taken = format!(".file.{}.0", std::process::id());
+    fs::write(old.join(&taken), "").unwrap();
+    replace_in(&dir, &name, b"after").unwrap();
+    assert_eq!(fs::read_to_string(old.join("file")).unwrap(), "after");
+    assert_eq!(fs::read_to_string(other.join("file")).unwrap(), "before");
+    assert_eq!(fs::read_dir(&other).unwrap().count(), 1);
+
+    // A replacement that fails leaves nothing behind.
+    fs::create_dir(old.join("dir")).unwrap();
+    replace_in(&dir, c"dir", b"after").unwrap_err();
+    assert_eq!(fs::read_dir(&old).unwrap().count(), 3);
+
+    // Opened again, the path is refused.
+    assert!(file.open_parent().is_err());
 }
 
 #[test]

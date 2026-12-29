@@ -1653,6 +1653,61 @@ mod tests {
         }
     }
 
+    // spec(MODEL): When a symlink has taken the place of that directory since the build, or of one above it, `ap` neither reads nor writes a lockfile through it, says on standard error that the path changed, and goes on with the run.
+    #[test]
+    fn model_recorder_follows_no_symlink_that_replaced_the_directory_or_one_above_it() {
+        let base = base_lock("claude");
+        // The other directory's lockfile could take a model, or holds one that
+        // `ap` would compare, or is missing, which `ap` says nothing about.
+        let with_model = format!("{base}MODEL - other\n");
+        let others = [Some(&base), Some(&with_model), None];
+        // The directory is replaced, or the one above it, before the session
+        // starts, or after that and before the report.
+        let replaced = [("agents/notes", "others/notes"), ("agents", "others")];
+        for other in others {
+            for (moved, target) in replaced {
+                for starts_first in [false, true] {
+                    let case = format!("{moved}, starts first: {starts_first}, other: {other:?}");
+                    let scratch = Scratch::new("replaced");
+                    let at = |name: &str| scratch.0.join(name);
+                    for (dir, lockfile) in [("agents/notes", Some(&base)), ("others/notes", other)]
+                    {
+                        std::fs::create_dir_all(at(dir)).unwrap();
+                        if let Some(text) = lockfile {
+                            std::fs::write(at(dir).join("Agentfile.lock"), text).unwrap();
+                        }
+                    }
+                    let replace = || {
+                        std::fs::rename(at(moved), at("old")).unwrap();
+                        std::os::unix::fs::symlink(at(target), at(moved)).unwrap();
+                    };
+                    if !starts_first {
+                        replace();
+                    }
+                    let mut rec = ModelRecorder::new(
+                        "notes-1".to_owned(),
+                        &at("agents/notes"),
+                        Harness::Claude,
+                        None,
+                    );
+                    if starts_first {
+                        replace();
+                    }
+                    let said = rec.report(b"x").expect(&case);
+
+                    let left = std::fs::read_to_string(at("others/notes/Agentfile.lock")).ok();
+                    assert_eq!(left.as_ref(), other, "{case}: {said}");
+                    assert!(!said.contains('\n'), "{case}: {said:?}");
+                    assert!(
+                        said.contains("notes-1 couldn't update Agentfile.lock")
+                            && said.contains("changed"),
+                        "{case}: {said}"
+                    );
+                }
+            }
+        }
+    }
+
     // spec(MODEL): A reported model's name is 1 to 256 bytes of printable ASCII, with no space.
     // spec(MODEL): `ap` neither records nor compares any other report, and says so on standard error.
     // spec(MODEL): Any reported name that `ap` shows is escaped as approval prompts are (see [Grants](#grants)).

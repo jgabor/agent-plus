@@ -2283,6 +2283,9 @@ harnesses](#agent-across-harnesses)), so that you see when an alias such as
   adds one to `Agentfile.lock` in the directory that the agent was built
   from (see [Build](#build)), and says so in one line on standard error.
 - Where that directory has no lockfile, `ap` writes nothing.
+- When a symlink has taken the place of that directory since the build, or of
+  one above it, `ap` neither reads nor writes a lockfile through it, says on
+  standard error that the path changed, and goes on with the run.
 - When `ap` can't read the lockfile or write the line, it says so on
   standard error, and the run goes on.
 - A session reads the lockfile when its harness reports, so it compares with

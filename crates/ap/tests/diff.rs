@@ -2791,6 +2791,7 @@ fn a_deletion_in_a_directory_you_can_t_list_is_applied() {
 /// bytes, and a file and a symlink at paths longer than `PATH_MAX`. None of
 /// them hides its ordinary change, in a plain share or a repository.
 // spec(SHARE): `ap diff` and `ap apply` skip each file and symlink the agent wrote at a path too long for your host, and say why.
+#[cfg(target_os = "linux")]
 #[test]
 fn names_and_paths_too_long_for_your_host_don_t_stop_the_diff() {
     for repository in [false, true] {

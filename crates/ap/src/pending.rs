@@ -458,6 +458,8 @@ fn again<T>(
 
 /// How long a path the kernel takes in one call can be, with its NUL.
 const PATH_MAX: usize = libc::PATH_MAX as usize;
+/// How long a name in a path can be, which `libc` has only for Linux.
+const NAME_MAX: usize = 255;
 
 /// `RESOLVE_NO_SYMLINKS` and `RESOLVE_NO_MAGICLINKS`, from
 /// `<linux/openat2.h>`.
@@ -538,13 +540,16 @@ impl Host {
     fn new(root: &Path) -> io::Result<Host> {
         let name = CString::new(root.as_os_str().as_bytes()).map_err(io::Error::other)?;
         let flags = O_PATH | libc::O_DIRECTORY;
+        let host = Host {
+            len: root.as_os_str().len(),
+            ..Host::default()
+        };
         match openat2(libc::AT_FDCWD, &name, flags, NO_SYMLINKS) {
-            Ok(fd) => Ok(Host {
-                root: Some(fd),
-                len: root.as_os_str().len(),
-                ..Host::default()
+            Ok(root) => Ok(Host {
+                root: Some(root),
+                ..host
             }),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Host::default()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(host),
             Err(error) if error.raw_os_error() == Some(libc::ELOOP) => Err(io::Error::other(
                 "the share's directory is now reached through a symlink",
             )),
@@ -599,7 +604,7 @@ impl Host {
     /// file that lands, or that stays pending, is never too long either.
     fn too_long(&self, dir: &Path, path: &[u8]) -> bool {
         let root = self.len.max(tree_file(dir, b"").as_os_str().len());
-        root + 1 + split(path).0.len() + 1 + libc::NAME_MAX as usize >= PATH_MAX
+        root + 1 + split(path).0.len() + 1 + NAME_MAX >= PATH_MAX
     }
 
     /// What you have at `path`, as itself if it is a symlink.

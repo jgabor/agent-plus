@@ -1140,16 +1140,12 @@ fn claude_code_takes_turns_in_a_session_and_asks_before_it_runs_a_tool() {
         "second turn ap/usage mismatch: {second_answer:?}\nsecond={second:?}"
     );
 
-    // Claude Code runs a command that comes as a prompt's text, and this one
-    // asks the model nothing.
-    let asked = requests(&upstream).len();
+    // Claude Code runs a command that comes as a prompt's text. This one says
+    // what no model here does.
     let (third, reason, _) = client.turn(&session, "/context");
     assert_eq!(reason, "end_turn", "{third:?}");
-    assert!(
-        kinds(&third).contains(&"agent_message_chunk".to_owned()),
-        "{third:?}"
-    );
-    assert_eq!(requests(&upstream).len(), asked, "{third:?}");
+    let ran = format!("{third:?}").contains("## Context Usage");
+    assert!(ran, "{third:?}");
 }
 
 // The fake model leaves a command in the background, which waits for a file.

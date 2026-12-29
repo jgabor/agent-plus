@@ -5612,6 +5612,10 @@ is `/batch`, `/upload/batch`, or `/resumable/upload/batch`, because each request
 in a batch can bring a credential of its own. It refuses such a path that is
 percent-encoded, has a backslash in place of a slash, or has extra slashes, too.
 
+With `AUTH key`, the proxy also refuses a request to the key's host when a
+header's value contains `application/x-www-form-urlencoded`, in any case,
+because Google reads a key from a form in the body.
+
 #### Guest environment under Antigravity
 
 | Variable | Set in |

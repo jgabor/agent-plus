@@ -800,14 +800,21 @@ pub fn translate(harness: Harness, plugin: &Plugin) -> Result<Rendering, String>
     // Claude Code and Codex write a tool's hook `tool_name` and `tool_input`,
     // and take a denial as `permissionDecision` or exit code 2. Antigravity
     // 1.5.30 writes it `toolCall`, and denies a call only for an answer in
-    // its own form, as the hooks guide it carries says.
+    // its own form, as the hooks guide it carries says. They also give the
+    // model a `SessionStart` hook's plain output or `additionalContext`, and
+    // Antigravity only the `injectSteps` of its own form.
     if harness == Harness::Antigravity {
-        let grouped = |(event, _): &&(&str, _)| plugin::ANTIGRAVITY_GROUPED.contains(event);
-        for (event, _) in events.iter().filter(grouped) {
+        for (event, _) in &events {
+            let (own, cant) = match *event {
+                "SessionStart" => ("answer", "give the model context"),
+                event if plugin::ANTIGRAVITY_GROUPED.contains(&event) => {
+                    ("tool call and answer", "read or deny the call")
+                }
+                _ => continue,
+            };
             warn(format!(
-                "{shown} has its own form for a hook's tool call and answer, so the plugin \
-                 `{name}`'s `{event}` hooks still run, but one written only for another harness \
-                 can't read or deny the call"
+                "{shown} has its own form for a hook's {own}, so the plugin `{name}`'s \
+                 `{event}` hooks still run, but one written only for another harness can't {cant}"
             ));
         }
     }

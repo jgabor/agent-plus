@@ -3918,9 +3918,13 @@ mod tests {
     #[test]
     fn a_relay_hangs_up_on_the_guest_only_once_the_client_has_the_last_answer() {
         let (execs, mut run) = execs();
+        // A guard against a hang, far past the slowest run.
+        let guard = Some(Duration::from_secs(60));
+        run.set_read_timeout(guard).unwrap();
         let (listener, port, _) = callback();
         execs.forward_one(listener, port, CALLBACK_WAIT);
         let mut browser = TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port)).unwrap();
+        browser.set_read_timeout(guard).unwrap();
         let (id, tag, _) = for_exec(&mut run);
         assert_eq!(tag, EXEC);
         // More than the sockets hold, so the writer waits for the browser,

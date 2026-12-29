@@ -1,0 +1,20 @@
+  to claude: {"type":"control_request","request_id":"ap-commands","request":{"subtype":"initialize"}}
+# Claude Code answers `initialize` before it gets a prompt, and marks none of the commands that only work in a terminal.
+claude> {"type":"control_response","response":{"subtype":"success","request_id":"ap-commands","response":{"commands":[{"name":"tidy","description":"Tidy it (user)","argumentHint":"[file]"},{"name":"hello","description":"Say hello (project)","argumentHint":""},{"name":"doctor","description":"Health-check your setup","argumentHint":"","builtin":true},{"name":"color","description":"Set the prompt bar color","argumentHint":"[red|default]","builtin":true},{"name":"compact","description":"Free up context","argumentHint":"<optional custom summarization instructions>","builtin":true},{"name":"focus","description":"Toggle focus view","argumentHint":"[on|off]","builtin":true},{"name":"wallpaper","description":"Set the terminal's background","argumentHint":"","builtin":true},{"name":"reload-plugins","description":"Activate plugin changes","argumentHint":"[--force]","builtin":true}],"agents":[],"output_style":"default","models":[],"account":{},"pid":7}}}
+  to host: {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"","update":{"sessionUpdate":"available_commands_update","availableCommands":[{"name":"tidy","description":"Tidy it (user)","input":{"hint":"[file]"}},{"name":"hello","description":"Say hello (project)"},{"name":"compact","description":"Free up context","input":{"hint":"<optional custom summarization instructions>"}},{"name":"wallpaper","description":"Set the terminal's background"}]}}}
+# A command reaches Claude Code as the prompt's text.
+host> {"jsonrpc":"2.0","id":1,"method":"session/prompt","params":{"sessionId":"s","prompt":[{"type":"text","text":"/tidy a.txt"}]}}
+  to claude: {"type":"user","message":{"role":"user","content":[{"type":"text","text":"/tidy a.txt"}]},"parent_tool_use_id":null,"session_id":"","uuid":"00000000-0000-4000-8000-000000000001"}
+# The turn's `system/init` names those that only work in a terminal, one that ap didn't know among them.
+claude> {"type":"system","subtype":"init","cwd":"/work","session_id":"9f0c","tools":["Bash"],"model":"claude-opus-5-5","permissionMode":"default","slash_commands":["tidy","hello","doctor","color","compact","focus","wallpaper","reload-plugins"],"terminal_slash_commands":["doctor","color","focus","wallpaper","reload-plugins"],"uuid":"u0"}
+  model: claude-opus-5-5
+  to host: {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"","update":{"sessionUpdate":"available_commands_update","availableCommands":[{"name":"tidy","description":"Tidy it (user)","input":{"hint":"[file]"}},{"name":"hello","description":"Say hello (project)"},{"name":"compact","description":"Free up context","input":{"hint":"<optional custom summarization instructions>"}}]}}}
+claude> {"type":"result","subtype":"success","is_error":false,"result":"ok","stop_reason":"end_turn","session_id":"9f0c","uuid":"u1"}
+  to host: {"jsonrpc":"2.0","id":1,"result":{"stopReason":"end_turn"}}
+# A list that changes replaces the one before.
+claude> {"type":"system","subtype":"commands_changed","commands":[{"name":"tidy","description":"Tidy it (user)","argumentHint":"[file]"},{"name":"color","description":"Set the prompt bar color","argumentHint":"[red|default]","builtin":true},{"name":"notes:find","description":"Find a note","argumentHint":""}],"session_id":"9f0c","uuid":"u2"}
+  to host: {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"","update":{"sessionUpdate":"available_commands_update","availableCommands":[{"name":"tidy","description":"Tidy it (user)","input":{"hint":"[file]"}},{"name":"notes:find","description":"Find a note"}]}}}
+# Each later turn has a `system/init` too, which sends nothing when it changes nothing.
+claude> {"type":"system","subtype":"init","cwd":"/work","session_id":"9f0c","tools":["Bash"],"model":"claude-opus-5-5","permissionMode":"default","slash_commands":["tidy","color","notes:find"],"terminal_slash_commands":["color"],"uuid":"u3"}
+host>
+  end

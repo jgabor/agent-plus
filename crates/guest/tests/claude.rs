@@ -10,7 +10,7 @@ use acp::{
     Content, Message, OptionKind, PlanEntry, PlanStatus, Priority, Request, SessionUpdate,
     StopReason, ToolContent, ToolStatus, Value,
 };
-use driven::{answers, calls, path, text, updates};
+use driven::{answers, calls, commands, path, text, updates};
 use guest::claude::Claude;
 use guest::session::{Drive, Out};
 use std::fs;
@@ -68,6 +68,22 @@ fn the_agents_text_and_its_reasoning_become_chunks() {
             Some("Read the notes"),
             Some("/work/notes.md"),
             Some("<context ref=\"/work/todo.txt\">\nship it\n</context>"),
+        ]
+    );
+    assert_eq!(answers(&sent), [Ok(StopReason::EndTurn)]);
+}
+
+// spec(ap acp across harnesses): | The harness's commands, as `available_commands_update` | Its commands and skills, without those that it marks as only for a terminal | Its enabled skills. Its app server lists no slash commands, and gives one such as `/compact` to the model as text | The commands that it lists | The commands that it lists |
+// spec(ap acp across harnesses): The commands of Claude Code and Codex also reach the client without a prompt, and the whole list comes again each time that it changes.
+#[test]
+fn the_host_gets_the_commands_that_work_without_a_terminal() {
+    let sent = golden("commands");
+    assert_eq!(
+        commands(&sent),
+        [
+            vec!["tidy", "hello", "compact", "wallpaper"],
+            vec!["tidy", "hello", "compact"],
+            vec!["tidy", "notes:find"],
         ]
     );
     assert_eq!(answers(&sent), [Ok(StopReason::EndTurn)]);
@@ -372,7 +388,7 @@ fn a_turn_of_claude_codes_own_answers_no_prompt_unless_one_joins_it() {
 // spec(ap acp under Claude Code): With a version of Claude Code that doesn't say when it starts a prompt, such as 2.1.190, the end of such a turn answers the `session/prompt` that waits.
 #[test]
 fn a_version_that_reports_no_prompt_answers_the_one_that_waits() {
-    let mut driver = Claude::new();
+    let (mut driver, _) = Claude::new();
     let prompt = br#"{"jsonrpc":"2.0","id":1,"method":"session/prompt","params":{"sessionId":"s","prompt":[{"type":"text","text":"hi"}]}}"#;
     let says = |driver: &mut Claude, line: &str| {
         let sent = driver.harness_output(format!("{line}\n").as_bytes());
@@ -401,7 +417,7 @@ fn the_first_system_init_event_reports_the_model_once() {
 
     // If the first system/init has no string model, a later system/init still
     // reports nothing.
-    let mut driver = Claude::new();
+    let (mut driver, _) = Claude::new();
     assert_eq!(
         driver.harness_output(br#"{"type":"system","subtype":"init","model":null}"#),
         []
@@ -415,7 +431,7 @@ fn the_first_system_init_event_reports_the_model_once() {
 
     // Ending the host's input before the first system/init still lets the
     // model report through.
-    let mut driver = Claude::new();
+    let (mut driver, _) = Claude::new();
     assert_eq!(driver.host_ended(), [Out::End]);
     assert_eq!(
         driver.harness_output(
@@ -463,7 +479,7 @@ fn prompt_meta(messages: &[Message]) -> Vec<(StopReason, acp::TranscriptMeta)> {
 // spec(ap trace): A run's cost is the `cost` of the last `usage_update` in its transcript that has one, in the unit that the harness gave, such as `USD` or `credits`.
 #[test]
 fn a_turn_s_answer_has_the_tokens_of_its_result_and_its_update_the_cost() {
-    let mut driver = Claude::new();
+    let (mut driver, _) = Claude::new();
     driver.harness_output(
         b"{\"type\":\"system\",\"subtype\":\"init\",\"model\":\"claude-opus-5-5\"}\n",
     );

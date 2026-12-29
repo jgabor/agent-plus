@@ -1001,6 +1001,8 @@ fn codex_lists_the_hook_of_a_plugin_written_for_claude_code() {
 // Codex 0.171.0's app server still sent its requests to `api.openai.com`.
 // spec(Sessions): Its harness starts in its own structured mode, takes one prompt after another, and stays open between turns.
 // spec(ap acp): Each harness reports the agent's text, a tool call's start, and its result.
+// spec(ap acp across harnesses): | The harness's commands, as `available_commands_update` | Its commands and skills, without those that it marks as only for a terminal | Its enabled skills. Its app server lists no slash commands, and gives one such as `/compact` to the model as text | The commands that it lists | The commands that it lists |
+// spec(ap acp across harnesses): A prompt to Codex that starts with `/` and the name of a listed skill, alone or before a space, gives Codex that skill beside the prompt's text.
 #[test]
 fn codex_takes_turns_in_a_session_and_asks_before_it_runs_a_tool() {
     let scratch = Scratch::new("codex-session");
@@ -1013,7 +1015,25 @@ fn codex_takes_turns_in_a_session_and_asks_before_it_runs_a_tool() {
     assert_eq!(made.status.code(), Some(0), "{made:?}");
     let mut session = Driven::start(&scratch, &name, port, Mode::Ask, project, &[project]);
 
+    // The skills come when Codex lists them, before or in any turn up to the
+    // one that names a skill, which waits for them.
+    let mut skills = Vec::new();
+    let mut unlisted = |sent: Vec<Message>| -> Vec<Message> {
+        let mut rest = Vec::new();
+        for message in sent {
+            match message {
+                Message::Notification(Notification::Update {
+                    update: SessionUpdate::AvailableCommands(commands),
+                    ..
+                }) => skills.extend(commands.into_iter().map(|command| command.name)),
+                message => rest.push(message),
+            }
+        }
+        rest
+    };
+
     let (first, stop, first_meta) = session.turn("Run the tool.");
+    let first = unlisted(first);
     assert_eq!(stop, StopReason::EndTurn, "{first:?}");
     // Codex may ask while it reports the call, or after. The call ends only
     // once it is allowed, and the model's text comes last.
@@ -1098,6 +1118,7 @@ fn codex_takes_turns_in_a_session_and_asks_before_it_runs_a_tool() {
     assert_eq!(wrote.stdout, b"the tool ran\n", "{wrote:?}");
 
     let (second, stop, second_meta) = session.turn("Say that it's done.");
+    let second = unlisted(second);
     assert_eq!(stop, StopReason::EndTurn, "{second:?}");
     let non_usage: Vec<_> = second
         .iter()
@@ -1132,6 +1153,17 @@ fn codex_takes_turns_in_a_session_and_asks_before_it_runs_a_tool() {
             thought_tokens: Some(2),
         }),
         "second turn ap/usage mismatch: {second_meta:?}\nsecond={second:?}"
+    );
+
+    let (third, stop, _) = session.turn("/skill-creator now");
+    assert_eq!(stop, StopReason::EndTurn, "{third:?}");
+    let third = unlisted(third);
+    assert!(skills.contains(&"skill-creator".to_owned()), "{skills:?}");
+    let asked = requests(&upstream).concat();
+    assert!(asked.contains("/skill-creator now"), "{asked}");
+    assert!(
+        asked.contains("<name>skill-creator</name>"),
+        "{third:?}{asked}"
     );
 }
 

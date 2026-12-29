@@ -254,7 +254,10 @@ pub fn start(driver: Driver, cwd: &str) -> (Box<dyn Drive>, Vec<Out>) {
             let (driver, sent) = PassThrough::new(cwd, config);
             (Box::new(driver), sent)
         }
-        Driver::Claude => (Box::new(Claude::new()), Vec::new()),
+        Driver::Claude => {
+            let (driver, sent) = Claude::new();
+            (Box::new(driver), sent)
+        }
         Driver::Codex => {
             let (driver, sent) = Codex::new(cwd);
             (Box::new(driver), sent)

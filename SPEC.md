@@ -4286,10 +4286,15 @@ What else a turn in `ap acp` reports differs by harness:
 | A file that a tool call changed, as a `diff` | Only from `Edit`, `Write`, and `NotebookEdit` | Only from `apply_patch` | Only from `write_file` and `edit_file` | Only from `edit` and `patch` |
 | A turn's stop reason | `end_turn`, `max_tokens`, `refusal`, or `cancelled` | `end_turn` or `cancelled` | `end_turn` or `cancelled` | `end_turn`, `refusal`, or `cancelled` |
 | The options of a question it asks | `allow_once` and `reject_once`, and `allow_always` when Claude Code suggests a rule, unless it says not to offer one | `allow_once` and `reject_once`, and `allow_always` when Codex offers to remember the answer for the session, or suggests a rule | `allow_once` and `reject_once` | `allow_once` and `reject_once`, and `allow_always` when OpenCode offers to save a rule |
+| The harness's commands, as `available_commands_update` | Its commands and skills, without those that it marks as only for a terminal | Its enabled skills. Its app server lists no slash commands, and gives one such as `/compact` to the model as text | The commands that it lists | The commands that it lists |
 
 - Once Antigravity or OpenCode has started its session, the commands that it
   lists reach the client at once, as `available_commands_update`, whether or
   not the client has sent a prompt.
+- The commands of Claude Code and Codex also reach the client without a prompt,
+  and the whole list comes again each time that it changes.
+- A prompt to Codex that starts with `/` and the name of a listed skill, alone
+  or before a space, gives Codex that skill beside the prompt's text.
 - The adapter turns on no harness's plan tool.
 - Each entry of a plan has the `priority` `medium`, because no harness gives
   one.

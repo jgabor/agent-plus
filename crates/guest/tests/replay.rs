@@ -1711,6 +1711,7 @@ fn replay_reads_what_opencode_replays() {
 
     options.resume = false;
     assert_golden(&dir, "opencode/cut-short", &options, &empty);
+    assert_golden(&dir, "opencode/fork", &options, &empty);
     assert_golden(&dir, "opencode/left-out", &options, &empty);
     let kept = fs::read_to_string(golden("opencode/left-out")).unwrap();
     for left_out in [
@@ -1720,4 +1721,103 @@ fn replay_reads_what_opencode_replays() {
     ] {
         assert_eq!(kept.matches(left_out).count(), 1, "only the header has it");
     }
+}
+
+// spec(ap trace under OpenCode): A conversation that OpenCode copies into a new session, as `/fork` does, isn't in the transcript a second time.
+// spec(ap trace under OpenCode): A turn that only such a copy still has, as after you undo it in the first session, isn't in the transcript either.
+// spec(ap trace under OpenCode): When OpenCode answers in such a session before you prompt it there, the transcript leaves that answer out.
+// spec(ap trace under OpenCode): `ap trace` says so on standard error, unless the answer has only tool calls, because OpenCode replays those with no ID.
+#[test]
+fn replay_leaves_out_what_opencode_copied_into_a_fork() {
+    let (_turn, harness) = turn();
+    let cwd = "/home/agent/work";
+    let text = |text: &str| serde_json::json!({"type": "text", "text": text});
+    let image = serde_json::json!({"type": "image", "data": "", "mimeType": "image/png"});
+    let copied = |seq: u32| format!("msg_2bf2ffb81001N5NoxbfhbJgMJq_{seq}");
+    let own = "msg_2bf2fff60001uagpj7NXjr4w4o";
+    let answer = |sid: &str, id: &str, said: &str| {
+        let content = text(said);
+        let kind = "agent_message_chunk";
+        let update =
+            serde_json::json!({"sessionUpdate": kind, "messageId": id, "content": content});
+        update_msg(sid, update)
+    };
+    let call = |sid: &str| {
+        let update = serde_json::json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": "call",
+            "title": "Early call",
+            "status": "completed",
+        });
+        update_msg(sid, update)
+    };
+    let source = [
+        call("ses-source"),
+        answer("ses-source", "msg_a", "Early answer"),
+        user_message("ses-source", "msg_b", text("Old prompt")),
+        answer("ses-source", "msg_c", "Old answer"),
+    ];
+    // An agent can start a session with no prompt, `acp` can't read an image,
+    // and a tool call has no `messageId`.
+    let copies = [
+        call("ses-fork"),
+        answer("ses-fork", &copied(1), "Early answer"),
+        user_message("ses-fork", &copied(2), text("Old prompt")),
+        user_message("ses-fork", &copied(2), image),
+        answer("ses-fork", &copied(3), "Old answer"),
+    ];
+    let new = [
+        user_message("ses-fork", own, text("New prompt")),
+        answer("ses-fork", "msg_d", "New answer"),
+    ];
+    // What a run adds that forks the session `source`, which has `kept` since.
+    let replay = |resume: bool, kept: &[Json], fork: &[Json]| {
+        let dir = temp_dir("fork");
+        let options = Options {
+            resume,
+            ..default_options(cwd)
+        };
+        let write = |sid: &str, minute: u32, updates: &[Json]| {
+            let header = serde_json::json!({
+                "sessionId": sid,
+                "cwd": cwd,
+                "updatedAt": format!("2026-12-21T12:{minute:02}:00Z"),
+            });
+            write_replay_session(&dir, sid, &header, updates);
+        };
+        write("ses-source", 1, &source);
+        let snapshot = replay::snapshot(acp_command(&harness, &dir, &[]), &options, HANG_GUARD)
+            .expect("the snapshot before the run succeeds");
+        write("ses-source", 1, kept);
+        write("ses-fork", 2, fork);
+        let command = acp_command(&harness, &dir, &[]);
+        let outcome = replay::run(command, &options, &snapshot, HANG_GUARD);
+        assert!(outcome.completed, "{outcome:?}");
+        assert_valid_acp_messages(&outcome.messages);
+        let messages: Vec<String> = (outcome.messages.iter())
+            .map(|message| String::from_utf8_lossy(message).into_owned())
+            .collect();
+        (messages, outcome.left_out)
+    };
+
+    // The run opened the session, or resumed it, and it can have lost a turn
+    // since.
+    let forked = [&copies[..], &new].concat();
+    for (resume, kept) in [(false, &source[..]), (true, &source), (true, &source[..2])] {
+        let (messages, left_out) = replay(resume, kept, &forked);
+        assert!(!left_out, "{messages:?}");
+        let [prompt, reply, _answer] = &messages[..] else {
+            panic!("{messages:?}");
+        };
+        assert!(prompt.contains("New prompt"), "{prompt}");
+        assert!(reply.contains("New answer"), "{reply}");
+    }
+
+    // A fork that got no prompt adds nothing, and an answer in one is reported,
+    // unless it looks like a copy.
+    assert_eq!(replay(false, &source, &copies), (Vec::new(), false));
+    let called = [&copies[..], &[call("ses-fork")]].concat();
+    assert_eq!(replay(false, &source, &called), (Vec::new(), false));
+    let answered = [&copies[..], &new[1..]].concat();
+    assert_eq!(replay(false, &source, &answered), (Vec::new(), true));
 }

@@ -10,6 +10,7 @@
 //! timestamps, and (for `--resume`) what the session replays, so [`run`] emits
 //! only sessions and turns created or added by the current run. Where only the
 //! harness knows which session a run resumes, [`find_session`] asks it first.
+//! What OpenCode copied into a fork of a session is known by its ID, and left out.
 
 use crate::agent;
 use crate::linux;
@@ -869,11 +870,25 @@ impl Replayer {
     /// transcript can't hold. Without a new prompt before it, it is the run's
     /// own if the session had fewer updates before, or fewer that can't be read.
     fn leave_out_if_added(&mut self) {
-        if let Mode::Replay { snapshot } = &self.mode {
-            let (updates, unread) = (snapshot.resumed.as_ref())
-                .map_or((0, 0), |before| (before.updates.len(), before.unread));
+        if let Mode::Replay { .. } = &self.mode {
+            // What OpenCode copied into a fork can be any number of updates,
+            // and one that can't be read doesn't say that it is a copy.
+            let (updates, unread) = (self.before()).map_or((usize::MAX, 0), |before| {
+                (before.updates.len(), before.unread)
+            });
             self.left_out |=
                 self.is_added || self.seen.updates.len() > updates || self.seen.unread > unread;
+        }
+    }
+
+    /// What the session that loads now replayed before the run, if the run
+    /// resumed it.
+    fn before(&self) -> Option<&Resumed> {
+        match (&self.mode, &self.stage) {
+            (Mode::Replay { snapshot }, Stage::Loading { target, .. }) if target.has_earlier => {
+                snapshot.resumed.as_ref()
+            }
+            _ => None,
         }
     }
 
@@ -891,19 +906,25 @@ impl Replayer {
         let hash = hasher.finish();
         let place = self.seen.updates.len();
         self.seen.updates.push(hash);
-        let before = match (&self.mode, &self.stage) {
-            (Mode::Snapshot, _) => {
-                if is_prompt {
-                    self.seen.prompts.extend(id.map(str::to_owned));
-                }
-                return;
+        if matches!(self.mode, Mode::Snapshot) {
+            if is_prompt {
+                self.seen.prompts.extend(id.map(str::to_owned));
             }
-            (Mode::Replay { snapshot }, Stage::Loading { target, .. }) if target.has_earlier => {
-                snapshot.resumed.as_ref()
+            return;
+        }
+        let Some(before) = self.before() else {
+            if id.is_some_and(is_copy) {
+                // Copies come first, so what came before this is one too.
+                self.is_added = false;
+                self.preamble.clear();
+            } else if is_prompt {
+                self.is_added = true;
+            } else if !self.is_added && id.is_some() {
+                // OpenCode answered in the fork with no prompt there.
+                self.left_out = true;
             }
-            _ => None,
+            return;
         };
-        let Some(before) = before else { return };
         if !before.prompts.is_empty() {
             if is_prompt {
                 self.is_added = id.is_none_or(|id| !before.prompts.contains(id));
@@ -917,8 +938,8 @@ impl Replayer {
             self.same_turn.push(line, is_prompt);
             return;
         }
-        self.is_added = true;
         let is_replaced = place < before.updates.len();
+        self.is_added = true;
         let turn = std::mem::take(&mut self.same_turn);
         // The run added this turn from its prompt on. A prompt starts the next
         // turn, unless it is a later part of one that was another before.
@@ -1259,7 +1280,7 @@ impl Replayer {
     ) {
         let mut id = None;
         let is_prompt = matches!(update, SessionUpdate::UserMessage(_));
-        if is_prompt {
+        if is_prompt || self.turns.is_empty() {
             // `SessionUpdate` leaves the ID out.
             let value = json::object(line, MAX_MESSAGE).ok();
             id = value.as_ref().and_then(message_id).map(str::to_owned);
@@ -1319,19 +1340,14 @@ impl Replayer {
                     update: other,
                 });
                 match message.write() {
-                    Ok(line) => self.push_update_bytes(line.into_bytes(), !has_earlier, emit),
+                    Ok(line) => self.push_update_bytes(line.into_bytes(), !has_earlier),
                     Err(_) => self.left_out = true,
                 }
             }
         }
     }
 
-    fn push_update_bytes(
-        &mut self,
-        bytes: Vec<u8>,
-        keep_preamble: bool,
-        emit: &mut impl FnMut(Vec<u8>) -> bool,
-    ) {
+    fn push_update_bytes(&mut self, bytes: Vec<u8>, keep_preamble: bool) {
         if self.emitted_bytes.saturating_add(bytes.len()) > MAX_REPLAY_BYTES {
             self.overflowed = true;
             self.left_out = true;
@@ -1343,14 +1359,7 @@ impl Replayer {
                 turn.has_updates = true;
                 turn.updates.push(bytes);
             }
-            None if keep_preamble => {
-                if !self.options.read_model {
-                    self.flush_held_as_non_last(emit);
-                    self.emit_bytes(bytes, emit);
-                } else {
-                    self.preamble.push(bytes);
-                }
-            }
+            None if keep_preamble => self.preamble.push(bytes),
             None => {}
         }
     }
@@ -1694,6 +1703,22 @@ fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
 fn message_id(message: &Value) -> Option<&str> {
     let id = message.get("params")?.get("update")?.get("messageId")?;
     id.as_str()
+}
+
+/// Whether `id` is the `messageId` of a message that OpenCode copied into a
+/// fork. OpenCode 2.5.1 gives a copy the fork's own ID, which is `msg_` and 26
+/// letters and digits, with `_` and the message's place in the first session.
+/// A thought's ID goes on with `:reasoning:` and a number.
+fn is_copy(id: &str) -> bool {
+    let id = id.split_once(':').map_or(id, |(message, _)| message);
+    (id.strip_prefix("msg_"))
+        .and_then(|id| id.split_once('_'))
+        .is_some_and(|(fork, place)| {
+            fork.len() == 26
+                && fork.bytes().all(|byte| byte.is_ascii_alphanumeric())
+                && !place.is_empty()
+                && place.bytes().all(|byte| byte.is_ascii_digit())
+        })
 }
 
 fn content_size(content: &Content) -> usize {

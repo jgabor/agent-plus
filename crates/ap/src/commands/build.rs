@@ -2885,7 +2885,7 @@ fn hints(
         if denied.is_empty() {
             return format!("host {host}");
         }
-        let suggestion = net::allowing(network, harness, &denied[0].blocked()).filter(|rule| {
+        let suggestion = denied[0].allowing(network, harness).filter(|rule| {
             let mut with_rule = network_args.to_vec();
             with_rule.push(OsString::from(rule));
             denied

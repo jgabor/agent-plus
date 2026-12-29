@@ -267,7 +267,7 @@ impl Asked {
         // Strip at most one trailing dot from a hostname or IPv4 address so
         // FQDN URLs match as `agentfile::normal_host` does.
         let host = host.strip_suffix('.').unwrap_or(host);
-        let known = crate::adapter::references(port).is_empty();
+        let known = !port.starts_with(':') || crate::adapter::references(port).is_empty();
         let port = if known { port } else { "" };
         let on = |port: Option<u16>| known.then(|| port.unwrap_or(scheme.port()));
         match Asked::read(&format!("{host}{port}")).ok()? {
@@ -301,17 +301,33 @@ impl Asked {
         }
     }
 
-    /// This destination as [`Blocked`], for [`net::allowing`]: a name lookup,
-    /// or a connection to an address on its port.
-    pub fn blocked(&self) -> Blocked {
-        match self {
-            Asked::Name { name, .. } => Blocked::Lookup(name.clone()),
-            Asked::Address { address, port } => Blocked::Connection {
+    /// The rule that [`net::allowing`] suggests for this destination: for a
+    /// name lookup, or for a connection to an address on its port. Without a
+    /// port, it is the address's rule for every port, if that allows some.
+    pub fn allowing(&self, network: &Network, harness: &[&str]) -> Option<String> {
+        let connection = |address, port| {
+            let blocked = Blocked::Connection {
                 name: None,
-                address: *address,
-                port: port.unwrap_or(Scheme::Https.port()),
+                address,
+                port,
                 on_your_host: false,
-            },
+            };
+            net::allowing(network, harness, &blocked)
+        };
+        match *self {
+            Asked::Name { ref name, .. } => {
+                net::allowing(network, harness, &Blocked::Lookup(name.clone()))
+            }
+            Asked::Address {
+                address,
+                port: Some(port),
+            } => connection(address, port),
+            Asked::Address {
+                address,
+                port: None,
+            } => (network.ports().into_iter()).find_map(|port| {
+                connection(address, port).filter(|rule| !rule.ends_with(&format!(":{port}")))
+            }),
         }
     }
 

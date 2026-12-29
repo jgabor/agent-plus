@@ -279,9 +279,9 @@ pub fn resolve(
 
 /// The bare repository in the download cache `cache` that holds `commit`
 /// from the repository at `url`, with its whole history if `history`, as
-/// `credentials` fetched it. One that the cache doesn't hold yet is fetched,
-/// and fails when its pack indexes are larger than [`MAX_OBJECT`], alone or
-/// in all.
+/// `credentials` fetched it. One that the cache doesn't hold whole is
+/// fetched, and fails when its pack indexes are larger than [`MAX_OBJECT`],
+/// alone or in all. It gets its final name once it is on disk.
 pub fn fetch(
     url: &str,
     commit: &Id,
@@ -290,7 +290,7 @@ pub fn fetch(
     credentials: Credentials,
 ) -> io::Result<PathBuf> {
     let fetched = fetched(url, commit, history, cache, credentials);
-    if fs::symlink_metadata(&fetched).is_ok() {
+    if is_whole(&fetched) {
         return Ok(fetched);
     }
     let work = Work::new(cache)?;
@@ -331,15 +331,46 @@ pub fn fetch(
         }
         Err(error) => return Err(read_failed(error)),
     }
-    match fs::rename(&repository, &fetched) {
-        Ok(()) => Ok(fetched),
-        // Another `ap` fetched it first.
-        Err(_) if fs::symlink_metadata(&fetched).is_ok() => Ok(fetched),
-        Err(error) => Err(io::Error::new(
-            error.kind(),
-            format!("{}: {error}", fetched.display()),
-        )),
+    let failed =
+        |error: io::Error| io::Error::new(error.kind(), format!("{}: {error}", fetched.display()));
+    // `git` syncs its packs, and not the rest.
+    sync_tree(&repository).map_err(failed)?;
+    if !is_whole(&fetched) {
+        // One that isn't whole goes with `work`. Mostly there is none, and
+        // the next rename fails if one stays.
+        let _ = fs::rename(&fetched, work.dir.join("broken"));
     }
+    match fs::rename(&repository, &fetched) {
+        Ok(()) => {
+            let parent = fetched.parent().unwrap_or(cache);
+            let synced = fs::File::open(parent).and_then(|dir| dir.sync_all());
+            synced.map_err(failed)?;
+        }
+        // Another `ap` fetched it first.
+        Err(_) if is_whole(&fetched) => {}
+        Err(error) => return Err(failed(error)),
+    }
+    Ok(fetched)
+}
+
+/// Whether the repository `fetched` is in the download cache, and a power
+/// loss didn't break it. An `ap` that didn't sync what it fetched could leave
+/// its `shallow` empty, which `git` never writes.
+fn is_whole(fetched: &Path) -> bool {
+    let shallow = fs::symlink_metadata(fetched.join("shallow"));
+    fs::symlink_metadata(fetched).is_ok() && !shallow.is_ok_and(|shallow| shallow.len() == 0)
+}
+
+/// Syncs each file and directory below the directory `dir`, and then `dir`.
+fn sync_tree(dir: &Path) -> io::Result<()> {
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        match entry.file_type()?.is_dir() {
+            true => sync_tree(&entry.path())?,
+            false => fs::File::open(entry.path())?.sync_all()?,
+        }
+    }
+    fs::File::open(dir)?.sync_all()
 }
 
 /// The bare repository that [`fetch`] would return, if the download cache
@@ -352,7 +383,7 @@ pub fn cached(
     credentials: Credentials,
 ) -> Option<PathBuf> {
     let fetched = fetched(url, commit, history, cache, credentials);
-    fs::symlink_metadata(&fetched).is_ok().then_some(fetched)
+    is_whole(&fetched).then_some(fetched)
 }
 
 /// Where [`fetch`] keeps what it fetched, as this module says.

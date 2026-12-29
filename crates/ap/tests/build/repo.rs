@@ -242,9 +242,9 @@ fn a_fetched_repo_is_on_disk_before_it_gets_its_name() {
     assert!(found.contains(&PathBuf::from("shallow")), "{found:?}");
     // `Path::join` ends the path of the repository itself in a `/`.
     found.retain(|path| !syncs(before, &from.join(path).components().collect::<PathBuf>()));
-    assert_eq!(found, [""; 0].map(PathBuf::from), "not synced:\n{trace}");
+    assert_eq!(found, [""; 0].map(PathBuf::from), "not synced before");
     let after = &lines[named..];
-    assert!(syncs(after, fetched.parent().unwrap()), "{trace}");
+    assert!(syncs(after, fetched.parent().unwrap()), "not synced after");
 }
 
 /// From #3498: an `ap` that didn't sync what it fetched could leave an empty

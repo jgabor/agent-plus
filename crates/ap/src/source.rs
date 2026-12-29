@@ -335,20 +335,16 @@ pub fn fetch(
         |error: io::Error| io::Error::new(error.kind(), format!("{}: {error}", fetched.display()));
     // `git` syncs its packs, and not the rest.
     sync_tree(&repository).map_err(failed)?;
-    if !is_whole(&fetched) {
-        // One that isn't whole goes with `work`. Mostly there is none, and
-        // the next rename fails if one stays.
-        let _ = fs::rename(&fetched, work.dir.join("broken"));
-    }
     match fs::rename(&repository, &fetched) {
-        Ok(()) => {
-            let parent = fetched.parent().unwrap_or(cache);
-            let synced = fs::File::open(parent).and_then(|dir| dir.sync_all());
-            synced.map_err(failed)?;
-        }
+        Ok(()) => sync(fetched.parent().unwrap_or(cache)).map_err(failed)?,
         // Another `ap` fetched it first.
         Err(_) if is_whole(&fetched) => {}
-        Err(error) => return Err(failed(error)),
+        // A power loss broke the one there. Only its `shallow` is replaced,
+        // which is the same for each fetch of the commit, so that whatever
+        // another `ap` reads there stays.
+        Err(error) => fs::rename(repository.join("shallow"), fetched.join("shallow"))
+            .map_err(|_| failed(error))
+            .and_then(|()| sync(&fetched).map_err(failed))?,
     }
     Ok(fetched)
 }
@@ -357,8 +353,8 @@ pub fn fetch(
 /// loss didn't break it. An `ap` that didn't sync what it fetched could leave
 /// its `shallow` empty, which `git` never writes.
 fn is_whole(fetched: &Path) -> bool {
-    let shallow = fs::symlink_metadata(fetched.join("shallow"));
-    fs::symlink_metadata(fetched).is_ok() && !shallow.is_ok_and(|shallow| shallow.len() == 0)
+    fs::symlink_metadata(fetched).is_ok()
+        && !fs::symlink_metadata(fetched.join("shallow")).is_ok_and(|shallow| shallow.len() == 0)
 }
 
 /// Syncs each file and directory below the directory `dir`, and then `dir`.
@@ -367,10 +363,15 @@ fn sync_tree(dir: &Path) -> io::Result<()> {
         let entry = entry?;
         match entry.file_type()?.is_dir() {
             true => sync_tree(&entry.path())?,
-            false => fs::File::open(entry.path())?.sync_all()?,
+            false => sync(&entry.path())?,
         }
     }
-    fs::File::open(dir)?.sync_all()
+    sync(dir)
+}
+
+/// Syncs the file or directory at `path`.
+fn sync(path: &Path) -> io::Result<()> {
+    fs::File::open(path)?.sync_all()
 }
 
 /// The bare repository that [`fetch`] would return, if the download cache

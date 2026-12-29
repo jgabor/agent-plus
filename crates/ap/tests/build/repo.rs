@@ -259,6 +259,9 @@ fn a_fetched_repo_that_a_power_loss_broke_is_fetched_again() {
     let whole = fs::read_to_string(&shallow).unwrap();
     assert_eq!(whole, format!("{}\n", remote.head()));
     fs::write(&shallow, "").unwrap();
+    // Another `ap` can be reading the rest, which stays where it is.
+    let objects = shallow.with_file_name("objects");
+    let read = fs::metadata(&objects).unwrap().ino();
     // A new destination misses the layer, so the build reads the fetch.
     let line = format!("REPO {} ~/tools", remote.url);
     scratch.write_agentfile(&dir, &with_repo(&format!("{line}\n")));
@@ -267,6 +270,7 @@ fn a_fetched_repo_that_a_power_loss_broke_is_fetched_again() {
 
     assert_eq!(only_fetched(&scratch).join("shallow"), shallow);
     assert_eq!(fs::read_to_string(&shallow).unwrap(), whole);
+    assert_eq!(fs::metadata(&objects).unwrap().ino(), read);
     let image = layer_image(&scratch, "notes", &line);
     let repo = unpacked(&scratch, &image, "/home/agent/tools");
     check_clone(&repo, &remote.work, remote.head());

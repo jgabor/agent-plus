@@ -284,7 +284,7 @@ fn a_fetched_repo_that_a_power_loss_broke_is_fetched_again() {
     let read = fs::metadata(&objects).unwrap().ino();
     // What only reads the cache doesn't find it.
     scratch.write_agentfile(&dir, &with_repo(&format!("SKILL {}\n", remote.url)));
-    let lint = stdout(&scratch.ap(&dir, &["lint"]));
+    let lint = stderr(&scratch.ap(&dir, &["lint"]));
     assert!(lint.contains("the download cache doesn't hold"), "{lint}");
     // A new destination misses the layer, so the build reads the fetch.
     let line = format!("REPO {} ~/tools", remote.url);

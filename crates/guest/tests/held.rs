@@ -57,9 +57,9 @@ impl Run {
         }
     }
 
-    /// Runs [`harness`] to its end, with the limit `within`. Each of `held`
-    /// has to end for that, and none of `kept` can.
-    fn ends_only(&self, within: Duration, kept: &[&str], held: &[&str]) {
+    /// Runs [`harness`] to its end, with the limits `within` and `each`. Each
+    /// of `held` has to end for that, and none of `kept` can.
+    fn ends_only(&self, [within, each]: [Duration; 2], kept: &[&str], held: &[&str]) {
         self.write("server.sh", SERVER);
         let wait = self.held();
         let (ended, running) = io::pipe().unwrap();
@@ -67,12 +67,12 @@ impl Run {
         let mut harness = harness(&self.0, kept, held).spawn().unwrap();
         let id = harness.id();
         thread::scope(|scope| {
-            scope.spawn(|| wait.end_after(within, id, ended));
+            scope.spawn(|| wait.end_after(within, each, id, ended));
             harness.wait().unwrap();
             drop(running);
         });
         let took = start.elapsed();
-        assert!(took >= within && took < NEVER, "{took:?}");
+        assert!(took >= within.max(each) && took < NEVER, "{took:?}");
         let alive = fs::read_to_string(self.0.join("alive")).unwrap();
         assert_eq!(alive, "yes\n", "a server that started was killed");
     }
@@ -90,6 +90,14 @@ const TRANSCRIPT: &str = "brain/run/.system_generated/logs/transcript_full.jsonl
 /// A server's script, which stays the parent of what it runs, so its command
 /// line stays too. What it runs holds its output open after the script's end.
 const SERVER: &str = "trap 'kill $!' TERM\nsleep 60 &\nwait\n";
+
+/// The limits of a wait that ends a server that had its time long ago, and of
+/// one whose limit passes before any server starts, which leaves each server
+/// only its own time.
+const LIMITS: [[Duration; 2]; 2] = [
+    [Duration::from_millis(300), Duration::ZERO],
+    [Duration::ZERO, Duration::from_millis(300)],
+];
 
 /// What a script that replaced itself with another program looks like.
 const REPLACED: &str = "sleep 60";
@@ -140,16 +148,45 @@ fn a_server_that_hasnt_started_is_killed_with_what_it_started_at_the_limit() {
         r#"{"mcpServers": {"proj": {"command": "/elsewhere/server.sh", "args": ["proj"]}}}"#,
     );
     fs::create_dir_all(run.0.join("started/notes")).unwrap();
-    run.ends_only(
-        Duration::from_millis(300),
-        &["sh ./server.sh notes"],
-        &[
-            "NAME=stuck sh ./server.sh stuck",
-            "sh ./server.sh jot",
-            "sh ./server.sh proj",
-            REPLACED,
-        ],
-    );
+    for limits in LIMITS {
+        let _ = fs::remove_file(run.0.join(TRANSCRIPT));
+        run.ends_only(
+            limits,
+            &["sh ./server.sh notes"],
+            &[
+                "NAME=stuck sh ./server.sh stuck",
+                "sh ./server.sh jot",
+                "sh ./server.sh proj",
+                REPLACED,
+            ],
+        );
+    }
+}
+
+// spec(MCP): In a headless run and in a session, the first prompt sees each MCP server that starts within 15 seconds of the harness starting its servers, whatever the harness, unless the harness's section under [Harnesses](#harnesses) says otherwise.
+// spec(MCP under Antigravity): A server that Antigravity first started less than 15 seconds before that limit still gets its 15 seconds.
+#[test]
+fn a_server_that_is_started_late_still_gets_its_time() {
+    let run = Run::new("late");
+    let config = r#"{"mcpServers": {"notes": {"command": "./late.sh"}}}"#;
+    run.write("config/mcp_config.json", config);
+    run.write("late.sh", "sleep 1\nmkdir -p started/notes\n");
+    let wait = run.held();
+    let (ended, running) = io::pipe().unwrap();
+    let mut harness = Command::new("sh")
+        .args(["-c", "sh ./late.sh & wait $!"])
+        .current_dir(&run.0)
+        .spawn()
+        .unwrap();
+    let id = harness.id();
+    let status = thread::scope(|scope| {
+        // The limit has passed before the harness starts the server.
+        scope.spawn(|| wait.end_after(Duration::ZERO, NEVER, id, ended));
+        let status = harness.wait().unwrap();
+        drop(running);
+        status
+    });
+    assert!(status.success(), "the server was ended: {status}");
 }
 
 // spec(MCP under Antigravity): It kills no process that can be one of a server that has started, such as when the scripts of two servers each replace themselves with another program.
@@ -169,12 +206,12 @@ fn a_process_that_can_be_one_of_a_started_server_is_left() {
     // The end of `stuck` shows that the limit has passed.
     let stuck = &["sh ./server.sh stuck"];
     let same = "NAME=same sh ./server.sh same";
-    run.ends_only(Duration::ZERO, &[REPLACED, REPLACED, same], stuck);
+    run.ends_only([Duration::ZERO; 2], &[REPLACED, REPLACED, same], stuck);
 
     // One that has started, but that no configuration lists.
     fs::rename(run.0.join("started/notes"), run.0.join("started/other")).unwrap();
     fs::remove_file(run.0.join(TRANSCRIPT)).unwrap();
-    run.ends_only(Duration::ZERO, &[REPLACED], stuck);
+    run.ends_only([Duration::ZERO; 2], &[REPLACED], stuck);
 }
 
 // spec(MCP under Antigravity): `ap` kills the processes of a stdio server, and closes Antigravity's connections to the host and port of an HTTP server.
@@ -197,27 +234,30 @@ fn a_connection_to_a_server_that_hasnt_started_is_shut_down_at_the_limit() {
         ),
     );
     fs::create_dir_all(run.0.join("started/notes")).unwrap();
-    let held = run.held();
     let connect = |listener: &TcpListener| {
         let stream = TcpStream::connect(address(listener)).unwrap();
         stream.set_read_timeout(Some(NEVER)).unwrap();
         stream
     };
     let mut to_notes = connect(&notes);
-    let (ended, running) = io::pipe().unwrap();
-    let within = Duration::from_millis(300);
-    let start = Instant::now();
-    thread::scope(|scope| {
-        let ending = scope.spawn(|| held.end_after(within, std::process::id(), ended));
-        for attempt in ["first", "second"] {
-            let read = connect(&stuck).read(&mut [0]);
-            assert_eq!(read.unwrap(), 0, "the {attempt} try");
-            assert!(start.elapsed() >= within, "{:?}", start.elapsed());
-        }
-        run.begin_a_turn();
-        ending.join().unwrap();
-    });
-    drop(running);
+    for [within, each] in LIMITS {
+        let held = run.held();
+        let (ended, running) = io::pipe().unwrap();
+        let start = Instant::now();
+        thread::scope(|scope| {
+            let id = std::process::id();
+            let ending = scope.spawn(|| held.end_after(within, each, id, ended));
+            for attempt in ["first", "second"] {
+                let read = connect(&stuck).read(&mut [0]);
+                assert_eq!(read.unwrap(), 0, "the {attempt} try");
+                assert!(start.elapsed() >= within.max(each), "{:?}", start.elapsed());
+            }
+            run.begin_a_turn();
+            ending.join().unwrap();
+        });
+        drop(running);
+        fs::remove_file(run.0.join(TRANSCRIPT)).unwrap();
+    }
     to_notes.set_nonblocking(true).unwrap();
     let read = to_notes.read(&mut [0]).unwrap_err();
     assert_eq!(read.kind(), io::ErrorKind::WouldBlock);
@@ -244,7 +284,7 @@ fn a_wait_that_is_over_ends_nothing() {
     let start = Instant::now();
     let end_after = |held: Held, within| {
         let (ended, _running) = io::pipe().unwrap();
-        held.end_after(within, harness.id(), ended);
+        held.end_after(within, Duration::ZERO, harness.id(), ended);
     };
     let held = run.held();
     run.write(TRANSCRIPT, "{}\n{}\n");
@@ -258,7 +298,7 @@ fn a_wait_that_is_over_ends_nothing() {
     // Nor does one whose harness has ended last to its limit.
     let (ended, ending) = io::pipe().unwrap();
     drop(ending);
-    run.held().end_after(NEVER, harness.id(), ended);
+    (run.held()).end_after(NEVER, Duration::ZERO, harness.id(), ended);
     // Nor one whose servers have all started.
     fs::create_dir_all(run.0.join("started/stuck")).unwrap();
     end_after(run.held(), NEVER);

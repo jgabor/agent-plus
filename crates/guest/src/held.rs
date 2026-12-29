@@ -73,7 +73,7 @@ impl Held {
     /// Ends the wait of the harness with the process id `harness` once
     /// `within` has passed, and returns once the wait is over, or every server
     /// has started, or `ended` closes, which tells that the harness has ended.
-    pub fn end_after(&self, within: Duration, harness: u32, ended: PipeReader) {
+    pub fn end_after(&self, within: Duration, _each: Duration, harness: u32, ended: PipeReader) {
         let until = Instant::now() + within;
         let listed = listed_servers(&self.servers, &self.directories);
         let started = |name: &str| Path::new(&self.servers.started).join(name).is_dir();

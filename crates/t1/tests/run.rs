@@ -6370,13 +6370,22 @@ fn a_claude_json_lock_that_a_killed_run_left_doesnt_stop_a_run_from_starting() {
     let scratch = scratch("login-left-lock");
     let workdir = format!("AUTH login\n{}", linked_work(&scratch, "kept"));
     scratch.build("kept", &fake(&workdir));
-    not_signed_in(&scratch, "kept");
+    // This run ends with the lock still there, as a killed one does. It makes
+    // the lock itself, because the share server removes what no run made.
+    let mut killed = Interactive::start(&scratch, &["kept"], size(24, 80));
+    killed.wait_for_report();
+    let script = "cd /home/agent/.claude && mkdir .claude.json.lock && \
+                  touch -d '2000-01-01 00:00' .claude.json.lock && cat > .claude.json";
+    let left = scratch.exec(
+        &only_run(&scratch),
+        &["sh", "-c", script],
+        KEPT_STATE.as_bytes(),
+    );
+    printed(&left, "");
+    killed.type_line("exit");
+    assert_eq!(killed.exit_status().code(), Some(STATUS));
     let tree = sign_in(&scratch, "kept", "claude");
-    fs::write(tree.join(".claude.json"), KEPT_STATE).unwrap();
-    let lock = tree.join(".claude.json.lock");
-    fs::create_dir(&lock).unwrap();
-    let renewed = SystemTime::now() - Duration::from_secs(11);
-    File::open(&lock).unwrap().set_modified(renewed).unwrap();
+    assert_eq!(names_in(&tree), [".claude.json", ".claude.json.lock"]);
 
     not_signed_in(&scratch, "kept");
     assert_eq!(

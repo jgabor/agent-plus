@@ -876,14 +876,14 @@ pub(crate) fn place_by_rename(
 /// whether anything was at `path`.
 ///
 /// With `lock`, another run can save the file at any time, so a file that
-/// needs an addition is read again under the lock. It stays as it is when
-/// the lock isn't free within [`LOCK_FREE_WITHIN`].
+/// needs an addition is read again under the lock at that path. It stays as
+/// it is when the lock isn't free within that time.
 fn add_to_kept(
     path: &Path,
     file: &GuestFile,
     directories: &[&[u8]],
     resolved: Resolved,
-    lock: Option<&str>,
+    lock: Option<(&str, Duration)>,
 ) -> io::Result<bool> {
     let mut held = None;
     loop {
@@ -908,11 +908,11 @@ fn add_to_kept(
         if !changed {
             return Ok(true);
         }
-        let Some(lock) = lock.filter(|_| held.is_none()) else {
+        let Some((lock, within)) = lock.filter(|_| held.is_none()) else {
             place_by_rename(path, &contents, metadata.mode() & 0o777, true)?;
             return Ok(true);
         };
-        held = LockDirectory::take(Path::new(lock), LOCK_FREE_WITHIN)?;
+        held = LockDirectory::take(Path::new(lock), within)?;
         if held.is_none() {
             return Ok(true);
         }
@@ -954,10 +954,8 @@ impl LockDirectory<'_> {
                 made => return made.map(|()| Some(LockDirectory(path))),
             }
             let changed = fs::symlink_metadata(path).and_then(|lock| lock.modified());
-            if changed.is_ok_and(|changed| lock_is_left(changed, SystemTime::now()))
-                && fs::remove_dir(path).is_ok()
-            {
-                continue;
+            if changed.is_ok_and(|changed| lock_is_left(changed, SystemTime::now())) {
+                let _ = fs::remove_dir(path);
             }
             let left = until.saturating_duration_since(Instant::now());
             if left.is_zero() {
@@ -1565,9 +1563,10 @@ fn harness(
         let contents = resolve(file);
         let contents = contents.as_deref().unwrap_or(&file.contents);
         let path = Path::new(OsStr::from_bytes(&file.path));
+        let lock = save_lock(file).map(|lock| (lock, LOCK_FREE_WITHIN));
         let write = || -> io::Result<()> {
             if place_by_rename(path, contents, 0o644, false)?
-                || add_to_kept(path, file, &directories, resolved, save_lock(file))?
+                || add_to_kept(path, file, &directories, resolved, lock)?
             {
                 return Ok(());
             }
@@ -2872,8 +2871,8 @@ mod tests {
         fs::remove_dir_all(&home).unwrap();
     }
 
-    /// A file that the agent keeps in a fresh directory, and its lock there,
-    /// and what a start that adds `added` to the file does.
+    /// A file that the agent keeps in a fresh directory, as `state`, and its
+    /// lock there, as `state.lock`.
     struct KeptFile {
         root: PathBuf,
         path: PathBuf,
@@ -2888,6 +2887,17 @@ mod tests {
             let (path, lock) = (root.join("state"), root.join("state.lock"));
             fs::write(&path, "kept").unwrap();
             KeptFile { root, path, lock }
+        }
+
+        /// What [`add_to_kept`] does with the file, as `resolved` says, when
+        /// it takes `lock` within `within`.
+        fn add(&self, resolved: Resolved, lock: &Path, within: Duration) -> io::Result<bool> {
+            let file = GuestFile {
+                path: self.path.as_os_str().as_bytes().to_vec(),
+                contents: Vec::new(),
+            };
+            let lock = Some((lock.to_str().unwrap(), within));
+            add_to_kept(&self.path, &file, &[b""], resolved, lock)
         }
 
         /// The lock, held since `held`, as another run would hold it.
@@ -2912,8 +2922,9 @@ mod tests {
         kept.hold(SystemTime::now() + Duration::from_secs(3600));
         let started = Instant::now();
         let within = Duration::from_millis(100);
-        let held = LockDirectory::take(&kept.lock, within).unwrap();
-        assert!(held.is_none() && started.elapsed() >= within);
+        let added = kept.add(|_, _, _| Some(b"added".to_vec()), &kept.lock, within);
+        assert!(added.unwrap() && started.elapsed() >= within);
+        assert_eq!(fs::read(&kept.path).unwrap(), b"kept");
         assert!(kept.lock.is_dir());
     }
 
@@ -2928,7 +2939,7 @@ mod tests {
         assert!(lock_is_left(now - ten - instant, now));
 
         let kept = KeptFile::new("left-lock");
-        kept.hold(now - ten - instant);
+        kept.hold(now - ten - Duration::from_secs(1));
         let taken = LockDirectory::take(&kept.lock, LOCK_FREE_WITHIN).unwrap();
         assert!(taken.is_some() && kept.lock.is_dir());
         // It is free once it is dropped.
@@ -2937,24 +2948,37 @@ mod tests {
     }
 
     #[test]
-    fn a_kept_file_is_replaced_only_under_its_lock() {
+    fn a_kept_file_is_read_again_and_replaced_under_its_lock() {
         let kept = KeptFile::new("kept-lock");
-        let file = GuestFile {
-            path: Vec::new(),
-            contents: Vec::new(),
-        };
-        let lock = kept.lock.to_str().unwrap();
-        // A start with nothing to add doesn't need the lock.
         kept.hold(SystemTime::now() + Duration::from_secs(3600));
-        let started = Instant::now();
-        assert!(add_to_kept(&kept.path, &file, &[b""], |_, _, _| None, Some(lock)).unwrap());
-        assert!(started.elapsed() < LOCK_FREE_WITHIN);
-        fs::remove_dir(&kept.lock).unwrap();
-        // One with something to add takes it, and gives it back.
-        let added: Resolved = |_, contents, _| Some([contents, b", added"].concat());
-        assert!(add_to_kept(&kept.path, &file, &[b""], added, Some(lock)).unwrap());
-        assert_eq!(fs::read(&kept.path).unwrap(), b"kept, added");
+        // Another run holds the lock while the file is first read. It saves
+        // the file and lets go before this run comes to the lock.
+        let added: Resolved = |file, contents, _| {
+            let path = Path::new(OsStr::from_bytes(&file.path));
+            let lock = path.with_extension("lock");
+            if contents == b"kept" {
+                fs::write(path, "saved").unwrap();
+                fs::remove_dir(&lock).unwrap();
+            } else {
+                assert!(lock.is_dir());
+            }
+            Some([contents, b", added"].concat())
+        };
+        assert!(kept.add(added, &kept.lock, LOCK_FREE_WITHIN).unwrap());
+        assert_eq!(fs::read(&kept.path).unwrap(), b"saved, added");
+        // It gives the lock back.
         assert!(!kept.lock.exists());
+    }
+
+    #[test]
+    fn a_kept_file_that_needs_no_addition_needs_no_lock() {
+        let kept = KeptFile::new("no-lock");
+        // Nothing can take this one.
+        let lock = kept.root.join("missing/lock");
+        assert!(kept.add(|_, _, _| None, &lock, LOCK_FREE_WITHIN).unwrap());
+        let added = kept.add(|_, _, _| Some(Vec::new()), &lock, LOCK_FREE_WITHIN);
+        assert_eq!(added.unwrap_err().kind(), io::ErrorKind::NotFound);
+        assert_eq!(fs::read(&kept.path).unwrap(), b"kept");
     }
 
     #[test]

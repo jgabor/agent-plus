@@ -296,6 +296,32 @@ const CODEX_EVENTS: [&str; 14] = [
 /// `codex-rs/core-plugins/src/loader.rs` then loads none of its hooks.
 const CODEX_HANDLERS: [&str; 4] = ["command", "mcp_tool", "prompt", "agent"];
 
+/// The fields that Codex reads in a `command` handler, each with whether it
+/// needs the field and which values it parses, as `HookHandlerConfig` says.
+/// Another value fails the file, as another type does.
+const CODEX_COMMAND_FIELDS: [CodexField; 7] = [
+    ("command", true, is_text),
+    ("commandWindows", false, is_text_or_null),
+    ("command_windows", false, is_text_or_null),
+    ("timeout", false, is_whole_or_null),
+    ("async", false, |value| matches!(value, Value::Bool(_))),
+    ("statusMessage", false, is_text_or_null),
+    ("additionalContextLimit", false, is_whole_or_null),
+];
+
+/// The same in an `mcp_tool` handler. Codex reads no field of the others.
+const CODEX_MCP_TOOL_FIELDS: [CodexField; 5] = [
+    ("server", true, is_text),
+    ("tool", true, is_text),
+    ("input", false, |value| {
+        value.as_object().is_some() && is_toml(value)
+    }),
+    ("timeout", false, is_whole_or_null),
+    ("statusMessage", false, is_text_or_null),
+];
+
+type CodexField = (&'static str, bool, fn(&Value) -> bool);
+
 /// The events Claude Code fires a hook on, as
 /// <https://code.claude.com/docs/en/hooks.md> listed them on 2026-12-02.
 const CLAUDE_EVENTS: [&str; 34] = [
@@ -421,7 +447,8 @@ fn unfired(harness: Harness, event: &str) -> Option<(String, String)> {
 
 /// Why Codex or Antigravity doesn't run `handler`, of a hook on `event`, as
 /// written, and what that is about in a plugin: it has a type that they don't
-/// have, or an `if`, which Codex 0.171.0 and Antigravity 1.5.30 ignore.
+/// have, a field that Codex can't parse, or an `if`, which Codex 0.171.0 and
+/// Antigravity 1.5.30 ignore.
 fn unrun(harness: Harness, event: &str, handler: &Value) -> Option<(String, String)> {
     let known: &[&str] = match harness {
         Harness::Codex => &CODEX_HANDLERS,
@@ -436,12 +463,77 @@ fn unrun(harness: Harness, event: &str, handler: &Value) -> Option<(String, Stri
             format!("`{kind}` hooks on `{event}`"),
         ));
     }
+    if harness == Harness::Codex
+        && let Some(field) = unparsed(handler)
+    {
+        return Some(match handler.get(field) {
+            Some(value) => {
+                let value = extensions::json::text(value, Layout::Compact);
+                (
+                    format!("{shown} can't parse a hook's `{field}`"),
+                    format!("`{event}` hooks with the `{field}` `{value}`"),
+                )
+            }
+            None => (
+                format!("{shown} can't parse a hook with no `{field}`"),
+                format!("`{event}` hooks with no `{field}`"),
+            ),
+        });
+    }
     // Claude Code runs a handler with an empty `if` on every call.
     let rule = text("if").filter(|rule| !rule.is_empty())?;
     Some((
         format!("{shown} ignores a hook's `if`"),
         format!("`{event}` hooks with the `if` `{rule}`"),
     ))
+}
+
+/// The first field that keeps Codex from parsing `handler`, whose value it
+/// doesn't take, or which it needs and `handler` lacks.
+fn unparsed(handler: &Value) -> Option<&'static str> {
+    // Codex reads both as one field, and fails on a second one.
+    let both = ["commandWindows", "command_windows"].map(|field| handler.get(field).is_some());
+    let fields: &[CodexField] = match handler.get("type") {
+        Some(Value::String(kind)) if kind == "command" && both == [true; 2] => {
+            return Some("command_windows");
+        }
+        Some(Value::String(kind)) if kind == "command" => &CODEX_COMMAND_FIELDS,
+        Some(Value::String(kind)) if kind == "mcp_tool" => &CODEX_MCP_TOOL_FIELDS,
+        Some(Value::String(_)) => &[],
+        _ => return Some("type"),
+    };
+    (fields.iter())
+        .find(|(field, needed, parses)| handler.get(field).map_or(*needed, |value| !parses(value)))
+        .map(|&(field, ..)| field)
+}
+
+fn is_text(value: &Value) -> bool {
+    matches!(value, Value::String(_))
+}
+
+fn is_text_or_null(value: &Value) -> bool {
+    is_text(value) || *value == Value::Null
+}
+
+/// Whether `value` is `null` or a number that Codex reads as a `u64`, which
+/// `1.0` and `1e3` aren't.
+fn is_whole_or_null(value: &Value) -> bool {
+    match value {
+        Value::Number(number) => number.parse::<u64>().is_ok(),
+        _ => *value == Value::Null,
+    }
+}
+
+/// Whether TOML can hold `value`, as `deserialize_mcp_tool_input` in
+/// `codex-rs/protocol/src/hooks.rs` asks at tag `rust-v0.171.0`.
+fn is_toml(value: &Value) -> bool {
+    match value {
+        Value::Null => false,
+        Value::Number(number) => number.parse::<u64>().is_err() || number.parse::<i64>().is_ok(),
+        Value::Array(items) => items.iter().all(is_toml),
+        Value::Object(members) => members.iter().all(|(_, value)| is_toml(value)),
+        Value::Bool(_) | Value::String(_) => true,
+    }
 }
 
 /// What turns the files of a plugin written for another harness into a
@@ -663,14 +755,23 @@ pub fn translate(harness: Harness, plugin: &Plugin) -> Result<Rendering, String>
             // What a handler without a `timeout` gets: 60 seconds, as
             // `agy plugin import claude` writes, where Antigravity 1.5.30
             // gives 30, or those 30, where Claude Code and Codex give 600.
-            let missing = match (harness, plugin.format) {
-                (Harness::Antigravity, _) => Some(60),
-                (_, Format::Antigravity) => Some(30),
+            // Codex gets a fraction of a second rounded up too.
+            let given = (fields.iter()).find_map(|(key, it)| (key == "timeout").then_some(it));
+            let seconds = given.and_then(whole_seconds);
+            let or = |missing| {
+                seconds
+                    .map_or(missing, |seconds| seconds as i32)
+                    .to_string()
+            };
+            let timeout = match (harness, plugin.format) {
+                (Harness::Antigravity, _) => Some(or(60)),
+                (_, Format::Antigravity) => Some(or(30)),
+                (Harness::Codex, _) if !given.is_some_and(is_whole_or_null) => seconds
+                    .filter(|&seconds| seconds < u64::MAX as f64)
+                    .map(|seconds| (seconds as u64).to_string()),
                 _ => None,
             };
-            if let Some(missing) = missing {
-                let given = fields.iter().find(|(key, _)| key == "timeout");
-                let timeout = hook_timeout(given.map(|(_, value)| value), missing).to_string();
+            if let Some(timeout) = timeout {
                 fields.retain(|(key, _)| key != "timeout");
                 fields.push(("timeout".to_string(), Value::Number(timeout)));
             }
@@ -1521,20 +1622,16 @@ fn alternatives(text: &str) -> Option<Vec<&str>> {
     (groups == 0 && !class).then_some(found)
 }
 
-/// The seconds a hook's handler with `timeout` gets: `missing` without one
-/// above 0. Antigravity 1.5.30 skips a hooks file with a timeout that isn't a
-/// whole number of 32 bits, and Codex one whose timeout is negative or a
-/// fraction, because its `HookHandlerConfig` reads a `u64`.
-fn hook_timeout(timeout: Option<&Value>, missing: i32) -> i32 {
-    let seconds = match timeout {
-        Some(Value::Number(number)) => number.parse().unwrap_or(0.0),
-        _ => 0.0_f64,
+/// The whole seconds of a hook handler's `timeout`, rounded up, if it is a
+/// number above 0. Antigravity 1.5.30 skips a hooks file with a timeout that
+/// isn't a whole number of 32 bits, and Codex one whose timeout is negative or
+/// a fraction, because its `HookHandlerConfig` reads a `u64`.
+fn whole_seconds(timeout: &Value) -> Option<f64> {
+    let Value::Number(number) = timeout else {
+        return None;
     };
-    if seconds > 0.0 {
-        seconds.ceil() as i32
-    } else {
-        missing
-    }
+    let seconds: f64 = number.parse().ok()?;
+    (seconds > 0.0).then(|| seconds.ceil())
 }
 
 /// `command`, from a hook of a plugin written for another harness, as

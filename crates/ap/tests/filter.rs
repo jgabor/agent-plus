@@ -875,6 +875,29 @@ fn scrolling_that_could_hide_a_question_on_rxvt_unicode_is_removed() {
     assert_passes(b"\x1b]72;50\x07\x1b]722;50\x07\x1b]7200;50\x07");
 }
 
+// spec(Run): Any OSC from 5379 to 5383 is removed too, because mlterm takes its own commands from them, such as one that scrolls that question out of view.
+#[test]
+fn mlterms_commands_are_removed() {
+    for command in [
+        "5379;search_prev a",
+        "5379;fontsize=1",
+        "5379;close_pty",
+        // Replies with text that looks typed.
+        "5380;pwd",
+        "5381;fontsize",
+        // Older versions saved a setting with it.
+        "5382;fontsize=1",
+        "5383;1;fontsize=1",
+    ] {
+        for (start, end) in [("\x1b]", "\x07"), ("\x1b]", "\x1b\\"), ("\u{9d}", "\u{9c}")] {
+            assert_filters(format!("a{start}{command}{end}b").as_bytes(), b"ab");
+        }
+    }
+    // 2^32 + 5379, which wraps at 32 bits.
+    assert_filters(b"a\x1b]4294972675;close_pty\x07b", b"ab");
+    assert_passes(b"\x1b]5378;a\x07\x1b]5384;a\x07\x1b]537;a\x07\x1b]53790;a\x07");
+}
+
 // spec(Run): `CSI ? 1010 h` and `CSI ? 1010 l`, which set whether output takes your terminal back to the bottom, pass, because neither scrolls it, so that question can be out of view after you scroll up.
 #[test]
 fn whether_output_takes_the_terminal_back_to_the_bottom_passes() {
@@ -1273,7 +1296,7 @@ fn sixel_graphics_and_other_lookalikes_pass() {
 }
 
 /// What the filter removes after an 8-bit introducer. A CSI ends by itself.
-const REMOVED: [(u8, &str); 21] = [
+const REMOVED: [(u8, &str); 26] = [
     (0x9b, "20t"),
     (0x9b, "21t"),
     (0x9b, "1337n"),
@@ -1287,6 +1310,11 @@ const REMOVED: [(u8, &str); 21] = [
     (0x9d, "710;x:5x7"),
     (0x9d, "720;50"),
     (0x9d, "721;-50"),
+    (0x9d, "5379;close_pty"),
+    (0x9d, "5380;pwd"),
+    (0x9d, "5381;pwd"),
+    (0x9d, "5382;fontsize=1"),
+    (0x9d, "5383;1;fontsize=1"),
     (0x9d, "7770;1"),
     (0x9d, "7777;1"),
     (0x90, "$qm"),

@@ -3502,7 +3502,9 @@ those can run commands.
     `ap discard`, `ap rm --force`, or `ap reset --force` that throws the run's
     changes away, removes it, if it is still there. When one that throws the
     changes away, or an `ap apply` that imports a branch, can't remove the
-    copy, it says why, exits 1, and keeps the run's changes pending.
+    copy, it says why, exits 1, and keeps the run's changes pending. When
+    any other `ap apply` can't remove the copy, the file it is a copy of stays
+    pending.
   - When an `ap apply` was stopped, neither `ap diff` nor the next `ap apply`
     of the run reports a file it applied as changed on your side, unless you
     changed it since. A file of yours that it was about to apply counts as

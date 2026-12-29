@@ -484,8 +484,17 @@ pub fn raise_descriptor_limit() {
     }
 }
 
-/// Answers each frame on `socket` until it closes.
+/// Answers each frame on `socket` until it closes, and then syncs what the
+/// records of the copy-on-write shares need, even if the VMM hung up on an
+/// answer.
 pub fn serve(socket: &mut (impl Read + Write), server: &mut Server) -> io::Result<()> {
+    let answered = answer_each(socket, server);
+    let synced = server.sync_records();
+    // A socket that fails says only that the VMM is gone.
+    synced.and(answered)
+}
+
+fn answer_each(socket: &mut (impl Read + Write), server: &mut Server) -> io::Result<()> {
     loop {
         let mut header = [0; 8];
         match socket.read_exact(&mut header) {

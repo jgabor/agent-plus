@@ -12,9 +12,11 @@ use share::{Mode, Root, Server};
 use std::collections::BTreeSet;
 use std::ffi::OsStr;
 use std::fs::{self, File};
+use std::io::{ErrorKind, Write};
 use std::os::fd::OwnedFd;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 
 /// A tree to share, and a place beside it for the pending directory.
@@ -1586,6 +1588,109 @@ fn the_captured_refs_are_synced_before_the_first_fsync_is_answered() {
     guest.create(1, b"y", 0).unwrap();
     assert_eq!(guest.fsync(FSYNC, z, handle), 0);
     assert_eq!(log.take(), ["sync tree/z", "sync tree", "sync records"]);
+}
+
+// The agent syncs nothing here, or nothing more, so a power loss after the
+// run would lose what the server didn't sync once the VMM hung up.
+// spec(SHARE): It also writes the list of the agent's changes there, deletions and renames included, so that `ap diff` still shows them after a power loss.
+#[test]
+fn the_records_are_synced_once_the_vmm_hangs_up() {
+    let host = Tree::new("cow-hang-up");
+    fs::create_dir_all(host.root.join(".git/refs")).unwrap();
+    fs::write(host.root.join(".git/HEAD"), "ref: refs/heads/none\n").unwrap();
+    let logging = |name: &str| {
+        let pending = host.base.join(name);
+        Guest::logging(cow_root(&host.root, &pending), &pending)
+    };
+
+    let (mut guest, log) = logging("changed");
+    let made = guest.mkdir(1, b"made").unwrap();
+    guest.create(made, b"new", 0).unwrap();
+    guest.overwrite("dir/nested.txt", b"the agent's").unwrap();
+    assert_eq!(log.take(), [""; 0]);
+    drop(guest);
+    let mut synced = log.take();
+    let mut captured = synced.split_off(synced.len().min(5));
+    // What the records name, and then the records.
+    assert_eq!(
+        synced,
+        [
+            "sync tree",
+            "sync tree/dir",
+            "sync tree/dir/nested.txt",
+            "sync tree/made",
+            "sync records",
+        ]
+    );
+    // The directory that names them all is last.
+    assert_eq!(captured.pop().as_deref(), Some("sync "));
+    captured.sort();
+    assert_eq!(
+        captured,
+        ["sync git", "sync git/HEAD", "sync git/refs", "sync head"]
+    );
+
+    // The disk may have a removal already, so its record goes first.
+    let (mut guest, log) = logging("removed");
+    let (z, handle) = guest.create(1, b"z", 0).unwrap();
+    assert_eq!(guest.fsync(FSYNC, z, handle), 0);
+    assert_eq!(guest.remove(UNLINK, 1, b"z"), 0);
+    log.take();
+    drop(guest);
+    assert_eq!(log.take(), ["sync records"]);
+
+    // A rename syncs what it needs, but not the record that it was made.
+    let (mut guest, log) = logging("renamed");
+    guest.create(1, b"y", 0).unwrap();
+    assert_eq!(guest.rename(1, b"y", 1, b"z", 0), 0);
+    log.take();
+    drop(guest);
+    assert_eq!(log.take(), ["sync records"]);
+
+    // What the agent synced last needs nothing more, and neither does a run
+    // that changed nothing.
+    let (mut guest, log) = logging("synced");
+    let (z, handle) = guest.create(1, b"z", 0).unwrap();
+    assert_eq!(guest.fsync(FSYNC, z, handle), 0);
+    log.take();
+    drop(guest);
+    assert_eq!(log.take(), [""; 0]);
+    let (guest, log) = logging("unchanged");
+    drop(guest);
+    assert_eq!(log.take(), [""; 0]);
+}
+
+// `ap stop` can end the VMM before it reads an answer, which fails the
+// server's next call on their socket.
+#[test]
+fn the_records_are_synced_when_the_vmm_hangs_up_on_an_answer() {
+    let host = Tree::new("cow-hang-up-early");
+    let pending = pending(&host);
+    let root = cow_root(&host.root, &pending);
+    let mut server = start(|| Server::new(vec![root]).unwrap());
+    // A server that starts meanwhile would keep the VMM's end open.
+    let _quiet = no_server_starts();
+    let (mut vmm, mut socket) = UnixStream::pair().unwrap();
+    // `struct fuse_in_header` and `struct fuse_mkdir_in`, for share 0.
+    let mut request = Vec::new();
+    for value in [40 + 8 + 5, MKDIR, 2, 0, 1, 0, 0, 0, 0, 0, 0o755, 0o022] {
+        request.extend(value.to_le_bytes());
+    }
+    request.extend(b"made\0");
+    vmm.write_all(&(request.len() as u32).to_le_bytes())
+        .unwrap();
+    vmm.write_all(&0u32.to_le_bytes()).unwrap();
+    vmm.write_all(&request).unwrap();
+    drop(vmm);
+
+    let synced = Synced::default();
+    synced.watch();
+    let served = share::serve(&mut socket, &mut server);
+    // With one test at a time, the next one runs on this thread.
+    share::when_a_descriptor_syncs(None);
+    assert_eq!(served.unwrap_err().kind(), ErrorKind::BrokenPipe);
+    assert_eq!(records(&pending).len(), 2, "{:?}", records(&pending));
+    assert_eq!(synced.take(), ids_in(&pending, &["", "records", "tree"]));
 }
 
 // A reader of a file you replaced stays on it, so its fsync isn't one of the

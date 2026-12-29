@@ -66,6 +66,9 @@
 //!   still reach the disk out of order, as when another process syncs the
 //!   same filesystem.
 //!
+//!   Once the VMM hangs up, a share of your files syncs its records the same
+//!   way, so that what the agent didn't sync is in them after a power loss.
+//!
 //! When the share's root holds a `.git` directory, the pending directory
 //! also holds `git`, a copy of everything in it but `objects`, made when the
 //! run starts, and `head`, the commit `HEAD` named then, in hex, or `none`.
@@ -3358,7 +3361,7 @@ impl Cow {
     }
 
     /// Syncs what the records rely on in the tree, and then the records.
-    fn sync_records(&mut self) -> Result<(), i32> {
+    pub(super) fn sync_records(&mut self) -> Result<(), i32> {
         self.sync_names()?;
         // A sync that fails can still put some of them on disk.
         self.made.clear();

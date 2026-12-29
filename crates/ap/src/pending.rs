@@ -1892,8 +1892,8 @@ impl Share<'_> {
 
 /// Syncs the files that the agent left in the pending changes of the run
 /// `name`, which has ended, so that a power loss can't empty one that a
-/// later `ap apply` lands. The share server syncs what the agent wrote only
-/// when the agent does.
+/// later `ap apply` lands. The share server syncs only what its records
+/// need, and what the agent syncs.
 pub fn sync_run(runs: &store::Runs, name: &str) -> io::Result<()> {
     for share in runs.pending_shares(name)? {
         let share = Share {

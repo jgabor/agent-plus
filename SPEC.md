@@ -3296,8 +3296,10 @@ who owns a file on your host.
 and they survive the end of the run until you apply or discard them. Before
 `ap run` exits, it writes each file the agent changed in a copy-on-write share
 to disk, apart from git-ignored ones, so that a power loss after the run can't
-empty one that `ap apply` then applies. The next run starts from your current
-files, not from earlier unapplied changes. If a run is killed while the agent
+empty one that `ap apply` then applies. It also writes the list of the agent's
+changes there, deletions and renames included, so that `ap diff` still shows
+them after a power loss. The next run starts from your current files, not from
+earlier unapplied changes. If a run is killed while the agent
 renames a file or directory in a copy-on-write share, `ap diff` and `ap apply`
 still read the run, and find the rename either made or not made. If a run is
 killed while the agent deletes a file or an empty directory in a copy-on-write

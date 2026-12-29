@@ -485,6 +485,23 @@ fn a_url_with_a_variable_port_is_denied_only_where_every_port_is() {
         ],
         "{out}"
     );
+
+    // Nor does a server on a known port suggest that port for them both, in
+    // either order.
+    let known = "MCP known https://10.0.0.5/mcp\n";
+    let variable = "MCP variable https://10.0.0.5:${PORT}/mcp\n";
+    for servers in [[known, variable], [variable, known]] {
+        let rules = "NETWORK -\nNETWORK -10.0.0.5\n";
+        let servers = servers.concat();
+        let agentfile = format!("AGENT claude\nOS minimal\nENV PORT 8443\n{rules}{servers}");
+        scratch.write_agentfile(&dir, &agentfile);
+        let out = scratch.build(&dir, &[]);
+        assert_eq!(
+            host_lines(&out),
+            ["host 10.0.0.5, which NETWORK denies. No rule for this host alone allows it"],
+            "{out}"
+        );
+    }
 }
 
 // spec(MCP): A server whose host a variable stands for gets no such warning, because only a run knows its host.

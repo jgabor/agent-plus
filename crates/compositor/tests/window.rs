@@ -995,6 +995,66 @@ fn a_window_that_draws_under_one_that_hides_part_of_it_redraws_the_rest() {
     compositor.stop();
 }
 
+// spec(OS): **Settled results.** An action returns once the screen has stopped changing, which is when the compositor has drawn nothing new for 250 milliseconds.
+#[test]
+fn a_change_that_a_window_reports_with_no_buffer_is_drawn_once() {
+    let compositor = Compositor::start("compositor-no-buffer");
+    let pool = compositor.directory.link.join("window");
+    let mut opened = Opened::new(&compositor, "window", None);
+    opened.show(&pool, 8, 8, 0x0011_2233);
+
+    // It draws in the buffer that it already shows.
+    let changed = 0x00aa_bbcc_u32.to_le_bytes().repeat(8 * 8);
+    let shown = File::options().write(true).open(&pool).unwrap();
+    shown.write_all_at(&changed, 0).unwrap();
+    opened.surface.damage_buffer(0, 0, 8, 8);
+    opened.surface.commit();
+    opened.queue.roundtrip(&mut opened.client).unwrap();
+    assert_screen(
+        &compositor,
+        |x, y| {
+            if x < 8 && y < 8 { 0x00aa_bbcc } else { 0 }
+        },
+    );
+
+    // Then it only asks to hear of each frame.
+    let focusing = asking(&compositor, ToCompositor::Focus(1));
+    while !focusing.is_finished() {
+        opened.surface.frame(&opened.handle, ());
+        opened.surface.commit();
+        opened.told();
+    }
+    assert_eq!(focusing.join().unwrap().0, Ok(Carried::Settled));
+    compositor.stop();
+}
+
+#[test]
+fn a_window_that_attaches_a_buffer_has_all_that_it_reported_redrawn() {
+    let compositor = Compositor::start("compositor-late-buffer");
+    let directory = &compositor.directory.link;
+    let mut opened = Opened::new(&compositor, "window", None);
+    opened.show(&directory.join("first"), 90, 40, 0x0011_2233);
+    // Two parts change before the buffer that has them comes, and the last
+    // changes with it.
+    for x in [0, 30] {
+        opened.surface.damage_buffer(x, 0, 30, 40);
+        opened.surface.commit();
+        opened.queue.roundtrip(&mut opened.client).unwrap();
+    }
+    let second = opened.buffer(&directory.join("second"), 90, 40, 0x00aa_bbcc);
+    opened.surface.attach(Some(&second), 0, 0);
+    opened.surface.damage_buffer(60, 0, 30, 40);
+    opened.surface.commit();
+    opened.queue.roundtrip(&mut opened.client).unwrap();
+    assert_screen(
+        &compositor,
+        |x, y| {
+            if x < 90 && y < 40 { 0x00aa_bbcc } else { 0 }
+        },
+    );
+    compositor.stop();
+}
+
 // spec(OS): The screen refreshes 60 times a second, and the compositor tells a window when to draw its next frame no more often than that.
 #[test]
 fn a_window_that_draws_each_frame_it_is_told_to_hears_at_most_once_a_refresh() {

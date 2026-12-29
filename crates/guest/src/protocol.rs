@@ -25,17 +25,7 @@
 //! if a command beside the harness had written them.
 //!
 //! Inside the guest, the init asks the desktop's compositor for what only it
-//! knows with a [`ToCompositor`], on a connection of its own to the
-//! desktop's Wayland socket. The compositor answers on the same connection,
-//! with a [`FromCompositor::Window`] for each window, a
-//! [`FromCompositor::Png`] for each part of a window's PNG, or a
-//! [`FromCompositor::Tree`] for each part of a window's UI tree, then
-//! [`FromCompositor::Done`], or with [`FromCompositor::Refused`]. A request
-//! that changes a window, acts on one of its elements, types text, or waits
-//! for a window to open, ends with [`FromCompositor::Done`] once the screen
-//! settles, or with [`FromCompositor::Unsettled`] at the time limit, after a
-//! [`FromCompositor::Opened`] for the window that opened. Its frames are
-//! framed as the host's are.
+//! knows, in the same frames, as [`desktop::protocol`] says.
 //!
 //! A body holds at most [`MAX_BODY`] bytes, but for one ACP message of a
 //! session, [`ToGuest::Acp`] or [`ToHost::Acp`], which holds as many as

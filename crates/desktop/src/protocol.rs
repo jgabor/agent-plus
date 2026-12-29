@@ -1,6 +1,18 @@
-//! What the guest's init and the desktop's compositor say to each other, and
-//! the frames that carry it, as `guest::protocol` describes them. That
-//! module's messages between the host and the guest take the same frames.
+//! The messages between the guest's init and the desktop's compositor, and the
+//! frames that carry them. `guest::protocol`'s messages between the host and
+//! the guest take the same frames, and that module says how a frame is made.
+//!
+//! The init asks the desktop's compositor for what only it knows with a
+//! [`ToCompositor`], on a connection of its own to the desktop's Wayland
+//! socket. The compositor answers on the same connection, with a
+//! [`FromCompositor::Window`] for each window, a [`FromCompositor::Png`] for
+//! each part of a window's PNG, or a [`FromCompositor::Tree`] for each part of
+//! a window's UI tree, then [`FromCompositor::Done`], or with
+//! [`FromCompositor::Refused`]. A request that changes a window, acts on one of
+//! its elements, types text, or waits for a window to open, ends with
+//! [`FromCompositor::Done`] once the screen settles, or with
+//! [`FromCompositor::Unsettled`] at the time limit, after a
+//! [`FromCompositor::Opened`] for the window that opened.
 
 use std::io::{self, Read, Write};
 use std::time::Duration;

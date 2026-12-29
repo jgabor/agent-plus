@@ -20,13 +20,13 @@
 //! holds back nothing else. Each window has an ID, which the compositor
 //! gives it when it opens, from 1 up, and never gives again while it runs.
 //! A request that changes a window is answered once the screen settles, as
-//! `desktop::screen::Settling` says, which the compositor knows from its own draws.
+//! `desktop::screen::Settling` says, which the compositor knows from its own
+//! draws.
 //!
 //! On the guest's devices, the keyboard uses the keymap that the init keeps
-//! at `desktop::KEYMAP`, or the default layout when there is none
-//! there, and selects the layout of it that the init keeps at
-//! `desktop::LAYOUT`. It reads them when it starts, and again when the
-//! init asks.
+//! at `desktop::KEYMAP`, or the default layout when there is none there, and
+//! selects the layout of it that the init keeps at `desktop::LAYOUT`. It
+//! reads them when it starts, and again when the init asks.
 //! Headless, it uses the default layout, unless [`Headless::layout`] sets
 //! another. It types a text for the init with keymaps of its own, as
 //! [`typing`] says, and takes the next key with the keymap from before. An

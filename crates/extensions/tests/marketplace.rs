@@ -630,7 +630,12 @@ fn a_compact_entry_near_the_limit_is_read_with_its_plugin() {
     let codex = format!(r#""hooks":{{"hooks":{events}}}"#);
     for (format, target, keys, files) in [
         (Format::ClaudeCode, Harness::Claude, &claude_code, &[][..]),
-        (Format::ClaudeCode, Harness::Claude, &claude_code, &[MANIFEST]),
+        (
+            Format::ClaudeCode,
+            Harness::Claude,
+            &claude_code,
+            &[MANIFEST],
+        ),
         (Format::Codex, Harness::Codex, &codex, &[]),
     ] {
         let merged = merge_for(format, target, "./p", keys, files);

@@ -348,6 +348,8 @@ fn an_osc_code_that_atoi_reads_as_the_clipboards_is_removed() {
     // glibc's atoi wraps at 32 bits: 2^32 + 52, and 52 - 2^32.
     assert_filters(b"a\x1b]4294967348;c;aGk=\x07b", b"ab");
     assert_filters(b"a\x1b]-4294967244;c;aGk=\x07b", b"ab");
+    // Contour 0.8.0 and older wrap at 16 bits: 2^16 + 52.
+    assert_filters(b"a\x1b]65588;c;aGk=\x07b", b"ab");
 }
 
 #[test]
@@ -431,6 +433,7 @@ fn a_sequence_cut_short_closes_a_string_it_would_have_ended() {
         b"\x1bPq#0\x1b",
         b"\x1b_Ga=T;AAAA\x1b",
         b"\x1b]701;?\x1b",
+        b"\x1b]60\x1b",
     ] {
         for rest in ["éb", "\u{fffd}b", "\u{85}b", "\u{9b}1mb"] {
             let input = [b"\x1b]0;a", start, rest.as_bytes()].concat();
@@ -861,7 +864,7 @@ fn a_font_size_that_could_hide_a_question_on_mintty_is_removed() {
     assert_passes(b"\x1b]7771;?;65\x07");
 }
 
-// spec(Run): Any OSC 60 is removed too, except the query that BEL or `ESC \` ends right after the `60`, because the font size it sets on Contour could make that question unreadable.
+// spec(Run): Any OSC 60 is removed too, except the query that BEL or `ESC \` ends right after the `60`, because the font and size it sets on Contour could make that question unreadable.
 #[test]
 fn a_font_size_that_could_hide_a_question_on_contour_is_removed() {
     // Contour reads the size in hundredths of a point, and the fonts after it.
@@ -875,6 +878,9 @@ fn a_font_size_that_could_hide_a_question_on_contour_is_removed() {
     assert_filters(b"a\x1b]60\n\x07b", b"ab");
     assert_filters(b"a\x1b]60\x9cb", b"a\x9cb");
     assert_filters(b"a\x1b]060\x1b\\b", b"a\x1b\\b");
+    // 2^16 + 60, which wraps on Contour 0.8.0 and older, and 2^32 + 60.
+    assert_filters(b"a\x1b]65596;100\x07b", b"ab");
+    assert_filters(b"a\x1b]4294967356;100\x07b", b"ab");
     // The query, which xterm answers with the features it allows.
     assert_passes(b"\x1b]60\x07");
     assert_passes(b"\x1b]60\x1b\\");

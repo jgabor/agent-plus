@@ -14,8 +14,8 @@
 //! 701 except a query that BEL or `ESC \` ends, because mintty and rxvt-unicode
 //! take a locale from it. It removes every OSC 50, 60, 710, 7770, and 7777 but
 //! such a query too, because xterm and rxvt-unicode take a font from 50 and 710,
-//! and Contour and mintty a font size from the others, which could hide a
-//! question of `ap`'s. So could the scrolling that OSC 720 and 721 do on
+//! Contour a font and its size from 60, and mintty a font size from the others,
+//! which could hide a question of `ap`'s. So could the scrolling that OSC 720 and 721 do on
 //! rxvt-unicode, so it removes both, and OSC 5379 to 5383, which mlterm takes its
 //! own commands from.
 //! It removes DECDMAC, because a macro can hold any of these in hexadecimal.
@@ -600,12 +600,13 @@ fn is_interrupted(held: &[u8]) -> bool {
         .any(|byte| !byte.is_ascii_digit())
 }
 
-/// The code as a terminal's 32-bit integer holds it, which wraps when the
-/// digits are too many, and so can be a removed code after all.
-fn code(held: &[u8]) -> u32 {
+/// The code as a terminal's integer holds it, which wraps when the digits are
+/// too many, and so can be a removed code after all. Contour 0.8.0 and older
+/// keep 16 bits of it, and what wraps at 32 bits is the same in those.
+fn code(held: &[u8]) -> u16 {
     let digits = held.iter().filter(|byte| byte.is_ascii_digit());
-    let code = digits.fold(0u32, |code, digit| {
-        code.wrapping_mul(10).wrapping_add(u32::from(digit - b'0'))
+    let code = digits.fold(0u16, |code, digit| {
+        code.wrapping_mul(10).wrapping_add(u16::from(digit - b'0'))
     });
     if held.contains(&b'-') {
         code.wrapping_neg()

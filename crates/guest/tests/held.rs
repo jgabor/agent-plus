@@ -262,10 +262,10 @@ fn a_connection_to_a_server_that_hasnt_started_is_shut_down_at_the_limit() {
     let mut to_notes = connect(&notes);
     for [within, each] in LIMITS {
         let held = run.held();
+        let id = std::process::id();
         let (ended, running) = io::pipe().unwrap();
         let start = Instant::now();
         thread::scope(|scope| {
-            let id = std::process::id();
             let ending = scope.spawn(|| held.end_after(within, each, id, ended));
             for attempt in ["first", "second"] {
                 let read = connect(&stuck).read(&mut [0]);

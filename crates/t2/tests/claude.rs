@@ -682,6 +682,13 @@ const STOP_CLAUDE: &str = r#"while :; do
   sleep 0.1
 done"#;
 
+/// Runs [`STOP_CLAUDE`] in the run `name`.
+#[cfg(target_os = "linux")]
+fn stop_claude(scratch: &Scratch, name: &str) {
+    let stopped = scratch.ap(&["exec", name, "sh", "-c", STOP_CLAUDE]);
+    assert_eq!(stopped.status.code(), Some(0), "{stopped:?}");
+}
+
 // The first run's own `claude mcp add` stands for any code in the guest that
 // writes Claude Code's state.
 // spec(AUTH under Claude Code): It can list MCP servers, so code that ran once can add one that starts on later runs (see [MCP](#mcp)).
@@ -707,8 +714,7 @@ fn claude_code_starts_an_mcp_server_that_an_earlier_run_added() {
     let name = listed(&scratch, &mut first);
     let init = init_event(&scratch, &name, &[]);
     assert!(!init.contains(r#""name":"left""#), "{init}");
-    let quiet = scratch.ap(&["exec", &name, "sh", "-c", STOP_CLAUDE]);
-    assert_eq!(quiet.status.code(), Some(0), "{quiet:?}");
+    stop_claude(&scratch, &name);
     let mut add = vec!["exec", &name, "/usr/local/bin/claude", "mcp", "add"];
     add.extend(["--scope", "user", "left", "--", "/home/agent/server.sh"]);
     let added = scratch.ap(&add);
@@ -1836,6 +1842,7 @@ fn claude_code_saves_its_files_with_auth_login() {
         let mut first = Interactive::start(scratch.run("signed"));
         let name = listed(&scratch, &mut first);
         reaches_its_prompt(&mut first);
+        stop_claude(&scratch, &name);
         let kept = format!("printf %s '{FAKE_SIGN_IN}' > ~/.claude/.credentials.json");
         assert_eq!(sh(&name, &kept), "");
         let added = sh(&name, "claude mcp add --scope user left -- /bin/true");
@@ -1865,8 +1872,8 @@ fn claude_code_saves_its_files_with_auth_login() {
 
 // One run takes each lock as Claude Code does, by making a directory. It sets
 // the lock's time of change far in the future, so the lock never counts as one
-// that a dead process left. Each run's own Claude Code is at its prompt by
-// then, because it saves its state as it starts.
+// that a dead process left. Each run's own Claude Code is stopped by then, so
+// it holds neither lock and saves nothing.
 // spec(PERSIST under Claude Code): With `AUTH login`, Claude Code's locks for saving `.claude.json` and for refreshing the sign-in are kept beside those files, so while one run of an agent holds either, no other run of the agent does what it guards.
 // spec(PERSIST across harnesses): | Locks between runs | `AUTH login` | `~/.claude/.claude.json.lock` and `~/.claude/.oauth_refresh.lock` | `~/.codex/auth.lock` and `~/.codex/auth.json.lock` | None | None |
 #[cfg(target_os = "linux")]
@@ -1893,14 +1900,15 @@ fn claude_code_s_locks_hold_between_runs() {
     });
     reaches_its_prompt(&mut first);
     reaches_its_prompt(&mut second);
+    stop_claude(&scratch, &holder);
+    stop_claude(&scratch, &other);
 
     // A sign-in that expired long ago, so Claude Code refreshes it first.
     let expired = FAKE_SIGN_IN.replace("4102444800000", "1");
     assert_ne!(expired, FAKE_SIGN_IN);
-    // Either run's own Claude Code can hold a lock for a moment.
     let hold = format!(
-        "cd ~/.claude && for lock in .claude.json.lock .oauth_refresh.lock; do \
-         until mkdir $lock 2> /tmp/held; do sleep 0.1; done; touch -d 2099-01-01 $lock; done && \
+        "cd ~/.claude && mkdir .claude.json.lock .oauth_refresh.lock && \
+         touch -d 2099-01-01 .claude.json.lock .oauth_refresh.lock && \
          printf %s '{expired}' > .credentials.json"
     );
     assert_eq!(sh(&holder, &hold), "");

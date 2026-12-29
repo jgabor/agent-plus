@@ -874,6 +874,7 @@ fn a_font_size_that_could_hide_a_question_on_contour_is_removed() {
     assert_filters(b"a\x1b]60\n;100\x07b", b"ab");
     assert_filters(b"a\x1b]60\n\x07b", b"ab");
     assert_filters(b"a\x1b]60\x9cb", b"a\x9cb");
+    assert_filters(b"a\x1b]060\x1b\\b", b"a\x1b\\b");
     // The query, which xterm answers with the features it allows.
     assert_passes(b"\x1b]60\x07");
     assert_passes(b"\x1b]60\x1b\\");

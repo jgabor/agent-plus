@@ -6,7 +6,7 @@ use crate::gate::T2_PACKAGE;
 use crate::json::{self, Json};
 use crate::ledger::{Binary, Program, Tests};
 use crate::lock::{self, Hold};
-use crate::workspace::{self, Package, Part};
+use crate::workspace::{self, GuestPrograms, Package, Part};
 use crate::{Problem, base, gate, limit, toml};
 use std::collections::{BTreeSet, HashMap};
 use std::env;
@@ -909,11 +909,11 @@ fn spawn(root: &Path, job: &Job, hold: &Hold, threads: Option<usize>) -> Result<
     if let Some(temp) = job.temp {
         command.env("TMPDIR", temp);
     }
-    if !job.guest.is_empty() {
-        let programs = env::join_paths(job.guest)
-            .map_err(|e| Problem(format!("couldn't name the guest programs: {e}")))?;
-        command.env(GUEST_PROGRAMS, programs);
-    }
+    // Empty when there are none, so that a test that asks for one fails, and
+    // doesn't take this for a run by hand.
+    let programs = env::join_paths(job.guest)
+        .map_err(|e| Problem(format!("couldn't name the guest programs: {e}")))?;
+    command.env(GUEST_PROGRAMS, programs);
     command
         .spawn()
         .map_err(|e| limit::couldnt_start(&command, e))
@@ -1052,7 +1052,9 @@ fn build(
 /// Builds the guest programs that the package's manifest names, each package's
 /// on its own, in the directory where `crates/t1/src/guest_binary.rs` builds
 /// them for a test run by hand. Gives `artifacts` with them, or nothing if one
-/// didn't build. Waiting work goes first, as before each `cargo test`.
+/// didn't build. Waiting work goes first, as before each `cargo test`. A Mac
+/// has no glibc to link, so it builds none for `gnu`, which only tests on Linux
+/// run.
 fn build_guest_programs(
     root: &Path,
     package: &Package,
@@ -1061,7 +1063,9 @@ fn build_guest_programs(
 ) -> Result<Option<Artifacts>, Problem> {
     let directory = lock::target(root).join("t1-guest");
     let directory = directory.to_string_lossy();
-    for programs in &package.guest_programs {
+    let built_here =
+        |programs: &&GuestPrograms| cfg!(target_os = "linux") || programs.links != "gnu";
+    for programs in package.guest_programs.iter().filter(built_here) {
         hold.between()?;
         let started = Instant::now();
         let target = format!("{}-unknown-linux-{}", env::consts::ARCH, programs.links);
@@ -1468,12 +1472,12 @@ fn hash(
     for (candidate, inputs) in candidates.iter().zip(&inputs) {
         if let (Some(executable), Some(_)) = (candidate.executable, &candidate.declared) {
             files.insert(executable.clone());
-            files.extend(candidate.guest.iter().cloned());
             files.extend(inputs.iter().map(|path| root.join(path)));
         }
     }
     for (_, artifacts) in built {
         files.extend(artifacts.binaries.iter().map(|(_, binary)| binary.clone()));
+        files.extend(artifacts.guest.iter().cloned());
     }
     let files: Vec<PathBuf> = files.into_iter().collect();
     let digested: HashMap<&PathBuf, String> = files.iter().zip(digests(&files)?).collect();

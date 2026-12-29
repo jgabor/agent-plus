@@ -706,8 +706,9 @@ for a static program, or `gnu`. The gate builds each one's binaries into
 `t1-guest` in the target directory after it builds the package's tests, and
 before any test starts. It gives their paths to the tests in
 `XTASK_GUEST_PROGRAMS`, joined as `PATH` is, and a test fails when it asks for
-a program that isn't there. A test run by hand has no such variable, and builds
-each program that it asks for.
+a program that isn't there. A Mac builds none that links `gnu`, because only
+tests on Linux run one. A test run by hand has no such variable, and builds each
+program that it asks for.
 
 **Guest kernel.** T1 fetches the kernel that `guest/kernel/pin.toml` pins
 into `target/guest/vmlinux`, and checks its digest on every use. The gate keeps

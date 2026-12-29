@@ -26,7 +26,8 @@ const DYNAMIC: &str = if cfg!(target_arch = "aarch64") {
 };
 
 /// The path of each program that the gate built for this process's tests,
-/// joined as `PATH` is. Nothing sets it for a test run by hand.
+/// joined as `PATH` is, and empty if it built none. Nothing sets it for a test
+/// run by hand.
 const BUILT: &str = "XTASK_GUEST_PROGRAMS";
 
 /// Finds or builds the binary `name` of this package, and returns its path.
@@ -121,6 +122,7 @@ mod tests {
             Some(Path::new("/t/compositor"))
         );
         assert_eq!(find(&built, "init"), None);
+        assert_eq!(find(OsStr::new(""), "init"), None);
     }
 
     #[test]

@@ -707,6 +707,11 @@ fn a_test_program_keeps_its_proofs_result_until_what_it_declares_changes() {
             "crates/tool/src/main.rs",
             "fn main() {\n    println!(\"hello\");\n}\n",
         ),
+        // Its manifest names none, and a test has to see that the gate says so.
+        (
+            "crates/tool/tests/none.rs",
+            "#[test]\nfn none() {\n    let built = std::env::var_os(\"XTASK_GUEST_PROGRAMS\").unwrap();\n    assert!(built.is_empty(), \"{built:?}\");\n}\n",
+        ),
     ];
     let plain = "#[test]\nfn plain() {\n    let file = std::env::temp_dir().join(format!(\"kept-result-{}\", std::process::id()));\n    std::fs::write(&file, \"ok\").unwrap();\n    assert_eq!(std::fs::read_to_string(&file).unwrap(), \"ok\");\n    let _ = std::fs::remove_file(&file);\n}\n";
     let repo = Repo::with(

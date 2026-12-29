@@ -4980,6 +4980,12 @@ end.
   OpenCode doesn't replay it.
 - The `session_info_update` with which OpenCode marks a compaction isn't in
   the transcript, because it is none of a turn's updates.
+- A conversation that OpenCode copies into a new session, as `/fork` does,
+  isn't in the transcript a second time. A turn that only such a copy still
+  has, as after you undo it in the first session, isn't in the transcript
+  either.
+- When OpenCode answers in such a session before you prompt it there, the
+  transcript leaves that answer out, and `ap trace` says so on standard error.
 
 #### ap acp under OpenCode
 

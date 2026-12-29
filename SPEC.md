@@ -1298,6 +1298,8 @@ decisions. <!-- waived: pointer -->[Grants](#grants) says what it escapes.
   line of its own.
 - A finished run's log is kept until `ap rm <agent>` or `ap reset <agent>`
   deletes it.
+- Where a write to the log fails, as when the disk is full, the log leaves
+  out what that write held, and keeps what comes before and after it.
 - If what reads its standard output or standard error goes away, `ap logs`
   stops writing to both.
 - It prints the run's network decisions after its output, on standard

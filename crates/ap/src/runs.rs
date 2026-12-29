@@ -199,8 +199,8 @@ const KEYMAP: u8 = 20;
 /// `ap attach` asks for the run's output, an interactive run's keys, and,
 /// with `--gui`, the run's screen.
 const ATTACH: u8 = 21;
-/// `ap run` has taken an `ap attach`, and says whether the run is
-/// interactive. The run's screen comes with it, for an `ap attach --gui`.
+/// `ap run` has taken an `ap attach` or an `ap mcp`, and says whether the run
+/// is interactive. The run's screen comes with it, for an `ap attach --gui`.
 const ATTACHED: u8 = 22;
 /// The layout of your keymap that you selected, from a window, for the
 /// desktop.

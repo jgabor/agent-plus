@@ -1,7 +1,7 @@
 ---
 title: ap mcp
 description: Let an app on your host drive a running agent's desktop.
-weight: 20
+weight: 21
 params:
   spec: [ap-mcp, os]
 ---

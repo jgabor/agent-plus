@@ -1,8 +1,8 @@
 //! A git server on loopback, over HTTPS, for the tests that fetch a remote
 //! source. The host's `git http-backend` serves git's smart HTTP protocol for
 //! the repositories under a directory, so what `ap` fetches is what a real
-//! server sends. It records the credentials each request sent, so a check
-//! can tell that a build made none, and which ones had credentials.
+//! server sends. It records what each request sent, so a check can tell that a
+//! build made none, which ones had credentials, and what `git` asked for.
 
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
@@ -36,11 +36,14 @@ pub enum Access {
     Redirect(u16),
 }
 
+/// What a request sent: its `Authorization` header, and its body.
+type Sent = (Option<String>, Vec<u8>);
+
 /// A server whose thread ends with the test process.
 pub struct GitServer {
     pub port: u16,
-    /// The `Authorization` header of each request, in order.
-    requests: Arc<Mutex<Vec<Option<String>>>>,
+    /// What each request sent, in order.
+    requests: Arc<Mutex<Vec<Sent>>>,
 }
 
 impl GitServer {
@@ -80,7 +83,21 @@ impl GitServer {
 
     /// The `Authorization` header of each request so far, in order.
     pub fn authorizations(&self) -> Vec<Option<String>> {
-        self.requests.lock().unwrap().clone()
+        let requests = self.requests.lock().unwrap();
+        requests.iter().map(|(sent, _)| sent.clone()).collect()
+    }
+
+    /// The body of each request so far that runs `command` of git's protocol
+    /// version 2, such as `ls-refs`, in order.
+    pub fn commands(&self, command: &str) -> Vec<String> {
+        let requests = self.requests.lock().unwrap();
+        let bodies = requests
+            .iter()
+            .map(|(_, body)| String::from_utf8_lossy(body));
+        let line = format!("command={command}");
+        (bodies.filter(|body| body.contains(&line)))
+            .map(|body| body.into_owned())
+            .collect()
     }
 }
 
@@ -89,7 +106,7 @@ fn serve(
     stream: &mut (impl Read + Write),
     root: &Path,
     access: Access,
-    requests: &Mutex<Vec<Option<String>>>,
+    requests: &Mutex<Vec<Sent>>,
 ) -> io::Result<()> {
     let mut reader = BufReader::new(stream);
     loop {
@@ -137,7 +154,7 @@ fn serve(
             body = chunk;
         }
         let sent = header("authorization");
-        requests.lock().unwrap().push(sent.clone());
+        requests.lock().unwrap().push((sent.clone(), body.clone()));
 
         let unauthorized = |challenge: &str| {
             format!(

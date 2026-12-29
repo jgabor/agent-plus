@@ -1645,7 +1645,7 @@ impl Share<'_> {
         for (path, temps) in &landed.temps {
             for temp in temps {
                 if let Err(error) = host.remove_temp(temp) {
-                    left.push((path, temp));
+                    left.push((path.as_slice(), temp.as_slice()));
                     stuck.insert(path, error);
                 }
             }
@@ -1744,7 +1744,7 @@ impl Share<'_> {
         host.prune(&going);
         // Nothing else is written here. A directory of the agent's is made
         // only to hold what lands in it, as that lands.
-        for (path, temp) in temps {
+        for (&path, temp) in &temps {
             let landed = match bare.holds_now(&host, path) {
                 Ok(true) => {
                     let mut out = Vec::new();
@@ -1752,13 +1752,17 @@ impl Share<'_> {
                     report.insert(path.to_vec(), out);
                     continue;
                 }
-                Ok(false) => host.write(&records, path, &temp, self.dir),
+                Ok(false) => host.write(&records, path, temp, self.dir),
                 Err(error) => Err(error),
             };
             match landed {
                 Ok(true) => host.note(path),
                 Ok(false) => {}
                 Err(error) => {
+                    // What stopped the write can keep its copy there too.
+                    if host.remove_temp(temp).is_err() {
+                        left.push((path, temp));
+                    }
                     failed.insert(path.to_vec(), error);
                 }
             }
@@ -1826,7 +1830,7 @@ impl Share<'_> {
         records: &Records,
         landed: &BTreeMap<Vec<u8>, Option<Base>>,
         kept: &BTreeMap<Vec<u8>, Option<Base>>,
-        left: &[(&Vec<u8>, &Vec<u8>)],
+        left: &[(&[u8], &[u8])],
     ) -> io::Result<()> {
         let mut out = Vec::new();
         let mut files = BTreeSet::new();

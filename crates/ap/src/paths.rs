@@ -4,7 +4,7 @@
 
 use std::ffi::{CStr, CString, OsStr, OsString};
 use std::fs::File;
-use std::io;
+use std::io::{self, Write};
 use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::OpenOptionsExt;
@@ -63,6 +63,16 @@ impl HostPath {
             path: canonical(path)?,
             outside: true,
         })
+    }
+
+    /// The canonical `path` in the build context, as a build recorded it. It
+    /// isn't resolved again, so opening it fails if a symlink has taken the
+    /// place of a directory on the way since.
+    pub fn recorded(path: PathBuf) -> HostPath {
+        HostPath {
+            path,
+            outside: false,
+        }
     }
 
     /// The same path for an image with no build context, so it counts as
@@ -169,11 +179,28 @@ impl NewFile {
             name: c_name(name)?,
         };
         file.create()?;
-        // SAFETY: the descriptor is open, and the name is a valid C string
-        // that outlives the call.
-        match unsafe { libc::unlinkat(file.dir.as_raw_fd(), file.name.as_ptr(), 0) } {
-            0 => Ok(file),
-            _ => Err(io::Error::last_os_error()),
+        file.remove()?;
+        Ok(file)
+    }
+
+    /// A file to make in `dir` beside `name`, with a name that nothing there
+    /// has, and that file, made.
+    fn beside(dir: &File, name: &CStr) -> io::Result<(NewFile, File)> {
+        let mut id = 0;
+        loop {
+            let mut unused = b".".to_vec();
+            unused.extend(name.to_bytes());
+            unused.extend(format!(".{}.{id}", std::process::id()).bytes());
+            let new = NewFile {
+                path: PathBuf::from(OsStr::from_bytes(&unused)),
+                dir: dir.try_clone()?,
+                name: c_name(&unused)?,
+            };
+            match new.create() {
+                Ok(file) => return Ok((new, file)),
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => id += 1,
+                Err(error) => return Err(error),
+            }
         }
     }
 
@@ -187,6 +214,49 @@ impl NewFile {
         let flags = libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL;
         open_at(&self.dir, &self.name, flags)
     }
+
+    /// Removes the file.
+    fn remove(&self) -> io::Result<()> {
+        // SAFETY: the descriptor is open, and the name is a valid C string
+        // that outlives the call.
+        match unsafe { libc::unlinkat(self.dir.as_raw_fd(), self.name.as_ptr(), 0) } {
+            0 => Ok(()),
+            _ => Err(io::Error::last_os_error()),
+        }
+    }
+
+    /// Renames the file to `name`, in the same directory, in place of any
+    /// file there.
+    fn rename(&self, name: &CStr) -> io::Result<()> {
+        let dir = self.dir.as_raw_fd();
+        // SAFETY: the descriptor is open, and both names are valid C strings
+        // that outlive the call.
+        match unsafe { libc::renameat(dir, self.name.as_ptr(), dir, name.as_ptr()) } {
+            0 => Ok(()),
+            _ => Err(io::Error::last_os_error()),
+        }
+    }
+}
+
+/// Replaces the file `name` in `dir`, a directory that is open, with `text`,
+/// as `store::replace` replaces the file at a path. The file stays in `dir`,
+/// even if the path that led there leads elsewhere by then.
+pub fn replace_in(dir: &File, name: &CStr, text: &[u8]) -> io::Result<()> {
+    let (new, mut file) = NewFile::beside(dir, name)?;
+    let replaced = (file.write_all(text))
+        .and_then(|()| file.sync_all())
+        .and_then(|()| new.rename(name));
+    if replaced.is_err() {
+        let _ = new.remove();
+    }
+    replaced
+}
+
+/// Opens `name` in `dir`, a directory that is open, for reading. A symlink
+/// there is followed. It doesn't wait for a FIFO's writer.
+pub fn open_in(dir: &File, name: &CStr) -> io::Result<File> {
+    let flags = libc::O_RDONLY | libc::O_NONBLOCK | libc::O_NOCTTY;
+    openat(dir, name, flags)
 }
 
 /// Opens what is at `path`, the names beneath `dir`, a directory that
@@ -321,7 +391,13 @@ fn open_to_list(parent: &File, name: &CStr) -> io::Result<Option<File>> {
 /// Opens `name` in `dir` with `flags`, refusing a symlink there. A file that
 /// this makes gets the mode that `File::create` gives one.
 fn open_at(dir: &File, name: &CStr, flags: libc::c_int) -> io::Result<File> {
-    let flags = flags | libc::O_CLOEXEC | libc::O_NOFOLLOW;
+    openat(dir, name, flags | libc::O_NOFOLLOW)
+}
+
+/// Opens `name` in `dir` with `flags`, as [`open_at`] does, following a
+/// symlink there unless `flags` refuses one.
+fn openat(dir: &File, name: &CStr, flags: libc::c_int) -> io::Result<File> {
+    let flags = flags | libc::O_CLOEXEC;
     // SAFETY: the descriptor is open, and the name is a valid C string
     // that outlives the call.
     let fd = unsafe { libc::openat(dir.as_raw_fd(), name.as_ptr(), flags, 0o666) };

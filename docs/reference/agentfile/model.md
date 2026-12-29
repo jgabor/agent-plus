@@ -102,6 +102,9 @@ A session neither records nor compares a model:
   space. `ap` says so on standard error, and escapes the name it shows.
 - when `ap` can't read the lockfile or write the line. It says so on
   standard error, and the run goes on.
+- when a symlink has taken the place of the directory the agent was built
+  from, or of one above it. `ap` says on standard error that the path
+  changed, and the run goes on.
 
 ### The line and builds
 

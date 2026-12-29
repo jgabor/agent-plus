@@ -2105,7 +2105,7 @@ fn run(
     follow(kept.follower, &updates, &ended)?;
     if let Some(held) = kept.held {
         let (harness, ended) = (child.id(), ended.try_clone()?);
-        thread::spawn(move || held.end_after(HELD_WITHIN, harness, ended));
+        thread::spawn(move || held.end_after(HELD_WITHIN, session::SERVERS_WITHIN, harness, ended));
     }
     drop(ended);
     wait(status, updates, ended_writer);

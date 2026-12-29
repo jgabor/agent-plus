@@ -18,10 +18,10 @@ use t1::client::{Client, at};
 
 mod common;
 use common::{
-    Interactive, LATER, MCP_SERVER, NEVER, Scratch, TracedTurn, UPSTREAM_LINES,
-    assert_lists_commands, event_kinds, forget_requests, listed, next_run, padded_system, peak_kib,
-    peak_kib_script, pin, plain_text, prompt_end_turn, rendered, requests, start_recording_session,
-    start_upstream, wait_for_exit, whole_replay,
+    Interactive, MCP_SERVER, NEVER, Scratch, TracedTurn, UPSTREAM_LINES, assert_lists_commands,
+    event_kinds, forget_requests, listed, next_run, padded_system, peak_kib, peak_kib_script, pin,
+    plain_text, prompt_end_turn, rendered, requests, start_recording_session, start_upstream,
+    wait_for_exit, whole_replay,
 };
 
 /// A key in the shape of Google's Gemini API key, which isn't a real one.
@@ -2069,7 +2069,9 @@ fn a_headless_antigravity_run_s_first_prompt_waits_for_mcp_servers_to_start() {
     let upstream = scratch.root.join("upstream");
     let (_upstream, port) = start_upstream(&upstream);
     let dir = scratch.root.join("agy-late");
-    write_mcp_fixture(&dir.join("mcp"), &held_manifest(LATER, true));
+    // `notes` starts 5 seconds after Antigravity starts it, and `ap` gives it at
+    // least 15, however late that is.
+    write_mcp_fixture(&dir.join("mcp"), &held_manifest(5, true));
     // `mute`, of a directory that isn't the working one, is an HTTP server that
     // takes a request, and never answers it.
     let mute = std::net::TcpListener::bind("127.0.0.1:0").unwrap();

@@ -12,7 +12,9 @@
 //! hasn't started: it kills the server's processes, and shuts down
 //! Antigravity's connections to the server's address, which `ap`'s resolver
 //! gives to no other name. A server that did start at that same address
-//! connects again by itself.
+//! connects again by itself. A busy machine can make Antigravity start a server
+//! late, so the limit moves when this first sees a server's process, or a
+//! connection to it, too close to the limit.
 //!
 //! The wait is over once a conversation's transcript has a turn, which is
 //! before Antigravity runs a hook or asks the model anything, so nothing here
@@ -30,7 +32,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::fs;
 use std::io::PipeReader;
-use std::net::{SocketAddr, ToSocketAddrs};
+use std::net::{Shutdown, SocketAddr, ToSocketAddrs};
 use std::os::fd::AsFd;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
@@ -38,8 +40,8 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 /// How long after a headless Antigravity starts its first turn waits for its
-/// MCP servers. It is longer than [`crate::session::SERVERS_WITHIN`], which a
-/// server may take to start, counted from when Antigravity starts it.
+/// MCP servers, unless it starts one so late that
+/// [`crate::session::SERVERS_WITHIN`] ends later.
 pub const HELD_WITHIN: Duration = Duration::from_secs(30);
 
 /// How often, in milliseconds, the wait looks for a new process and for the
@@ -71,25 +73,45 @@ pub struct Held {
 
 impl Held {
     /// Ends the wait of the harness with the process id `harness` once
-    /// `within` has passed, and returns once the wait is over, or every server
-    /// has started, or `ended` closes, which tells that the harness has ended.
-    pub fn end_after(&self, within: Duration, harness: u32, ended: PipeReader) {
-        let until = Instant::now() + within;
+    /// `within` has passed, and `each` since it first started any one server.
+    /// Returns once the wait is over, or every server has started, or `ended`
+    /// closes, which tells that the harness has ended.
+    pub fn end_after(&self, within: Duration, each: Duration, harness: u32, ended: PipeReader) {
+        let mut until = Instant::now() + within;
         let listed = listed_servers(&self.servers, &self.directories);
         let started = |name: &str| Path::new(&self.servers.started).join(name).is_dir();
-        // The servers that each process was started as, by its id. None when
-        // its command line is no server's.
-        let mut processes: BTreeMap<u32, BTreeSet<&str>> = BTreeMap::new();
-        let mut addresses: BTreeMap<String, Vec<SocketAddr>> = BTreeMap::new();
+        // With no stdio server, no process that the harness starts is a server.
+        let stdio = (listed.iter()).any(|(_, server)| server.get("command").is_some());
+        // The servers that each process was started as, by its id, or its
+        // command line when that is no server's.
+        let mut processes: BTreeMap<u32, (BTreeSet<&str>, Option<Vec<String>>)> = BTreeMap::new();
+        // How many processes were the same at once. One more than that is
+        // another server, and not a server's second try.
+        let mut most = BTreeMap::new();
+        // Each HTTP server's, and whether the harness has connected to it.
+        let mut addresses: BTreeMap<String, (Vec<SocketAddr>, bool)> = BTreeMap::new();
         while !listed.iter().all(|(name, _)| started(name)) {
-            let children = linux::children_of(harness);
+            let children = if stdio {
+                linux::children_of(harness)
+            } else {
+                Vec::new()
+            };
             processes.retain(|pid, _| children.contains(pid));
             for pid in children {
                 if !processes.contains_key(&pid)
                     && let Some(process) = Process::read(pid, harness)
                 {
                     let fits = listed.iter().filter(|(_, server)| process.fits(server));
-                    processes.insert(pid, fits.map(|(name, _)| name.as_str()).collect());
+                    let names: BTreeSet<&str> = fits.map(|(name, _)| name.as_str()).collect();
+                    let unknown = names.is_empty().then_some(process.command_line);
+                    let this = (names, unknown);
+                    let same = 1 + processes.values().filter(|other| **other == this).count();
+                    let most = most.entry(this.clone()).or_insert(0);
+                    if same > *most {
+                        *most = same;
+                        until = until.max(Instant::now() + each);
+                    }
+                    processes.insert(pid, this);
                 }
             }
             // This comes after the look at the children, so a hook among them
@@ -108,6 +130,7 @@ impl Held {
                     });
                 // One that can be several servers doesn't tell which it is.
                 let known: BTreeSet<&str> = (processes.values())
+                    .map(|(names, _)| names)
                     .filter(|names| names.len() == 1)
                     .flatten()
                     .copied()
@@ -117,23 +140,39 @@ impl Held {
                     .map(|(name, _)| name.as_str())
                     .filter(|name| !known.contains(name))
                     .collect();
-                for (&pid, names) in &processes {
+                for (&pid, (names, _)) in &processes {
                     let names = if names.is_empty() { &left } else { names };
                     if !names.is_empty() && !names.iter().any(|name| started(name)) {
                         linux::kill_tree(pid);
                     }
                 }
+            }
+            // One that is met any earlier doesn't move the limit.
+            if Instant::now() + each >= until {
                 for (name, server) in &listed {
                     if let Some(authority) = authority(server)
                         && !started(name)
                     {
-                        let to = addresses.entry(authority).or_insert_with_key(|authority| {
-                            let found = authority.to_socket_addrs();
-                            found.into_iter().flatten().collect()
-                        });
+                        let (to, met) =
+                            addresses.entry(authority).or_insert_with_key(|authority| {
+                                let found = authority.to_socket_addrs();
+                                (found.into_iter().flatten().collect(), false)
+                            });
+                        if *met && Instant::now() < until {
+                            continue;
+                        }
                         // The harness can end meanwhile, and a try that goes
                         // on is met again at the next look.
-                        let _ = linux::shut_down_connections(harness, to);
+                        let connections = linux::connections_to(harness, to).unwrap_or_default();
+                        if !*met && !connections.is_empty() {
+                            *met = true;
+                            until = until.max(Instant::now() + each);
+                        }
+                        if Instant::now() >= until {
+                            for connection in connections {
+                                let _ = connection.shutdown(Shutdown::Both);
+                            }
+                        }
                     }
                 }
             }

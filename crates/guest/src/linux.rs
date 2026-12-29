@@ -9,7 +9,7 @@ use std::ffi::{
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read};
 use std::mem::size_of;
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, Shutdown, SocketAddr, TcpStream};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream};
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{
@@ -1053,10 +1053,10 @@ fn is_stopped(pid: u32) -> bool {
         .all(|(state, _)| matches!(&*state, "T" | "t" | "Z" | "X"))
 }
 
-/// Shuts down each TCP connection of the process `pid` to one of the
-/// addresses in `to`, also one that is still being made, so that the process
-/// finds it closed.
-pub fn shut_down_connections(pid: u32, to: &[SocketAddr]) -> io::Result<()> {
+/// Each TCP connection of the process `pid` to one of the addresses in `to`,
+/// also one that is still being made. The process has it too, so it finds one
+/// that is shut down here closed.
+pub fn connections_to(pid: u32, to: &[SocketAddr]) -> io::Result<Vec<TcpStream>> {
     // Each by its inode, which is 0 for one that no process has any longer.
     let mut sockets = BTreeSet::new();
     for file in ["tcp", "tcp6"] {
@@ -1072,8 +1072,9 @@ pub fn shut_down_connections(pid: u32, to: &[SocketAddr]) -> io::Result<()> {
             }
         }
     }
+    let mut connections = Vec::new();
     if sockets.is_empty() {
-        return Ok(());
+        return Ok(connections);
     }
     // SAFETY: the call takes no pointer, and returns a new descriptor.
     let process = unsafe { new_fd(syscall(PIDFD_OPEN, pid, 0)) }?;
@@ -1093,10 +1094,10 @@ pub fn shut_down_connections(pid: u32, to: &[SocketAddr]) -> io::Result<()> {
         if let Ok(copy) = copy.map(File::from)
             && is_one(copy.metadata())
         {
-            let _ = TcpStream::from(OwnedFd::from(copy)).shutdown(Shutdown::Both);
+            connections.push(TcpStream::from(OwnedFd::from(copy)));
         }
     }
-    Ok(())
+    Ok(connections)
 }
 
 /// The descriptor that a system call `returned`.

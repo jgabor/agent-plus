@@ -242,7 +242,7 @@ pub fn resolve(
     if let Some(commit) = Id::from_hex(reference) {
         return Ok(Resolved { name: None, commit });
     }
-    let list = |kinds: &[&str]| list(url, reference, kinds, cache, credentials);
+    let list = |kinds: &[&str]| list_refs(url, reference, kinds, cache, credentials);
     let below = reference.strip_prefix("refs/").unwrap_or(reference);
     let (symbolic, refs) = if below.starts_with("heads/") || below.starts_with("tags/") {
         list(&BRANCHES_AND_TAGS)?
@@ -287,7 +287,7 @@ const BRANCHES_AND_TAGS: [&str; 2] = ["--heads", "--tags"];
 /// What `HEAD` names in the repository at `url`, if it is listed, and each
 /// ref there that ends in `reference`, of the `kinds` that these options of
 /// `git ls-remote` name, or of every kind without any.
-fn list(
+fn list_refs(
     url: &str,
     reference: &str,
     kinds: &[&str],

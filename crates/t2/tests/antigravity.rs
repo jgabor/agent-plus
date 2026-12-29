@@ -2069,8 +2069,8 @@ fn a_headless_antigravity_run_s_first_prompt_waits_for_mcp_servers_to_start() {
     let upstream = scratch.root.join("upstream");
     let (_upstream, port) = start_upstream(&upstream);
     let dir = scratch.root.join("agy-late");
-    // `notes` starts 5 seconds after Antigravity starts it, and `ap` gives it 15,
-    // however late that is.
+    // `notes` starts 5 seconds after Antigravity starts it, and `ap` gives it at
+    // least 15, however late that is.
     write_mcp_fixture(&dir.join("mcp"), &held_manifest(5, true));
     // `mute`, of a directory that isn't the working one, is an HTTP server that
     // takes a request, and never answers it.

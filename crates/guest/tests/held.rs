@@ -7,7 +7,7 @@ use guest::antigravity::Transcripts;
 use guest::held::{HELD_WITHIN, Held};
 use guest::protocol::Servers;
 use std::fs::{self, Permissions};
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -91,9 +91,8 @@ const TRANSCRIPT: &str = "brain/run/.system_generated/logs/transcript_full.jsonl
 /// line stays too. What it runs holds its output open after the script's end.
 const SERVER: &str = "trap 'kill $!' TERM\nsleep 60 &\nwait\n";
 
-/// The limits of a wait that ends a server that had its time long ago, and of
-/// one whose limit passes before any server starts, which leaves each server
-/// only its own time.
+/// The limits of a wait that no server moves, and of one whose limit passes
+/// before any server starts, so that each server moves it.
 const LIMITS: [[Duration; 2]; 2] = [
     [Duration::from_millis(300), Duration::ZERO],
     [Duration::ZERO, Duration::from_millis(300)],
@@ -164,29 +163,50 @@ fn a_server_that_hasnt_started_is_killed_with_what_it_started_at_the_limit() {
 }
 
 // spec(MCP): In a headless run and in a session, the first prompt sees each MCP server that starts within 15 seconds of the harness starting its servers, whatever the harness, unless the harness's section under [Harnesses](#harnesses) says otherwise.
-// spec(MCP under Antigravity): A server that Antigravity first started less than 15 seconds before that limit still gets its 15 seconds.
+// spec(MCP under Antigravity): When Antigravity first starts a server less than 15 seconds before that limit, or after it, the limit moves to 15 seconds after that start.
 #[test]
 fn a_server_that_is_started_late_still_gets_its_time() {
+    // Looks once, after the limit, at what the harness `id` has started. The
+    // limit then moves to later than this check ends.
+    let look = |run: &Run, id| {
+        let (ended, _) = io::pipe().unwrap();
+        run.held().end_after(Duration::ZERO, NEVER, id, ended);
+    };
+
     let run = Run::new("late");
     let config = r#"{"mcpServers": {"notes": {"command": "./late.sh"}}}"#;
     run.write("config/mcp_config.json", config);
-    run.write("late.sh", "sleep 1\nmkdir -p started/notes\n");
-    let wait = run.held();
-    let (ended, running) = io::pipe().unwrap();
+    run.write("late.sh", "echo\nread -r line\n");
     let mut harness = Command::new("sh")
-        .args(["-c", "sh ./late.sh & wait $!"])
+        .args(["-c", "exec 3<&0; sh ./late.sh <&3 & wait $!"])
         .current_dir(&run.0)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
         .spawn()
         .unwrap();
-    let id = harness.id();
-    let status = thread::scope(|scope| {
-        // The limit has passed before the harness starts the server.
-        scope.spawn(|| wait.end_after(Duration::ZERO, NEVER, id, ended));
-        let status = harness.wait().unwrap();
-        drop(running);
-        status
-    });
+    let mut output = harness.stdout.take().unwrap();
+    output.read_exact(&mut [0]).unwrap();
+    look(&run, harness.id());
+    // A server that was killed reads nothing, and its status says so.
+    let _ = harness.stdin.take().unwrap().write_all(b"\n");
+    let status = harness.wait().unwrap();
     assert!(status.success(), "the server was ended: {status}");
+
+    // This process is the harness of an HTTP server.
+    let notes = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = notes.local_addr().unwrap();
+    let config = format!(r#"{{"mcpServers": {{"notes": {{"serverUrl": "http://{address}"}}}}}}"#);
+    run.write("config/mcp_config.json", &config);
+    let mut connection = TcpStream::connect(address).unwrap();
+    look(&run, std::process::id());
+    assert_open(&mut connection);
+}
+
+/// Checks that nothing has shut `connection` down.
+fn assert_open(connection: &mut TcpStream) {
+    connection.set_nonblocking(true).unwrap();
+    let read = connection.read(&mut [0]).unwrap_err();
+    assert_eq!(read.kind(), io::ErrorKind::WouldBlock);
 }
 
 // spec(MCP under Antigravity): It kills no process that can be one of a server that has started, such as when the scripts of two servers each replace themselves with another program.
@@ -258,9 +278,7 @@ fn a_connection_to_a_server_that_hasnt_started_is_shut_down_at_the_limit() {
         drop(running);
         fs::remove_file(run.0.join(TRANSCRIPT)).unwrap();
     }
-    to_notes.set_nonblocking(true).unwrap();
-    let read = to_notes.read(&mut [0]).unwrap_err();
-    assert_eq!(read.kind(), io::ErrorKind::WouldBlock);
+    assert_open(&mut to_notes);
 }
 
 // spec(MCP under Antigravity): It ends nothing when a `-read` rule covers Antigravity's transcripts (see [PERMISSIONS](#permissions)), because it can't tell when Antigravity sends the prompt.

@@ -241,12 +241,19 @@ pub struct Located {
     /// The Agentfile, at its canonical path, which its approval is kept
     /// with.
     pub agentfile: HostPath,
-    /// The Agentfile's path, as errors show it.
+    /// The Agentfile's path, which errors show escaped.
     pub path: PathBuf,
     /// The build context: the canonical directory that holds the Agentfile.
     pub context: PathBuf,
     /// The Agentfile's text.
     pub source: String,
+}
+
+/// An error of `ap build` that is about no line, and holds a path. It is one
+/// line, escaped as approval prompts are, so that nothing in the path can
+/// drive your terminal or pass for a line of its own.
+fn failed(message: impl fmt::Display) -> String {
+    format!("ap: {}", agentfile::printable(&message.to_string()))
 }
 
 /// Finds the Agentfile in `dir`, or else in the current directory, and
@@ -265,7 +272,7 @@ fn locate_inner(dir: Option<&Path>, limit: Option<usize>) -> Result<Option<Locat
     let (path, context) = match dir {
         Some(dir) => {
             if !fs::metadata(dir).is_ok_and(|metadata| metadata.is_dir()) {
-                return Err(format!("ap: {} isn't a directory", dir.display()));
+                return Err(failed(format_args!("{} isn't a directory", dir.display())));
             }
             (dir.join("Agentfile"), dir.to_path_buf())
         }
@@ -275,15 +282,15 @@ fn locate_inner(dir: Option<&Path>, limit: Option<usize>) -> Result<Option<Locat
     // from there, and not through a symlink swapped in since.
     let missing = |error: io::Error| match error.kind() {
         io::ErrorKind::NotFound => match dir {
-            Some(dir) => format!("ap: no Agentfile in {}", dir.display()),
+            Some(dir) => failed(format_args!("no Agentfile in {}", dir.display())),
             None => "ap: no Agentfile in the current directory".to_string(),
         },
-        _ => format!("ap: {error}"),
+        _ => failed(error),
     };
     let agentfile = HostPath::resolve("Agentfile", &context, Path::new("/")).map_err(missing)?;
     let given = context
         .canonicalize()
-        .map_err(|error| format!("ap: {}: {error}", context.display()))?;
+        .map_err(|error| failed(format_args!("{}: {error}", context.display())))?;
     // A linked Agentfile builds from the directory of the file it links to,
     // which its approval belongs to, so no file from the link's directory
     // reaches the agent. Errors and the approval prompt name that file.
@@ -293,23 +300,25 @@ fn locate_inner(dir: Option<&Path>, limit: Option<usize>) -> Result<Option<Locat
             // two Agentfiles would share its agent and lockfile.
             let own = HostPath::resolve("Agentfile", dir, Path::new("/")).ok();
             if own.as_ref().map(HostPath::path) != Some(agentfile.path()) {
-                return Err(format!(
-                    "ap: {} links to {}, but {} has no Agentfile that leads there, so copy it instead",
+                return Err(failed(format_args!(
+                    "{} links to {}, but {} has no Agentfile that leads there, so copy it instead",
                     path.display(),
                     agentfile.path().display(),
                     dir.display()
-                ));
+                )));
             }
             (agentfile.path().to_path_buf(), dir.to_path_buf())
         }
         _ => (path, given),
     };
     let shown = path.display();
-    let bytes = read_bounded(&agentfile, limit).map_err(|error| format!("ap: {shown}: {error}"))?;
+    let bytes = read_bounded(&agentfile, limit)
+        .map_err(|error| failed(format_args!("{shown}: {error}")))?;
     if limit.is_some_and(|max| bytes.len() > max) {
         return Ok(None);
     }
-    let source = String::from_utf8(bytes).map_err(|_| format!("ap: {shown} isn't UTF-8 text"))?;
+    let source =
+        String::from_utf8(bytes).map_err(|_| failed(format_args!("{shown} isn't UTF-8 text")))?;
     Ok(Some(Located {
         agentfile,
         path,
@@ -668,7 +677,10 @@ pub fn read(
     }
     let model_dropped = had_model && lock.model.is_none();
     if let Some(error) = (image.iter()).find_map(|layer| layer.unsupported(Arch::HOST)) {
-        return Err(format!("{}: {error}", lockfile.display()));
+        return Err(agentfile::printable(&format!(
+            "{}: {error}",
+            lockfile.display()
+        )));
     }
     let mut resolved = Resolved {
         context: context.clone(),
@@ -730,11 +742,18 @@ pub fn read(
 /// hosts its servers name.
 fn build(args: &Args) -> Result<(String, Vec<String>), String> {
     let located = locate(args.dir.as_deref())?;
-    let (agentfile, path, context) = (&located.agentfile, &located.path, &located.context);
-    let shown = path.display();
+    let (agentfile, context) = (&located.agentfile, &located.context);
+    let path = located.path.display().to_string();
+    let shown = agentfile::printable(&path);
 
     let Some(directory) = context.to_str() else {
-        return Err(format!("ap: {} isn't UTF-8", context.display()));
+        return Err(failed(format_args!("{} isn't UTF-8", context.display())));
+    };
+    let Some(agentfile_path) = agentfile.path().to_str().map(str::to_string) else {
+        return Err(failed(format_args!(
+            "{} isn't UTF-8",
+            agentfile.path().display()
+        )));
     };
     let dir_name = &directory_name(context);
     let name = match &args.name {
@@ -743,19 +762,19 @@ fn build(args: &Args) -> Result<(String, Vec<String>), String> {
         }
         Some(name) => name.clone(),
         None if !::store::valid_name(dir_name) => {
-            return Err(format!(
-                "ap: the directory name `{dir_name}` can't name an agent, so give it a name with `-t <name>`. {NAME_RULE}"
-            ));
+            return Err(failed(format_args!(
+                "the directory name `{dir_name}` can't name an agent, so give it a name with `-t <name>`. {NAME_RULE}"
+            )));
         }
         None => dir_name.to_string(),
     };
     let places = Places::read()?;
     let (home, root) = (&places.home, &places.root);
 
-    // A message about a line of the Agentfile, with what it quotes escaped
-    // as approval prompts escape it. So it stays one line, and nothing a
-    // source named can drive your terminal, or pass for a line of the
-    // approval prompt that follows.
+    // A message about a line of the Agentfile, with its path and what it
+    // quotes escaped as approval prompts escape them. So it stays one line,
+    // and nothing a source named can drive your terminal, or pass for a line
+    // of the approval prompt that follows.
     let at = |line: usize, message: &dyn fmt::Display| ap::diagnostic_at(&shown, line, message);
     let report = |errors: Vec<Error>| {
         let lines: Vec<String> = (errors.iter())
@@ -825,10 +844,10 @@ fn build(args: &Args) -> Result<(String, Vec<String>), String> {
         && old.directory != directory
         && !args.replace
     {
-        return Err(format!(
-            "ap: agent {name} was built from {}, not {directory}. If you moved it, build with `--replace` to take over the name",
+        return Err(failed(format_args!(
+            "agent {name} was built from {}, not {directory}. If you moved it, build with `--replace` to take over the name",
             old.directory
-        ));
+        )));
     }
     // The grants come from the resolutions the layers are made from, so a
     // path that changes on the host can't put what you didn't approve in a
@@ -854,15 +873,11 @@ fn build(args: &Args) -> Result<(String, Vec<String>), String> {
     let mut approving = Approving {
         approvals: &approvals,
         agentfile: agentfile.path(),
-        shown: shown.to_string(),
+        shown: path,
         approver,
         grants,
     };
     approving.approve()?;
-
-    let Some(agentfile_path) = agentfile.path().to_str().map(str::to_string) else {
-        return Err(format!("ap: {} isn't UTF-8", agentfile.path().display()));
-    };
 
     // A run checks that each share source is still what it was.
     let mut kinds: Vec<::store::Kind> = Vec::new();
@@ -922,8 +937,7 @@ fn build(args: &Args) -> Result<(String, Vec<String>), String> {
     )
     .map_err(|error| at(agent_line, &error))?;
     if sources_changed {
-        lock.write(&lock_path)
-            .map_err(|error| format!("ap: {error}"))?;
+        lock.write(&lock_path).map_err(failed)?;
     }
     let changed = harness_changed || sources_changed || plan_stale;
     if let Some(error) = lock
@@ -1073,10 +1087,10 @@ fn build(args: &Args) -> Result<(String, Vec<String>), String> {
                 .and_then(|()| runs.move_pending(&name, old, new))
                 // Never `NotFound`, which says that a layer is gone.
                 .map_err(|error| {
-                    io::Error::other(format!(
+                    io::Error::other(agentfile::printable(&format!(
                         "can't move the history and pending changes of {name} from {}: {error}",
                         old.display()
-                    ))
+                    )))
                 })
         };
         match agents.record_moving(&agent_lock, &agent, args.replace, Some(held), before) {
@@ -1085,6 +1099,11 @@ fn build(args: &Args) -> Result<(String, Vec<String>), String> {
             Err(error) if error.kind() == io::ErrorKind::NotFound && use_cache => {
                 use_cache = false;
             }
+            // Another build took the name, from the directory this names.
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                return Err(failed(error));
+            }
+            // This can list runs, a line each.
             Err(error) => return Err(format!("ap: {error}")),
         }
     };
@@ -1106,11 +1125,10 @@ impl Lockfile<'_> {
     fn write(&mut self, lock: &Lock) -> Result<(), String> {
         if self.before.is_none() {
             let before = fs::read_to_string(self.path)
-                .map_err(|error| format!("ap: {}: {error}", self.path.display()))?;
+                .map_err(|error| failed(format_args!("{}: {error}", self.path.display())))?;
             self.before = Some(before);
         }
-        lock.write(self.path)
-            .map_err(|error| format!("ap: {error}"))
+        lock.write(self.path).map_err(failed)
     }
 }
 
@@ -1129,7 +1147,7 @@ struct Approving<'a> {
     approvals: &'a ::store::Approvals,
     /// The Agentfile's canonical path.
     agentfile: &'a Path,
-    /// The Agentfile's path, as errors show it.
+    /// The Agentfile's path, which the approval prompt escapes itself.
     shown: String,
     approver: ap::approval::Approver<'a>,
     /// The grants to approve, with each source that needs your credentials.
@@ -1798,7 +1816,7 @@ enum ReadLock {
     Unread(String),
 }
 
-/// Reads the lockfile at `path`, shown as it is, through its canonical path
+/// Reads the lockfile at `path`, which errors show, through its canonical path
 /// in `context`, or returns [`ReadLock::Unread`] when `reach` doesn't read it
 /// or the file is past [`lint::MAX_FILE`]. A missing lockfile pins nothing.
 fn read_lock(path: &Path, context: &Path, reach: &Reach) -> Result<ReadLock, String> {
@@ -1809,7 +1827,7 @@ fn read_lock(path: &Path, context: &Path, reach: &Reach) -> Result<ReadLock, Str
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
             return Ok(ReadLock::Missing);
         }
-        Err(error) => return Err(format!("ap: {shown}: {error}")),
+        Err(error) => return Err(failed(format_args!("{shown}: {error}"))),
     };
     if !reach.path(&host) {
         return Ok(ReadLock::Unread(
@@ -1818,7 +1836,8 @@ fn read_lock(path: &Path, context: &Path, reach: &Reach) -> Result<ReadLock, Str
         ));
     }
     let limit = reach.limit();
-    let bytes = read_bounded(&host, limit).map_err(|error| format!("ap: {shown}: {error}"))?;
+    let bytes =
+        read_bounded(&host, limit).map_err(|error| failed(format_args!("{shown}: {error}")))?;
     if let Some(max) = limit
         && bytes.len() > max
     {
@@ -1827,10 +1846,11 @@ fn read_lock(path: &Path, context: &Path, reach: &Reach) -> Result<ReadLock, Str
             add::over_limit("Agentfile.lock", max)
         )));
     }
-    let text = String::from_utf8(bytes).map_err(|_| format!("ap: {shown} isn't UTF-8 text"))?;
+    let text =
+        String::from_utf8(bytes).map_err(|_| failed(format_args!("{shown} isn't UTF-8 text")))?;
     Lock::read_with_format(&text)
         .map(|(lock, format)| ReadLock::Read(Box::new(lock), format))
-        .map_err(|error| error.format_at(shown))
+        .map_err(|error| error.format_at(agentfile::printable(&shown.to_string())))
 }
 
 /// What the lines of an Agentfile say, and the errors in them that parsing

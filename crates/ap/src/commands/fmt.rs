@@ -2,7 +2,6 @@
 //! [`agentfile::format`]'s. This reads the file, and replaces it.
 
 use std::ffi::OsString;
-use std::fmt::Display;
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -60,7 +59,7 @@ pub fn shown(dir: Option<&Path>) -> String {
 /// `source`, the text of an Agentfile in the canonical directory `context`,
 /// formatted. It fails with what `ap fmt` prints for the errors in it, where
 /// `shown` is the Agentfile's path.
-pub fn formatted(source: &str, context: &Path, shown: &impl Display) -> Result<String, String> {
+pub fn formatted(source: &str, context: &Path, shown: &str) -> Result<String, String> {
     let errors = super::build::text_errors(source, context);
     let formatted = match errors.is_empty() {
         true => agentfile::format(source, ap::adapter::reserved),

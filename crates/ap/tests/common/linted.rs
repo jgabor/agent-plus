@@ -91,8 +91,8 @@ pub fn printed(output: &Output, status: i32) -> Vec<String> {
 }
 
 /// The name of a directory that holds an ESC and a right-to-left override,
-/// and how a message shows it.
-pub const HIDDEN: (&str, &str) = ("a\x1b[8m\u{202e}b", r"a\u{1b}[8m\u{202e}b");
+/// and how a message shows it, with the space and the backslash as they are.
+pub const HIDDEN: (&str, &str) = ("a \\\x1b[8m\u{202e}b", r"a \\u{1b}[8m\u{202e}b");
 
 /// Checks that `ap` with `args` and the directory [`HIDDEN`] shows the
 /// directory escaped in each error that stops it from reading the Agentfile

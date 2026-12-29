@@ -195,7 +195,8 @@ fn only_fetched(scratch: &Scratch) -> PathBuf {
 
 /// From #3498: every later build trusts a repository with its final name, so
 /// a power loss must not leave one there that isn't on disk. git syncs its
-/// packs, and not its `shallow`.
+/// packs, and not its `shallow`. The same holds for the `shallow` that mends
+/// one that an earlier `ap` left broken.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_fetched_repo_is_on_disk_before_it_gets_its_name() {
@@ -203,34 +204,20 @@ fn a_fetched_repo_is_on_disk_before_it_gets_its_name() {
     let remote = Remote::new(&scratch, "tools");
     let dir = scratch.project("notes", &with_repo(&format!("REPO {}\n", remote.url)));
     let trace = scratch.root.join("trace");
-    let calls = "trace=execve,?rename,?renameat,renameat2,fsync";
-    let options = ["-y", "-e", "status=successful", "-e", calls];
-    let output = common::repo::strace(
-        &scratch.command(&dir, &["build"], &[], ""),
-        &options,
-        &trace,
-    )
-    .output()
-    .expect("this test runs `ap` under strace, which must be on PATH");
-    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
-
-    let fetched = only_fetched(&scratch);
-    let trace = fs::read_to_string(trace).unwrap();
-    let lines: Vec<&str> = trace.lines().collect();
-    let to = format!("\"{}\"", fetched.display());
-    let named = (lines.iter())
-        .position(|line| line.contains("rename") && line.contains(&to))
-        .unwrap();
-    // The last `git` before it has written all that the repository holds.
-    let written = lines[..named]
-        .iter()
-        .rposition(|line| line.contains("execve("));
-    let before = &lines[written.unwrap()..named];
-    let from = Path::new(lines[named].split('"').nth(1).unwrap());
-    let syncs = |lines: &[&str], path: &Path| {
-        let path = format!("<{}>)", path.display());
-        (lines.iter()).any(|line| line.contains("fsync(") && line.contains(&path))
+    let build = || {
+        let calls = "trace=execve,?rename,?renameat,renameat2,fsync";
+        let options = ["-y", "-e", "status=successful", "-e", calls];
+        let command = scratch.command(&dir, &["build"], &[], "");
+        let output = common::repo::strace(&command, &options, &trace)
+            .output()
+            .expect("this test runs `ap` under strace, which must be on PATH");
+        assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+        fs::read_to_string(&trace).unwrap()
     };
+
+    let first = build();
+    let fetched = only_fetched(&scratch);
+    let (from, before, after) = around_rename(&first, &fetched);
     let mut paths = vec![fetched.clone()];
     let mut found = Vec::new();
     while let Some(path) = paths.pop() {
@@ -241,10 +228,43 @@ fn a_fetched_repo_is_on_disk_before_it_gets_its_name() {
     }
     assert!(found.contains(&PathBuf::from("shallow")), "{found:?}");
     // `Path::join` ends the path of the repository itself in a `/`.
-    found.retain(|path| !syncs(before, &from.join(path).components().collect::<PathBuf>()));
+    found.retain(|path| !syncs(&before, &from.join(path).components().collect::<PathBuf>()));
     assert_eq!(found, [""; 0].map(PathBuf::from), "not synced before");
-    let after = &lines[named..];
-    assert!(syncs(after, fetched.parent().unwrap()), "not synced after");
+    assert!(syncs(&after, fetched.parent().unwrap()), "not synced after");
+
+    let shallow = fetched.join("shallow");
+    fs::write(&shallow, "").unwrap();
+    // A new destination misses the layer, so the build reads the fetch.
+    scratch.write_agentfile(&dir, &with_repo(&format!("REPO {} ~/tools\n", remote.url)));
+    let second = build();
+    let (from, before, after) = around_rename(&second, &shallow);
+    assert!(syncs(&before, from), "not synced before");
+    assert!(syncs(&after, &fetched), "not synced after");
+}
+
+/// The path that `trace`, which `strace -y` wrote, says was renamed to `to`,
+/// with the lines from the last program that started before that, which had
+/// ended, and those after it.
+#[cfg(target_os = "linux")]
+fn around_rename<'a>(trace: &'a str, to: &Path) -> (&'a Path, Vec<&'a str>, Vec<&'a str>) {
+    let to = format!("\"{}\"", to.display());
+    let mut before: Vec<&str> = trace.lines().collect();
+    let renamed = (before.iter()).position(|line| line.contains("rename") && line.contains(&to));
+    let after = before.split_off(renamed.expect("the rename"));
+    let started = before.iter().rposition(|line| line.contains("execve("));
+    let before = before.split_off(started.unwrap());
+    (
+        Path::new(after[0].split('"').nth(1).unwrap()),
+        before,
+        after,
+    )
+}
+
+/// Whether one of `lines`, which `strace -y` wrote, syncs `path`.
+#[cfg(target_os = "linux")]
+fn syncs(lines: &[&str], path: &Path) -> bool {
+    let path = format!("<{}>)", path.display());
+    (lines.iter()).any(|line| line.contains("fsync(") && line.contains(&path))
 }
 
 /// From #3498: an `ap` that didn't sync what it fetched could leave an empty
@@ -262,6 +282,10 @@ fn a_fetched_repo_that_a_power_loss_broke_is_fetched_again() {
     // Another `ap` can be reading the rest, which stays where it is.
     let objects = shallow.with_file_name("objects");
     let read = fs::metadata(&objects).unwrap().ino();
+    // What only reads the cache doesn't find it.
+    scratch.write_agentfile(&dir, &with_repo(&format!("SKILL {}\n", remote.url)));
+    let lint = stdout(&scratch.ap(&dir, &["lint"]));
+    assert!(lint.contains("the download cache doesn't hold"), "{lint}");
     // A new destination misses the layer, so the build reads the fetch.
     let line = format!("REPO {} ~/tools", remote.url);
     scratch.write_agentfile(&dir, &with_repo(&format!("{line}\n")));

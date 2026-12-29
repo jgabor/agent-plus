@@ -457,6 +457,34 @@ fn a_claude_code_skill_named_synced_is_a_warning() {
 }
 
 // spec(Build): Anything it cannot translate is a build warning.
+// spec(SKILL under OpenCode): Under `AGENT opencode`, a skill named `venv` produces a build warning that names it, because OpenCode never looks in a folder with that name, and is still installed.
+// spec(SKILL under OpenCode): `ap build --strict` makes that an error.
+#[test]
+fn an_opencode_skill_named_venv_is_a_warning() {
+    let scratch = Scratch::new("skill-venv");
+    let lines = "OS minimal\nSKILL ./venv\n";
+    let dir = scratch.project("notes", &format!("AGENT opencode:2.5.1\n{lines}"));
+    skill(&dir.join("venv"));
+    let warned = "OpenCode never looks in a folder named `venv`, so it skips this skill\n";
+    let output = scratch.ap(&dir, &["build", "--strict"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(stderr(&output), format!("Agentfile:3: {warned}"));
+    assert!(scratch.agents().list().unwrap().agents.is_empty());
+
+    let output = scratch.ap(&dir, &["build"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(stderr(&output), format!("Agentfile:3: warning: {warned}"));
+    let image = layer_image(&scratch, "notes", "SKILL ./venv");
+    assert_eq!(skill_names(&image, ap::adapter::opencode::SKILLS), ["venv"]);
+
+    // Claude Code looks in it.
+    scratch.write_agentfile(&dir, &format!("AGENT claude\n{lines}"));
+    let output = scratch.ap(&dir, &["build", "--strict"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(stderr(&output), "");
+}
+
+// spec(Build): Anything it cannot translate is a build warning.
 // spec(SKILL under Claude Code): Under `AGENT claude`, a skill named `synced` produces a build warning that names it, because Claude Code skips it, and is still installed.
 #[test]
 fn a_remote_skill_named_synced_is_a_warning_on_the_first_build() {

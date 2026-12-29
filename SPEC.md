@@ -3503,8 +3503,9 @@ those can run commands.
     changes away, removes it, if it is still there. When one that throws the
     changes away, or an `ap apply` that imports a branch, can't remove the
     copy, it says why, exits 1, and keeps the run's changes pending. When
-    any other `ap apply` can't remove the copy, the file it is a copy of stays
-    pending.
+    any other `ap apply` can't remove the copy, the write of the file it is a
+    copy of fails, so that file stays pending, even if it was applied already
+    or is skipped.
   - When an `ap apply` was stopped, neither `ap diff` nor the next `ap apply`
     of the run reports a file it applied as changed on your side, unless you
     changed it since. A file of yours that it was about to apply counts as

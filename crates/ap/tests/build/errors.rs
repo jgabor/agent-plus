@@ -231,6 +231,57 @@ fn no_error_in_the_agentfile_hides_another() {
     assert!(scratch.agents().list().unwrap().agents.is_empty());
 }
 
+// spec(Overview): `ap build` reports every error it can find in the Agentfile itself.
+#[test]
+fn a_lockfile_error_hides_no_error_in_the_agentfile() {
+    let scratch = Scratch::new("lockfile-and-more");
+    let destination = "AGENT claude\nOS minimal\nADD ./data /etc/data\n";
+    let unparsed = format!("{destination}NOPE x\n");
+    let old = common::digest(b"an older OS image");
+    let old = format!("OS minimal 12-ap.9 {old}\n");
+    for (command, agentfile, lock, starts) in [
+        // A reserved destination, which parsing doesn't look for.
+        (
+            "build",
+            destination,
+            "NOT_A_LINE\n",
+            &["Agentfile:3: ", "Agentfile.lock:1: "][..],
+        ),
+        (
+            "update",
+            destination,
+            "NOT_A_LINE\n",
+            &["Agentfile:3: ", "Agentfile.lock:1: "],
+        ),
+        // A line that can't be parsed hides no error of the lockfile either.
+        (
+            "build",
+            &unparsed,
+            "NOT_A_LINE\n",
+            &["Agentfile:3: ", "Agentfile:4: ", "Agentfile.lock:1: "],
+        ),
+        // A lockfile that can be read, with an OS image `ap` can't build with.
+        (
+            "build",
+            destination,
+            &old,
+            &["Agentfile:3: ", "Agentfile.lock: OS minimal 12-ap.9 "],
+        ),
+    ] {
+        let dir = scratch.project("notes", agentfile);
+        fs::write(dir.join("data"), "one").unwrap();
+        fs::write(dir.join("Agentfile.lock"), lock).unwrap();
+        let output = scratch.ap(&dir, &[command]);
+        let message = stderr(&output);
+        assert_eq!(output.status.code(), Some(1), "{command}: {message}");
+        let lines: Vec<&str> = message.lines().collect();
+        assert_eq!(lines.len(), starts.len(), "{command}: {message}");
+        for (line, start) in lines.iter().zip(starts) {
+            assert!(line.starts_with(start), "{command}: {message}");
+        }
+    }
+}
+
 #[test]
 fn a_layer_that_can_not_be_made_writes_nothing() {
     let scratch = Scratch::new("bad-image");

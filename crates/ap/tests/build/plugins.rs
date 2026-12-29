@@ -497,6 +497,103 @@ fn a_symlink_to_a_component_of_a_plugin_in_the_harness_s_own_format_fails() {
     assert!(scratch.agents().list().unwrap().agents.is_empty());
 }
 
+// spec(PLUGIN): So is one directly in a folder that the manifest's `skills` names, such as `extra/<name> -> elsewhere`, or anywhere in one that its `commands` names, outside a folder with a `SKILL.md`.
+// spec(PLUGIN): A symlink inside a skill's folder is a file of the skill, and stays.
+#[test]
+fn a_symlink_in_a_folder_that_a_plugin_s_manifest_names_fails() {
+    let scratch = Scratch::new("plugin-named-symlink");
+    let dir = scratch.project("notes", "AGENT claude\nOS minimal\nPLUGIN ./tools\n");
+    let tools = dir.join("tools");
+    claude_plugin(&tools, Some("tools"));
+    let manifest = |keys: &str| {
+        let text = format!("{{\"name\": \"tools\", {keys}}}\n");
+        fs::write(tools.join(".claude-plugin/plugin.json"), text).unwrap();
+    };
+    let link = |target: &str, link: &str| {
+        let link = tools.join(link);
+        fs::create_dir_all(link.parent().unwrap()).unwrap();
+        symlink(target, &link).unwrap();
+        link
+    };
+    let fails = |agent: &str, keys: &str, link: &Path| {
+        scratch.write_agentfile(
+            &dir,
+            &format!("AGENT {agent}\nOS minimal\nPLUGIN ./tools\n"),
+        );
+        let output = scratch.ap(&dir, &["build"]);
+        let message = stderr(&output);
+        assert_eq!(output.status.code(), Some(1), "{keys}: {message}");
+        assert_eq!(message.lines().count(), 1, "{message}");
+        assert!(message.starts_with("Agentfile:3: "), "{message}");
+        let named = format!("{}: ", link.display());
+        assert!(message.contains(&named), "{keys}: {message}");
+    };
+    skill(&tools.join("elsewhere"));
+
+    // Each folder holds nothing else, or only a component further below.
+    let links = [
+        (r#""skills": ["./extra"]"#, "../elsewhere", "extra/a"),
+        (r#""commands": "./cmds""#, "../elsewhere", "cmds/sub"),
+        (
+            r#""commands": {"all": {"source": "./cmds"}}"#,
+            "../../../elsewhere",
+            "cmds/x/y/more",
+        ),
+        // The plugin's root is a folder of skills when it isn't one itself.
+        (r#""skills": "./""#, "elsewhere", "root"),
+    ];
+    for (keys, target, path) in links {
+        manifest(keys);
+        let link = link(target, path);
+        fails("claude", keys, &link);
+        fs::remove_file(&link).unwrap();
+    }
+
+    // The folder of a skill, or of a command with a `SKILL.md`, keeps its own.
+    for path in ["extra/own", "alone", "cmds/run"] {
+        skill(&tools.join(path));
+    }
+    for path in ["extra/own/more", "alone/more", "cmds/run/more"] {
+        link("../elsewhere", path);
+    }
+    // A name that isn't UTF-8 hides no symlink. A Mac's disk takes none.
+    #[cfg(target_os = "linux")]
+    for name in [&b"more-\xff"[..], b"sub-\xff/more", b"sub-\xff/SKILL.md"] {
+        use std::os::unix::ffi::OsStrExt;
+        let keys = r#""commands": "./cmds""#;
+        manifest(keys);
+        let cmds = tools.join("cmds");
+        let link = cmds.join(std::ffi::OsStr::from_bytes(name));
+        let folder = link.parent().unwrap();
+        fs::create_dir_all(folder).unwrap();
+        symlink("../elsewhere", &link).unwrap();
+        fails("claude", keys, &link);
+        fs::remove_file(&link).unwrap();
+        if folder != cmds {
+            fs::remove_dir(folder).unwrap();
+        }
+    }
+    manifest(r#""skills": ["./extra", "./alone"], "commands": ["./cmds", "./extra"]"#);
+    let output = scratch.ap(&dir, &["build"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let at = format!("{CLAUDE_PLUGINS}/1");
+    let found = plugin_files(&scratch, "notes", "PLUGIN ./tools", &at);
+    for path in ["extra/own/more", "alone/more", "cmds/run/more"] {
+        assert_eq!(
+            found[path],
+            common::erofs::Entry::Symlink(b"../elsewhere".to_vec()),
+            "{path}"
+        );
+    }
+
+    // Antigravity's manifest names folders of skills too.
+    fs::remove_dir_all(tools.join(".claude-plugin")).unwrap();
+    fs::create_dir_all(tools.join(".antigravity-plugin")).unwrap();
+    let keys = r#"{"name": "tools", "skills": "./extra"}"#;
+    fs::write(tools.join(".antigravity-plugin/plugin.json"), keys).unwrap();
+    fails("antigravity:1.5.30", keys, &link("../elsewhere", "extra/a"));
+}
+
 // spec(PLUGIN): The first manifest in that order, and a `.codex-plugin/plugin.json` beside an Agent Plugins 1.0 `plugin.json` with no `extensions.com.openai` object, which `ap` reads together, is an error that names it when it is a symlink, or is in a folder that is one, such as `.antigravity-plugin -> x`, whether or not the folder has one, because `ap` reads no manifest through a symlink.
 // spec(PLUGIN): A root `plugin.json` that is a symlink counts as one with either `$schema`, because `ap` can't see which it has.
 #[test]

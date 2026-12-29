@@ -152,6 +152,14 @@ pub struct Plugin {
     pub servers: Vec<Server>,
     /// The parts the reader leaves out of the model, in the order read.
     pub left_out: Vec<LeftOut>,
+    /// The folders that a Claude Code or Antigravity manifest's `skills` names,
+    /// except each that is a skill itself or is inside one read before. The
+    /// harness looks for a skill in each folder in them.
+    pub skill_folders: Vec<String>,
+    /// The folders of commands that a Claude Code manifest names, or else
+    /// `commands`. Claude Code looks for commands at any depth in them, but
+    /// not beside or below a file that [`is_skill_md`] picks.
+    pub command_folders: BTreeSet<String>,
 }
 
 /// A part of a plugin that the reader leaves out of the neutral model,
@@ -563,6 +571,8 @@ struct Parts {
     hooks: Vec<Hook>,
     servers: Vec<(Server, String)>,
     left_out: Vec<LeftOut>,
+    skill_folders: Vec<String>,
+    command_folders: BTreeSet<String>,
 }
 
 impl<'a, R: io::Read, O: FnMut(&str) -> io::Result<R>> Source<'a, O> {
@@ -684,6 +694,7 @@ impl<'a, R: io::Read, O: FnMut(&str) -> io::Result<R>> Source<'a, O> {
                 self.push_command(Command::plain(name, file))?;
             }
         }
+        self.parts.command_folders = folders.into_iter().collect();
 
         match key("agents") {
             None => {
@@ -975,6 +986,10 @@ impl<'a, R: io::Read, O: FnMut(&str) -> io::Result<R>> Source<'a, O> {
         {
             return Ok(());
         }
+        let own = skill::skill_md(dir);
+        if matches!(scan, Scan::Itself) && !self.files.contains(own.as_str()) {
+            self.parts.skill_folders.push(dir.to_string());
+        }
         let folders = if deep { skill::CODEX_DEPTH } else { 1 };
         let inside: Vec<&str> = (self.skill_files(dir, folders).into_iter())
             .filter(|path| match scan {
@@ -1138,7 +1153,7 @@ impl<'a, R: io::Read, O: FnMut(&str) -> io::Result<R>> Source<'a, O> {
         let markdown = files.filter(|path| path.ends_with(".md"));
         let mut skills = BTreeMap::new();
         for file in markdown.clone() {
-            if stem(file).eq_ignore_ascii_case("SKILL") {
+            if is_skill_md(last(file)) {
                 skills.entry(parent(file)).or_insert(file);
             }
         }
@@ -1494,6 +1509,8 @@ impl Parts {
             hooks: self.hooks,
             servers: self.servers.into_iter().map(|(server, _)| server).collect(),
             left_out: self.left_out,
+            skill_folders: self.skill_folders,
+            command_folders: self.command_folders,
         };
         Ok(plugin)
     }
@@ -1644,6 +1661,12 @@ pub(crate) fn join(dir: &str, path: &str) -> String {
 fn stem(file: &str) -> &str {
     let name = last(file);
     name.strip_suffix(".md").unwrap_or(name)
+}
+
+/// Whether a file named `name` makes its folder, in a folder of commands, one
+/// command itself.
+pub fn is_skill_md(name: &str) -> bool {
+    (name.strip_suffix(".md")).is_some_and(|stem| stem.eq_ignore_ascii_case("SKILL"))
 }
 
 /// The last part of `path`.

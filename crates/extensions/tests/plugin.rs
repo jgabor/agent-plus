@@ -1330,6 +1330,41 @@ fn a_folder_of_commands_with_a_skill_md_is_one_command() {
     assert_eq!(read["agents"], ["other"]);
 }
 
+// The reader can't tell a symlink from a file, so it says where one would
+// lead the harness to a skill or a command.
+#[test]
+fn a_plugin_says_which_folders_its_manifest_names() {
+    let files = [
+        "extra/a",
+        "own/SKILL.md",
+        "own/in/x",
+        "cmds/a.md",
+        "cmds/b/c",
+    ];
+    let named = |keys: &str| {
+        let manifest = format!(r#"{{"name": "p"{keys}}}"#);
+        let mut source = Source::new(&[(CLAUDE_CODE, &manifest)]);
+        for file in files {
+            source = source.with(file, &skill("own"));
+        }
+        let plugin = source.plugin(Harness::Claude);
+        (plugin.skill_folders, Vec::from_iter(plugin.command_folders))
+    };
+    let none: [&str; 0] = [];
+    // One that is a skill, or is inside one, has only files of the skill.
+    let (skills, commands) = named(r#", "skills": ["./extra", "./own", "./own/in"]"#);
+    assert_eq!(skills, ["extra"]);
+    assert_eq!(commands, ["commands"]);
+    assert_eq!(named(r#", "skills": "./""#).0, [""]);
+
+    let (skills, commands) = named(r#", "commands": ["./cmds/b", "./cmds", "./cmds/"]"#);
+    assert_eq!(skills, none);
+    assert_eq!(commands, ["cmds", "cmds/b"]);
+    let object = r#", "commands": {"c": {"source": "./cmds/b"}, "d": {"content": "Hi."}}"#;
+    assert_eq!(named(object).1, ["cmds/b"]);
+    assert_eq!(named(r#", "commands": "./cmds/a.md""#).1, none);
+}
+
 // Claude Code 2.1.323 lists each name that a case here expects, and no other.
 //
 // spec(PLUGIN): A folder with a `SKILL.md`, with `SKILL` in any case, gives one command, which has the folder's name, such as `foo` for `commands/foo/SKILL.md`, and the other files in it and below it give none.

@@ -27,7 +27,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use agentfile::{Add, Harness};
-use extensions::plugin::CLAUDE_CODE;
+use extensions::plugin::{CLAUDE_CODE, Plugin};
 use graviola::hashing::sha2::Sha256Context;
 
 use crate::adapter::plugin::Places;
@@ -138,7 +138,7 @@ pub(crate) enum Data {
 /// A plugin that [`Layer::plugins_limited`] or [`Layer::remote_plugins`]
 /// read.
 pub struct ReadPlugin {
-    pub plugin: extensions::plugin::Plugin,
+    pub plugin: Plugin,
     /// The name of each of its skills, in the order they were found, with as
     /// much of its `SKILL.md` as `ap lint` reads.
     pub texts: Vec<(String, Vec<u8>)>,
@@ -402,7 +402,7 @@ impl Layer {
         host: &HostPath,
         harness: Harness,
         first: usize,
-    ) -> io::Result<(Layer, Vec<extensions::plugin::Plugin>)> {
+    ) -> io::Result<(Layer, Vec<Plugin>)> {
         let elsewhere = &mut |_: &_| None;
         let read = Layer::plugins_limited(source, names, host, harness, first, None, elsewhere)?;
         let missing = || io::Error::other("a plugin is in another repository");
@@ -974,7 +974,8 @@ fn place_plugin(
         // The plugin goes in as it is, so the harness could read a
         // component through a symlink that the reader didn't follow.
         let link = crate::adapter::plugin::own_places(harness)
-            .find_map(|(place, depth)| symlink_at(&tree, place, depth));
+            .find_map(|(place, depth)| symlink_at(&tree, place, depth))
+            .or_else(|| named_symlink(&tree, &plugin));
         if let Some(link) = link {
             return Err(io::Error::other(format!(
                 "{}: the plugin `{}` keeps components here, and `ap` reads none \
@@ -1608,9 +1609,45 @@ fn clear(entries: &mut BTreeMap<Vec<u8>, Entry>, path: &str) {
 /// `entries`, would follow: one at or above it, or, when it is a folder,
 /// one no more than `depth` folders below it.
 fn symlink_at(entries: &BTreeMap<Vec<u8>, Entry>, place: &str, depth: usize) -> Option<Vec<u8>> {
+    symlink_in(entries, place, depth, &|_, _| false)
+}
+
+/// The path of the first symlink in `entries` that a harness would follow to
+/// look for a skill or a command in a folder that the manifest of `plugin`
+/// names. Each folder of commands is looked at once, however many nested ones
+/// the manifest names.
+fn named_symlink(entries: &BTreeMap<Vec<u8>, Entry>, plugin: &Plugin) -> Option<Vec<u8>> {
+    let folders = &plugin.command_folders;
+    let in_commands = |folder: &String| {
+        symlink_in(entries, folder, usize::MAX, &|path, inside| {
+            let is_named = || str::from_utf8(path).is_ok_and(|path| folders.contains(path));
+            (path != folder.as_bytes() && is_named())
+                || (inside.iter()).any(|(name, entry)| {
+                    matches!(entry, Entry::File(..))
+                        && str::from_utf8(name).is_ok_and(extensions::plugin::is_skill_md)
+                })
+        })
+    };
+    let mut skills = plugin.skill_folders.iter();
+    (skills.find_map(|folder| symlink_at(entries, folder, 1)))
+        .or_else(|| folders.iter().find_map(in_commands))
+}
+
+/// Whether to look for no symlink in the folder at a path, which holds these
+/// entries.
+type Passes<'a> = dyn Fn(&[u8], &BTreeMap<Vec<u8>, Entry>) -> bool + 'a;
+
+/// What [`symlink_at`] finds, without looking in each folder that `passes`
+/// picks by its path and what it holds. An empty `place` is the top.
+fn symlink_in(
+    entries: &BTreeMap<Vec<u8>, Entry>,
+    place: &str,
+    depth: usize,
+    passes: &Passes<'_>,
+) -> Option<Vec<u8>> {
     let mut path = Vec::new();
     let mut entries = entries;
-    for name in place.split('/') {
+    for name in place.split('/').filter(|name| !name.is_empty()) {
         join(&mut path, name.as_bytes());
         match entries.get(name.as_bytes())? {
             Entry::Symlink(_) => return Some(path),
@@ -1618,17 +1655,18 @@ fn symlink_at(entries: &BTreeMap<Vec<u8>, Entry>, place: &str, depth: usize) -> 
             Entry::File(..) => return None,
         }
     }
-    symlink_below(entries, &mut path, depth)
+    symlink_below(entries, &mut path, depth, passes)
 }
 
 /// The path of the first symlink in `entries`, which are at `path`, no
-/// more than `depth` folders below it.
+/// more than `depth` folders below it, as [`symlink_in`] looks for it.
 fn symlink_below(
     entries: &BTreeMap<Vec<u8>, Entry>,
     path: &mut Vec<u8>,
     depth: usize,
+    passes: &Passes<'_>,
 ) -> Option<Vec<u8>> {
-    if depth == 0 {
+    if depth == 0 || passes(path, entries) {
         return None;
     }
     for (name, entry) in entries {
@@ -1636,7 +1674,7 @@ fn symlink_below(
         join(path, name);
         let found = match entry {
             Entry::Symlink(_) => Some(path.clone()),
-            Entry::Dir(_, inside) => symlink_below(inside, path, depth - 1),
+            Entry::Dir(_, inside) => symlink_below(inside, path, depth - 1, passes),
             Entry::File(..) => None,
         };
         if found.is_some() {

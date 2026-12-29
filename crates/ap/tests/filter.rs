@@ -853,6 +853,7 @@ fn a_font_size_that_could_hide_a_question_on_mintty_is_removed() {
         for rest in ["", ";", ";?1"] {
             assert_filters(format!("a\x1b]{code}{rest}\x07b").as_bytes(), b"ab");
         }
+        assert_filters(format!("a\x1b]{code};\x1b\\b").as_bytes(), b"a\x1b\\b");
         assert_passes(format!("\x1b]{code};?\x07").as_bytes());
         assert_passes(format!("\x1b]{code};?\x1b\\").as_bytes());
     }

@@ -1352,7 +1352,7 @@ mod tests {
         // A click that asks the host fails with why it can't reach it.
         assert_eq!(
             app_answer(&mut &answer[..], &click),
-            Err("the call was cancelled".to_owned())
+            Err(GAVE_UP.to_owned())
         );
     }
 

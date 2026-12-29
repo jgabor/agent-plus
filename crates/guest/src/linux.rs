@@ -1053,11 +1053,9 @@ fn is_stopped(pid: u32) -> bool {
         .all(|(state, _)| matches!(&*state, "T" | "t" | "Z" | "X"))
 }
 
-/// Shuts down each TCP connection of the process `pid` to one of the
-/// addresses in `to`, also one that is still being made, so that the process
-/// finds it closed.
-pub fn shut_down_connections(pid: u32, to: &[SocketAddr]) -> io::Result<()> {
-    // Each by its inode, which is 0 for one that no process has any longer.
+/// The inode of each TCP connection to one of the addresses in `to`, also one
+/// that is still being made, in the network namespace of the process `pid`.
+pub fn connections_to(pid: u32, to: &[SocketAddr]) -> BTreeSet<u64> {
     let mut sockets = BTreeSet::new();
     for file in ["tcp", "tcp6"] {
         // A kernel without IPv6 has no `tcp6`.
@@ -1066,15 +1064,19 @@ pub fn shut_down_connections(pid: u32, to: &[SocketAddr]) -> io::Result<()> {
             let mut fields = line.split_ascii_whitespace();
             if let (Some(remote), Some(inode)) = (fields.nth(2), fields.nth(6))
                 && remote_address(remote).is_some_and(|remote| to.contains(&remote))
+                // It is 0 for one that no process has any longer.
                 && let Ok(inode @ 1..) = inode.parse::<u64>()
             {
                 sockets.insert(inode);
             }
         }
     }
-    if sockets.is_empty() {
-        return Ok(());
-    }
+    sockets
+}
+
+/// Shuts down each of `sockets`, by its inode, that the process `pid` has, so
+/// that the process finds it closed.
+pub fn shut_down_connections(pid: u32, sockets: &BTreeSet<u64>) -> io::Result<()> {
     // SAFETY: the call takes no pointer, and returns a new descriptor.
     let process = unsafe { new_fd(syscall(PIDFD_OPEN, pid, 0)) }?;
     for entry in fs::read_dir(format!("/proc/{pid}/fd"))?.flatten() {

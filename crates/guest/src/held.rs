@@ -14,6 +14,10 @@
 //! gives to no other name. A server that did start at that same address
 //! connects again by itself.
 //!
+//! On a busy machine, Antigravity can take long to start its servers. So each
+//! server also has a time of its own, from when this first sees a process of
+//! it, or a connection to it, and isn't ended before that.
+//!
 //! The wait is over once a conversation's transcript has a turn, which is
 //! before Antigravity runs a hook or asks the model anything, so nothing here
 //! meets a command or a tool call of the agent's. Until then, Antigravity's only
@@ -38,8 +42,8 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 /// How long after a headless Antigravity starts its first turn waits for its
-/// MCP servers. It is longer than [`crate::session::SERVERS_WITHIN`], which a
-/// server may take to start, counted from when Antigravity starts it.
+/// MCP servers. Each server has at least [`crate::session::SERVERS_WITHIN`],
+/// from when Antigravity starts it.
 pub const HELD_WITHIN: Duration = Duration::from_secs(30);
 
 /// How often, in milliseconds, the wait looks for a new process and for the
@@ -70,16 +74,22 @@ pub struct Held {
 }
 
 impl Held {
-    /// Ends the wait of the harness with the process id `harness` once
-    /// `within` has passed, and returns once the wait is over, or every server
+    /// Ends the wait of the harness with the process id `harness` for each
+    /// server once `within` has passed, and `each` since the harness first
+    /// started that server. Returns once the wait is over, or every server
     /// has started, or `ended` closes, which tells that the harness has ended.
-    pub fn end_after(&self, within: Duration, _each: Duration, harness: u32, ended: PipeReader) {
+    pub fn end_after(&self, within: Duration, each: Duration, harness: u32, ended: PipeReader) {
         let until = Instant::now() + within;
         let listed = listed_servers(&self.servers, &self.directories);
         let started = |name: &str| Path::new(&self.servers.started).join(name).is_dir();
-        // The servers that each process was started as, by its id. None when
-        // its command line is no server's.
-        let mut processes: BTreeMap<u32, BTreeSet<&str>> = BTreeMap::new();
+        // When each server was first seen, by the names that it can have, or by
+        // its command line when that is no server's. So a second try has no
+        // time of its own.
+        let mut begun: BTreeMap<Vec<String>, Instant> = BTreeMap::new();
+        // By its id, the servers that each process was started as, which are
+        // none when its command line is no server's, and when it had its first
+        // try.
+        let mut processes: BTreeMap<u32, (BTreeSet<&str>, Instant)> = BTreeMap::new();
         let mut addresses: BTreeMap<String, Vec<SocketAddr>> = BTreeMap::new();
         while !listed.iter().all(|(name, _)| started(name)) {
             let children = linux::children_of(harness);
@@ -89,7 +99,14 @@ impl Held {
                     && let Some(process) = Process::read(pid, harness)
                 {
                     let fits = listed.iter().filter(|(_, server)| process.fits(server));
-                    processes.insert(pid, fits.map(|(name, _)| name.as_str()).collect());
+                    let names: BTreeSet<&str> = fits.map(|(name, _)| name.as_str()).collect();
+                    let key = if names.is_empty() {
+                        process.command_line
+                    } else {
+                        names.iter().map(|&name| name.to_owned()).collect()
+                    };
+                    let since = *begun.entry(key).or_insert_with(Instant::now);
+                    processes.insert(pid, (names, since));
                 }
             }
             // This comes after the look at the children, so a hook among them
@@ -108,6 +125,7 @@ impl Held {
                     });
                 // One that can be several servers doesn't tell which it is.
                 let known: BTreeSet<&str> = (processes.values())
+                    .map(|(names, _)| names)
                     .filter(|names| names.len() == 1)
                     .flatten()
                     .copied()
@@ -117,12 +135,18 @@ impl Held {
                     .map(|(name, _)| name.as_str())
                     .filter(|name| !known.contains(name))
                     .collect();
-                for (&pid, names) in &processes {
+                for (&pid, (names, since)) in &processes {
                     let names = if names.is_empty() { &left } else { names };
-                    if !names.is_empty() && !names.iter().any(|name| started(name)) {
+                    if since.elapsed() >= each
+                        && !names.is_empty()
+                        && !names.iter().any(|name| started(name))
+                    {
                         linux::kill_tree(pid);
                     }
                 }
+            }
+            // A connection seen any earlier has had its time by the limit.
+            if Instant::now() + each >= until {
                 for (name, server) in &listed {
                     if let Some(authority) = authority(server)
                         && !started(name)
@@ -131,9 +155,17 @@ impl Held {
                             let found = authority.to_socket_addrs();
                             found.into_iter().flatten().collect()
                         });
-                        // The harness can end meanwhile, and a try that goes
-                        // on is met again at the next look.
-                        let _ = linux::shut_down_connections(harness, to);
+                        let connections = linux::connections_to(harness, to);
+                        if connections.is_empty() {
+                            continue;
+                        }
+                        let since = begun.entry(vec![name.clone()]);
+                        let since = *since.or_insert_with(Instant::now);
+                        if Instant::now() >= until && since.elapsed() >= each {
+                            // The harness can end meanwhile, and a try that
+                            // goes on is met again at the next look.
+                            let _ = linux::shut_down_connections(harness, &connections);
+                        }
                     }
                 }
             }

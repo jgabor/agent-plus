@@ -17,6 +17,7 @@
 //! and mintty a font size from the others, which could hide a question of
 //! `ap`'s. So could the scrolling that OSC 720 and 721 do on rxvt-unicode, so it
 //! removes both, and OSC 5379 to 5383, which mlterm takes its own commands from.
+//! It removes DECDMAC, because a macro can hold any of these in hexadecimal.
 //! It removes ENQ, CSI 1337 n, and DCS 1000 p and 2000 p, which some terminals
 //! reply to with text that no sequence frames, so that it looks typed, and
 //! `ESC SP G` and DECSCL, which can make a terminal reply with 8-bit controls,
@@ -447,7 +448,9 @@ impl Filter {
                     && intermediates(&self.held).is_empty()
                     && (parameters(&self.held).iter())
                         .any(|parameter| matches!(&parameter[..], b"1000" | b"2000"));
-                if kitty || decrqss || control {
+                // DECDMAC. The macro can hold any sequence in hexadecimal.
+                let defines_macro = byte == b'z' && intermediates(&self.held) == b"!";
+                if kitty || decrqss || control || defines_macro {
                     self.remove(out);
                 } else {
                     self.held.push(byte);

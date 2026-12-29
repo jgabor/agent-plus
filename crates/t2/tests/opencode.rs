@@ -1383,6 +1383,62 @@ fn opencode_calls_a_tool_of_an_mcp_server_by_its_own_name() {
     );
 }
 
+#[test]
+fn opencode_gives_a_server_each_value_unchanged() {
+    // The first stays JSON with no escaping, the second adds a variable, and
+    // the third holds what OpenCode replaces.
+    let set = [
+        ("DIR", r"C:\temp\new"),
+        ("ODD", r#"x\","EVIL":"y"#),
+        ("NESTED", "{env:HOME}{file:/etc/hostname}"),
+    ];
+    let scratch = Scratch::new("opencode-mcp-values");
+    extensions(&scratch, "opencode");
+    let script = format!(
+        r#"printf '%s\n' "$@" "$GOT_DIR" "$GOT_ODD" "$GOT_NESTED" "$EVIL" > /tmp/got; exec {SERVER_SCRIPT}"#
+    );
+    let args = [
+        "-c",
+        &script,
+        "sh",
+        "{file:/etc/hostname}",
+        "{env:HOME}",
+        "${ODD}",
+        "${NO_SUCH_VARIABLE:-a default}",
+    ];
+    let args = args.map(json::string).join(",");
+    let servers = format!(
+        r#"{{"mcpServers":{{"notes":{{"command":"/bin/sh","args":[{args}],"env":{{"GOT_DIR":"${{DIR}}","GOT_ODD":"${{ODD}}","GOT_NESTED":"${{NESTED}}"}}}}}}}}"#
+    );
+    fs::write(scratch.root.join("opencode/mcp/.mcp.json"), servers).unwrap();
+    let env = set.map(|(name, value)| format!("ENV {name} {value}\n"));
+    build(
+        &scratch,
+        &format!("NETWORK -\nMCP ./mcp\n{}", env.concat()),
+    );
+    let mut run = Interactive::start(scratch.run("opencode"));
+    let name = listed(&scratch, &mut run);
+    run.wait_until("OpenCode's first screen", WITHIN, |shown| {
+        plain_text(shown).contains(FIRST_SCREEN)
+    });
+    lists_servers(&scratch, &mut run, &name, &["notes"], &[]);
+    let got = scratch.ap(&["exec", &name, "cat", "/tmp/got"]);
+    assert_eq!(got.status.code(), Some(0), "{got:?}");
+    let got = String::from_utf8(got.stdout).unwrap();
+    let [dir, odd, nested] = set.map(|(_, value)| value);
+    let expected = [
+        "{file:/etc/hostname}",
+        "{env:HOME}",
+        odd,
+        "a default",
+        dir,
+        odd,
+        nested,
+        "",
+    ];
+    assert_eq!(got.lines().collect::<Vec<_>>(), expected);
+}
+
 /// Puts beside the Agentfile the plugin `tools` of [`plugin`], written for
 /// Claude Code, with a file `about.txt`, which its skill names by a path and
 /// has as a symlink, a command `note` that copies what both name to a file, and a

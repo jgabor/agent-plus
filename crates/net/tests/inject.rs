@@ -2,7 +2,7 @@
 //! SPEC.md. The proxy's own tests drive it over TLS. These check each
 //! header on its own.
 
-use net::{NameCheck, Swap, has_parameter, has_path, has_value, inject};
+use net::{NameCheck, Swap, has_header, has_parameter, has_path, has_value, inject};
 
 const NAME: &str = "api.example.com";
 const PLACEHOLDER: &[u8] = b"0123456789abcdef0123456789abcdef";
@@ -303,6 +303,23 @@ fn it_says_whether_the_path_is_one_of_a_list() {
     // An empty line before the request line is read as the server reads it.
     let late = format!("\r\nPOST /batch HTTP/1.1\r\nHost: {NAME}\r\n\r\n");
     assert!(has_path(late.as_bytes(), &["/batch"]));
+}
+
+#[test]
+fn it_says_whether_a_head_has_a_header_of_a_list() {
+    let has = |fields: &str| {
+        let head = format!("POST /?X-Key: HTTP/1.1\r\nHost: {NAME}\r\n{fields}\r\n\r\n");
+        has_header(head.as_bytes(), &["X-Key", "X-Token"])
+    };
+    for fields in ["X-Key: a", "x-token:", "Accept: a\r\nX-KEY: a"] {
+        assert!(has(fields), "{fields}");
+    }
+    for fields in ["Accept: X-Key", "X-Key-Id: a", "My-X-Key: a", "X_Key: a"] {
+        assert!(!has(fields), "{fields}");
+    }
+    // An empty line before the request line is read as the server reads it.
+    let late = format!("\r\nPOST / HTTP/1.1\r\nHost: {NAME}\r\nX-Key: a\r\n\r\n");
+    assert!(has_header(late.as_bytes(), &["X-Key"]));
 }
 
 #[test]

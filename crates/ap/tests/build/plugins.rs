@@ -377,7 +377,10 @@ fn a_codex_marketplace_s_entry_is_the_manifest_of_a_plugin_that_has_none() {
         let servers = file_text(tidy, ".mcp.json");
         assert!(servers.contains("\"entry\""), "{servers}");
         assert!(!servers.contains("\"tidy\""), "{servers}");
-        assert!(file_text(tidy, "hooks/hooks.json").contains("\"entry\""));
+        // Under Claude Code, the command first sets Codex's variables.
+        let hooks = file_text(tidy, "hooks/hooks.json");
+        assert!(hooks.contains("\"Stop\""), "{hooks}");
+        assert!(hooks.contains("entry\""), "{hooks}");
         assert!(!tools.contains_key("hooks/hooks.json"), "{tools:?}");
         assert!(message.contains("the plugin `tidy`'s apps"), "{message}");
         assert!(!message.contains("the plugin `tools`'s apps"), "{message}");

@@ -756,6 +756,7 @@ fn the_description_is_read_from_the_front_matter() {
         "# pdf\n",
         "---\nname: pdf\n---\n",
         "---\nname: pdf\ndescription: [a, b]\n---\n",
+        "---\nname: pdf\ndescription: ' '\n---\n",
         "---\nname: pdf\ndescription: unclosed",
         "",
     ] {

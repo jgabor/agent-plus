@@ -653,7 +653,24 @@ fn files_past_the_size_get_lint_findings_and_no_contract_finding() {
         ]
     );
 
-    // 3. Under Codex, an oversized `.mcp.json` with an SSE server gets only
+    // 3. So does the oversized `SKILL.md` of a plugin that breaks the Agent
+    // Skills specification.
+    let scratch = Scratch::new("past-plugin");
+    let big_broken = padded(
+        "---\nname: big\ndescription: d\nallowed-tools: [Read]\n---\n".to_string(),
+        MAX_FILE + 1,
+    );
+    scratch.write(&[
+        ("Agentfile", "AGENT claude\nPLUGIN ./tools\n"),
+        ("tools/.claude-plugin/plugin.json", "{\"name\": \"tools\"}\n"),
+        ("tools/skills/big/SKILL.md", &big_broken),
+    ]);
+    let lint = printed(&scratch.ap(&["lint"]), 0);
+    assert_eq!(lint.len(), 1, "{lint:?}");
+    assert!(lint[0].starts_with("Agentfile:2: warning: skill-size: "));
+    assert_eq!(printed(&scratch.ap(&["check"]), 0), lint);
+
+    // 4. Under Codex, an oversized `.mcp.json` with an SSE server gets only
     // `not checked`, and no Codex SSE contract warning.
     let scratch = Scratch::new("past-codex");
     let big_sse = padded(

@@ -3064,6 +3064,8 @@ fn antigravity_s_key_host_refuses_an_upload_with_its_own_key() {
         assert!(answer.is_ok(), "{headers}: {answer:?}");
     }
 
+    // Google makes no multipart upload of the last two, because its type has
+    // to come first in `Content-Type`.
     let key = "X-Goog-Upload-Header-X-Goog-Api-Key: other";
     let token = "X-Goog-Upload-Header-Authorization: Bearer other";
     let multipart = "Content-Type: multipart/related; boundary=b";
@@ -3093,6 +3095,11 @@ fn antigravity_s_key_host_refuses_an_upload_with_its_own_key() {
             "/resumable/upload/v1beta/files",
             format!("{start}\r\n{key}"),
         ),
+        (
+            files,
+            "Content-Type: application/json, multipart/related; boundary=b".into(),
+        ),
+        (files, format!("{protocol}\r\nAccept: multipart/related")),
     ]
     .into_iter()
     .filter(|(target, headers)| sent(target, headers).is_ok())

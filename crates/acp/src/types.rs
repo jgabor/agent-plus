@@ -103,7 +103,7 @@ names! {
 
 /// One of ACP's content blocks: text, a link to a file, or a file that the
 /// client put in the message. `ap` offers no images and no sound, so a block
-/// of either is refused.
+/// of either is refused, except in a tool call, which is read without it.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Content {
     Text(String),
@@ -134,35 +134,41 @@ pub enum Resource {
 impl Content {
     pub(crate) fn read(value: &Value, path: &str) -> Result<Content, Invalid> {
         let block = Object::new(value, path)?;
-        match block.string("type")?.as_str() {
-            "text" => Ok(Content::Text(block.string("text")?)),
-            "resource_link" => Ok(Content::Link {
+        let kind = block.string("type")?;
+        Content::of_kind(&kind, &block)?
+            .ok_or_else(|| Invalid(format!("{} can't be {kind:?}", block.path("type"))))
+    }
+
+    /// `block`, whose type is `kind`, or `None` for one that isn't among
+    /// [`Content`]'s.
+    fn of_kind(kind: &str, block: &Object) -> Result<Option<Content>, Invalid> {
+        Ok(Some(match kind {
+            "text" => Content::Text(block.string("text")?),
+            "resource_link" => Content::Link {
                 uri: block.string("uri")?,
                 name: block.string("name")?,
                 mime_type: block.optional_string("mimeType")?,
                 size: block.optional_integer("size", i64::MIN, i64::MAX)?,
-            }),
+            },
             "resource" => {
                 let resource = block.object("resource")?;
                 let uri = resource.string("uri")?;
                 let mime_type = resource.optional_string("mimeType")?;
-                Ok(Content::Resource(
-                    match resource.optional_string("text")? {
-                        Some(text) => Resource::Text {
-                            uri,
-                            text,
-                            mime_type,
-                        },
-                        None => Resource::Blob {
-                            uri,
-                            blob: resource.string("blob")?,
-                            mime_type,
-                        },
+                Content::Resource(match resource.optional_string("text")? {
+                    Some(text) => Resource::Text {
+                        uri,
+                        text,
+                        mime_type,
                     },
-                ))
+                    None => Resource::Blob {
+                        uri,
+                        blob: resource.string("blob")?,
+                        mime_type,
+                    },
+                })
             }
-            kind => Err(Invalid(format!("{} can't be {kind:?}", block.path("type")))),
-        }
+            _ => return Ok(None),
+        }))
     }
 
     pub(crate) fn value(&self) -> Value {
@@ -207,8 +213,9 @@ impl Content {
     }
 }
 
-/// What a tool call shows: content, or a change to a file. `ap` offers no
-/// terminals, so a terminal is refused.
+/// What a tool call shows: content, or a change to a file. A tool call is
+/// read without anything else that it has, such as an image or a terminal, so
+/// that its status is still read.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ToolContent {
     Content(Content),
@@ -220,25 +227,20 @@ pub enum ToolContent {
 }
 
 impl ToolContent {
-    fn read(value: &Value, path: &str) -> Result<ToolContent, Invalid> {
+    fn read(value: &Value, path: &str) -> Result<Option<ToolContent>, Invalid> {
         let content = Object::new(value, path)?;
-        match content.string("type")?.as_str() {
-            "content" => Ok(ToolContent::Content(Content::read(
-                content
-                    .get("content")
-                    .ok_or_else(|| Invalid(format!("{} is missing", content.path("content"))))?,
-                &content.path("content"),
-            )?)),
-            "diff" => Ok(ToolContent::Diff {
+        Ok(match content.string("type")?.as_str() {
+            "content" => {
+                let block = content.object("content")?;
+                Content::of_kind(&block.string("type")?, &block)?.map(ToolContent::Content)
+            }
+            "diff" => Some(ToolContent::Diff {
                 path: content.string("path")?,
                 old_text: content.optional_string("oldText")?,
                 new_text: content.string("newText")?,
             }),
-            kind => Err(Invalid(format!(
-                "{} can't be {kind:?}",
-                content.path("type")
-            ))),
-        }
+            _ => None,
+        })
     }
 
     fn value(&self) -> Value {
@@ -350,7 +352,8 @@ impl ToolCallUpdate {
             title: call.optional_string("title")?,
             kind: call.optional_name("kind", ToolKind::from_name)?,
             status: call.optional_name("status", ToolStatus::from_name)?,
-            content: call.optional_each("content", ToolContent::read)?,
+            content: (call.optional_each("content", ToolContent::read)?)
+                .map(|content| content.into_iter().flatten().collect()),
             locations: call.optional_each("locations", Location::read)?,
             raw_input: call.get("rawInput").cloned(),
             raw_output: call.get("rawOutput").cloned(),

@@ -10,6 +10,7 @@ const VERSION_1: u64 = 1 << 32;
 const DRIVER_OK: u32 = 4;
 const FEATURES_OK: u32 = 8;
 const USED_INTERRUPT: u32 = 1;
+const CONFIG_INTERRUPT: u32 = 2;
 const CONFIG: u64 = 0x100;
 
 /// The registers of one virtio-MMIO device.
@@ -17,6 +18,7 @@ pub struct Transport {
     device_id: u32,
     features: u64,
     config: Vec<u8>,
+    config_generation: u32,
     queues: Vec<Queue>,
     device_features_select: u32,
     driver_features: u64,
@@ -40,6 +42,7 @@ impl Transport {
             device_id,
             features: features | VERSION_1,
             config,
+            config_generation: 0,
             queues: (0..queues).map(|_| Queue::new(max_size)).collect(),
             device_features_select: 0,
             driver_features: 0,
@@ -64,6 +67,29 @@ impl Transport {
         if self.status & DRIVER_OK != 0 {
             self.interrupt_status |= USED_INTERRUPT;
         }
+    }
+
+    /// Overwrites part of the configuration space from `offset` on, and bumps
+    /// the configuration generation so a driver reading across words sees the
+    /// change.
+    pub fn write_config(&mut self, offset: usize, bytes: &[u8]) {
+        if let Some(slot) = offset
+            .checked_add(bytes.len())
+            .and_then(|end| self.config.get_mut(offset..end))
+        {
+            slot.copy_from_slice(bytes);
+            self.config_generation = self.config_generation.wrapping_add(1);
+        }
+    }
+
+    /// Records a configuration change, if the driver has finished setting up.
+    /// Returns true if the guest should get an interrupt.
+    pub fn signal_config(&mut self) -> bool {
+        if self.status & DRIVER_OK == 0 {
+            return false;
+        }
+        self.interrupt_status |= CONFIG_INTERRUPT;
+        true
     }
 
     /// The device status, as the driver last wrote it. It is zero after a
@@ -155,6 +181,7 @@ impl Transport {
             // No device has a shared memory region, which a driver reads as
             // a length and a base of all ones.
             0x0b0 | 0x0b4 | 0x0b8 | 0x0bc => u32::MAX,
+            0x0fc => self.config_generation,
             _ => 0,
         }
     }
@@ -737,5 +764,26 @@ mod tests {
         assert_eq!(get(&device, 0x0f0), 0);
         assert_eq!(set(&mut device, 0x0f0, 1), None);
         assert_eq!(get(&device, MAGIC), 0x7472_6976);
+    }
+
+    #[test]
+    fn updating_config_bumps_its_generation_and_signals_once_ready() {
+        const CONFIG_GENERATION: u64 = 0x0fc;
+        let mut device = device();
+        assert_eq!(get(&device, CONFIG_GENERATION), 0);
+        device.write_config(4, &[9, 10, 11, 12]);
+        assert_eq!(get(&device, CONFIG_GENERATION), 1);
+        assert_eq!(
+            get(&device, CONFIG + 4),
+            u32::from_le_bytes([9, 10, 11, 12])
+        );
+        assert!(!device.signal_config());
+        assert_eq!(get(&device, INTERRUPT_STATUS), 0);
+
+        set(&mut device, STATUS, DRIVER_OK);
+        assert!(device.signal_config());
+        assert_eq!(get(&device, INTERRUPT_STATUS), 2);
+        set(&mut device, INTERRUPT_ACK, 2);
+        assert_eq!(get(&device, INTERRUPT_STATUS), 0);
     }
 }

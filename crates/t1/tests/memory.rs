@@ -7,14 +7,14 @@
 //! Its tests read the whole tree, because they build guest programs with
 //! cargo.
 
-#![cfg(target_os = "linux")]
-
 use ap::boot::{self, DESKTOP_MEMORY, Guest, Report};
 use guest::protocol::ToGuest;
+#[cfg(target_os = "linux")]
 use std::ffi::c_void;
 use std::fs;
 use std::time::Duration;
 use t1::{guest_binary, kernel, value};
+#[cfg(target_os = "linux")]
 use vmm::boot::{COMMAND_LINE_ADDRESS, START_INFO_ADDRESS, START_INFO_MAGIC};
 use vmm::deadline::Deadline;
 
@@ -24,18 +24,24 @@ use vmm::deadline::Deadline;
 const TIMEOUT: Duration = Duration::from_secs(600);
 /// What SPEC.md's Run section gives every run's VM at boot.
 const BOOT_MEMORY: usize = 512 << 20;
+#[cfg(target_os = "linux")]
 const MIB: usize = 1 << 20;
+#[cfg(target_os = "linux")]
 const PAGE: usize = 4096;
+#[cfg(target_os = "linux")]
 const HUGE_PAGE: usize = 2 << 20;
 /// How the command line that `ap` gives the kernel starts.
+#[cfg(target_os = "linux")]
 const COMMAND_LINE_START: &[u8] = b"console=ttyS0 ";
 
 /// Whether the page at `address` is in memory.
+#[cfg(target_os = "linux")]
 fn resident(pages: &[u8], start: usize, address: usize) -> bool {
     pages[(address - start) / PAGE] & 1 == 1
 }
 
 /// The pages in memory of the `len` bytes at `start`, which are mapped.
+#[cfg(target_os = "linux")]
 fn in_memory(start: usize, len: usize) -> Vec<u8> {
     let mut pages = vec![0_u8; len.div_ceil(PAGE)];
     // SAFETY: the range is mapped, and `pages` has a byte for each page.
@@ -47,6 +53,7 @@ fn in_memory(start: usize, len: usize) -> Vec<u8> {
 /// The start of the guest's memory of `size` bytes in this process. A
 /// mapping can merge with its neighbours, so this looks for what the loader
 /// wrote, and reads only pages in memory, so it touches no page of its own.
+#[cfg(target_os = "linux")]
 fn guest_memory(size: usize) -> usize {
     let maps = fs::read_to_string("/proc/self/maps").unwrap();
     let mut found = Vec::new();
@@ -91,6 +98,7 @@ fn guest_memory(size: usize) -> usize {
 /// bytes, that are in memory. When the mapping doesn't start on a huge page,
 /// one can hold the end of the boot memory and the start of what follows,
 /// so the count starts at the next huge page.
+#[cfg(target_os = "linux")]
 fn resident_past(size: usize, boot: usize) -> usize {
     let start = guest_memory(size);
     let from = (start + boot).next_multiple_of(HUGE_PAGE);
@@ -101,6 +109,7 @@ fn resident_past(size: usize, boot: usize) -> usize {
 // spec(Run): In the `desktop` tier, the VM's memory grows when the desktop starts, and not before.
 #[test]
 fn a_desktop_s_memory_grows_when_the_init_grows_it_and_not_before() {
+    let _vm = t1::one_vm();
     let image = fs::read(kernel::vmlinux()).unwrap();
     let init = fs::read(guest_binary::build("memory-probe")).unwrap();
     let guest = Guest {
@@ -116,17 +125,24 @@ fn a_desktop_s_memory_grows_when_the_init_grows_it_and_not_before() {
         input: None,
     };
     let (mut before, mut stdout, mut stderr) = (None, Vec::new(), Vec::new());
+    #[cfg(target_os = "linux")]
     let (mut untouched, mut touched) = (None, None);
     let status = boot::boot_desktop(guest, None, &mut None, |report| match report {
         // The guest waits for its request until this returns.
         Report::Ready(memory) => {
             before = Some(memory.to_owned());
-            untouched = Some(resident_past(DESKTOP_MEMORY, BOOT_MEMORY));
+            #[cfg(target_os = "linux")]
+            {
+                untouched = Some(resident_past(DESKTOP_MEMORY, BOOT_MEMORY));
+            }
         }
         // The guest has filled its memory, and the VM is still up.
         Report::Stdout(bytes) => {
             stdout.extend_from_slice(bytes);
-            touched = Some(resident_past(DESKTOP_MEMORY, BOOT_MEMORY));
+            #[cfg(target_os = "linux")]
+            {
+                touched = Some(resident_past(DESKTOP_MEMORY, BOOT_MEMORY));
+            }
         }
         Report::Stderr(bytes) => stderr.extend_from_slice(bytes),
         Report::Exec(..) | Report::ExecTook(_) | Report::Open(_) | Report::Call(..) => {}
@@ -138,6 +154,7 @@ fn a_desktop_s_memory_grows_when_the_init_grows_it_and_not_before() {
 
     assert_eq!(value(&before, "online"), BOOT_MEMORY, "{before}");
     assert!(value(&before, "total") < BOOT_MEMORY, "{before}");
+    #[cfg(target_os = "linux")]
     assert_eq!(untouched, Some(0), "pages past the boot memory in use");
 
     let grown = stdout.lines().find(|line| line.starts_with("grown "));
@@ -149,10 +166,13 @@ fn a_desktop_s_memory_grows_when_the_init_grows_it_and_not_before() {
     );
     assert_eq!(value(&stdout, "filled"), 640, "{stdout}");
     // 640 MiB can't fit in the boot memory, so some of it is past it.
-    let touched = touched.expect("the probe reported") * PAGE;
-    assert!(
-        touched > 128 * MIB,
-        "{} MiB past the boot memory",
-        touched / MIB
-    );
+    #[cfg(target_os = "linux")]
+    {
+        let touched = touched.expect("the probe reported") * PAGE;
+        assert!(
+            touched > 128 * MIB,
+            "{} MiB past the boot memory",
+            touched / MIB
+        );
+    }
 }

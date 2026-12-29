@@ -18,7 +18,8 @@ use std::time::{Duration, Instant};
 
 use guest::protocol::{
     Button, CALL_PORT, COMPUTER_PORT, Call, Computer, Driver, EXEC_PORT, KEYS_PORT, MAX_ACP,
-    MAX_BODY, MAX_KEYMAP, MAX_OUTPUT, OPEN_PORT, PORT, Point, Start, ToGuest, ToHost, frames,
+    MAX_BODY, MAX_KEYMAP, MAX_OUTPUT, MEMORY_PORT, OPEN_PORT, PORT, Point, Start, ToGuest, ToHost,
+    frames,
 };
 #[cfg(target_os = "linux")]
 use guest::{
@@ -37,6 +38,7 @@ use vmm::input::{
 };
 use vmm::net::Net;
 use vmm::serial::Serial;
+use vmm::virtio::Mem;
 use vmm::vsock::{Connection, Vsock};
 use vmm::{Bus, GuestMemory, Interrupt, Stop, Vm, Waker, boot as loader};
 
@@ -76,10 +78,16 @@ const DEVICE_SIZE: u64 = 0x1000;
 const LINE: u32 = 5;
 /// The vsock device has the first slot, each layer's disk one after it, each
 /// share's device after those, then the network device and the desktop's
-/// display, keyboard, and pointer, if there are any, each with the next
-/// interrupt line, up to the last that the kernel has.
+/// display, keyboard, pointer, and (on arm64) virtio-mem device, if there are
+/// any, each with the next interrupt line, up to the last that the kernel has.
 const LAST_LINE: u32 = loader::LINES as u32 - 1;
 const MAX_DEVICES: usize = (LAST_LINE - LINE) as usize;
+/// arm64 Linux lacks `/sys/devices/system/memory/probe`, so an arm64 desktop
+/// guest uses a virtio-mem device to grow its memory on demand.
+const USES_VIRTIO_MEM: bool = cfg!(target_arch = "aarch64");
+/// How many virtio devices a desktop adds: display, keyboard, pointer, and on
+/// arm64 a virtio-mem device.
+const DESKTOP_DEVICES: usize = if USES_VIRTIO_MEM { 4 } else { 3 };
 /// What `ap` tells the kernel of every machine. `initramfs_async=0` has the
 /// kernel unpack the initramfs, and free it, before it probes the devices.
 /// When the two overlap, what the probes allocate reuses the freed initramfs
@@ -1150,6 +1158,8 @@ fn boot_machine(
             ],
             false => Vec::new(),
         },
+        mem: (USES_VIRTIO_MEM && screen.is_some())
+            .then(|| Mem::new(MEMORY as u64, (DESKTOP_MEMORY - MEMORY) as u64)),
         relays,
     };
     let lines = |line| vm.interrupt(line);
@@ -1231,8 +1241,8 @@ fn kernel_arguments(
     calls: bool,
 ) -> Result<(String, Vec<loader::Device>), Error> {
     // The network device takes a slot, and the desktop one for each of its
-    // display, keyboard, and pointer.
-    let others = usize::from(network) + 3 * usize::from(desktop);
+    // display, keyboard, pointer, and (on arm64) virtio-mem device.
+    let others = usize::from(network) + DESKTOP_DEVICES * usize::from(desktop);
     let most = MAX_DEVICES - others;
     if layers.len() + shares > most {
         return Err(Error::Failed(format!(
@@ -1304,6 +1314,8 @@ struct Machine<'vm, F, I> {
     /// The keyboard and the pointer, and their interrupts, when the guest
     /// has a desktop.
     inputs: Vec<(InputDevice, I)>,
+    /// The virtio-mem device and its interrupt, on an arm64 desktop guest.
+    mem: Option<(Mem, I)>,
     /// Each share server's socket.
     relays: Vec<ShareRelay>,
     memory: &'vm GuestMemory,
@@ -1473,6 +1485,7 @@ struct Parts {
     net: Option<Net>,
     display: Option<Gpu>,
     inputs: Vec<InputDevice>,
+    mem: Option<Mem>,
     relays: Vec<ShareRelay>,
 }
 
@@ -1518,28 +1531,28 @@ impl<'vm, F: FnMut(FromGuest), I: Line> Machine<'vm, F, I> {
         let net = (parts.net).and_then(|net| Some((net, lines.next()?)));
         let display = (parts.display).and_then(|display| Some((display, lines.next()?)));
         let inputs = parts.inputs.into_iter().zip(&mut lines).collect();
+        let mem = (parts.mem).and_then(|mem| Some((mem, lines.next()?)));
         // Only a run has keys for its harness, commands beside it, URLs to
         // open, and agents to call. A run, or a machine with a desktop,
-        // answers computer-use requests.
-        let ports: &[u32] = match (input, &display) {
-            (Some(_), _) => &[
-                PORT,
-                EXEC_PORT,
-                KEYS_PORT,
-                OPEN_PORT,
-                COMPUTER_PORT,
-                CALL_PORT,
-            ],
-            (None, Some(_)) => &[PORT, COMPUTER_PORT],
-            (None, None) => &[PORT],
-        };
+        // answers computer-use requests. A machine with a virtio-mem device
+        // grows it when the guest connects to `MEMORY_PORT`.
+        let mut ports = vec![PORT];
+        if input.is_some() {
+            ports.extend([EXEC_PORT, KEYS_PORT, OPEN_PORT, COMPUTER_PORT, CALL_PORT]);
+        } else if display.is_some() {
+            ports.push(COMPUTER_PORT);
+        }
+        if mem.is_some() {
+            ports.push(MEMORY_PORT);
+        }
         Machine {
-            vsock: Vsock::new(GUEST_CID, ports),
+            vsock: Vsock::new(GUEST_CID, &ports),
             disks,
             shares,
             net,
             display,
             inputs,
+            mem,
             relays: parts.relays,
             memory,
             interrupt: line(LINE),
@@ -1607,10 +1620,11 @@ impl<'vm, F: FnMut(FromGuest), I: Line> Machine<'vm, F, I> {
     /// the init's, the first to [`KEYS_PORT`] takes the harness's keys, each
     /// to [`EXEC_PORT`] waits for a command, one to [`OPEN_PORT`] asks to
     /// open a URL, unless another still does, each to [`COMPUTER_PORT`]
-    /// asks for a computer-use tool, in its turn, and each to [`CALL_PORT`]
-    /// asks to call an agent. First it lets go of those that ended while they
-    /// waited for a command or for their turn, as all do when the guest resets
-    /// the device, which then takes as many again.
+    /// asks for a computer-use tool, in its turn, each to [`CALL_PORT`]
+    /// asks to call an agent, and each to [`MEMORY_PORT`] asks the
+    /// virtio-mem device to grow. First it lets go of those that ended while
+    /// they waited for a command or for their turn, as all do when the guest
+    /// resets the device, which then takes as many again.
     fn accept(&mut self) {
         let vsock = &mut self.vsock;
         let mut is_open = |connection: Connection| {
@@ -1639,6 +1653,15 @@ impl<'vm, F: FnMut(FromGuest), I: Line> Machine<'vm, F, I> {
                 CALL_PORT => self
                     .calling
                     .push((connection, Calling::Reading(Vec::new()))),
+                MEMORY_PORT => {
+                    if !self.finished
+                        && let Some((mem, interrupt)) = &mut self.mem
+                        && mem.grow()
+                    {
+                        interrupt.pulse();
+                    }
+                    self.vsock.close(connection);
+                }
                 _ if self.connection.is_none() => self.connection = Some(connection),
                 _ => self.vsock.close(connection),
             }
@@ -2361,6 +2384,14 @@ impl<F: FnMut(FromGuest), I: Line> Bus for Machine<'_, F, I> {
             self.pass_events();
             return;
         }
+        if slot == self.mem_slot()
+            && let Some((device, interrupt)) = self.mem.as_mut()
+        {
+            if device.write(self.memory, offset, data) {
+                interrupt.pulse();
+            }
+            return;
+        }
         if slot != 0 {
             return;
         }
@@ -2409,16 +2440,22 @@ impl<F: FnMut(FromGuest), I: Line> Bus for Machine<'_, F, I> {
             {
                 device.read(offset, data);
             }
-            Some((slot, offset)) if slot == self.display_slot() => match &self.display {
-                Some((device, _)) => device.read(offset, data),
-                None => data.fill(0xff),
-            },
+            Some((slot, offset))
+                if slot == self.display_slot()
+                    && let Some((device, _)) = &self.display =>
+            {
+                device.read(offset, data);
+            }
             Some((slot, offset))
                 if let Some((device, _)) = (slot.checked_sub(self.display_slot() + 1))
                     .and_then(|at| self.inputs.get(at)) =>
             {
                 device.read(offset, data);
             }
+            Some((slot, offset)) if slot == self.mem_slot() => match &self.mem {
+                Some((device, _)) => device.read(offset, data),
+                None => data.fill(0xff),
+            },
             _ => data.fill(0xff),
         }
     }
@@ -2428,6 +2465,11 @@ impl<F, I> Machine<'_, F, I> {
     /// The display device's slot, which comes after the network device's.
     fn display_slot(&self) -> usize {
         1 + self.disks.len() + self.shares.len() + usize::from(self.net.is_some())
+    }
+
+    /// The virtio-mem device's slot, which comes after the input devices'.
+    fn mem_slot(&self) -> usize {
+        self.display_slot() + usize::from(self.display.is_some()) + self.inputs.len()
     }
 }
 
@@ -2518,6 +2560,7 @@ mod tests {
             (0xd000_1000, 6),
             (0xd000_2000, 7),
             (0xd000_3000, 8),
+            (0xd000_4000, 9),
         ][..count]
             .iter()
             .map(|&(address, line)| loader::Device { address, line })
@@ -2587,18 +2630,28 @@ mod tests {
         let (arguments, devices) = kernel_arguments(&most[1..], 0, true, false, false).unwrap();
         assert_eq!(arguments, format!("{ARGUMENTS} ap.layers={}", stack(17)));
         assert_eq!((devices.len(), devices.last()), (19, Some(&last)));
-        // So do the desktop's three devices, after the network device.
-        let error = kernel_arguments(&most[3..], 0, true, true, false)
+        // So do the desktop's devices, after the network device: three on
+        // x86_64, plus virtio-mem on arm64.
+        let desktop_most = if cfg!(target_arch = "aarch64") {
+            13
+        } else {
+            14
+        };
+        let error = kernel_arguments(&most[..desktop_most + 1], 0, true, true, false)
             .unwrap_err()
             .to_string();
-        assert!(error.contains("at most 14 layers and shares"), "{error}");
-        let (arguments, devices) = kernel_arguments(&most[4..], 0, true, true, false).unwrap();
+        assert!(
+            error.contains(&format!("at most {desktop_most} layers and shares")),
+            "{error}"
+        );
+        let (arguments, devices) =
+            kernel_arguments(&most[..desktop_most], 0, true, true, false).unwrap();
         assert_eq!(
             arguments,
             format!(
                 "{ARGUMENTS} ap.layers={} ap.memory=2147483648 \
                  ap.compositor=/usr/lib/ap/compositor",
-                stack(14)
+                stack(desktop_most)
             )
         );
         assert_eq!((devices.len(), devices.last()), (19, Some(&last)));
@@ -2606,11 +2659,12 @@ mod tests {
 
     #[test]
     fn only_a_machine_with_a_desktop_has_its_slots() {
+        let expected = if cfg!(target_arch = "aarch64") { 5 } else { 4 };
         assert_eq!(
             kernel_arguments(&[], 0, false, true, false).unwrap(),
             (
                 format!("{ARGUMENTS} ap.memory=2147483648 ap.compositor=/usr/lib/ap/compositor"),
-                slots(4)
+                slots(expected)
             )
         );
     }
@@ -3019,6 +3073,7 @@ mod tests {
             net: None,
             display: None,
             inputs: Vec::new(),
+            mem: None,
             relays: Vec::new(),
         }
     }
@@ -4041,6 +4096,7 @@ mod tests {
                 InputDevice::new(Kind::Keyboard),
                 InputDevice::new(Kind::Pointer),
             ],
+            mem: Some(Mem::new(MEMORY as u64, (DESKTOP_MEMORY - MEMORY) as u64)),
             relays: [share_server, other_server]
                 .map(|server| {
                     ShareRelay::new(server.into(), Deadline::after(Duration::ZERO)).unwrap()
@@ -4060,15 +4116,16 @@ mod tests {
         assert_eq!(machine.net.as_ref().map(|(_, line)| line.0), Some(11));
         assert_eq!(machine.display.as_ref().map(|(_, line)| line.0), Some(12));
         assert_eq!(lines(&machine.inputs), [13, 14]);
+        assert_eq!(machine.mem.as_ref().map(|(_, line)| line.0), Some(15));
 
         // Each slot reads and writes its own device.
-        let ids: Vec<u32> = (0..11).map(|slot| driver.get_in(slot, DEVICE_ID)).collect();
-        assert_eq!(ids, [19, 2, 2, 26, 26, 26, 1, 16, 18, 18, u32::MAX]);
-        for slot in 1..=9 {
+        let ids: Vec<u32> = (0..12).map(|slot| driver.get_in(slot, DEVICE_ID)).collect();
+        assert_eq!(ids, [19, 2, 2, 26, 26, 26, 1, 16, 18, 18, 24, u32::MAX]);
+        for slot in 1..=10 {
             driver.set_in(slot, STATUS, slot as u32);
         }
-        let statuses: Vec<u32> = (0..=9).map(|slot| driver.get_in(slot, STATUS)).collect();
-        assert_eq!(statuses, [DRIVER_OK, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
+        let statuses: Vec<u32> = (0..=10).map(|slot| driver.get_in(slot, STATUS)).collect();
+        assert_eq!(statuses, [DRIVER_OK, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
     }
 
     fn desktop() -> Parts {
@@ -5191,5 +5248,52 @@ mod tests {
                 Err(reason.into())
             );
         }
+    }
+
+    #[test]
+    fn connecting_to_memory_port_grows_virtio_mem_once_and_pulses_its_line() {
+        const MEM_SLOT: u64 = 1;
+        const MEM_LINE: u32 = LINE + 1;
+        const REQUESTED_SIZE: u64 = 0x100 + 48;
+        let memory = memory();
+        let region = (DESKTOP_MEMORY - MEMORY) as u64;
+        let parts = Parts {
+            mem: Some(Mem::new(MEMORY as u64, region)),
+            ..no_parts()
+        };
+        let mut driver = Driver::new(&memory, parts, None, None);
+        assert_eq!(driver.get_in(MEM_SLOT, DEVICE_ID), 24);
+        assert_eq!(driver.get_in(MEM_SLOT, REQUESTED_SIZE), 0);
+        driver.set_in(MEM_SLOT, STATUS, DRIVER_OK);
+
+        driver.connect(5011, MEMORY_PORT);
+        assert!(driver.shut_down(5011));
+        assert!(!driver.was_reset(5011));
+        let low = u64::from(driver.get_in(MEM_SLOT, REQUESTED_SIZE));
+        let high = u64::from(driver.get_in(MEM_SLOT, REQUESTED_SIZE + 4));
+        assert_eq!(low | (high << 32), region);
+        let mem_pulses = |driver: &Driver| {
+            driver
+                .pulses
+                .borrow()
+                .iter()
+                .filter(|line| **line == MEM_LINE)
+                .count()
+        };
+        assert_eq!(mem_pulses(&driver), 1);
+
+        // A second connection changes nothing and doesn't pulse again.
+        driver.connect(5012, MEMORY_PORT);
+        assert!(driver.shut_down(5012));
+        assert!(!driver.was_reset(5012));
+        assert_eq!(mem_pulses(&driver), 1);
+    }
+
+    #[test]
+    fn without_virtio_mem_connecting_to_memory_port_is_reset() {
+        let memory = memory();
+        let mut driver = Driver::new(&memory, no_parts(), None, None);
+        driver.connect(5011, MEMORY_PORT);
+        assert!(driver.was_reset(5011));
     }
 }

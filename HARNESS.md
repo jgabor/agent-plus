@@ -611,6 +611,8 @@ package's tests. A package's tests read:
   `xtask/src/workspace.rs`.
 - each package that a build of its tests compiles, as Cargo's dependencies,
   dev-dependencies, and build-dependencies say.
+- each package whose binaries they run in a guest, as **Guest programs**
+  below says.
 - each package and path that a string in its own Rust files names, and each
   that a string names in the files that a package it reads is built from,
   which are those outside the package's `tests/`, `benches/`, and
@@ -652,8 +654,9 @@ isn't, so the tests of a program that reads it run when what its package's
 code names changes, and its digests then decide whether it runs.
 
 The gate hashes each test program of each package whose tests run: its bytes,
-with those of the package's binaries, which its integration tests can run,
-and the files that it declares, with what every test reads. A proof's record
+with those of the package's binaries, which its integration tests can run, and
+of the package's guest programs, and the files that it declares, with what
+every test reads. A proof's record
 lists each test program that passed, or kept its result, with both digests.
 When the base's record lists a program with the same digests, the program
 doesn't run, and keeps the result it had there. The gate prints `reuse tests
@@ -695,6 +698,16 @@ result. A workspace without the `landlock` package, or a machine whose kernel
 has no Landlock or only its first version, which refuses every move between
 directories, runs each program as it is. The gate says so on stderr, and a
 program that declares paths then keeps no result of its own.
+
+**Guest programs.** A package whose tests run another program in a guest, such
+as the fake harness, names that program's package in its manifest, under
+`[package.metadata.guest-programs]`, with the C library that it links: `musl`
+for a static program, or `gnu`. The gate builds each one's binaries into
+`t1-guest` in the target directory after it builds the package's tests, and
+before any test starts. It gives their paths to the tests in
+`XTASK_GUEST_PROGRAMS`, joined as `PATH` is, and a test fails when it asks for
+a program that isn't there. A test run by hand has no such variable, and builds
+each program that it asks for.
 
 **Guest kernel.** T1 fetches the kernel that `guest/kernel/pin.toml` pins
 into `target/guest/vmlinux`, and checks its digest on every use. The gate keeps

@@ -1,9 +1,10 @@
-//! Builds programs that run inside a guest, which are static musl binaries
-//! for the host's own architecture, but for the compositor. The gate's `cargo
-//! test` builds for the GNU target, so tests ask for them. The gate builds each
-//! before the tests start, as `[package.metadata.guest-programs]` in the
-//! manifest of the tests' package says, and a test finds it. In a test run by
-//! hand, each program builds once in a process, which every test of it shares.
+//! Finds or builds programs that run inside a guest, which are static musl
+//! binaries for the host's own architecture, but for the compositor. The
+//! gate's `cargo test` builds for the GNU target, so tests ask for them. The
+//! gate builds each before the tests start, as
+//! `[package.metadata.guest-programs]` in the manifest of the tests' package
+//! says, and a test finds it. In a test run by hand, each program builds once
+//! in a process, which every test of it shares.
 
 use std::collections::BTreeMap;
 use std::env;
@@ -38,12 +39,14 @@ pub fn ap() -> PathBuf {
     build_in("ap", "ap")
 }
 
-/// Finds or builds the fake harness, which stands in for a coding agent in the guest.
+/// Finds or builds the fake harness, which stands in for a coding agent in the
+/// guest.
 pub fn fake_harness() -> PathBuf {
     build_in("fake-harness", "fake-harness")
 }
 
-/// Finds or builds the fake upstream, which stands in for a server on your host.
+/// Finds or builds the fake upstream, which stands in for a server on your
+/// host.
 pub fn fake_upstream() -> PathBuf {
     build_in("fake-upstream", "fake-upstream")
 }

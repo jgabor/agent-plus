@@ -637,13 +637,13 @@ impl Drop for ScratchTemp {
 }
 
 /// Builds each package's tests, with the guest programs that they run, one
-/// package after another, and then runs the parts of their tests, up to `at_once` at a time (scaled to the available
-/// CPUs, up to `AT_ONCE`), except `t2`, which runs after the other packages,
-/// one program at a time, with `RUST_TEST_THREADS` capped to the memory budget
-/// (`t2_threads`). Each is a `cargo test --package` of its own, so that no
-/// package is built with another's features. Says whether they all passed. A
-/// part that fails leaves the others to finish, and a package that doesn't
-/// build runs no part.
+/// package after another, and then runs the parts of their tests, up to
+/// `at_once` at a time (scaled to the available CPUs, up to `AT_ONCE`), except
+/// `t2`, which runs after the other packages, one program at a time, with
+/// `RUST_TEST_THREADS` capped to the memory budget (`t2_threads`). Each is a
+/// `cargo test --package` of its own, so that no package is built with
+/// another's features. Says whether they all passed. A part that fails leaves
+/// the others to finish, and a package that doesn't build runs no part.
 ///
 /// Each package of `listed` is built too, and runs no test, as `list` says.
 /// With a plan, each test program is hashed, and planned, as `plan` says.
@@ -1345,14 +1345,15 @@ fn worktree_readable(root: &Path) -> Option<&'static str> {
 /// The jobs of the built packages, as the plan says. Each test program but
 /// the doc tests is hashed, when the tree is in git: its bytes, with those of
 /// the package's binaries that its integration tests can run, and of the guest
-/// programs that its manifest names, and what it declares that it reads, with what every test reads, as `gate::EVERY_TEST`
-/// says. One whose digests are those of a test program in the base's proof
-/// keeps that proof's result: each test that it lists, and doesn't list as
-/// ignored, counts as passed, and it runs no job. Each other runs. One that
-/// declares paths runs under the plan's `confine`, which lets it read, in the
-/// tree, only those, what every test reads, `scripts/worktree-cargo.sh` when
-/// `.cargo/worktree.toml` is present, the target, and git's files. It keeps no
-/// result without one, because nothing held it to them.
+/// programs that its manifest names, and what it declares that it reads, with
+/// what every test reads, as `gate::EVERY_TEST` says. One whose digests are
+/// those of a test program in the base's proof keeps that proof's result: each
+/// test that it lists, and doesn't list as ignored, counts as passed, and it
+/// runs no job. Each other runs. One that declares paths runs under the plan's
+/// `confine`, which lets it read, in the tree, only those, what every test
+/// reads, `scripts/worktree-cargo.sh` when `.cargo/worktree.toml` is present,
+/// the target, and git's files. It keeps no result without one, because nothing
+/// held it to them.
 fn plan<'a>(
     root: &Path,
     built: &'a [(&'a Package, Artifacts)],

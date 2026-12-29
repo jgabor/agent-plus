@@ -771,7 +771,8 @@ impl Queue {
     pub fn push(&self, id: u32, call: Option<Call>) -> bool {
         let calls = &mut lock(&self.queued).calls;
         if call.is_none()
-            && let Some(at) = calls.iter().position(|(queued, _)| *queued == id)
+            && let Some(at) =
+                (calls.iter()).position(|(queued, call)| *queued == id && call.is_some())
         {
             calls.remove(at);
             return true;

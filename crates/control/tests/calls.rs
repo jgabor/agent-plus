@@ -622,9 +622,8 @@ fn calls_that_a_guest_makes_and_gives_up_on_without_end_leave_nothing_queued() {
     }
     chain.call(1001, Call::List);
     fake.let_list();
-    let listed = [ToGuest::Agent("helper".into()), ToGuest::Done];
-    assert_eq!(chain.answer(2), listed);
-    assert_eq!(chain.answer(1001), listed);
+    assert_eq!(chain.answer(2), listed(&["helper"]));
+    assert_eq!(chain.answer(1001), listed(&["helper"]));
     assert!((3..=1000).all(|id| !chain.answered(id)));
     // The chain took the calls that still had a caller, and no other.
     assert_eq!(fake.lists(), lists + 2);
@@ -644,9 +643,8 @@ fn the_64_calls_that_a_guest_can_have_wait_at_once_are_each_answered() {
     }
     fake.wait_lists(1);
     fake.let_list();
-    let listed = [ToGuest::Agent("helper".into()), ToGuest::Done];
     for id in 1..=64 {
-        assert_eq!(chain.answer(id), listed);
+        assert_eq!(chain.answer(id), listed(&["helper"]));
     }
     chain.end();
 }

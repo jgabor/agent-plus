@@ -2847,7 +2847,8 @@ fn vm_owner_process() {
     let mut recorder = ModelRecorder::new(
         "probe-1".to_owned(),
         &model_dir,
-        Some(ap::paths::directory_id(&File::open(&model_dir).unwrap()).unwrap()),
+        // Only a case that attacks the lockfile has the directory.
+        model_attack.then(|| ap::paths::directory_id(&File::open(&model_dir).unwrap()).unwrap()),
         Harness::Claude,
         Some("opus".to_owned()),
     );

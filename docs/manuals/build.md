@@ -202,8 +202,8 @@ harness needs them, such as `MODE` for Claude Code and `PLUGIN` for Codex.
 A change rebuilds only the layers made from what changed, and the others come
 from the store. A new `SYSTEM` rebuilds the configuration layer. A new
 `PLUGIN` under Codex rebuilds that layer and the plugin's own. A change to an
-`MCP <source>` rebuilds its own layer, and the configuration layer too when
-its servers change there.
+`MCP <source>` rebuilds its own layer, and can rebuild the configuration layer
+too.
 
 [`COMPRESSION`](../reference/agentfile/_index.md) sets the zstd level of the
 layers this Agentfile builds, 3 by default. The store keys a layer by its

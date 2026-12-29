@@ -414,6 +414,11 @@ impl<'a> Agent<'a> {
         if self.replacing.dirs.contains(path) {
             return Ok(head);
         }
+        // Nothing lands there, and the walk goes no deeper, which the stack
+        // couldn't hold.
+        if head.is_none() && host.too_long(self.dir, path) {
+            return Ok(None);
+        }
         // Git keeps no `.git`, and the agent's history comes as commits.
         // Only what the agent touched is looked up among your files.
         let untouched = yours && !recorded && !swept && !removed;
@@ -604,7 +609,7 @@ fn read_beneath(dir: &Path, path: &str) -> io::Result<Option<Content>> {
     };
     let metadata = File::from(fd.try_clone()?).metadata()?;
     if metadata.is_symlink() {
-        let mut target = vec![0; libc::PATH_MAX as usize];
+        let mut target = vec![0; PATH_MAX];
         // SAFETY: the empty name is NUL-terminated, and `target` has room
         // for the length passed.
         let len = unsafe {

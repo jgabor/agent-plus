@@ -456,6 +456,9 @@ fn again<T>(
     }
 }
 
+/// How long a path the kernel takes in one call can be, with its NUL.
+const PATH_MAX: usize = libc::PATH_MAX as usize;
+
 /// `RESOLVE_NO_SYMLINKS` and `RESOLVE_NO_MAGICLINKS`, from
 /// `<linux/openat2.h>`.
 const NO_SYMLINKS: u64 = 0x04 | 0x02;
@@ -519,6 +522,8 @@ struct Host {
     /// Opened with [`O_PATH`], because you may be able to search it and not
     /// list it.
     root: Option<OwnedFd>,
+    /// How long the path of `root` is.
+    len: usize,
     /// While `ap apply` changes your files, its journal.
     journal: Option<std::cell::RefCell<Journal>>,
     /// Each directory that [`Host::in_git`] looked at, and whether it is a
@@ -534,8 +539,9 @@ impl Host {
         let name = CString::new(root.as_os_str().as_bytes()).map_err(io::Error::other)?;
         let flags = O_PATH | libc::O_DIRECTORY;
         match openat2(libc::AT_FDCWD, &name, flags, NO_SYMLINKS) {
-            Ok(root) => Ok(Host {
-                root: Some(root),
+            Ok(fd) => Ok(Host {
+                root: Some(fd),
+                len: root.as_os_str().len(),
                 ..Host::default()
             }),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Host::default()),
@@ -547,19 +553,53 @@ impl Host {
     }
 
     /// Opens `path` with `flags`, or `None` if you have nothing there that
-    /// a path with no symlink in it reaches.
+    /// a path with no symlink in it reaches. A name too long for your
+    /// filesystem is no entry of yours. A path too long for one call is
+    /// opened in parts, so that a symlink beyond the first is found too.
     fn open(&self, path: &[u8], flags: i32) -> io::Result<Option<OwnedFd>> {
         let Some(root) = &self.root else {
             return Ok(None);
         };
-        let name = CString::new(path).map_err(io::Error::other)?;
-        match openat2(root.as_raw_fd(), &name, flags | libc::O_NOFOLLOW, BENEATH) {
-            Ok(fd) => Ok(Some(fd)),
-            Err(error) => match error.raw_os_error() {
-                Some(libc::ENOENT | libc::ENOTDIR | libc::ELOOP | libc::EXDEV) => Ok(None),
-                _ => Err(error),
-            },
+        let open = |dir: &OwnedFd, path: &[u8], flags: i32| {
+            let name = CString::new(path).map_err(io::Error::other)?;
+            match openat2(dir.as_raw_fd(), &name, flags | libc::O_NOFOLLOW, BENEATH) {
+                Ok(fd) => Ok(Some(fd)),
+                Err(error) => match error.raw_os_error() {
+                    Some(
+                        libc::ENOENT
+                        | libc::ENOTDIR
+                        | libc::ELOOP
+                        | libc::EXDEV
+                        | libc::ENAMETOOLONG,
+                    ) => Ok(None),
+                    _ => Err(error),
+                },
+            }
+        };
+        let (mut above, mut path) = (None, path);
+        while path.len() >= PATH_MAX {
+            let (first, rest) = split(&path[..PATH_MAX]);
+            let dir = open(
+                above.as_ref().unwrap_or(root),
+                first,
+                O_PATH | libc::O_DIRECTORY,
+            )?;
+            if dir.is_none() {
+                return Ok(None);
+            }
+            above = dir;
+            path = &path[PATH_MAX - rest.len()..];
         }
+        open(above.as_ref().unwrap_or(root), path, flags)
+    }
+
+    /// Whether `path`, where the agent wrote a file or symlink, is too long
+    /// on your host, or in the share's pending directory, `dir`. A directory
+    /// there must leave room for any name in it, so that what is beside a
+    /// file that lands, or that stays pending, is never too long either.
+    fn too_long(&self, dir: &Path, path: &[u8]) -> bool {
+        let root = self.len.max(tree_file(dir, b"").as_os_str().len());
+        root + 1 + split(path).0.len() + 1 + libc::NAME_MAX as usize >= PATH_MAX
     }
 
     /// What you have at `path`, as itself if it is a symlink.
@@ -573,18 +613,13 @@ impl Host {
     /// Whether the entry at `path` is a `.git`, by a name that matches it
     /// folded, or by a second name that your filesystem gives yours, as vfat
     /// gives it `GIT~1`. Both stay open while they are compared, because vfat
-    /// can number a file anew once nothing holds it. A name too long for your
-    /// filesystem is no entry of yours.
+    /// can number a file anew once nothing holds it.
     fn is_git(&self, path: &[u8]) -> io::Result<bool> {
         let (dir, name) = split(path);
         if is_dot_git(name) {
             return Ok(true);
         }
-        let if_it_fits = |opened: io::Result<Option<OwnedFd>>| match opened {
-            Err(error) if error.raw_os_error() == Some(libc::ENAMETOOLONG) => Ok(None),
-            opened => opened,
-        };
-        let Some(dir) = if_it_fits(self.dir(dir, O_PATH))? else {
+        let Some(dir) = self.dir(dir, O_PATH)? else {
             return Ok(false);
         };
         let dir = Host {
@@ -594,7 +629,7 @@ impl Host {
         let Some(git) = dir.open(b".git", O_PATH)?.map(File::from) else {
             return Ok(false);
         };
-        let Some(entry) = if_it_fits(dir.open(name, O_PATH))?.map(File::from) else {
+        let Some(entry) = dir.open(name, O_PATH)?.map(File::from) else {
             return Ok(false);
         };
         let (yours, found) = (git.metadata()?, entry.metadata()?);
@@ -627,7 +662,7 @@ impl Host {
         };
         let metadata = File::from(fd.try_clone()?).metadata()?;
         if metadata.is_symlink() {
-            let mut target = vec![0; libc::PATH_MAX as usize];
+            let mut target = vec![0; PATH_MAX];
             // SAFETY: the empty name is NUL-terminated, and `target` has
             // room for the length passed.
             let len = unsafe {
@@ -1989,6 +2024,9 @@ fn verdict(
                 "it is a {kind}, and special files are never applied"
             ));
         }
+        View::Agent(Entry::File { .. } | Entry::Symlink { .. }) if host.too_long(dir, path) => {
+            return skipped("its path is too long");
+        }
         View::Agent(Entry::Symlink { target }) => {
             if let Some(why) = leaves(records, host, path, target)? {
                 return skipped(why);
@@ -2139,7 +2177,8 @@ fn line(out: &mut Vec<u8>, what: &str, path: &[u8], why: &str) {
 }
 
 /// Removes every file in the tree at or beneath `path` but those in `keep`,
-/// and every directory left empty, and returns whether anything is left.
+/// and every directory left empty, and returns whether anything is left. A
+/// directory that holds none of those goes whole, however deep it is.
 fn prune_tree(tree: &Path, path: &[u8], keep: &BTreeSet<Vec<u8>>) -> io::Result<bool> {
     let mut left = false;
     for entry in fs::read_dir(tree.join(bytes_path(path)))? {
@@ -2149,9 +2188,10 @@ fn prune_tree(tree: &Path, path: &[u8], keep: &BTreeSet<Vec<u8>>) -> io::Result<
         join(&mut child, name.as_bytes());
         let at = tree.join(bytes_path(&child));
         if entry.file_type()?.is_dir() {
-            match prune_tree(tree, &child, keep)? {
+            let holds = keep.range(branch::below(&child)).next().is_some();
+            match holds && prune_tree(tree, &child, keep)? {
                 true => left = true,
-                false => fs::remove_dir(at)?,
+                false => store::remove_tree(at)?,
             }
         } else if keep.contains(&child) {
             left = true;

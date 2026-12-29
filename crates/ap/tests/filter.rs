@@ -861,6 +861,25 @@ fn a_font_size_that_could_hide_a_question_on_mintty_is_removed() {
     assert_passes(b"\x1b]7771;?;65\x07");
 }
 
+// spec(Run): Any OSC 60 is removed too, except the query that BEL or `ESC \` ends right after the `60`, because the font size it sets on Contour could make that question unreadable.
+#[test]
+fn a_font_size_that_could_hide_a_question_on_contour_is_removed() {
+    // Contour reads the size in hundredths of a point, and the fonts after it.
+    for rest in [";1", ";100", ";100;monospace", ";;Symbols", ";", ";?", "?"] {
+        for (start, end) in [("\x1b]", "\x07"), ("\u{9d}", "\u{9c}")] {
+            assert_filters(format!("a{start}60{rest}{end}b").as_bytes(), b"ab");
+        }
+    }
+    assert_filters(b"a\x1b]60;100\x1b\\b", b"ab");
+    assert_filters(b"a\x1b]60\n;100\x07b", b"ab");
+    assert_filters(b"a\x1b]60\n\x07b", b"ab");
+    assert_filters(b"a\x1b]60\x9cb", b"a\x9cb");
+    // The query, which xterm answers with the features it allows.
+    assert_passes(b"\x1b]60\x07");
+    assert_passes(b"\x1b]60\x1b\\");
+    assert_passes(b"\x1b]6;100\x07\x1b]61;allowFontOps\x07\x1b]600;100\x07");
+}
+
 // spec(Run): Any OSC 720 or 721 is removed too, because the scrolling it does on rxvt-unicode could move that question out of view.
 #[test]
 fn scrolling_that_could_hide_a_question_on_rxvt_unicode_is_removed() {
@@ -1315,7 +1334,7 @@ fn sixel_graphics_and_other_lookalikes_pass() {
 }
 
 /// What the filter removes after an 8-bit introducer. A CSI ends by itself.
-const REMOVED: [(u8, &str); 27] = [
+const REMOVED: [(u8, &str); 28] = [
     (0x9b, "20t"),
     (0x9b, "21t"),
     (0x9b, "1337n"),
@@ -1325,6 +1344,7 @@ const REMOVED: [(u8, &str); 27] = [
     (0x9d, "1337;Copy=:aGk="),
     (0x9d, "21;a=?"),
     (0x9d, "50;cursor"),
+    (0x9d, "60;100"),
     (0x9d, "701;C"),
     (0x9d, "710;x:5x7"),
     (0x9d, "720;50"),

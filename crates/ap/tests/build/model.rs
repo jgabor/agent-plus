@@ -1,5 +1,7 @@
 use super::harness::{Settling, anthropic, listed};
 use super::*;
+use agentfile::Harness;
+use ap::session::ModelRecorder;
 
 // spec(EFFORT): A level the harness doesn't accept is a build warning, and the adapter uses the nearest lower level, or the harness's lowest level if none is lower.
 #[test]
@@ -360,4 +362,67 @@ fn update_drops_the_model_line() {
         settling.lockfile().unwrap(),
         format!("LOCK 1\nHARNESS claude 2.1.311 {}\n", listed(&digest))
     );
+}
+
+// spec(MODEL): When another directory has taken the place of that one since the build, `ap` adds no `MODEL` line to its lockfile, says so on standard error, and goes on with the run.
+// spec(MODEL): A directory that you made again, such as by cloning its repository again, is another one until you build the agent again.
+#[test]
+fn a_session_adds_no_model_to_a_directory_that_replaced_the_agents() {
+    let scratch = Scratch::new("model-moved");
+    let agentfile = "AGENT claude:2.1.3\nOS minimal\n";
+    let [notes, coder] = ["notes", "coder"].map(|name| {
+        let dir = scratch.project(name, agentfile);
+        scratch.build(&dir, &[]);
+        dir
+    });
+    let old = notes.with_file_name("old");
+    let lockfile = |dir: &Path| fs::read_to_string(dir.join("Agentfile.lock")).unwrap();
+    let unrecorded = lockfile(&notes);
+    assert_eq!(lockfile(&coder), unrecorded);
+    // What a session of `notes` says when its harness reports `model`.
+    let session = |model: &str| {
+        let agent = scratch.agent("notes");
+        let directory = Path::new(&agent.directory);
+        ModelRecorder::new("notes-1".to_owned(), directory, Harness::Claude, None)
+            .report(model.as_bytes())
+    };
+    let refused = |said: Option<String>| {
+        let said = said.expect("the session said nothing");
+        assert!(!said.contains('\n'), "{said:?}");
+        assert!(
+            said.contains("notes-1 couldn't update Agentfile.lock")
+                && said.contains("build the agent again"),
+            "{said}"
+        );
+    };
+
+    fs::rename(&notes, &old).unwrap();
+    fs::rename(&coder, &notes).unwrap();
+    let said = session("first");
+    assert_eq!(lockfile(&notes), unrecorded, "{said:?}");
+    refused(said);
+
+    // Its `MODEL` line is still compared.
+    let recorded = format!("{unrecorded}MODEL - first\n");
+    fs::write(notes.join("Agentfile.lock"), &recorded).unwrap();
+    assert_eq!(session("first"), None);
+    assert!(session("second").unwrap().contains("differs from first"));
+    assert_eq!(lockfile(&notes), recorded);
+
+    // The directory that the agent was built from takes the line.
+    fs::rename(&notes, &coder).unwrap();
+    fs::rename(&old, &notes).unwrap();
+    assert!(session("first").unwrap().contains("recorded model first"));
+    assert_eq!(lockfile(&notes), recorded);
+
+    // Made again with the same files, while the first one still has its inode.
+    fs::rename(&notes, &old).unwrap();
+    fs::create_dir(&notes).unwrap();
+    fs::copy(old.join("Agentfile"), notes.join("Agentfile")).unwrap();
+    fs::write(notes.join("Agentfile.lock"), &unrecorded).unwrap();
+    refused(session("first"));
+    assert_eq!(lockfile(&notes), unrecorded);
+    scratch.build(&notes, &[]);
+    assert!(session("first").unwrap().contains("recorded model first"));
+    assert_eq!(lockfile(&notes), recorded);
 }

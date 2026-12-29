@@ -413,7 +413,7 @@ mod tests {
                 false,
             ),
             (&["notes"], r#"{"command": "notes", "cwd": "/"}"#, true),
-            (&["notes"], r#"{"command": "notes", "cwd": "/proc"}"#, false),
+            (&["notes"], r#"{"command": "notes", "cwd": "/usr"}"#, false),
             (&["notes"], r#"{"command": "notes", "cwd": "."}"#, true),
             (
                 &["notes"],

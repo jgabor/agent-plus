@@ -1183,14 +1183,18 @@ fn run_agent(
     let reports = lookups.reports(REPORTS_WAIT);
     // What the network process said comes before its report.
     drop(said);
-    if let Some(report) = ap::network::report(network, &reports) {
-        // As with the run's own output, a failed write doesn't change how
-        // the run ends.
-        let _ = output::stderr().write_all(report.as_bytes());
-    }
+    let mut said_last = ap::network::report(network, &reports)
+        .unwrap_or_default()
+        .into_bytes();
     // Last, so that nothing of this run's own reads as a called run's.
     if let Some(held_back) = held_back {
-        held_back.show(&mut output::stderr());
+        held_back.show(&mut said_last);
+    }
+    if !said_last.is_empty() {
+        // As with the run's own output, a failed write doesn't change how
+        // the run ends.
+        let said_last = [output::after_guest().into_bytes(), said_last].concat();
+        let _ = output::stderr().write_all(&said_last);
     }
     ended
 }
@@ -2595,21 +2599,17 @@ fn wrapped(text: &str, columns: u16) -> Vec<String> {
 }
 
 /// The row `row` of a terminal, cleared, with `line`, from [`wrapped`], on
-/// it. It first ends any string sequence that the guest began, with ST, because
-/// kitty ends one at no other escape and would read this as the rest of it.
-/// Then it ends any synchronized update, in which the terminal would draw
-/// nothing of this until it timed out. Next it saves the cursor and how text
-/// is drawn, and puts them back after. In between, the cursor's position
-/// counts from the top of the screen, and text is drawn in ASCII, in the
-/// primary font, white on black, whatever the guest set. SGR 10 selects the
-/// font, because after SGR 12 a Linux console that isn't in UTF-8 sets the
-/// high bit of each letter, even after SI. That console doesn't save the font
-/// with the cursor, so it isn't put back. The colors are exact, because the
+/// it. It first ends what the guest left open. Next it saves the cursor and how
+/// text is drawn, and puts them back after. In between, the cursor's position
+/// counts from the top of the screen, and text is drawn plain, but white on
+/// black. A Linux console doesn't save the font with the cursor, so
+/// [`output::PLAIN`]'s isn't put back. The colors are exact, because the
 /// guest can redefine your terminal's default colors (OSC 10 and 11) and its
 /// palette (OSC 4), and could make the text one color with what is behind it.
 fn line_on(row: u16, line: &str) -> String {
+    let (end_open, plain) = (output::END_OPEN, output::PLAIN);
     format!(
-        "\x1b\\\x1b[?2026l\x1b7\x1b[?6l\x1b[0;10m\x1b(B\x0f\x1b[{row};1H\x1b[2K\
+        "{end_open}\x1b7\x1b[?6l{plain}\x1b[{row};1H\x1b[2K\
          \x1b[38;2;255;255;255;48;2;0;0;0m{line}\x1b8"
     )
 }

@@ -1075,7 +1075,6 @@ fn a_claude_code_manifest_refuses_what_claude_code_refuses() {
     assert_eq!(source.problem(CLAUDE_CODE), Problem::Missing("name"));
 }
 
-// spec(PLUGIN): A file that a manifest reaches twice, such as a default location that it names again, is read once, as the first component that reached it.
 /// Each kind of skill that breaks the Agent Skills specification: its folder,
 /// its `SKILL.md`, and how the error or the warning names what is wrong.
 const BROKEN_SKILLS: [(&str, &str, &str); 12] = [
@@ -1253,6 +1252,7 @@ fn a_skill_whose_shown_name_is_too_long_for_claude_code_is_an_error() {
     }
 }
 
+// spec(PLUGIN): A file that a manifest reaches twice, such as a default location that it names again, is read once, as the first component that reached it.
 // spec(PLUGIN): Except in `.codex-plugin/plugin.json`, a skill inside a skill read before belongs to it, so the order of a Claude Code manifest's `skills` matters: `["./extra/a", "./extra/a/sub"]` gives the skill `a`, and `["./extra/a/sub", "./extra/a"]` gives `sub` and `a`.
 #[test]
 fn a_file_is_read_as_one_component_at_most() {
@@ -1833,7 +1833,7 @@ fn two_components_with_one_name_are_an_error_that_names_both() {
 #[test]
 fn each_error_names_its_file() {
     let bad_skill = Source::new(&[("skills/a/SKILL.md", "no front matter")]);
-    match bad_skill.read(Harness::Claude) {
+    match bad_skill.read(Harness::Codex) {
         Err(error @ Error::Skill(_)) => {
             assert!(error.to_string().contains("skills/a/SKILL.md"), "{error}")
         }
@@ -1842,7 +1842,7 @@ fn each_error_names_its_file() {
     let bad_root_skill = Source::new(&[("SKILL.md", &skill("other"))]);
     assert!(
         bad_root_skill
-            .read(Harness::Claude)
+            .read(Harness::Codex)
             .unwrap_err()
             .to_string()
             .contains("SKILL.md")
@@ -1969,16 +1969,8 @@ fn an_endless_file_is_read_one_byte_past_its_bound() {
     assert_eq!(taken, json);
 
     let (read, taken) = endless("skills/s/SKILL.md");
-    assert!(
-        matches!(
-            &read,
-            Err(Error::Skill(skill::Error::Invalid {
-                problem: skill::Problem::TooLong,
-                ..
-            }))
-        ),
-        "{read:?}"
-    );
+    let fault = read.unwrap().skills.remove(0).fault;
+    assert_eq!(fault, Some(skill::Problem::TooLong));
     assert_eq!(taken, front_matter);
 
     // A subagent's name comes from its front matter, so no more of its file
@@ -2372,7 +2364,9 @@ fn a_broken_component_fails_the_whole_plugin_and_names_its_file() {
         for (path, text) in &sound {
             source = source.with(path, text);
         }
-        for target in BOTH {
+        // Claude Code loads the broken skill, which gets a warning instead.
+        let is_loaded = |target| target == Harness::Claude && path.ends_with("SKILL.md");
+        for target in BOTH.into_iter().filter(|target| !is_loaded(*target)) {
             let error = source.read(target).unwrap_err();
             assert!(error.to_string().contains(named), "{error}");
         }

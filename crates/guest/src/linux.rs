@@ -93,7 +93,7 @@ const SOCK_CLOEXEC: c_int = 0o2000000;
 const SOCK_NONBLOCK: c_int = 0o4000;
 /// How long virtio-mem may take to bring the desktop's memory online, and
 /// how long one wait on its uevents lasts before re-checking.
-const MEMORY_WAIT: Duration = Duration::from_secs(30);
+const MEMORY_WAIT: Duration = Duration::from_secs(120);
 const MEMORY_POLL: c_int = 50;
 const SIOCADDRT: c_ulong = 0x890b;
 const SIOCGIFFLAGS: c_ulong = 0x8913;
@@ -1425,14 +1425,7 @@ fn grow_memory_by_virtio(blocks: &Path, mapped: u64, size: u64) -> io::Result<()
             ));
         };
         let wait = remaining.as_millis().min(MEMORY_POLL as u128) as c_int;
-        let mut fd = PollFd {
-            fd: uevents.as_raw_fd(),
-            events: POLLIN,
-            revents: 0,
-        };
-        // SAFETY: `fd` is one valid `PollFd`.
-        let ready = unsafe { poll(&raw mut fd, 1, wait) };
-        if ready > 0 {
+        if poll_retrying(&mut [waiting_on(uevents.as_fd())], wait)? {
             while matches!(uevents.read(&mut scratch), Ok(n) if n > 0) {}
         }
     }
@@ -1462,8 +1455,8 @@ fn open_uevents() -> io::Result<File> {
 }
 
 /// Brings any offline memory block online, and returns the total bytes of
-/// online memory blocks. Counts blocks by directory entry rather than from
-/// index 0, so it works whatever physical address memory starts at.
+/// online memory blocks. Counts blocks by directory entry rather than
+/// assuming contiguous indices from 0.
 fn online_blocks(blocks: &Path, size: u64) -> io::Result<u64> {
     let mut online = 0;
     for entry in fs::read_dir(blocks)? {

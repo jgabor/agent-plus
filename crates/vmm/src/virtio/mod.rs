@@ -4,6 +4,6 @@ mod mem;
 mod mmio;
 mod queue;
 
-pub use mem::{BLOCK_SIZE, Mem};
+pub use mem::Mem;
 pub use mmio::Transport;
 pub use queue::{Buffer, Chain, Queue, QueueError};

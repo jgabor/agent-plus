@@ -17,7 +17,7 @@ const REQUESTS: usize = 0;
 /// The default granularity at which blocks are plugged or unplugged: 2 MiB,
 /// matching the virtio-mem convention and dividing Linux's 128 MiB memory
 /// blocks evenly.
-pub const BLOCK_SIZE: u64 = 2 << 20;
+const BLOCK_SIZE: u64 = 2 << 20;
 
 const CONFIG_SIZE: usize = 56;
 const PLUGGED_SIZE_OFFSET: usize = 40;
@@ -45,11 +45,10 @@ const STATE_MIXED: u16 = 2;
 pub struct Mem {
     transport: Transport,
     addr: u64,
-    block_size: u64,
     region_size: u64,
     plugged_size: u64,
     requested_size: u64,
-    /// One entry per block of `block_size` bytes: true when plugged.
+    /// One entry per block of [`BLOCK_SIZE`] bytes: true when plugged.
     blocks: Vec<bool>,
 }
 
@@ -59,24 +58,18 @@ impl Mem {
     /// `region_size` must be multiples of [`BLOCK_SIZE`], and their sum must
     /// fit in `u64`.
     pub fn new(addr: u64, region_size: u64) -> Self {
-        Self::with_block_size(addr, region_size, BLOCK_SIZE)
-    }
-
-    fn with_block_size(addr: u64, region_size: u64, block_size: u64) -> Self {
-        assert!(block_size.is_power_of_two());
-        assert!(addr.is_multiple_of(block_size));
-        assert!(region_size.is_multiple_of(block_size));
+        assert!(addr.is_multiple_of(BLOCK_SIZE));
+        assert!(region_size.is_multiple_of(BLOCK_SIZE));
         assert!(addr.checked_add(region_size).is_some());
-        let count = usize::try_from(region_size / block_size).expect("block count fits in usize");
+        let count = usize::try_from(region_size / BLOCK_SIZE).expect("block count fits in usize");
         let mut config = vec![0; CONFIG_SIZE];
-        config[0..8].copy_from_slice(&block_size.to_le_bytes());
+        config[0..8].copy_from_slice(&BLOCK_SIZE.to_le_bytes());
         config[16..24].copy_from_slice(&addr.to_le_bytes());
         config[24..32].copy_from_slice(&region_size.to_le_bytes());
         config[32..40].copy_from_slice(&region_size.to_le_bytes());
         Self {
             transport: Transport::new(DEVICE_ID, 0, config, 1, QUEUE_SIZE),
             addr,
-            block_size,
             region_size,
             plugged_size: 0,
             requested_size: 0,
@@ -98,7 +91,8 @@ impl Mem {
     }
 
     /// How many bytes the guest has plugged so far.
-    pub fn plugged_size(&self) -> u64 {
+    #[cfg(test)]
+    fn plugged_size(&self) -> u64 {
         self.plugged_size
     }
 
@@ -155,10 +149,10 @@ impl Mem {
             return None;
         }
         let offset = addr.checked_sub(self.addr)?;
-        if !offset.is_multiple_of(self.block_size) {
+        if !offset.is_multiple_of(BLOCK_SIZE) {
             return None;
         }
-        let first = usize::try_from(offset / self.block_size).ok()?;
+        let first = usize::try_from(offset / BLOCK_SIZE).ok()?;
         let last = first.checked_add(usize::from(count))?;
         (last <= self.blocks.len()).then_some(first..last)
     }
@@ -170,7 +164,7 @@ impl Mem {
         if self.blocks[range.clone()].iter().any(|plugged| *plugged) {
             return RESP_ERROR;
         }
-        let added = u64::from(count) * self.block_size;
+        let added = u64::from(count) * BLOCK_SIZE;
         if self.plugged_size + added > self.requested_size {
             return RESP_NACK;
         }
@@ -188,7 +182,7 @@ impl Mem {
         if self.blocks[range.clone()].iter().any(|plugged| !*plugged) {
             return RESP_ERROR;
         }
-        let removed = u64::from(count) * self.block_size;
+        let removed = u64::from(count) * BLOCK_SIZE;
         self.blocks[range].fill(false);
         self.plugged_size -= removed;
         self.transport

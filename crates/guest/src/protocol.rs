@@ -63,8 +63,10 @@ pub const COMPUTER_PORT: u32 = 1028;
 /// The vsock port that a program in the guest connects to on the host, once
 /// for each call of another agent that it asks the host for.
 pub const CALL_PORT: u32 = 1029;
-/// The vsock port that the init connects to on an arm64 desktop guest to ask
-/// the host's virtio-mem device to grow the guest's memory.
+/// The vsock port that an arm64 desktop guest connects to to ask the host's
+/// virtio-mem device to grow the guest's memory. Any guest process can
+/// connect, so the caller isn't trusted; growing up to the already-mapped
+/// desktop limit is already reachable by opening the display.
 pub const MEMORY_PORT: u32 = 1030;
 /// The most bytes of key names or of text that one computer-use request
 /// carries.

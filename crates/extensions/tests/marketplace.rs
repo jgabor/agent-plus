@@ -618,6 +618,30 @@ fn a_merged_plugin_reads_as_one_with_that_manifest() {
     assert_eq!(commands, ["b", "a"]);
 }
 
+/// A manifest's limit is for what a publisher wrote, so the space between
+/// what the entry sets isn't in the one that is made of it.
+#[test]
+fn a_compact_entry_near_the_limit_is_read_with_its_plugin() {
+    let groups = vec![r#"{"hooks":[]}"#; 15_000].join(",");
+    let events = format!(r#"{{"Stop":[{groups}]}}"#);
+    let indented = json::text(&json::parse(&events).unwrap(), Layout::Indented);
+    assert!(indented.len() > MAX_FILE, "{}", indented.len());
+    let claude_code = format!(r#""hooks":{events}"#);
+    let codex = format!(r#""hooks":{{"hooks":{events}}}"#);
+    for (format, target, keys, files) in [
+        (Format::ClaudeCode, Harness::Claude, &claude_code, &[][..]),
+        (Format::ClaudeCode, Harness::Claude, &claude_code, &[MANIFEST]),
+        (Format::Codex, Harness::Codex, &codex, &[]),
+    ] {
+        let merged = merge_for(format, target, "./p", keys, files);
+        let merged = merged.unwrap_or_else(|error| panic!("{error}"));
+        let merged = merged.expect("the hooks add something");
+        let read = plugin::read("p", [merged.file], target, |_| Ok(&*merged.manifest));
+        let read = read.unwrap_or_else(|error| panic!("{format:?}, {files:?}: {error}"));
+        assert_eq!(read.hooks.len(), 15_000, "{format:?}, {files:?}");
+    }
+}
+
 #[test]
 fn an_empty_or_parent_source_is_no_bare_name_under_the_plugin_root() {
     for source in ["", ".."] {

@@ -3002,8 +3002,9 @@ fn antigravity_s_key_host_refuses_a_form() {
         assert!(answer.is_ok(), "{target} {headers}: {answer:?}");
     }
 
-    // Google reads each as a form, except the one after another type, which
-    // it ignores, and the last, whose folded line the check can't read.
+    // Google reads each as a form, with two exceptions. It ignores a second
+    // `Content-Type`, and it reads the upload headers only in an upload. The
+    // check can't read the last one's folded line.
     let passed: Vec<_> = [
         "Content-Type: application/x-www-form-urlencoded",
         "content-type:APPLICATION/X-WWW-Form-Urlencoded",

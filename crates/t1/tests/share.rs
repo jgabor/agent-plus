@@ -1126,6 +1126,7 @@ fn a_copy_on_write_share_keeps_the_agent_s_changes_until_they_are_discarded() {
 /// From #3189: the agent syncs nothing itself here, so all that syncs its
 /// files is the run's end.
 // spec(SHARE): Before `ap run` exits, it writes each file the agent changed in a copy-on-write share to disk, apart from git-ignored ones, so that a power loss after the run can't empty one that `ap apply` then applies.
+// spec(SHARE): It also writes the list of the agent's changes there, deletions and renames included, so that `ap diff` still shows them after a power loss.
 #[test]
 fn what_the_agent_wrote_is_on_disk_once_the_run_ends() {
     let scratch = scratch("synced");
@@ -1143,7 +1144,14 @@ fn what_the_agent_wrote_is_on_disk_once_the_run_ends() {
     let mut strace = Command::new("strace");
     // Only the calls it traces stop, so the VM runs at its own speed.
     strace
-        .args(["-f", "-qq", "-y", "--seccomp-bpf", "-e", "trace=fsync"])
+        .args([
+            "-f",
+            "-qq",
+            "-y",
+            "--seccomp-bpf",
+            "-e",
+            "trace=fsync,fdatasync",
+        ])
         .args(["-e", "status=successful", "-o"])
         .arg(&trace)
         .arg("--")
@@ -1167,10 +1175,18 @@ fn what_the_agent_wrote_is_on_disk_once_the_run_ends() {
     run.0.wait().unwrap();
 
     let text = fs::read_to_string(&trace).unwrap();
-    let tree = format!(".local/share/ap/pending/{name}/1/tree");
-    let tree = scratch.home.join(tree);
-    for path in ["change.txt", "new/deep/new.txt", "new/deep", "new", ""] {
-        let path = tree.join(path);
+    let pending = format!(".local/share/ap/pending/{name}/1");
+    let pending = scratch.home.join(pending);
+    for path in [
+        "tree/change.txt",
+        "tree/new/deep/new.txt",
+        "tree/new/deep",
+        "tree/new",
+        "tree",
+        "records",
+        "",
+    ] {
+        let path = pending.join(path);
         let path = path.to_str().unwrap().trim_end_matches('/');
         let name = format!("<{path}>");
         assert!(
@@ -1178,7 +1194,7 @@ fn what_the_agent_wrote_is_on_disk_once_the_run_ends() {
             "{path}: {text}"
         );
     }
-    assert!(!text.contains("/tree/built"), "{text}");
+    assert!(!text.contains("/tree/built/out"), "{text}");
 }
 
 // spec(SHARE): It can appear once and takes no destination: the path resolves against your current directory, it maps to `~/<directory name>`, and it becomes the working directory, ahead of any `WORKDIR` in the Agentfile.

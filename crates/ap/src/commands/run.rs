@@ -1155,7 +1155,8 @@ fn run_agent(
     recorded.status = ended.as_ref().copied().unwrap_or_else(Error::exit_code);
     drop(recorded);
     // Each share server ends once it has answered what the run process
-    // sent, and the run is active until then, so `ap run` exits after it.
+    // sent and synced its records, and the run is active until then, so
+    // `ap run` exits after it.
     let deadline = Instant::now() + SERVER_WAIT;
     for server in &mut servers {
         wait_or_kill(server, deadline);
@@ -1488,8 +1489,10 @@ impl ap::window::Desktop for ToDesktop {
 const REPORTS_WAIT: Duration = Duration::from_secs(2);
 
 /// How long a run whose run process has exited waits for its share servers
-/// to answer what it sent, before it kills them. A server answers one
-/// request at most by then, so only a hung one takes this long.
+/// to answer what it sent and sync the records of its copy-on-write shares,
+/// before it kills them. A server answers one request at most by then, so
+/// only a hung one takes this long, or one that syncs thousands of copies of
+/// your files, whose records stay unsynced.
 const SERVER_WAIT: Duration = Duration::from_secs(10);
 
 /// Waits for `child` to exit, and kills it if it hasn't by `deadline`.

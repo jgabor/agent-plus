@@ -1594,6 +1594,7 @@ fn the_captured_refs_are_synced_before_the_first_fsync_is_answered() {
 
 // The agent syncs nothing here, or nothing more, so a power loss after the
 // run would lose what the server didn't sync once the VMM hung up.
+// spec(SHARE): It also writes the list of the agent's changes there, deletions and renames included, so that `ap diff` still shows them after a power loss.
 #[test]
 fn the_records_are_synced_once_the_vmm_hangs_up() {
     let host = Tree::new("cow-hang-up");
@@ -2001,75 +2002,5 @@ fn a_changed_file_and_its_other_hard_links_have_different_inode_numbers() {
         guest.overwrite("link.txt", b"the agent's").unwrap();
         assert_eq!(guest.inode_of("link.txt"), link);
         assert_eq!(guest.inode_of(changed), shared);
-    }
-}
-
-#[test]
-fn zz_measure_hang_up() {
-    let env = |name: &str| std::env::var(name).unwrap_or_default();
-    if env("AP_MEASURE").is_empty() {
-        return;
-    }
-    let threads = 32;
-    for (label, dirs, files, theirs) in [
-        ("one file", 0usize, 1usize, false),
-        ("1000 new files in 1 dir", 1, 1000, false),
-        ("2000 new files in 1000 dirs", 1000, 2, false),
-        ("8000 new files in 4000 dirs", 4000, 2, false),
-        ("1000 of yours changed", 0, 1000, true),
-        ("5000 of yours changed", 0, 5000, true),
-    ] {
-        for round in 0..3 {
-            let host = Tree::new("cow-measure");
-            let pending = pending(&host);
-            let data = [7u8; 4096];
-            if theirs {
-                for file in 0..files {
-                    fs::write(host.root.join(format!("f{file}")), data).unwrap();
-                }
-            }
-            let mut guest = Guest::cow(&host.root, &pending);
-            let mut write = |guest: &mut Guest, parent: u64| {
-                for file in 0..files {
-                    let name = format!("f{file}");
-                    if theirs {
-                        guest.overwrite(&name, &data).unwrap();
-                    } else {
-                        let (_, handle) = guest.create(parent, name.as_bytes(), 0).unwrap();
-                        guest.write(handle, 0, &data).unwrap();
-                        guest.release(handle);
-                    }
-                }
-            };
-            if dirs == 0 {
-                write(&mut guest, 1);
-            }
-            for dir in 0..dirs {
-                let parent = guest.mkdir(1, format!("d{dir}").as_bytes()).unwrap();
-                write(&mut guest, parent);
-            }
-            let start = std::time::Instant::now();
-            drop(guest);
-            let hung = start.elapsed();
-            // As `ap::pending::sync_run` does after it.
-            let start = std::time::Instant::now();
-            let all: Vec<PathBuf> = walk(&pending.join("tree"))
-                .into_iter()
-                .map(|(name, _)| pending.join("tree").join(name))
-                .collect();
-            std::thread::scope(|scope| {
-                for part in all.chunks(all.len().div_ceil(threads)) {
-                    scope.spawn(move || {
-                        for path in part {
-                            File::open(path).unwrap().sync_all().unwrap();
-                        }
-                    });
-                }
-            });
-            println!(
-                "MEASURE {label} #{round}: hang-up {hung:?}, sync_run {:?}",
-                start.elapsed()
-            );
-        }
     }
 }

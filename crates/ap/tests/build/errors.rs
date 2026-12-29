@@ -1,3 +1,5 @@
+use std::ffi::OsStr;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::net::UnixListener;
 
 use super::hooks::plugin_hooks;
@@ -260,13 +262,16 @@ fn errors_name_the_agentfile_by_its_path() {
     );
 }
 
-// spec(Build): **Paths in messages.** A build's warnings and errors escape what approval prompts escape in the paths of the Agentfile, its lockfile, and its directory, and never quote those paths.
+// spec(Build): **Paths in messages.** A build's warnings and errors escape what approval prompts escape in the paths of the Agentfile, its lockfile, and its directory, and quote such a path only where they list grants.
 #[test]
 fn the_agentfiles_path_prints_escaped_in_build_messages() {
     let scratch = Scratch::new("escape-path");
-    let raw = "n\u{202e}o\x1b[8m\nte s";
+    let raw = "n\u{202e}o\x1b[8m\nt\u{200b}e s";
     let shown = agentfile::printable(raw);
     let agent = "AGENT claude\nOS minimal\n";
+    let hidden = |c: char| {
+        c != '\n' && (c.is_control() || agentfile::changes_direction(c) || agentfile::ignorable(c))
+    };
     // Builds `raw` with `args`, and gives what it printed on standard error.
     let build = |args: &[&str], code: i32| {
         let output = scratch.ap(&scratch.root, &[&["build", raw], args].concat());
@@ -274,7 +279,6 @@ fn the_agentfiles_path_prints_escaped_in_build_messages() {
         assert_eq!(output.status.code(), Some(code), "{message:?}");
         // Each message is one line, so a newline only ends one.
         assert_eq!(message.lines().count(), 1, "{message:?}");
-        let hidden = |c: char| c != '\n' && (c.is_control() || agentfile::changes_direction(c));
         assert!(!message.contains(hidden), "{message:?}");
         message
     };
@@ -295,6 +299,16 @@ fn the_agentfiles_path_prints_escaped_in_build_messages() {
     let unnamed = format!("ap: the directory name `{shown}` can't name an agent");
     starts(build(&[], 1), &unnamed);
 
+    // Without a terminal, the grants that nobody approved.
+    scratch.write_agentfile(&dir, agent);
+    let mut unapproved = scratch.ap_command(&scratch.root);
+    let output = unapproved.args(["build", raw, "-t", "notes"]).output();
+    let message = stderr(&output.unwrap());
+    let quoted = agentfile::print_argument(&format!("{raw}/Agentfile"));
+    let asks = format!("ap: {quoted} asks for these grants:\n");
+    assert!(message.contains(&asks), "{message:?} {asks:?}");
+    assert!(!message.contains(hidden), "{message:?}");
+
     // A warning, and with `--strict` an error.
     scratch.write_agentfile(&dir, &format!("{agent}ADD ./data\n"));
     fs::create_dir(dir.join("data")).unwrap();
@@ -313,6 +327,15 @@ fn the_agentfiles_path_prints_escaped_in_build_messages() {
     assert!(taken.contains(&format!("/{shown}")), "{taken:?}");
 
     // Files that can't be read.
+    for approval in fs::read_dir(scratch.store().join("approvals")).unwrap() {
+        fs::write(approval.unwrap().path(), "NOPE\n").unwrap();
+    }
+    let approval = build(named, 1);
+    starts(approval.clone(), "ap: the approval for ");
+    assert!(
+        approval.contains(&format!("/{shown}/Agentfile")),
+        "{approval:?}"
+    );
     let lockfile = dir.join("Agentfile.lock");
     fs::write(&lockfile, "NOPE\n").unwrap();
     starts(build(named, 1), &format!("{shown}/Agentfile.lock:1: "));
@@ -328,6 +351,19 @@ fn the_agentfiles_path_prints_escaped_in_build_messages() {
     fs::rename(dir.join("Agentfile"), dir.join("sub/agent")).unwrap();
     symlink("sub/agent", dir.join("Agentfile")).unwrap();
     starts(build(named, 1), &format!("ap: {shown}/Agentfile links to "));
+
+    // A link to a name that isn't UTF-8, which APFS refuses.
+    if cfg!(target_os = "linux") {
+        let name = OsStr::from_bytes(b"\x1b\xff");
+        fs::write(dir.join(name), agent).unwrap();
+        fs::remove_file(dir.join("Agentfile")).unwrap();
+        symlink(name, dir.join("Agentfile")).unwrap();
+        fs::remove_file(dir.join("Agentfile.lock")).unwrap();
+        let text = build(named, 1);
+        let name = agentfile::printable(&name.to_string_lossy());
+        let end = format!("/{shown}/{name} isn't UTF-8\n");
+        assert!(text.ends_with(&end), "{text:?} {end:?}");
+    }
 }
 
 // spec(Build): `ap build --strict` turns warnings into errors.

@@ -92,7 +92,7 @@ pub fn approve(
 ) -> Result<(), String> {
     // You may not have chosen the names either, so they show as they are.
     let shown = print_argument(shown);
-    let store = |error: io::Error| format!("ap: {error}");
+    let store = |error: io::Error| format!("ap: {}", agentfile::printable(&error.to_string()));
     let approved = approvals.get(agentfile).map_err(store)?;
     let keep = || match approved.as_ref() == Some(grants) {
         true => Ok(()),

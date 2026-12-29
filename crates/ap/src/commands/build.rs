@@ -749,6 +749,12 @@ fn build(args: &Args) -> Result<(String, Vec<String>), String> {
     let Some(directory) = context.to_str() else {
         return Err(failed(format_args!("{} isn't UTF-8", context.display())));
     };
+    let Some(agentfile_path) = agentfile.path().to_str().map(str::to_string) else {
+        return Err(failed(format_args!(
+            "{} isn't UTF-8",
+            agentfile.path().display()
+        )));
+    };
     let dir_name = &directory_name(context);
     let name = match &args.name {
         Some(name) if !::store::valid_name(name) => {
@@ -872,13 +878,6 @@ fn build(args: &Args) -> Result<(String, Vec<String>), String> {
         grants,
     };
     approving.approve()?;
-
-    let Some(agentfile_path) = agentfile.path().to_str().map(str::to_string) else {
-        return Err(failed(format_args!(
-            "{} isn't UTF-8",
-            agentfile.path().display()
-        )));
-    };
 
     // A run checks that each share source is still what it was.
     let mut kinds: Vec<::store::Kind> = Vec::new();

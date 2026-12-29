@@ -1725,7 +1725,8 @@ fn replay_reads_what_opencode_replays() {
 
 // spec(ap trace under OpenCode): A conversation that OpenCode copies into a new session, as `/fork` does, isn't in the transcript a second time.
 // spec(ap trace under OpenCode): A turn that only such a copy still has, as after you undo it in the first session, isn't in the transcript either.
-// spec(ap trace under OpenCode): When OpenCode answers in such a session before you prompt it there, the transcript leaves that answer out, and `ap trace` says so on standard error.
+// spec(ap trace under OpenCode): When OpenCode answers in such a session before you prompt it there, the transcript leaves that answer out.
+// spec(ap trace under OpenCode): `ap trace` says so on standard error, unless the answer has only tool calls, because OpenCode replays those with no ID.
 #[test]
 fn replay_leaves_out_what_opencode_copied_into_a_fork() {
     let (_turn, harness) = turn();
@@ -1773,7 +1774,6 @@ fn replay_leaves_out_what_opencode_copied_into_a_fork() {
     let replay = |resume: bool, kept: &[Json], fork: &[Json]| {
         let dir = temp_dir("fork");
         let options = Options {
-            read_model: true,
             resume,
             ..default_options(cwd)
         };
@@ -1813,8 +1813,11 @@ fn replay_leaves_out_what_opencode_copied_into_a_fork() {
         assert!(reply.contains("New answer"), "{reply}");
     }
 
-    // A fork that got no prompt adds nothing, and an answer in one is reported.
+    // A fork that got no prompt adds nothing, and an answer in one is reported,
+    // unless it looks like a copy.
     assert_eq!(replay(false, &source, &copies), (Vec::new(), false));
+    let called = [&copies[..], &[call("ses-fork")]].concat();
+    assert_eq!(replay(false, &source, &called), (Vec::new(), false));
     let answered = [&copies[..], &new[1..]].concat();
     assert_eq!(replay(false, &source, &answered), (Vec::new(), true));
 }

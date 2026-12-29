@@ -4985,7 +4985,9 @@ end.
   has, as after you undo it in the first session, isn't in the transcript
   either.
 - When OpenCode answers in such a session before you prompt it there, the
-  transcript leaves that answer out, and `ap trace` says so on standard error.
+  transcript leaves that answer out. `ap trace` says so on standard error,
+  unless the answer has only tool calls, because OpenCode replays those with
+  no ID.
 
 #### ap acp under OpenCode
 

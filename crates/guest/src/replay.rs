@@ -1340,19 +1340,14 @@ impl Replayer {
                     update: other,
                 });
                 match message.write() {
-                    Ok(line) => self.push_update_bytes(line.into_bytes(), !has_earlier, emit),
+                    Ok(line) => self.push_update_bytes(line.into_bytes(), !has_earlier),
                     Err(_) => self.left_out = true,
                 }
             }
         }
     }
 
-    fn push_update_bytes(
-        &mut self,
-        bytes: Vec<u8>,
-        keep_preamble: bool,
-        emit: &mut impl FnMut(Vec<u8>) -> bool,
-    ) {
+    fn push_update_bytes(&mut self, bytes: Vec<u8>, keep_preamble: bool) {
         if self.emitted_bytes.saturating_add(bytes.len()) > MAX_REPLAY_BYTES {
             self.overflowed = true;
             self.left_out = true;
@@ -1364,14 +1359,7 @@ impl Replayer {
                 turn.has_updates = true;
                 turn.updates.push(bytes);
             }
-            None if keep_preamble => {
-                if !self.options.read_model {
-                    self.flush_held_as_non_last(emit);
-                    self.emit_bytes(bytes, emit);
-                } else {
-                    self.preamble.push(bytes);
-                }
-            }
+            None if keep_preamble => self.preamble.push(bytes),
             None => {}
         }
     }

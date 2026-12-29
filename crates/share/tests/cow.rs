@@ -1071,6 +1071,8 @@ fn a_file_the_agent_has_open_still_changes_once_it_removes_or_replaces_it() {
         assert_eq!(mtime_of(&mut guest, node), 0);
         assert_eq!(mode_of(&mut guest, node), S_IFREG | 0o600);
     }
+    // A new size needs a handle that is open for writing, so it names one.
+    assert_eq!(guest.setattr(made, FATTR_SIZE, 0, 0), ENOENT);
     // What is at the name now is another file, and yours never changes.
     assert_eq!(mode_of(&mut guest, new), kept.0);
     assert_eq!(mtime_of(&mut guest, new), kept.1);

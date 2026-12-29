@@ -245,7 +245,7 @@ pub struct Located {
     pub path: PathBuf,
     /// The build context: the canonical directory that holds the Agentfile.
     pub context: PathBuf,
-    /// What [`::store::directory_id`] gave for the build context, before the
+    /// What [`ap::paths::directory_id`] gave for the build context, before the
     /// Agentfile was read.
     pub context_id: String,
     /// The Agentfile's text.
@@ -325,8 +325,9 @@ fn locate_inner(dir: Option<&Path>, limit: Option<usize>) -> Result<Option<Locat
     };
     // Before the read, so that a directory that takes this one's place later is
     // never recorded as the one that the agent was built from.
-    let context_id = fs::symlink_metadata(&context)
-        .map(|metadata| ::store::directory_id(&metadata))
+    let context_id = HostPath::recorded(context.join("Agentfile"))
+        .open_parent()
+        .and_then(|(dir, _)| ap::paths::directory_id(&dir))
         .map_err(|error| format!("ap: {}: {error}", context.display()))?;
     let shown = path.display();
     let bytes = read_bounded(&agentfile, limit)

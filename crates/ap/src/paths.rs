@@ -7,7 +7,7 @@ use std::fs::File;
 use std::io::{self, Write};
 use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
 
@@ -393,6 +393,57 @@ fn openat(dir: &File, name: &CStr, flags: libc::c_int) -> io::Result<File> {
     }
     // SAFETY: `openat` returned a new descriptor that nothing else owns.
     Ok(unsafe { File::from_raw_fd(fd) })
+}
+
+/// What tells the open directory `dir` from another one that takes its path:
+/// its inode number, and on Linux its creation time where the filesystem keeps
+/// one, because each btrfs subvolume has the same number, and ext4 gives a
+/// number out again. The device number is left out, because it can change when
+/// the host starts again.
+pub fn directory_id(dir: &File) -> io::Result<String> {
+    let inode = dir.metadata()?.ino();
+    #[cfg(target_os = "linux")]
+    if let Some((seconds, nanoseconds)) = created(dir)? {
+        return Ok(format!("{inode}:{seconds}.{nanoseconds:09}"));
+    }
+    Ok(inode.to_string())
+}
+
+/// When `file` was created, in seconds and nanoseconds, or `None` if its
+/// filesystem doesn't say. The standard library can't tell with musl.
+#[cfg(target_os = "linux")]
+fn created(file: &File) -> io::Result<Option<(i64, u32)>> {
+    /// The kernel's `struct statx`, which `libc` lacks for musl.
+    #[repr(C)]
+    struct Statx {
+        mask: u32,
+        _before: [u32; 19],
+        seconds: i64,
+        nanoseconds: u32,
+        _after: [u32; 41],
+    }
+    const _: () = assert!(size_of::<Statx>() == 256);
+    const STATX_BTIME: libc::c_uint = 0x800;
+    let mut stat = std::mem::MaybeUninit::<Statx>::zeroed();
+    // SAFETY: the descriptor is open, the name is a valid C string, and
+    // `statx` writes one `struct statx`, which is 256 bytes, through the
+    // pointer.
+    let read = unsafe {
+        libc::syscall(
+            libc::SYS_statx,
+            file.as_raw_fd(),
+            c"".as_ptr(),
+            libc::AT_EMPTY_PATH,
+            STATX_BTIME,
+            stat.as_mut_ptr(),
+        )
+    };
+    if read != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: the struct started zeroed, and holds only integers.
+    let stat = unsafe { stat.assume_init() };
+    Ok((stat.mask & STATX_BTIME != 0).then_some((stat.seconds, stat.nanoseconds)))
 }
 
 fn c_name(name: &[u8]) -> io::Result<CString> {

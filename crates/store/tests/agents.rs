@@ -146,7 +146,7 @@ fn a_record_is_written_in_the_agentfile_line_syntax() {
     let root = store_root("syntax");
     let agents = Agents::new(&root);
     let mut recorded = agent("notes", "/home/me/my notes", Vec::new());
-    recorded.directory_id = Some("7:1798572471".to_string());
+    recorded.directory_id = Some("7:1798572471.5".to_string());
     recorded.layers = vec![Layer {
         key: "key src".to_string(),
         digest: Layers::new(&root).put(b"src", 3).unwrap(),
@@ -169,7 +169,7 @@ fn a_record_is_written_in_the_agentfile_line_syntax() {
         fs::read_to_string(root.join("agents/notes")).unwrap(),
         format!(
             "EDITION 1\n\
-             DIRECTORY \"/home/me/my notes\" 7:1798572471\n\
+             DIRECTORY \"/home/me/my notes\" 7:1798572471.5\n\
              AGENTFILE \"/home/me/my notes/Agentfile\"\n\
              LAYER \"key src\" {digest} \"ADD ./src /work\"\n\
              KIND ./out directory\n\

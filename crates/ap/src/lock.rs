@@ -1005,8 +1005,8 @@ pub fn settle(
 /// canonical, and fails if a symlink is on the way there. Reads the lockfile
 /// in it non-blockingly as a regular file, and writes any new `MODEL` line
 /// there atomically without following a symlink at `path`. Fails instead of
-/// writing one unless [`store::directory_id`](::store::directory_id) gives
-/// `directory_id` for that directory.
+/// writing one unless [`paths::directory_id`] gives `directory_id` for
+/// that directory.
 pub fn record_model(
     path: &Path,
     directory_id: Option<&str>,
@@ -1048,7 +1048,7 @@ pub fn record_model(
     }
     match &lock.model {
         None => {
-            let found = ::store::directory_id(&dir.metadata().map_err(failed)?);
+            let found = paths::directory_id(&dir).map_err(failed)?;
             if directory_id != Some(found.as_str()) {
                 return Err(failed(io::Error::other(
                     "can't tell that this directory is the one the agent was built from. If it is, build the agent again",
@@ -1683,7 +1683,7 @@ pub(crate) mod tests {
         configured: Option<&str>,
         reported: &str,
     ) -> io::Result<ModelRecord> {
-        let id = ::store::directory_id(&fs::metadata(path.parent().unwrap()).unwrap());
+        let id = paths::directory_id(&fs::File::open(path.parent().unwrap()).unwrap()).unwrap();
         super::record_model(path, Some(&id), harness, configured, reported)
     }
 

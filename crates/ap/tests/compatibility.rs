@@ -34,7 +34,7 @@ impl Scratch {
     }
 
     fn agent_id(&self) -> Option<String> {
-        Some(store::directory_id(&fs::metadata(self.agent()).unwrap()))
+        Some(ap::paths::directory_id(&fs::File::open(self.agent()).unwrap()).unwrap())
     }
 
     fn write(&self, name: &str, text: &str) {

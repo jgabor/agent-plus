@@ -1451,7 +1451,7 @@ mod tests {
         harness: Harness,
         configured: Option<String>,
     ) -> ModelRecorder {
-        let id = std::fs::metadata(directory).map(|metadata| ::store::directory_id(&metadata));
+        let id = std::fs::File::open(directory).and_then(|dir| crate::paths::directory_id(&dir));
         ModelRecorder::new(run, directory, id.ok(), harness, configured)
     }
 

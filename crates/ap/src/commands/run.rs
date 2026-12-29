@@ -6879,7 +6879,9 @@ mod tests {
                     "helper-1",
                     ModelLock {
                         directory: lock_dir.to_path_buf(),
-                        directory_id: Some(::store::directory_id(&fs::metadata(lock_dir).unwrap())),
+                        directory_id: Some(
+                            ap::paths::directory_id(&File::open(lock_dir).unwrap()).unwrap(),
+                        ),
                         harness: Harness::Claude,
                         configured: Some("opus".to_owned()),
                     },

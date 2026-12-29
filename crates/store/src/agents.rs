@@ -7,7 +7,7 @@
 //!
 //! ```text
 //! EDITION 1
-//! DIRECTORY /home/me/notes 1835021:1798572471000000000
+//! DIRECTORY /home/me/notes 1835021:1798572471.086059590
 //! AGENTFILE /home/me/notes/Agentfile
 //! LAYER 0b1f63c4… 9829b1f2… "ADD ./src /work"
 //! KIND ./out directory
@@ -17,11 +17,12 @@
 //!
 //! `EDITION` is the Agentfile edition the agent was built with; records from
 //! before editions were recorded have no `EDITION` line and default to edition
-//! `1`. `DIRECTORY` is the directory the agent was built from, and what
-//! [`directory_id`] gave for it, which older records lack. `AGENTFILE` is the
-//! canonical path of the Agentfile that the build read, which keys its
-//! approval. Each `KIND` holds a `SHARE` source, as written, and whether it was
-//! a `file` or a `directory` at build time. Each `LAYER` holds a layer's key and its digest, shortened here, and the instruction that
+//! `1`. `DIRECTORY` is the directory the agent was built from, and what tells
+//! it from another one at that path, which older records lack. `AGENTFILE` is
+//! the canonical path of the Agentfile that the build read, which keys its
+//! approval. Each `KIND` holds a `SHARE` source, as written, and whether it
+//! was a `file` or a `directory` at build time. Each `LAYER` holds
+//! a layer's key and its digest, shortened here, and the instruction that
 //! made it, in the agent's order. Every other line is an instruction the Agentfile declared,
 //! with its arguments.
 //!
@@ -48,9 +49,7 @@
 use std::collections::HashSet;
 use std::fs::{self, File};
 use std::io::{self, Write};
-use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
-use std::time::UNIX_EPOCH;
 
 use agentfile::{INSTRUCTIONS, print_argument, read_arguments};
 
@@ -72,8 +71,8 @@ pub struct Agent {
     pub edition: u32,
     /// The canonical directory the agent was built from.
     pub directory: String,
-    /// What [`directory_id`] gave for that directory, or `None` in a record
-    /// from before builds recorded it.
+    /// What tells that directory from another one that takes its path, or
+    /// `None` in a record from before builds recorded it.
     pub directory_id: Option<String>,
     /// The canonical path of the Agentfile the build read. Its approval is
     /// kept with this path.
@@ -136,20 +135,6 @@ pub struct Declared {
     /// The instruction's name, in uppercase.
     pub name: String,
     pub arguments: Vec<String>,
-}
-
-/// What tells the directory that `metadata` describes from another one that
-/// takes its path: its inode number, and its creation time where the
-/// filesystem keeps one, because every btrfs subvolume has the same number.
-/// The device number is left out, because it can change when the host starts
-/// again.
-pub fn directory_id(metadata: &fs::Metadata) -> String {
-    let inode = metadata.ino();
-    let created = metadata.created().ok();
-    match created.and_then(|time| time.duration_since(UNIX_EPOCH).ok()) {
-        Some(created) => format!("{inode}:{}", created.as_nanos()),
-        None => inode.to_string(),
-    }
 }
 
 /// Whether `name` can name an agent: 1 to 63 lowercase letters, digits, and

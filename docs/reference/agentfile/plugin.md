@@ -220,7 +220,9 @@ read as a Claude Code plugin.
   with either `$schema`.
 - a broken component, such as a skill that breaks the Agent Skills
   specification, a hooks file that isn't one, or an MCP server that breaks
-  its file's format. The error names the component's file.
+  its file's format. The error names the component's file. With
+  `AGENT claude`, such a skill gets a warning instead, and is installed,
+  because Claude Code loads it.
 - a manifest, hooks file, or MCP file with a key twice in one object. The
   error names the key.
 - a manifest's `name`, or a key that `ap` reads components from, that is

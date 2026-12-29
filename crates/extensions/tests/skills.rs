@@ -230,6 +230,7 @@ fn reads_the_keys_the_specification_defines() {
             ]
             .map(String::from)
             .to_vec(),
+            fault: None,
         }
     );
 }
@@ -737,6 +738,13 @@ fn the_description_is_read_from_the_front_matter() {
         skill::description(folded.as_bytes()).as_deref(),
         Some("Reads and extracts PDFs.\n")
     );
+    // Claude Code reads one that YAML or the specification doesn't take.
+    let odd = "\u{feff}---\ndescription: Use this: now\nallowed-tools: [Read]\n---\n# pdf\n";
+    assert_eq!(
+        skill::description(odd.as_bytes()).as_deref(),
+        Some("Use this: now")
+    );
+    assert_eq!(&odd[skill::body(odd.as_bytes())..], "# pdf\n");
     for missing in [
         "# pdf\n",
         "---\nname: pdf\n---\n",

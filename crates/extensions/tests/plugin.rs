@@ -1076,6 +1076,139 @@ fn a_claude_code_manifest_refuses_what_claude_code_refuses() {
 }
 
 // spec(PLUGIN): A file that a manifest reaches twice, such as a default location that it names again, is read once, as the first component that reached it.
+/// Each kind of skill that breaks the Agent Skills specification: its folder,
+/// its `SKILL.md`, and how the error or the warning names what is wrong.
+const BROKEN_SKILLS: [(&str, &str, &str); 12] = [
+    ("list", "---\nname: list\ndescription: d\nallowed-tools: [Read, \"Bash(git:*)\"]\n---\n", "`allowed-tools` isn't text"),
+    ("nested", "---\nname: nested\ndescription: d\nmetadata: {a: {b: c}}\n---\n", "`metadata` isn't a mapping"),
+    ("other", "---\nname: elsewhere\ndescription: d\n---\n", "the skill's directory is `other`"),
+    ("My.Skill", "---\nname: My Skill\ndescription: d\n---\n", "`name` is `My Skill`"),
+    ("unnamed", "---\ndescription: d\n---\n", "no `name`"),
+    ("silent", "---\nname: silent\n---\n", "no `description`"),
+    ("blank", "---\nname: blank\ndescription: \"\"\n---\n", "`description` must be"),
+    ("bare", "# bare\n", "no front matter"),
+    ("open", "---\nname: open\ndescription: d\n", "no closing `---`"),
+    ("yaml", "---\nname: yaml\ndescription: Use this: now\n---\n", "isn't valid YAML"),
+    ("twice", "---\nname: twice\ndescription: c\ndescription: d\n---\n", "`description` appears twice"),
+    ("items", "---\n- name\n---\n", "isn't one YAML mapping"),
+];
+
+// spec(PLUGIN): Under `AGENT claude`, a skill that breaks that specification gets a build warning instead, which names the plugin, the skill, and what is wrong, and `ap` installs the skill, because Claude Code loads it.
+#[test]
+fn claude_code_takes_each_skill_that_breaks_the_specification() {
+    let long = format!("---\nname: long\ndescription: d\nx: {}\n---\n", "y".repeat(MAX_FRONT_MATTER));
+    let kinds = BROKEN_SKILLS.into_iter();
+    for (folder, text, what) in kinds.chain([("long", &*long, "is longer than")]) {
+        let file = format!("skills/{folder}/SKILL.md");
+        for manifest in [CLAUDE_CODE, CODEX, ROOT, ANTIGRAVITY] {
+            let manifest_text = match manifest {
+                ROOT => root("p"),
+                _ => named("p"),
+            };
+            let source = Source::new(&[(manifest, &manifest_text), (&file, text)]);
+            let plugin = source.plugin(Harness::Claude);
+            let [one] = &plugin.skills[..] else {
+                panic!("{folder} in {manifest}: {:?}", plugin.skills);
+            };
+            assert_eq!(one.directory, format!("skills/{folder}"));
+            let fault = one.fault.as_ref().expect("a fault").to_string();
+            assert!(fault.contains(what), "{folder}: {fault}");
+            // Every other harness's plugin has none of it.
+            for target in [Harness::Codex, Harness::Antigravity, Harness::OpenCode] {
+                match source.read(target) {
+                    Err(Error::Skill(skill::Error::Invalid { path, problem })) => {
+                        assert_eq!((path, problem.to_string()), (file.clone(), fault.clone()));
+                    }
+                    other => panic!("{folder} in {manifest} for {target:?}: {other:?}"),
+                }
+            }
+        }
+    }
+    let good = Source::new(&[(CLAUDE_CODE, &named("p")), ("skills/a/SKILL.md", &skill("a"))]);
+    assert_eq!(good.plugin(Harness::Claude).skills[0].fault, None);
+}
+
+#[test]
+fn a_skill_that_breaks_the_specification_keeps_what_claude_code_reads() {
+    let one = |folder: &str| {
+        let (_, text, _) = BROKEN_SKILLS.into_iter().find(|one| one.0 == folder).unwrap();
+        let file = format!("skills/{folder}/SKILL.md");
+        let source = Source::new(&[(CLAUDE_CODE, &named("p")), (&file, text)]);
+        source.plugin(Harness::Claude).skills.remove(0)
+    };
+    let list = one("list");
+    assert_eq!(list.allowed_tools(), ["Read", "Bash(git:*)"]);
+    assert_eq!(list.fields, ["allowed-tools", "description", "name"]);
+    assert_eq!(list.description, "d");
+    assert_eq!(one("yaml").description, "Use this: now");
+    assert_eq!(one("twice").description, "d");
+    assert_eq!(one("bare").description, "");
+}
+
+// spec(PLUGIN): `ap` names such a skill as Claude Code does: after its folder when that is in a folder of skills, and otherwise after its `name`, if it has one, with a `-` for each character but a letter from A to Z in either case, a digit, `_`, and `-`.
+#[test]
+fn a_skill_that_breaks_the_specification_has_the_name_that_claude_code_shows() {
+    let front = |name: &str| format!("---\nname: {name}\ndescription: d\n---\n");
+    let shown = |manifest: &str, file: &str, text: &str| {
+        let plugin = Source::new(&[(CLAUDE_CODE, manifest), (file, text)]).plugin(Harness::Claude);
+        assert_eq!(plugin.skills.len(), 1, "{file}");
+        assert!(plugin.skills[0].fault.is_some(), "{file}");
+        plugin.skills[0].name.clone()
+    };
+    let children = [("a", "a"), ("My.Skill_1", "My-Skill_1"), ("é😀", "---")];
+    for (folder, name) in children {
+        let file = format!("skills/{folder}/SKILL.md");
+        assert_eq!(shown(&named("p"), &file, &front("Else")), name);
+    }
+    let own = [
+        ("Else Where!", "Else-Where-"),
+        ("p:pre", "pre"),
+        ("q:pre", "q-pre"),
+        ("''", "b-c"),
+        ("[x]", "b-c"),
+    ];
+    for (name, expected) in own {
+        // The skill's own folder, and the plugin's root.
+        let manifest = r#"{"name": "p", "skills": "./extra/b.c"}"#;
+        assert_eq!(shown(manifest, "extra/b.c/SKILL.md", &front(name)), expected);
+        let expected = expected.replace("b-c", "source");
+        assert_eq!(shown(&named("p"), "SKILL.md", &front(name)), expected);
+    }
+    let none = Source::new(&[("SKILL.md", &front("source:pre"))]);
+    assert_eq!(none.plugin(Harness::Claude).skills[0].name, "pre");
+
+    // Two that it shows by one name are an error.
+    let same = Source::new(&[
+        (CLAUDE_CODE, &named("p")),
+        ("skills/a.b/SKILL.md", &front("x")),
+        ("skills/a-b/SKILL.md", &front("y")),
+    ]);
+    match same.read(Harness::Claude) {
+        Err(Error::Twice { name, .. }) => assert_eq!(name, "a-b"),
+        other => panic!("{other:?}"),
+    }
+}
+
+// spec(PLUGIN): Such a skill stays an error when its plugin's name and its own take more than 255 characters together, because Claude Code doesn't load it then.
+#[test]
+fn a_skill_whose_shown_name_is_too_long_for_claude_code_is_an_error() {
+    let read = |plugin: &str, folder: &str| {
+        let file = format!("skills/{folder}/SKILL.md");
+        let text = "---\ndescription: d\n---\n";
+        Source::new(&[(CLAUDE_CODE, &named(plugin)), (&file, text)]).read(Harness::Claude)
+    };
+    let folder = "f".repeat(250);
+    let plugin = read("plugi", &folder).unwrap();
+    assert_eq!(plugin.skills[0].name, folder);
+    match read("plugin", &folder) {
+        Err(Error::Skill(skill::Error::Invalid { path, problem })) => {
+            assert_eq!(path, format!("skills/{folder}/SKILL.md"));
+            assert_eq!(problem, skill::Problem::Missing("name"));
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
 // spec(PLUGIN): Except in `.codex-plugin/plugin.json`, a skill inside a skill read before belongs to it, so the order of a Claude Code manifest's `skills` matters: `["./extra/a", "./extra/a/sub"]` gives the skill `a`, and `["./extra/a/sub", "./extra/a"]` gives `sub` and `a`.
 #[test]
 fn a_file_is_read_as_one_component_at_most() {

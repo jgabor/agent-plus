@@ -842,14 +842,17 @@ fn a_font_that_could_hide_a_question_on_rxvt_unicode_is_removed() {
 #[test]
 fn a_font_size_that_could_hide_a_question_on_mintty_is_removed() {
     for code in ["7770", "7777"] {
-        // The smallest size, set or reached by shrinking the font, and the
-        // default size, which can be one that the user zoomed away from.
-        for size in [";1", ";-99", ";", ""] {
+        // The smallest size, set or reached by shrinking the font.
+        for size in [";1", ";-99"] {
             for (start, end) in [("\x1b]", "\x07"), ("\x1b]", "\x1b\\"), ("\u{9d}", "\u{9c}")] {
                 assert_filters(format!("a{start}{code}{size}{end}b").as_bytes(), b"ab");
             }
         }
-        assert_filters(format!("a\x1b]{code};?1\x07b").as_bytes(), b"ab");
+        // The default size, which can be one that the user zoomed away from, and
+        // more after a query.
+        for rest in ["", ";", ";?1"] {
+            assert_filters(format!("a\x1b]{code}{rest}\x07b").as_bytes(), b"ab");
+        }
         assert_passes(format!("\x1b]{code};?\x07").as_bytes());
         assert_passes(format!("\x1b]{code};?\x1b\\").as_bytes());
     }

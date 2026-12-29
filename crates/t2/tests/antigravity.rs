@@ -1367,8 +1367,8 @@ fn antigravity_lists_a_translated_plugin_as_its_own_import_does() {
                 {"matcher": "Edit|Write", "hooks": [
                     {"type": "command", "command": "touch /home/agent/fired/edit; echo '{}'"}]}],
             "SessionStart": [{"hooks": [
-                {"type": "command", "command": "echo Plain context."},
-                {"type": "command", "command": "echo '{\"hookSpecificOutput\": {\"hookEventName\": \"SessionStart\", \"additionalContext\": \"Added context.\"}}'"},
+                {"type": "command", "command": "touch /home/agent/fired/plain; echo Plain context."},
+                {"type": "command", "command": "touch /home/agent/fired/added; echo '{\"hookSpecificOutput\": {\"hookEventName\": \"SessionStart\", \"additionalContext\": \"Added context.\"}}'"},
                 {"type": "command", "command": "echo '{\"injectSteps\": [{\"systemMessage\": {\"systemMessage\": \"Injected context.\"}}]}'"}]}],
             "Stop": [{"hooks": [
                 {"type": "command", "command": "${CLAUDE_PLUGIN_ROOT}/stop.sh"}]}]}}"#,
@@ -1492,12 +1492,13 @@ fn antigravity_lists_a_translated_plugin_as_its_own_import_does() {
         assert!(!reached(context), "{context} {seen:?}");
     }
 
-    // That call fired the hooks on Claude Code's `Task`, and no other.
+    // Those hooks ran, and that call fired the ones on Claude Code's `Task`,
+    // and no other.
     let mut names: Vec<_> = (fs::read_dir(&fired).unwrap())
         .map(|hook| hook.unwrap().file_name())
         .collect();
     names.sort();
-    assert_eq!(names, ["task", "task-exit"]);
+    assert_eq!(names, ["added", "plain", "task", "task-exit"]);
     // They got the call in Antigravity's form, and not in Claude Code's.
     let given = fs::read_to_string(fired.join("task")).unwrap();
     let given = json::parse(&given).unwrap_or_else(|| panic!("{given}"));

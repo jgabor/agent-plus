@@ -59,6 +59,40 @@ done
 echo \"replaced=$(ls -A replaced)\"
 ";
 
+/// Prints the device and the inode number of what the agent makes in the
+/// home, and of what the image has there, one `when name device inode` line
+/// each. It looks before and after the guest drops its caches, and again
+/// after each is changed or renamed and the caches are dropped once more.
+const NUMBERS: &str = "set -e
+cd /home/agent/seed
+look() {
+  when=$1
+  shift
+  for name; do
+    echo \"$when $name $(stat -c '%d %i' $name)\"
+  done
+}
+drop() {
+  sync
+  echo 3 > /proc/sys/vm/drop_caches
+}
+look image changed.txt kept.txt replaced .
+mkdir dir
+echo first > dir/file
+echo changed > changed.txt
+look first dir dir/file changed.txt kept.txt replaced .
+drop
+look dropped dir dir/file changed.txt kept.txt replaced .
+echo second > dir/file
+echo more > dir/more
+chmod 700 dir
+mv dir/file dir/renamed
+mv dir moved
+look renamed moved moved/renamed
+drop
+look last moved moved/renamed changed.txt kept.txt replaced .
+";
+
 /// How these checks boot the agent a [`Scratch`] builds.
 trait Boots {
     /// Builds the agent, whose image holds `seed` in `/home/agent`, and
@@ -247,4 +281,24 @@ replaced=new.txt
     }
     let whiteout = fs::symlink_metadata(state.join("tree/upper/seed/deleted.txt")).unwrap();
     assert!(whiteout.is_file() && whiteout.len() == 0, "{whiteout:?}");
+}
+
+#[test]
+fn what_the_agent_makes_in_a_persisted_home_keeps_its_inode_number() {
+    let scratch = Scratch::new(env!("CARGO_TARGET_TMPDIR"), "home-inodes", os::put, BUILD);
+    fs::create_dir_all(scratch.root.join("state")).unwrap();
+    let layers = scratch.build_layers();
+    let printed = scratch.boot(&layers, NUMBERS);
+    eprintln!("{printed}");
+    let number = |when: &str, name: &str| {
+        (printed.lines())
+            .find_map(|line| line.strip_prefix(&format!("{when} {name} ")))
+            .unwrap_or_else(|| panic!("no {when} {name} in\n{printed}"))
+    };
+    for (made, renamed) in [("dir", "moved"), ("dir/file", "moved/renamed")] {
+        let first = number("first", made);
+        assert_eq!(number("dropped", made), first, "{printed}");
+        assert_eq!(number("renamed", renamed), first, "{printed}");
+        assert_eq!(number("last", renamed), first, "{printed}");
+    }
 }

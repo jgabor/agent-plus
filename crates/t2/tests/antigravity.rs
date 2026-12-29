@@ -1308,6 +1308,7 @@ fn plugins_listed(text: &str) -> std::collections::BTreeMap<String, Vec<Vec<Stri
 // spec(PLUGIN under Antigravity): A hook on `PreToolUse` or `PostToolUse` gets Antigravity's names for the tools that its matcher names in Claude Code: `run_command` for `Bash`, `view_file|read_file` for `Read`, `write_to_file|write_file` for `Write`, `replace_file_content|edit_file` for `Edit`, `multi_replace_file_content|edit_file` for `MultiEdit`, `notebook_edit` for `NotebookEdit`, `find_by_name` for `Glob`, `grep_search` for `Grep`, `list_dir` for `LS`, `read_url_content` for `WebFetch`, `search_web` for `WebSearch`, and `invoke_subagent` for `Agent` and `Task`.
 // spec(PLUGIN under Antigravity): In a plugin rendered for Antigravity, a hook handler whose `timeout` is missing or isn't a number above 0 gets 60 seconds, as Antigravity's own import of a Claude Code plugin writes, and not the 30 that Antigravity gives one without.
 // spec(PLUGIN under Antigravity): A plugin rendered for Antigravity that keeps a hook on `PreToolUse` or `PostToolUse` gets a build warning that names the event, because a script written only for Claude Code can't read the call, which Antigravity gives it in `toolCall` and not in `tool_name` and `tool_input`, and can't deny it with a `permissionDecision` or with exit code 2.
+// spec(PLUGIN under Antigravity): A plugin rendered for Antigravity that keeps a `SessionStart` hook gets a build warning that names the event, because only an answer in Antigravity's own form, `injectSteps`, reaches the model, and not the plain output or the `additionalContext` that Claude Code gives it.
 // spec(PLUGIN under Antigravity): In a plugin rendered for Antigravity, `${CLAUDE_PLUGIN_ROOT}` in a subagent's file or a skill's `SKILL.md` becomes the plugin's path in the guest, `/home/agent/.gemini/config/plugins/<plugin>`, because Antigravity gives the model each of them as written, and sets no such variable for the model's commands.
 #[test]
 fn antigravity_lists_a_translated_plugin_as_its_own_import_does() {
@@ -1365,6 +1366,10 @@ fn antigravity_lists_a_translated_plugin_as_its_own_import_does() {
                     {"type": "command", "command": "touch /home/agent/fired/task-exit; echo No. >&2; exit 2"}]},
                 {"matcher": "Edit|Write", "hooks": [
                     {"type": "command", "command": "touch /home/agent/fired/edit; echo '{}'"}]}],
+            "SessionStart": [{"hooks": [
+                {"type": "command", "command": "echo Plain context."},
+                {"type": "command", "command": "echo '{\"hookSpecificOutput\": {\"hookEventName\": \"SessionStart\", \"additionalContext\": \"Added context.\"}}'"},
+                {"type": "command", "command": "echo '{\"injectSteps\": [{\"systemMessage\": {\"systemMessage\": \"Injected context.\"}}]}'"}]}],
             "Stop": [{"hooks": [
                 {"type": "command", "command": "${CLAUDE_PLUGIN_ROOT}/stop.sh"}]}]}}"#,
     );
@@ -1478,6 +1483,14 @@ fn antigravity_lists_a_translated_plugin_as_its_own_import_does() {
     // Its prompt names the plugin's own file by its path in the guest.
     let own = format!("with {plugins}/tools/stop.sh now.");
     assert!(asked.contains(&format!("Review it {own}")), "{asked}");
+
+    // Of what the `SessionStart` hooks wrote, only the answer in Antigravity's
+    // own form reached the model.
+    let reached = |context: &str| seen.iter().any(|request| request.contains(context));
+    assert!(reached("Injected context."), "{seen:?}");
+    for context in ["Plain context.", "Added context."] {
+        assert!(!reached(context), "{context} {seen:?}");
+    }
 
     // That call fired the hooks on Claude Code's `Task`, and no other.
     let mut names: Vec<_> = (fs::read_dir(&fired).unwrap())

@@ -704,6 +704,7 @@ fn a_plugin_whose_root_manifest_is_too_long_is_not_read_from_another() {
         ("codex:0.171.0", ".codex-plugin"),
         ("codex:0.171.0", ".claude-plugin"),
         ("antigravity:1.5.30", ".claude-plugin"),
+        ("opencode:2.5.1", ".claude-plugin"),
     ] {
         agent_plugin(&tools, "tools");
         fs::create_dir(tools.join(later)).unwrap();

@@ -9,13 +9,17 @@ mod guest;
 use guest::*;
 use share::records::Words;
 use share::{Mode, Root, Server};
+use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::ffi::OsStr;
 use std::fs::{self, File};
+use std::io::{ErrorKind, Write};
 use std::os::fd::OwnedFd;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 /// A tree to share, and a place beside it for the pending directory.
 fn pending(tree: &Tree) -> PathBuf {
@@ -1588,6 +1592,100 @@ fn the_captured_refs_are_synced_before_the_first_fsync_is_answered() {
     assert_eq!(log.take(), ["sync tree/z", "sync tree", "sync records"]);
 }
 
+// The agent syncs nothing here, or nothing more, so a power loss after the
+// run would lose what the server didn't sync once the VMM hung up.
+#[test]
+fn the_records_are_synced_once_the_vmm_hangs_up() {
+    let host = Tree::new("cow-hang-up");
+    fs::create_dir_all(host.root.join(".git/refs")).unwrap();
+    fs::write(host.root.join(".git/HEAD"), "ref: refs/heads/none\n").unwrap();
+    let logging = |name: &str| {
+        let pending = host.base.join(name);
+        Guest::logging(cow_root(&host.root, &pending), &pending)
+    };
+
+    let (mut guest, log) = logging("changed");
+    let made = guest.mkdir(1, b"made").unwrap();
+    guest.create(made, b"new", 0).unwrap();
+    guest.overwrite("dir/nested.txt", b"the agent's").unwrap();
+    assert_eq!(log.take(), [""; 0]);
+    drop(guest);
+    let mut synced = log.take();
+    let mut captured = synced.split_off(synced.len().min(5));
+    // What the records name, and then the records.
+    assert_eq!(
+        synced,
+        [
+            "sync tree",
+            "sync tree/dir",
+            "sync tree/dir/nested.txt",
+            "sync tree/made",
+            "sync records",
+        ]
+    );
+    // The directory that names them all is last.
+    assert_eq!(captured.pop().as_deref(), Some("sync "));
+    captured.sort();
+    assert_eq!(
+        captured,
+        ["sync git", "sync git/HEAD", "sync git/refs", "sync head"]
+    );
+
+    // The disk may have a removal already, so its record goes first.
+    let (mut guest, log) = logging("removed");
+    let (z, handle) = guest.create(1, b"z", 0).unwrap();
+    assert_eq!(guest.fsync(FSYNC, z, handle), 0);
+    assert_eq!(guest.remove(UNLINK, 1, b"z"), 0);
+    log.take();
+    drop(guest);
+    assert_eq!(log.take(), ["sync records"]);
+
+    // What the agent synced last needs nothing more, and neither does a run
+    // that changed nothing.
+    let (mut guest, log) = logging("synced");
+    let (z, handle) = guest.create(1, b"z", 0).unwrap();
+    assert_eq!(guest.fsync(FSYNC, z, handle), 0);
+    log.take();
+    drop(guest);
+    assert_eq!(log.take(), [""; 0]);
+    let (guest, log) = logging("unchanged");
+    drop(guest);
+    assert_eq!(log.take(), [""; 0]);
+}
+
+// `ap stop` can end the VMM before it reads an answer, which fails the
+// server's next call on their socket.
+#[test]
+fn the_records_are_synced_when_the_vmm_hangs_up_on_an_answer() {
+    let host = Tree::new("cow-hang-up-early");
+    let pending = pending(&host);
+    let mut server = Server::new(vec![cow_root(&host.root, &pending)]).unwrap();
+    let (mut vmm, mut socket) = UnixStream::pair().unwrap();
+    // `struct fuse_in_header` and `struct fuse_mkdir_in`, for share 0.
+    let mut request = Vec::new();
+    for value in [40 + 8 + 5, MKDIR, 2, 0, 1, 0, 0, 0, 0, 0, 0o755, 0o022] {
+        request.extend(value.to_le_bytes());
+    }
+    request.extend(b"made\0");
+    vmm.write_all(&(request.len() as u32).to_le_bytes())
+        .unwrap();
+    vmm.write_all(&0u32.to_le_bytes()).unwrap();
+    vmm.write_all(&request).unwrap();
+    drop(vmm);
+
+    let synced = Rc::new(RefCell::new(BTreeSet::new()));
+    let seen = synced.clone();
+    share::when_a_descriptor_syncs(Some(Box::new(move |fd| {
+        let meta = File::from(fd.try_clone_to_owned().unwrap()).metadata();
+        let meta = meta.unwrap();
+        seen.borrow_mut().insert((meta.dev(), meta.ino()));
+    })));
+    let error = share::serve(&mut socket, &mut server).unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::BrokenPipe);
+    assert_eq!(records(&pending).len(), 2, "{:?}", records(&pending));
+    assert_eq!(*synced.borrow(), ids_in(&pending, &["", "records", "tree"]));
+}
+
 // A reader of a file you replaced stays on it, so its fsync isn't one of the
 // copy the agent has since made at that path.
 #[test]
@@ -1903,5 +2001,75 @@ fn a_changed_file_and_its_other_hard_links_have_different_inode_numbers() {
         guest.overwrite("link.txt", b"the agent's").unwrap();
         assert_eq!(guest.inode_of("link.txt"), link);
         assert_eq!(guest.inode_of(changed), shared);
+    }
+}
+
+#[test]
+fn zz_measure_hang_up() {
+    let env = |name: &str| std::env::var(name).unwrap_or_default();
+    if env("AP_MEASURE").is_empty() {
+        return;
+    }
+    let threads = 32;
+    for (label, dirs, files, theirs) in [
+        ("one file", 0usize, 1usize, false),
+        ("1000 new files in 1 dir", 1, 1000, false),
+        ("2000 new files in 1000 dirs", 1000, 2, false),
+        ("8000 new files in 4000 dirs", 4000, 2, false),
+        ("1000 of yours changed", 0, 1000, true),
+        ("5000 of yours changed", 0, 5000, true),
+    ] {
+        for round in 0..3 {
+            let host = Tree::new("cow-measure");
+            let pending = pending(&host);
+            let data = [7u8; 4096];
+            if theirs {
+                for file in 0..files {
+                    fs::write(host.root.join(format!("f{file}")), data).unwrap();
+                }
+            }
+            let mut guest = Guest::cow(&host.root, &pending);
+            let mut write = |guest: &mut Guest, parent: u64| {
+                for file in 0..files {
+                    let name = format!("f{file}");
+                    if theirs {
+                        guest.overwrite(&name, &data).unwrap();
+                    } else {
+                        let (_, handle) = guest.create(parent, name.as_bytes(), 0).unwrap();
+                        guest.write(handle, 0, &data).unwrap();
+                        guest.release(handle);
+                    }
+                }
+            };
+            if dirs == 0 {
+                write(&mut guest, 1);
+            }
+            for dir in 0..dirs {
+                let parent = guest.mkdir(1, format!("d{dir}").as_bytes()).unwrap();
+                write(&mut guest, parent);
+            }
+            let start = std::time::Instant::now();
+            drop(guest);
+            let hung = start.elapsed();
+            // As `ap::pending::sync_run` does after it.
+            let start = std::time::Instant::now();
+            let all: Vec<PathBuf> = walk(&pending.join("tree"))
+                .into_iter()
+                .map(|(name, _)| pending.join("tree").join(name))
+                .collect();
+            std::thread::scope(|scope| {
+                for part in all.chunks(all.len().div_ceil(threads)) {
+                    scope.spawn(move || {
+                        for path in part {
+                            File::open(path).unwrap().sync_all().unwrap();
+                        }
+                    });
+                }
+            });
+            println!(
+                "MEASURE {label} #{round}: hang-up {hung:?}, sync_run {:?}",
+                start.elapsed()
+            );
+        }
     }
 }

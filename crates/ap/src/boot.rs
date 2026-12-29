@@ -398,6 +398,7 @@ impl Input {
                 execs.insert(id, exec);
             }
             (ToGuest::Exec(_) | ToGuest::Connect(_), Some(_)) | (_, None) => return Ok(()),
+            (_, Some(exec)) if exec.ended => return Ok(()),
             (_, Some(exec)) => exec.frames.push_back(frame),
         }
         drop(execs);
@@ -1718,6 +1719,7 @@ impl<'vm, F: FnMut(FromGuest), I: Line> Machine<'vm, F, I> {
             {
                 reports.push(ExecReport::Message(*id, end));
                 exec.ended = true;
+                exec.frames.clear();
             }
             if exec.ended && exec.unread == 0 {
                 ended.push((*id, false));
@@ -3966,6 +3968,9 @@ mod tests {
             Seen::Exec(7, ToHost::Stderr(b"e".to_vec())),
         ];
         assert_eq!(driver.seen(), expected);
+        for _ in &output {
+            input.exec_taken(7);
+        }
 
         driver.say(COMMAND, EXEC_PORT, &[ToHost::Exited(4)]);
         driver.woken();
@@ -4010,7 +4015,10 @@ mod tests {
         let [a, b] = answer.map(|message| Seen::Exec(7, message));
         assert_eq!(driver.seen(), [a, b, Seen::Exec(7, ToHost::Exited(0))]);
 
-        // The guest holds the harness's status until the host hangs up.
+        // The guest holds the harness's status until the host hangs up, and
+        // gets nothing more meanwhile.
+        driver.received(COMMAND);
+        input.send_exec(7, &ToGuest::EndOfInput).unwrap();
         for _ in 0..2 {
             assert!(!driver.shut_down(COMMAND));
             input.exec_taken(7);
@@ -4021,6 +4029,7 @@ mod tests {
         assert!(input.execs().is_empty());
         // The end was reported once.
         assert_eq!(driver.seen(), []);
+        assert_eq!(driver.received(COMMAND), b"");
     }
 
     #[test]

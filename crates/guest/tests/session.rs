@@ -1164,8 +1164,8 @@ mod harness {
     };
     use guest::agent::{self, Split};
     use guest::protocol::{
-        ConfigKey, ConfigSetting, Driver, PassThroughConfig, ProtocolError, Servers, ToGuest,
-        ToHost,
+        ConfigKey, ConfigSetting, Driver, MAX_BODY, PassThroughConfig, ProtocolError, Servers,
+        ToGuest, ToHost,
     };
     use std::fs;
     use std::io::{self, Read, Write};
@@ -1728,6 +1728,37 @@ mod harness {
             );
             assert!(!directory.join("never.txt").exists());
         }
+    }
+
+    // spec(Sessions): When a harness refuses to open a session with a message longer than 64 KiB, the run's error has only the start of that message.
+    #[test]
+    fn a_setup_error_too_long_for_a_frame_reaches_the_host_cut_between_two_characters() {
+        let (_turn, harness) = turn();
+        let directory = empty_directory("long-refusal");
+        // The harness's error names the mode that it refuses.
+        let mode = "\u{20ac}".repeat(MAX_BODY / 2);
+        let config = PassThroughConfig {
+            mode: Some(mode.clone()),
+            ..PassThroughConfig::default()
+        };
+        let env = [
+            ("FAKE_HARNESS_MODES", mode.as_ref()),
+            ("FAKE_HARNESS_REFUSE_MODES", mode.as_ref()),
+        ];
+        let host = Host::start_with_env(&harness, &directory, Driver::PassThrough(config), &env);
+        let reports = host.end();
+        let Some(ToHost::Failed(reason)) = reports.last() else {
+            panic!("{reports:?}");
+        };
+        let reason = str::from_utf8(reason).expect("a cut between two characters");
+        let start = reason
+            .strip_prefix("the harness refused session/set_mode: mode ")
+            .expect("the start of the harness's message");
+        assert!(mode.starts_with(start));
+        // A frame holds its tag too, and the last character that fits ends
+        // before the frame does.
+        let most = MAX_BODY - 1;
+        assert!((most - 2..most).contains(&reason.len()), "{}", reason.len());
     }
 
     #[test]

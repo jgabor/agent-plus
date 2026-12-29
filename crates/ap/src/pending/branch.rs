@@ -75,7 +75,8 @@ struct Agent<'a> {
     /// The objects the agent wrote, in the tree.
     written: Repository,
     yours: Repository,
-    /// What the last commit leaves out where git-ignored files stay.
+    /// What the last commit leaves out where git-ignored files and
+    /// submodules stay.
     replacing: Replacing,
     /// How many paths of the tree of its `HEAD` have been read, and how
     /// many bytes of them.
@@ -257,7 +258,7 @@ impl<'a> Agent<'a> {
     /// git-ignored file in it, and each directory in the share that would
     /// replace a git-ignored file. Git can't hold both, and that file stays.
     /// It also puts there each git-ignored file of that `HEAD` the agent
-    /// deleted, which stays too. `above` is what `path`, and the
+    /// deleted, which stays too, and each submodule that stays. `above` is what `path`, and the
     /// directories above it, say of each path in `path`, as the records
     /// show them. The agent deleted `path`, or a directory above it, if
     /// `removed`, and git ignores one of them if `ignored`. Says whether
@@ -288,12 +289,16 @@ impl<'a> Agent<'a> {
             let (view, within) = self.records.view_under(above, &inner);
             if entry.mode != TREE {
                 holds |= ignored;
-                // A submodule is as that `HEAD` holds it already, whatever
-                // the agent made in its place. A directory is there, as
-                // `left_at` reads it, where the agent made one, or wrote in
-                // one of yours, and gone from the share where the agent
-                // deleted it, even where it made a directory there again.
+                // `left_at` keeps a submodule as that `HEAD` holds it, unless
+                // the agent deleted it or put a file in its place. Below, a
+                // directory is there, as `left_at` reads it, where the agent
+                // made one, or wrote in one of yours, and gone from the share
+                // where the agent deleted it, even where it made a directory
+                // there again.
                 if entry.mode == GITLINK {
+                    if matches!(view, View::Yours | View::Agent(Entry::Dir { .. })) {
+                        found.submodules.insert(inner);
+                    }
                     continue;
                 }
                 let stays = match view {
@@ -340,10 +345,13 @@ impl<'a> Agent<'a> {
         Ok(holds)
     }
 
-    /// What the last commit leaves out where `tree`, the tree of its
-    /// `HEAD`, holds git-ignored files.
+    /// What the import leaves out where `tree`, the tree of its `HEAD`,
+    /// holds git-ignored files and submodules.
     fn replacing_in(&self, ignore: &Gitignore, tree: Option<Id>) -> Result<Replacing, git::Error> {
-        let mut found = Replacing::default();
+        let mut found = Replacing {
+            git_dirs: self.records.submodule_git_dirs(),
+            ..Replacing::default()
+        };
         if let Some(tree) = tree {
             self.replacing(ignore, b"", tree, Above::Open, false, false, &mut found)?;
         }
@@ -483,8 +491,8 @@ impl<'a> Agent<'a> {
                 _ => None,
             });
         }
-        // What the agent did beneath a submodule's directory is in the
-        // submodule's own repository.
+        // A tree holds only a submodule's commit, so `verdict` skips what
+        // the agent did beneath its directory.
         if !root && matches!(head, Some((GITLINK, _))) && !matches!(view, View::Absent) {
             return Ok(head);
         }
@@ -847,7 +855,7 @@ impl Share<'_> {
     }
 
     /// What a branch import leaves out where the agent's `head` holds
-    /// git-ignored files.
+    /// git-ignored files and submodules.
     pub(super) fn replacing(
         &self,
         records: &Records,

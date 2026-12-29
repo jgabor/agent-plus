@@ -4604,6 +4604,110 @@ fn a_branch_that_can_t_be_taken_back_is_named() {
     assert!(scratch.runs().list_pending().unwrap().is_empty());
 }
 
+/// From #3420: `lib` and `gone` are submodules. The agent changed, added,
+/// and deleted a file in `lib`, and left it all uncommitted with a change to
+/// `main.c`. It deleted `gone`, which lands. It deleted `made` too, and made
+/// the directory again with a file in it, so that submodule stays.
+// spec(SHARE): Where the agent's `HEAD` holds a submodule, and a directory is in its place in the share, `ap diff` and `ap apply` skip each file the agent changed in that directory, and say why, because a branch holds only a submodule's commit.
+#[test]
+fn files_the_agent_changed_in_a_submodule_are_skipped() {
+    let before = |share: &Path| {
+        let start = repo::run(share, &["rev-parse", "HEAD"]);
+        for path in ["lib", "gone", "made"] {
+            let gitlink = format!("160000,{start},{path}");
+            repo::run(share, &["update-index", "--add", "--cacheinfo", &gitlink]);
+            fs::create_dir(share.join(path)).unwrap();
+            fs::write(share.join(path).join("a.c"), "yours\n").unwrap();
+        }
+        fs::write(share.join("lib/b.c"), "yours\n").unwrap();
+        repo::commit(share, "main.c", "yours\n", "submodules");
+    };
+    let setup = Setup {
+        before: Some(&before),
+        ..Setup::default()
+    };
+    let repository = Repository::with("submodule-files", true, setup);
+    let (share, pending) = (repository.share(), &repository.pending);
+    repository.land();
+    change(share, pending, "main.c", 0o644, b"the agent's\n");
+    change(share, pending, "lib/a.c", 0o644, b"the agent's\n");
+    write(pending, "lib/deep/new.c", 0o644, b"the agent's\n");
+    delete(share, pending, "lib/b.c");
+    for path in ["gone", "made"] {
+        delete(share, pending, &format!("{path}/a.c"));
+        delete(share, pending, path);
+    }
+    record(pending, "DIR \"made\" 755 opaque");
+    write(pending, "made/new.c", 0o644, b"the agent's\n");
+    fs::write(repository.guest.join("main.c"), "the agent's\n").unwrap();
+    let tree = repository.tree_after(&[&["add", "main.c"], &["rm", "-q", "--cached", "gone"]]);
+
+    let (output, during) = repository.apply_timed();
+
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(
+        stdout(&output),
+        concat!(
+            "skipped lib/a.c: it is in a submodule\n",
+            "skipped lib/b.c: it is in a submodule\n",
+            "skipped lib/deep/new.c: it is in a submodule\n",
+            "skipped made/a.c: it is in a submodule\n",
+            "skipped made/new.c: it is in a submodule\n",
+        )
+    );
+    repository.assert_last_commit(&tree, during);
+}
+
+/// From #3420: the agent committed in the submodule `lib` what you had left
+/// uncommitted there, so no file in it differs from yours, and then
+/// committed its new commit, which your repository doesn't have. With no
+/// commit in `lib`, nothing is said of it.
+// spec(SHARE): Where the agent wrote an object, such as a commit, in a submodule's git directory beneath `.git/modules`, `ap diff` and `ap apply` skip that directory, and say why.
+#[test]
+fn commits_the_agent_made_in_a_submodule_are_skipped() {
+    for committed in [false, true] {
+        let before = |share: &Path| {
+            let source = share.with_file_name("source");
+            fs::create_dir(&source).unwrap();
+            repo::run(&source, &["init", "-q"]);
+            repo::commit(&source, "a.c", "one\n", "one");
+            let source = source.to_str().unwrap();
+            let allow = "protocol.file.allow=always";
+            let add = ["-c", allow, "submodule", "add", "-q", source, "lib"];
+            repo::run(share, &add);
+            repo::run(share, &["commit", "-q", "-m", "lib"]);
+            fs::write(share.join("lib/a.c"), "two\n").unwrap();
+        };
+        let setup = Setup {
+            before: Some(&before),
+            ..Setup::default()
+        };
+        let repository = Repository::with(&format!("submodule-commit-{committed}"), true, setup);
+        let guest = &repository.guest;
+        let allow = "protocol.file.allow=always";
+        let update = ["-c", allow, "submodule", "--quiet", "update", "--init"];
+        repo::run(guest, &update);
+        if committed {
+            repo::commit(&guest.join("lib"), "a.c", "two\n", "two");
+            repo::run(guest, &["commit", "-q", "-a", "-m", "lib"]);
+        }
+        repository.land();
+
+        let output = repository.apply();
+
+        assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+        let skipped = "skipped .git/modules/lib: a submodule's commits are never applied\n";
+        assert_eq!(stdout(&output), if committed { skipped } else { "" });
+        assert_eq!(repository.has_branch(), committed);
+        if committed {
+            assert_eq!(
+                repo::history(repository.share(), &repository.branch()),
+                repo::history(guest, "HEAD")
+            );
+        }
+    }
+}
+
 /// The agent commits a submodule's commit at `deps/vendor`, and `docs`
 /// with a file your `.gitignore` names.
 fn with_submodule_and_ignored(name: &str) -> Repository {

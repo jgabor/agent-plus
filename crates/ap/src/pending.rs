@@ -248,6 +248,26 @@ impl Records {
         self.view_under(above, path).0
     }
 
+    /// Each submodule's git directory, beneath `.git/modules`, that the
+    /// agent wrote an object in, loose or in a pack.
+    fn submodule_git_dirs(&self) -> BTreeSet<Vec<u8>> {
+        let wrote_in = |(path, entry): (&Vec<u8>, &Entry)| {
+            let mut names = path.rsplitn(4, |&byte| byte == b'/');
+            let (name, dir, objects) = (names.next()?, names.next()?, names.next()?);
+            // Any other name there is of a ref, such as the branch
+            // `objects/ab/c`, or of a file that git is still writing.
+            let object = match dir {
+                b"pack" => name.starts_with(b"pack-"),
+                _ => dir.len() == 2 && name.len() == 38,
+            };
+            let wrote = matches!(entry, Entry::File { .. }) && objects == b"objects" && object;
+            names.next().filter(|_| wrote).map(<[u8]>::to_vec)
+        };
+        (self.entries.range(branch::below(b".git/modules")))
+            .filter_map(wrote_in)
+            .collect()
+    }
+
     /// Whether the agent wrote a file or symlink at `path`, which takes
     /// the place of yours in one rename.
     fn written(&self, path: &[u8]) -> bool {
@@ -1942,8 +1962,8 @@ enum Verdict {
 }
 
 /// What of the agent's a branch import leaves out, because git can't hold
-/// a file and a directory at one path, and a git-ignored file stays as the
-/// agent's `HEAD` holds it.
+/// a file and a directory at one path, and a git-ignored file and a
+/// submodule stay as the agent's `HEAD` holds them.
 #[derive(Default)]
 struct Replacing {
     /// Each file and symlink of the agent's that would replace a directory
@@ -1955,22 +1975,34 @@ struct Replacing {
     /// Each git-ignored file its `HEAD` holds that the agent deleted, by
     /// itself or with a directory above it.
     deleted: BTreeSet<Vec<u8>>,
+    /// Each submodule its `HEAD` holds that is still a directory in the
+    /// share.
+    submodules: BTreeSet<Vec<u8>>,
+    /// Each submodule's git directory that the agent wrote an object in.
+    git_dirs: BTreeSet<Vec<u8>>,
 }
 
 impl Replacing {
-    /// Each path the agent changed where a git-ignored file its `HEAD`
-    /// holds stays: a directory the agent made in its place, and one it
+    /// Each path that is no changed file, and is left out all the same: a
+    /// submodule's git directory, and where a git-ignored file its `HEAD`
+    /// holds stays, a directory the agent made in its place, and one it
     /// deleted. One of yours there was never the agent's to count.
     fn stays<'a>(&'a self, records: &'a Records) -> impl Iterator<Item = Vec<u8>> + 'a {
         (self.dirs.iter())
             .filter(|path| records.entries.contains_key(*path))
             .chain(&self.deleted)
+            .chain(&self.git_dirs)
             .cloned()
     }
 
     /// Whether a directory above `path` is one of `dirs`.
     fn beneath_dir(&self, path: &[u8]) -> bool {
         parents(path).any(|parent| self.dirs.contains(parent))
+    }
+
+    /// Whether a directory above `path` is one of `submodules`.
+    fn in_submodule(&self, path: &[u8]) -> bool {
+        parents(path).any(|parent| self.submodules.contains(parent))
     }
 }
 
@@ -1981,7 +2013,7 @@ const IN_BARE: &str = "it is in a bare repository";
 #[derive(Clone, Copy)]
 enum Landing<'a> {
     /// A branch, which leaves out what this holds, where git-ignored files
-    /// stay.
+    /// and submodules stay.
     Branch(&'a Replacing),
     /// Your files, out of the bare repositories this finds.
     Files(&'a Bare),
@@ -2002,18 +2034,23 @@ fn verdict(
         Landing::Branch(replacing) => (Some(replacing), None),
         Landing::Files(bare) => (None, Some(bare)),
     };
-    if branch.is_some() && path.split(|&byte| byte == b'/').next() == Some(b".git") {
-        return Ok(Verdict::History);
-    }
-    if ignore.is_ignored(bytes_path(path), false) {
-        return Ok(Verdict::Ignored);
-    }
     let skipped = |why: &str| {
         Ok(Verdict::Skipped {
             why: why.to_owned(),
             conflict: false,
         })
     };
+    if let Some(replacing) = branch
+        && path.split(|&byte| byte == b'/').next() == Some(b".git")
+    {
+        return match replacing.git_dirs.contains(path) {
+            true => skipped("a submodule's commits are never applied"),
+            false => Ok(Verdict::History),
+        };
+    }
+    if ignore.is_ignored(bytes_path(path), false) {
+        return Ok(Verdict::Ignored);
+    }
     if bare.is_some_and(|bare| bare.git) || host.in_git(path)? {
         return skipped("it is under .git");
     }
@@ -2041,8 +2078,12 @@ fn verdict(
     }
     let written = records.written(path);
     // Git can't hold a file and a directory at one path, and a git-ignored
-    // file stays as the agent's `HEAD` holds it.
+    // file stays as the agent's `HEAD` holds it. Of a submodule, it holds
+    // only the commit.
     if let Some(replacing) = branch {
+        if replacing.in_submodule(path) {
+            return skipped("it is in a submodule");
+        }
         if replacing.files.contains(path) {
             return skipped("it would replace a directory that holds a git-ignored file");
         }

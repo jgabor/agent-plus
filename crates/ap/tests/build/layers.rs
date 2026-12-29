@@ -301,7 +301,7 @@ fn a_rebuild_with_nothing_changed_is_a_hit_and_writes_nothing() {
     assert_eq!(snapshot(&scratch.store()), before);
 }
 
-// spec(Build): Layers are independent, so changing one instruction rebuilds only that layer.
+// spec(Build): Layers are independent, so a change rebuilds only the layers made from what changed, such as the configuration layer for a new `SYSTEM`, or that layer and the plugin's own for a new `PLUGIN` under Codex.
 #[test]
 fn changing_one_added_file_rebuilds_only_its_layer() {
     let scratch = Scratch::new("one-layer");
@@ -453,6 +453,7 @@ fn a_layer_is_built_again_when_its_instruction_an_argument_or_an_input_changes()
 }
 
 // spec(Build): A final, small layer holds the harness configuration rendered from `SYSTEM`, `PROMPT`, and `MCP`, and from other instructions where the harness needs them, such as `MODE` for Claude Code and `PLUGIN` for Codex.
+// spec(Build): Layers are independent, so a change rebuilds only the layers made from what changed, such as the configuration layer for a new `SYSTEM`, or that layer and the plugin's own for a new `PLUGIN` under Codex.
 #[test]
 fn the_last_layer_holds_the_configuration_the_adapter_renders() {
     use ap::adapter::{claude, codex};

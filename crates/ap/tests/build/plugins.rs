@@ -372,7 +372,7 @@ fn a_marketplace_without_names_or_names_without_one_fail() {
     assert!(scratch.agents().list().unwrap().agents.is_empty());
 }
 
-// spec(Build): Layers are independent, so changing one instruction rebuilds only that layer.
+// spec(Build): Layers are independent, so a change rebuilds only the layers made from what changed, such as the configuration layer for a new `SYSTEM`, or that layer and the plugin's own for a new `PLUGIN` under Codex.
 #[test]
 fn a_plugin_layer_is_a_hit_until_a_file_in_it_changes() {
     let scratch = Scratch::new("plugin-hit");

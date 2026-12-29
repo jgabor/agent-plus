@@ -466,11 +466,13 @@ directory) and writes an image into the local store.
   `PLUGIN`, and `MCP <source>`. `SYSTEM`, `PROMPT`, `MODEL`, `EFFORT`,
   `MODE`, and `COMPRESSION` produce no layer of their own. A layer is keyed
   by the instruction, its arguments, and its resolved inputs: commit SHAs,
-  URL digests, and file hashes. Layers are independent, so changing one
-  instruction rebuilds only that layer. A final, small layer holds the
-  harness configuration rendered from `SYSTEM`, `PROMPT`, and `MCP`, and
-  from other instructions where the harness needs them, such as `MODE` for
-  Claude Code and `PLUGIN` for Codex.
+  URL digests, and file hashes. A final, small layer holds the harness
+  configuration rendered from `SYSTEM`, `PROMPT`, and `MCP`, and from other
+  instructions where the harness needs them, such as `MODE` for Claude Code
+  and `PLUGIN` for Codex. Layers are independent, so a change rebuilds only
+  the layers made from what changed, such as the configuration layer for a
+  new `SYSTEM`, or that layer and the plugin's own for a new `PLUGIN` under
+  Codex.
 - **Store.** Layers are stored by the digest of their uncompressed content and
   shared across every agent in the store. A kernel, OS, or harness layer is
   downloaded once, however many agents use it. When the connection ends before a

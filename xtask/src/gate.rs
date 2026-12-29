@@ -828,7 +828,7 @@ pub(crate) fn from_root(root: &Path, path: &Path) -> Option<String> {
 /// Whether each package's tests read a changed path, each from the root.
 /// They read what every build reads; the packages that they are built with,
 /// as Cargo's dependencies say; those whose binaries they run in a guest, as
-/// the package's manifest says; what the package's own code names; and what
+/// the root manifest says; what the package's own code names; and what
 /// the code that each package they read is built from names, with what that
 /// package is built from. A path names itself, and each path under it.
 fn tested(root: &Path, packages: &[Package], reads: &[Reads], changed: &[String]) -> Vec<bool> {
@@ -3182,7 +3182,7 @@ mod external;
     }
 
     #[test]
-    fn a_package_runs_when_a_guest_program_that_its_manifest_names_changed() {
+    fn a_package_runs_when_a_guest_program_that_its_tests_run_changed() {
         let mut packages = workspace(Path::new("/w"));
         let reads = reads_of(&packages, &[]);
         let ran =

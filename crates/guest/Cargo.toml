@@ -19,11 +19,5 @@ serde_json = { version = "1.0.154", default-features = false, features = ["std"]
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 libc = "0.2"
 
-# The packages whose binaries the tests here run in a guest, or as a server or a
-# tool beside it, and the C library that each links. The gate builds them first,
-# and `guest_binary` finds them.
-[package.metadata.guest-programs]
-fake-harness = "musl"
-
 [lints]
 workspace = true

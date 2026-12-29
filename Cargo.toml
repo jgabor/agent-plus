@@ -10,6 +10,14 @@ rust-version = "1.100.0"
 license = "Apache-2.0"
 publish = false
 
+# The packages whose binaries each package's tests run in a guest, or as a
+# server or a tool beside it, and the C library that each links. The gate builds
+# them before the tests start, and `crates/t1/src/guest_binary.rs` finds them.
+[workspace.metadata.guest-programs]
+guest = { fake-harness = "musl" }
+t1 = { ap = "musl", compositor = "gnu", fake-client = "musl", fake-harness = "musl", fake-upstream = "musl", t1 = "musl" }
+t2 = { ap = "musl", fake-upstream = "musl" }
+
 [workspace.lints.cargo]
 unused_dependencies = "deny"
 

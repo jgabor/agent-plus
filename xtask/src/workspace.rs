@@ -53,9 +53,9 @@ pub struct Package {
     pub guest_programs: Vec<GuestPrograms>,
 }
 
-/// The binaries of one of the workspace's packages, which another's tests run
-/// in a guest, as `[package.metadata.guest-programs]` in the manifest of the
-/// tests' package names them, such as `fake-harness = "musl"`.
+/// The binaries of one of the workspace's packages, which a package's tests run
+/// in a guest, as `[workspace.metadata.guest-programs]` names them, such as
+/// `guest = { fake-harness = "musl" }` for the tests of `guest`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct GuestPrograms {
     pub package: String,
@@ -135,9 +135,9 @@ pub fn packages(root: &Path) -> Result<Vec<Package>, Problem> {
             built_from: Vec::new(),
             tested_with: Vec::new(),
             programs: programs(package).ok_or_else(unexpected)?,
-            guest_programs: guest_programs(package).ok_or_else(|| {
+            guest_programs: guest_programs(&metadata, name).ok_or_else(|| {
                 Problem(format!(
-                    "each of `package.metadata.guest-programs` in {manifest} has to be `musl` or `gnu`"
+                    "each program of `{name}` in `workspace.metadata.guest-programs` has to be `musl` or `gnu`"
                 ))
             })?,
         });
@@ -210,10 +210,12 @@ fn programs(package: &Json) -> Option<Vec<Part>> {
     Some(programs)
 }
 
-/// The guest programs that a package's manifest names in `cargo metadata`, as
+/// The guest programs of `package` in the output of `cargo metadata`, as
 /// `GuestPrograms` says, or nothing if one links neither C library.
-fn guest_programs(package: &Json) -> Option<Vec<GuestPrograms>> {
-    let named = (package.get("metadata")).and_then(|metadata| metadata.get("guest-programs"));
+fn guest_programs(metadata: &Json, package: &str) -> Option<Vec<GuestPrograms>> {
+    let named = (metadata.get("metadata"))
+        .and_then(|own| own.get("guest-programs"))
+        .and_then(|packages| packages.get(package));
     let programs = match named {
         None => return Some(Vec::new()),
         Some(Json::Obj(programs)) => programs,
@@ -308,23 +310,29 @@ mod tests {
     }
 
     #[test]
-    fn a_manifest_names_the_guest_programs_and_what_each_links() {
+    fn the_workspace_names_the_guest_programs_and_what_each_links() {
         let found = |metadata: &str| {
-            let package = format!("{{\"metadata\":{metadata}}}");
-            guest_programs(&json::parse(&package).unwrap())
+            let metadata = format!("{{\"metadata\":{metadata}}}");
+            guest_programs(&json::parse(&metadata).unwrap(), "t1")
         };
         assert_eq!(found("null"), Some(Vec::new()));
-        assert_eq!(found("{\"other\":1}"), Some(Vec::new()));
+        assert_eq!(
+            found("{\"guest-programs\":{\"t2\":{\"ap\":\"musl\"}}}"),
+            Some(Vec::new())
+        );
         let named = |package: &str, links: &str| GuestPrograms {
             package: package.to_string(),
             links: links.to_string(),
         };
         assert_eq!(
-            found("{\"guest-programs\":{\"ap\":\"musl\",\"compositor\":\"gnu\"}}"),
+            found("{\"guest-programs\":{\"t1\":{\"ap\":\"musl\",\"compositor\":\"gnu\"}}}"),
             Some(vec![named("ap", "musl"), named("compositor", "gnu")])
         );
         for wrong in ["[\"ap\"]", "{\"ap\":\"glibc\"}", "{\"ap\":true}"] {
-            assert_eq!(found(&format!("{{\"guest-programs\":{wrong}}}")), None);
+            assert_eq!(
+                found(&format!("{{\"guest-programs\":{{\"t1\":{wrong}}}}}")),
+                None
+            );
         }
     }
 

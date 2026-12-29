@@ -662,8 +662,8 @@ const READS_DATA: &str = "#[test]\nfn reads() {\n    let manifest = std::env::va
 /// holds that record runs only the programs whose bytes, or the files that
 /// they declare, changed, and names the others with the proof's commit. A
 /// program that reads a file it doesn't declare fails. The guest programs that
-/// a package's manifest names are built before its tests start, and are among
-/// the bytes of each.
+/// a package's tests run are built before they start, and are among the bytes of
+/// each.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_test_program_keeps_its_proofs_result_until_what_it_declares_changes() {
@@ -686,20 +686,15 @@ fn a_test_program_keeps_its_proofs_result_until_what_it_declares_changes() {
     let base = record(0, 0, "");
     let reads = format!("//! Its tests read `data.txt`.\n\n{READS_DATA}");
     // As the real workspace does, so no debug info holds the tree's path.
-    let manifest =
-        "[workspace]\nmembers = [\"crates/*\"]\nresolver = \"3\"\n\n[profile.dev]\ndebug = false\n";
-    let demo = format!(
-        "{}\n[package.metadata.guest-programs]\ntool = \"musl\"\n",
-        common::manifest("demo")
-    );
+    let manifest = "[workspace]\nmembers = [\"crates/*\"]\nresolver = \"3\"\n\n[profile.dev]\ndebug = false\n\n[workspace.metadata.guest-programs]\ndemo = { tool = \"musl\" }\n";
     let tool = common::manifest("tool");
-    // Names no package in a string, so only the manifest says what it runs.
+    // Names no package in a string, so only the root manifest says what it
+    // runs.
     let runs = "#[test]\nfn runs() {\n    let built = std::env::var_os(\"XTASK_GUEST_PROGRAMS\").unwrap();\n    let built: Vec<_> = std::env::split_paths(&built).collect();\n    assert_eq!(built.len(), 1, \"{built:?}\");\n    let output = std::process::Command::new(&built[0]).output().unwrap();\n    assert!(output.stdout.starts_with(b\"hello\"), \"{output:?}\");\n}\n";
     let on_main = [
         ("Cargo.toml", manifest),
         ("harness/ledger/3.toml", base.as_str()),
         ("data.txt", "one\n"),
-        ("crates/demo/Cargo.toml", demo.as_str()),
         ("crates/demo/tests/reads.rs", reads.as_str()),
         ("crates/demo/tests/runs.rs", runs),
         ("crates/tool/Cargo.toml", tool.as_str()),
@@ -707,7 +702,7 @@ fn a_test_program_keeps_its_proofs_result_until_what_it_declares_changes() {
             "crates/tool/src/main.rs",
             "fn main() {\n    println!(\"hello\");\n}\n",
         ),
-        // Its manifest names none, and a test has to see that the gate says so.
+        // The gate builds none for it, and tells its tests so.
         (
             "crates/tool/tests/none.rs",
             "#[test]\nfn none() {\n    let built = std::env::var_os(\"XTASK_GUEST_PROGRAMS\").unwrap();\n    assert!(built.is_empty(), \"{built:?}\");\n}\n",

@@ -1049,8 +1049,8 @@ fn build(
     made(spawn(root, &job, hold, threads)?, started)
 }
 
-/// Builds the guest programs that the package's manifest names, each package's
-/// on its own, in the directory where `crates/t1/src/guest_binary.rs` builds
+/// Builds the guest programs that the package's tests run, each package's on
+/// its own, in the directory where `crates/t1/src/guest_binary.rs` builds
 /// them for a test run by hand. Gives `artifacts` with them, or nothing if one
 /// didn't build. Waiting work goes first, as before each `cargo test`. A Mac
 /// has no glibc to link, so it builds none for `gnu`, which only tests on Linux
@@ -1349,7 +1349,7 @@ fn worktree_readable(root: &Path) -> Option<&'static str> {
 /// The jobs of the built packages, as the plan says. Each test program but
 /// the doc tests is hashed, when the tree is in git: its bytes, with those of
 /// the package's binaries that its integration tests can run, and of the guest
-/// programs that its manifest names, and what it declares that it reads, with
+/// programs that its tests run, and what it declares that it reads, with
 /// what every test reads, as `gate::EVERY_TEST` says. One whose digests are
 /// those of a test program in the base's proof keeps that proof's result: each
 /// test that it lists, and doesn't list as ignored, counts as passed, and it

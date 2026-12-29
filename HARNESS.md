@@ -699,9 +699,9 @@ has no Landlock or only its first version, which refuses every move between
 directories, runs each program as it is. The gate says so on stderr, and a
 program that declares paths then keeps no result of its own.
 
-**Guest programs.** A package whose tests run another program in a guest, such
-as the fake harness, names that program's package in its manifest, under
-`[package.metadata.guest-programs]`, with the C library that it links: `musl`
+**Guest programs.** When a package's tests run another program in a guest, such
+as the fake harness, `[workspace.metadata.guest-programs]` in the root manifest
+names that program's package for them, with the C library that it links: `musl`
 for a static program, or `gnu`. The gate builds each one's binaries into
 `t1-guest` in the target directory after it builds the package's tests, and
 before any test starts. It gives their paths to the tests in

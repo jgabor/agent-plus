@@ -43,16 +43,5 @@ vt100 = { version = "0.18.1", default-features = false }
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 compositor = { path = "../compositor" }
 
-# The packages whose binaries the tests here run in a guest, or as a server or a
-# tool beside it, and the C library that each links. The gate builds them first,
-# and `guest_binary` finds them.
-[package.metadata.guest-programs]
-ap = "musl"
-compositor = "gnu"
-fake-client = "musl"
-fake-harness = "musl"
-fake-upstream = "musl"
-t1 = "musl"
-
 [lints]
 workspace = true

@@ -2,8 +2,8 @@
 //! binaries for the host's own architecture, but for the compositor. The
 //! gate's `cargo test` builds for the GNU target, so tests ask for them. The
 //! gate builds each before the tests start, as
-//! `[package.metadata.guest-programs]` in the manifest of the tests' package
-//! says, and a test finds it. In a test run by hand, each program builds once
+//! `[workspace.metadata.guest-programs]` in the root manifest says, and a test
+//! finds it. In a test run by hand, each program builds once
 //! in a process, which every test of it shares.
 
 use std::collections::BTreeMap;
@@ -76,7 +76,7 @@ fn find_or_build(package: &str, name: &str, target: &str) -> PathBuf {
     };
     find(&built, name).unwrap_or_else(|| {
         panic!(
-            "the gate built no `{name}`. Name `{package}` in `[package.metadata.guest-programs]` of this test's package"
+            "the gate built no `{name}`. Name `{package}` for this test's package in `[workspace.metadata.guest-programs]`"
         )
     })
 }

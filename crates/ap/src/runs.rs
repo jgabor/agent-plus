@@ -380,16 +380,26 @@ impl Append for File {
 }
 
 /// A run's log, which `ap run` writes from several threads, each through a
-/// clone of its own. The log holds all of a write or, once a later write
-/// succeeds, none of it.
+/// clone of its own. The log holds all of a write or none of it.
 pub struct Log<F = File>(Arc<Mutex<Appended<F>>>);
 
 struct Appended<F> {
     file: F,
     /// How long the file is up to the end of the last write it took whole.
     whole: u64,
-    /// Whether a write failed since, and may have left a part of itself.
-    failed: bool,
+    /// Whether a write since may have left a part of itself.
+    cut_short: bool,
+}
+
+impl<F: Append> Appended<F> {
+    /// Cuts off what a write that failed left.
+    fn mend(&mut self) -> io::Result<()> {
+        if self.cut_short {
+            self.file.cut(self.whole)?;
+            self.cut_short = false;
+        }
+        Ok(())
+    }
 }
 
 impl Log {
@@ -405,7 +415,7 @@ impl<F> Log<F> {
         Log(Arc::new(Mutex::new(Appended {
             file,
             whole,
-            failed: false,
+            cut_short: false,
         })))
     }
 }
@@ -417,18 +427,17 @@ impl<F> Clone for Log<F> {
 }
 
 impl<F: Append> Write for Log<F> {
-    /// Takes all of `bytes`, or fails. What a failed write left stays until
-    /// the next one, because a log may end in a message cut short, but no
-    /// message may follow one.
+    /// Takes all of `bytes`, or fails. If what a failed write left can't be
+    /// cut off, nothing may follow it, so each later write tries again first.
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
         let mut log = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        if log.failed {
-            let whole = log.whole;
-            log.file.cut(whole)?;
+        log.mend()?;
+        log.cut_short = true;
+        if let Err(error) = log.file.write_all(bytes) {
+            let _ = log.mend();
+            return Err(error);
         }
-        log.failed = true;
-        log.file.write_all(bytes)?;
-        log.failed = false;
+        log.cut_short = false;
         log.whole += bytes.len() as u64;
         Ok(bytes.len())
     }
@@ -3487,18 +3496,18 @@ mod tests {
     /// A file on a disk that has `room` for so many bytes more, and that
     /// fails to cut the file while `stuck`.
     struct Disk {
-        file: Vec<u8>,
+        file: File,
         room: usize,
         stuck: bool,
     }
 
     impl Write for Disk {
         fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-            let taken = bytes.len().min(self.room);
-            if taken == 0 {
+            let room = bytes.len().min(self.room);
+            if room == 0 {
                 return Err(io::ErrorKind::StorageFull.into());
             }
-            self.file.extend(&bytes[..taken]);
+            let taken = self.file.write(&bytes[..room])?;
             self.room -= taken;
             Ok(taken)
         }
@@ -3510,19 +3519,22 @@ mod tests {
 
     impl Append for Disk {
         fn cut(&mut self, len: u64) -> io::Result<()> {
-            if self.stuck {
-                return Err(io::ErrorKind::StorageFull.into());
+            match self.stuck {
+                true => Err(io::ErrorKind::StorageFull.into()),
+                false => self.file.cut(len),
             }
-            self.file.truncate(len as usize);
-            Ok(())
         }
     }
 
     // spec(ap logs): Where a write to the log fails, as when the disk is full, the log leaves out what that write held, and keeps what comes before and after it.
     #[test]
     fn a_write_that_fails_part_way_leaves_the_rest_of_the_log_readable() {
+        let path = std::env::temp_dir().join(format!("ap-runs-cut-log-{}", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        // As the store makes a log.
+        let file = File::options().append(true).create_new(true).open(&path);
         let disk = Disk {
-            file: Vec::new(),
+            file: file.unwrap(),
             room: usize::MAX,
             stuck: false,
         };
@@ -3534,7 +3546,7 @@ mod tests {
             (disk.room, disk.stuck) = (room, stuck);
         };
         let read = || {
-            let file = &disk.lock().unwrap().file.file;
+            let file = std::fs::read(&path).unwrap();
             let mut reader = &file[..];
             let mut parts = Vec::new();
             while let Some(part) = read_log(&mut reader).unwrap() {
@@ -3549,11 +3561,13 @@ mod tests {
         write_log(&mut output, false, b"before").unwrap();
         write_decision(&mut keeper, 1, "allow  before.example").unwrap();
 
-        // The disk takes part of the body, then none of the next message.
-        set(100, false);
-        assert!(write_log(&mut output, false, &[b'x'; MAX_BODY]).is_err());
+        // The disk takes the first message of the write, and part of the next.
+        set(MAX_BODY + 100, false);
+        assert!(write_log(&mut output, false, &[b'x'; 2 * MAX_BODY]).is_err());
         assert_eq!(read(), whole);
-        // While the part can't be cut off, nothing may follow it.
+        // While a part of a message can't be cut off, nothing may follow it.
+        set(100, true);
+        assert!(write_log(&mut output, false, &[b'x'; MAX_BODY]).is_err());
         set(usize::MAX, true);
         assert!(write_decision(&mut keeper, 2, "deny   lost.example").is_err());
         assert_eq!(read(), whole);
@@ -3564,6 +3578,7 @@ mod tests {
         whole.push(Logged::Stderr(b"after".to_vec()));
         whole.push(Logged::Decision(3, "deny   after.example".to_owned()));
         assert_eq!(read(), whole);
+        std::fs::remove_file(&path).unwrap();
     }
 
     #[test]

@@ -192,14 +192,18 @@ harness's configuration, use `PLUGIN`, `SKILL`, `MCP`,
 An image's lowest layers are those of its tier's OS image. Above them,
 `AGENT` makes one layer, and so does each `ADD`, `REPO`, `SKILL`, `PLUGIN`,
 and `MCP <source>`. A layer's key is its instruction, its arguments, and what
-they resolved to, such as a commit or a file's hash. When you change one of
-these instructions, only its layer is built again, and the others come from
-the store. `SYSTEM`, `PROMPT`, `MODEL`, `EFFORT`, `MODE`, and `COMPRESSION`
-make no layer of their own.
+they resolved to, such as a commit or a file's hash. `SYSTEM`, `PROMPT`,
+`MODEL`, `EFFORT`, `MODE`, and `COMPRESSION` make no layer of their own.
 
 One last, small layer holds the harness's configuration. The adapter writes
 it from `SYSTEM`, `PROMPT`, and `MCP`, and from other instructions where the
 harness needs them, such as `MODE` for Claude Code and `PLUGIN` for Codex.
+
+A change rebuilds only the layers made from what changed, and the others come
+from the store. A new `SYSTEM` rebuilds the configuration layer. A new
+`PLUGIN` under Codex rebuilds that layer and the plugin's own. A change to an
+`MCP <source>` rebuilds its own layer, and can rebuild the configuration layer
+too.
 
 [`COMPRESSION`](../reference/agentfile/_index.md) sets the zstd level of the
 layers this Agentfile builds, 3 by default. The store keys a layer by its

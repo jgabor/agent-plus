@@ -15,5 +15,12 @@ extensions = { path = "../extensions" }
 guest = { path = "../guest" }
 t1 = { path = "../t1" }
 
+# The packages whose binaries the tests here run in a guest, or as a server or a
+# tool beside it, and the C library that each links. The gate builds them first,
+# and `guest_binary` finds them.
+[package.metadata.guest-programs]
+ap = "musl"
+fake-upstream = "musl"
+
 [lints]
 workspace = true

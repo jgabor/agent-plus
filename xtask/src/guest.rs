@@ -136,6 +136,7 @@ mod tests {
             built_from: Vec::new(),
             tested_with: tested_with.iter().map(|name| name.to_string()).collect(),
             programs: Vec::new(),
+            guest_programs: Vec::new(),
         }
     }
 

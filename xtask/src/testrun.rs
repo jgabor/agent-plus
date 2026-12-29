@@ -46,8 +46,13 @@ const THREADS: &str = "RUST_TEST_THREADS";
 const T2_VM_ALLOWANCE: u64 = 768 << 20;
 /// What a job selects to build a package's tests and run none.
 const BUILD: &str = "--no-run";
-/// The shell script that runs each job's `cargo test`, which are its
-/// arguments, under umask 002. Ubuntu and Fedora give their users that umask,
+/// Has cargo say what a build made, for `made`.
+const MESSAGES: &str = "--message-format=json-render-diagnostics";
+/// Gives a package's tests the path of each guest program that was built for
+/// them, joined as `PATH` is. `crates/t1/src/guest_binary.rs` reads it.
+const GUEST_PROGRAMS: &str = "XTASK_GUEST_PROGRAMS";
+/// The shell script that runs each job's `cargo`, which are its arguments,
+/// under umask 002. Ubuntu and Fedora give their users that umask,
 /// and others 022, so every host runs the tests under 002, and a test that
 /// assumes 022 fails on every host, not just on some.
 const UNDER_UMASK: &str = "umask 002 && exec \"$@\"";
@@ -587,6 +592,8 @@ struct Job<'a> {
     /// the tree, when `runner` is set and the tree is beneath that temporary
     /// directory.
     temp: Option<&'a Path>,
+    /// The guest programs that were built for its package's tests.
+    guest: &'a [PathBuf],
 }
 
 /// A directory in the caller's temporary directory, outside the tree, for
@@ -629,8 +636,8 @@ impl Drop for ScratchTemp {
     }
 }
 
-/// Builds each package's tests, one package after another, and then runs the
-/// parts of their tests, up to `at_once` at a time (scaled to the available
+/// Builds each package's tests, with the guest programs that they run, one
+/// package after another, and then runs the parts of their tests, up to `at_once` at a time (scaled to the available
 /// CPUs, up to `AT_ONCE`), except `t2`, which runs after the other packages,
 /// one program at a time, with `RUST_TEST_THREADS` capped to the memory budget
 /// (`t2_threads`). Each is a `cargo test --package` of its own, so that no
@@ -686,7 +693,11 @@ fn run_packages(
             }
         };
         hold.between()?;
-        match build(root, &package.name, &targets, hold, threads)? {
+        let artifacts = match build(root, &package.name, &targets, hold, threads)? {
+            Some(artifacts) => build_guest_programs(root, package, artifacts, hold)?,
+            None => None,
+        };
+        match artifacts {
             Some(artifacts) => built.push((package, artifacts)),
             None => {
                 passed = false;
@@ -718,7 +729,7 @@ fn run_packages(
     let jobs = match plan {
         Some(plan) => self::plan(root, &built, plan, temp_dir, results)?,
         None => (built.iter())
-            .flat_map(|(package, _)| {
+            .flat_map(|(package, artifacts)| {
                 let parts: Box<dyn Iterator<Item = &Part>> = match scope {
                     BuildScope::Package => Box::new(package.programs.iter()),
                     BuildScope::Targets => Box::new(runnable_parts(package)),
@@ -729,6 +740,7 @@ fn run_packages(
                     binary: None,
                     runner: None,
                     temp: None,
+                    guest: &artifacts.guest,
                 })
             })
             .collect(),
@@ -872,15 +884,13 @@ fn start(
     Ok(())
 }
 
-/// Starts the job's `cargo test`, under `UNDER_UMASK`. `CC` and `CXX` point
-/// at a program that fails, as in the gate, the job has a scratch home, and a
-/// confined job gets `TMPDIR` from `job.temp` when the tree is beneath the
-/// caller's temporary directory. The job's build and tests share one memory
-/// limit, and a test that goes over it is killed, which fails the run. In a
-/// merge, our input is the pipe to the supervisor, which the tests mustn't
-/// reach. Each test program runs `threads` tests at once.
+/// Starts the job's `cargo test`, as `cargo` says. A confined job gets
+/// `TMPDIR` from `job.temp` when the tree is beneath the caller's temporary
+/// directory. The job's build and tests share one memory limit, and a test
+/// that goes over it is killed, which fails the run. Each test program runs
+/// `threads` tests at once.
 fn spawn(root: &Path, job: &Job, hold: &Hold, threads: Option<usize>) -> Result<Child, Problem> {
-    let mut arguments = vec!["-c", UNDER_UMASK, "sh", "cargo"];
+    let mut arguments = Vec::new();
     if let Some(runner) = &job.runner {
         arguments.extend(["--config", runner]);
     }
@@ -892,7 +902,30 @@ fn spawn(root: &Path, job: &Job, hold: &Hold, threads: Option<usize>) -> Result<
         "--no-fail-fast",
     ]);
     arguments.extend(job.selects.iter().map(String::as_str));
-    let mut command = limit::scope("sh", &arguments, None)?;
+    let mut command = cargo(root, &arguments, hold)?;
+    if let Some(threads) = threads {
+        command.env(THREADS, threads.to_string());
+    }
+    if let Some(temp) = job.temp {
+        command.env("TMPDIR", temp);
+    }
+    if !job.guest.is_empty() {
+        let programs = env::join_paths(job.guest)
+            .map_err(|e| Problem(format!("couldn't name the guest programs: {e}")))?;
+        command.env(GUEST_PROGRAMS, programs);
+    }
+    command
+        .spawn()
+        .map_err(|e| limit::couldnt_start(&command, e))
+}
+
+/// A `cargo` of a run, with `arguments`, under `UNDER_UMASK` and one memory
+/// limit. `CC` and `CXX` point at a program that fails, as in the gate, and it
+/// has a scratch home. In a merge, our input is the pipe to the supervisor,
+/// which nothing that it runs may reach.
+fn cargo(root: &Path, arguments: &[&str], hold: &Hold) -> Result<Command, Problem> {
+    let script = ["-c", UNDER_UMASK, "sh", "cargo"];
+    let mut command = limit::scope("sh", &[&script, arguments].concat(), None)?;
     command
         .current_dir(root)
         .env("CC", "false")
@@ -900,17 +933,9 @@ fn spawn(root: &Path, job: &Job, hold: &Hold, threads: Option<usize>) -> Result<
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    if let Some(threads) = threads {
-        command.env(THREADS, threads.to_string());
-    }
-    if let Some(temp) = job.temp {
-        command.env("TMPDIR", temp);
-    }
     hold.pass_to(&mut command);
     scratch_home(root, &mut command)?;
-    command
-        .spawn()
-        .map_err(|e| limit::couldnt_start(&command, e))
+    Ok(command)
 }
 
 /// The function of each test of `package` that a run would run: each that
@@ -930,6 +955,7 @@ fn list(root: &Path, package: &str, hold: &Hold) -> Result<Option<Vec<String>>, 
             binary: None,
             runner: None,
             temp: None,
+            guest: &[],
         };
         let output = spawn(root, &job, hold, None)?
             .wait_with_output()
@@ -969,11 +995,13 @@ fn listed(output: &str) -> Vec<String> {
 
 /// What a package's build made: each test program, by the file that it is
 /// built from, and each of the package's binaries, by its name, which its
-/// integration tests can run.
+/// integration tests can run. With them are the guest programs that its tests
+/// run, from builds of their own.
 #[derive(Default)]
 struct Artifacts {
     tests: HashMap<PathBuf, PathBuf>,
     binaries: Vec<(String, PathBuf)>,
+    guest: Vec<PathBuf>,
 }
 
 impl Artifacts {
@@ -998,9 +1026,8 @@ impl Artifacts {
     }
 }
 
-/// Builds the package's tests (or only `targets` when non-empty), with cargo's
-/// own lines on our stderr, records the wall time in `PHASES`, and gives what
-/// the build made, or nothing if it failed.
+/// Builds the package's tests (or only `targets` when non-empty), and gives
+/// what the build made, or nothing if it failed, as `made` says.
 fn build(
     root: &Path,
     package: &str,
@@ -1009,10 +1036,7 @@ fn build(
     threads: Option<usize>,
 ) -> Result<Option<Artifacts>, Problem> {
     let started = Instant::now();
-    let mut selects = vec![
-        BUILD.to_string(),
-        "--message-format=json-render-diagnostics".to_string(),
-    ];
+    let mut selects = vec![BUILD.to_string(), MESSAGES.to_string()];
     selects.extend(targets.iter().cloned());
     let job = Job {
         package,
@@ -1020,8 +1044,56 @@ fn build(
         binary: None,
         runner: None,
         temp: None,
+        guest: &[],
     };
-    let mut child = spawn(root, &job, hold, threads)?;
+    made(spawn(root, &job, hold, threads)?, started)
+}
+
+/// Builds the guest programs that the package's manifest names, each package's
+/// on its own, in the directory where `crates/t1/src/guest_binary.rs` builds
+/// them for a test run by hand. Gives `artifacts` with them, or nothing if one
+/// didn't build. Waiting work goes first, as before each `cargo test`.
+fn build_guest_programs(
+    root: &Path,
+    package: &Package,
+    mut artifacts: Artifacts,
+    hold: &mut Hold,
+) -> Result<Option<Artifacts>, Problem> {
+    let directory = lock::target(root).join("t1-guest");
+    let directory = directory.to_string_lossy();
+    for programs in &package.guest_programs {
+        hold.between()?;
+        let started = Instant::now();
+        let target = format!("{}-unknown-linux-{}", env::consts::ARCH, programs.links);
+        let arguments = [
+            "build",
+            "--package",
+            &programs.package,
+            "--bins",
+            "--locked",
+            "--target",
+            &target,
+            "--target-dir",
+            &directory,
+            MESSAGES,
+        ];
+        let mut command = cargo(root, &arguments, hold)?;
+        let child = (command.spawn()).map_err(|e| limit::couldnt_start(&command, e))?;
+        let Some(built) = made(child, started)? else {
+            return Ok(None);
+        };
+        artifacts
+            .guest
+            .extend(built.binaries.into_iter().map(|(_, program)| program));
+    }
+    artifacts.guest.sort();
+    Ok(Some(artifacts))
+}
+
+/// Waits for a build that says what it makes, as `MESSAGES` has it do, with
+/// cargo's own lines on our stderr. Records the wall time since `started` in
+/// `PHASES`, and gives what the build made, or nothing if it failed.
+fn made(mut child: Child, started: Instant) -> Result<Option<Artifacts>, Problem> {
     let stderr = child.stderr.take().expect("stderr was piped");
     let errors = thread::spawn(move || forward(stderr, |_, _| {}));
     let stdout = child.stdout.take().expect("stdout was piped");
@@ -1035,7 +1107,7 @@ fn build(
     errors.join().expect("forwarding stderr doesn't panic")?;
     let status = child
         .wait()
-        .map_err(|e| Problem(format!("couldn't wait for `cargo test`: {e}")))?;
+        .map_err(|e| Problem(format!("couldn't wait for cargo: {e}")))?;
     record_phases(started.elapsed(), Duration::ZERO);
     Ok(status.success().then_some(artifacts))
 }
@@ -1242,14 +1314,15 @@ fn runner(confine: &Confine, root: &Path, paths: &[PathBuf]) -> String {
 }
 
 /// A test program that a plan hashes: its package and part, the name that
-/// cargo gives it, where its build put it, what it declares, and the files of
-/// the tree that its digest of inputs covers.
+/// cargo gives it, where its build put it, what it declares, and the guest
+/// programs that were built for its package's tests.
 struct Candidate<'a> {
     package: &'a Package,
     part: &'a Part,
     name: String,
     executable: Option<&'a PathBuf>,
     declared: Option<Declared>,
+    guest: &'a [PathBuf],
 }
 
 /// Cargo configuration written by `scripts/setup-worktree.sh` in a Linux
@@ -1271,8 +1344,8 @@ fn worktree_readable(root: &Path) -> Option<&'static str> {
 
 /// The jobs of the built packages, as the plan says. Each test program but
 /// the doc tests is hashed, when the tree is in git: its bytes, with those of
-/// the package's binaries that its integration tests can run, and what it
-/// declares that it reads, with what every test reads, as `gate::EVERY_TEST`
+/// the package's binaries that its integration tests can run, and of the guest
+/// programs that its manifest names, and what it declares that it reads, with what every test reads, as `gate::EVERY_TEST`
 /// says. One whose digests are those of a test program in the base's proof
 /// keeps that proof's result: each test that it lists, and doesn't list as
 /// ignored, counts as passed, and it runs no job. Each other runs. One that
@@ -1297,6 +1370,7 @@ fn plan<'a>(
                     name: DOC_TESTS.to_string(),
                     executable: None,
                     declared: None,
+                    guest: &artifacts.guest,
                 });
                 continue;
             };
@@ -1318,6 +1392,7 @@ fn plan<'a>(
                 name,
                 executable: artifacts.tests.get(source),
                 declared,
+                guest: &artifacts.guest,
             });
         }
     }
@@ -1361,6 +1436,7 @@ fn plan<'a>(
             binary,
             runner,
             temp: job_temp,
+            guest: candidate.guest,
         });
     }
     Ok(jobs)
@@ -1391,6 +1467,7 @@ fn hash(
     for (candidate, inputs) in candidates.iter().zip(&inputs) {
         if let (Some(executable), Some(_)) = (candidate.executable, &candidate.declared) {
             files.insert(executable.clone());
+            files.extend(candidate.guest.iter().cloned());
             files.extend(inputs.iter().map(|path| root.join(path)));
         }
     }
@@ -1416,6 +1493,10 @@ fn hash(
         binaries.sort();
         for (name, binary) in binaries {
             bytes.push_str(&format!("bin {name} {}\n", digested[binary]));
+        }
+        for program in candidate.guest {
+            let name = program.file_name().unwrap_or_default().display();
+            bytes.push_str(&format!("guest {name} {}\n", digested[program]));
         }
         let mut read = match declared {
             Declared::Tree => "reads the whole tree\n".to_string(),
@@ -2222,6 +2303,7 @@ mod tests {
             fake: false,
             built_from: Vec::new(),
             tested_with: Vec::new(),
+            guest_programs: Vec::new(),
             programs: vec![
                 Part {
                     selects: vec!["--lib".to_string()],

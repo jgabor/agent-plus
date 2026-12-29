@@ -49,6 +49,18 @@ pub struct Package {
     /// binaries, examples, and benches that `cargo test` tests, and each of
     /// its integration tests. Its doc tests are the last.
     pub programs: Vec<Part>,
+    /// The programs that its tests run in a guest.
+    pub guest_programs: Vec<GuestPrograms>,
+}
+
+/// The binaries of one of the workspace's packages, which another's tests run
+/// in a guest, as `[package.metadata.guest-programs]` in the manifest of the
+/// tests' package names them, such as `fake-harness = "musl"`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct GuestPrograms {
+    pub package: String,
+    /// The C library that they link: `musl`, for a static program, or `gnu`.
+    pub links: String,
 }
 
 /// One part of a package's tests.
@@ -123,6 +135,11 @@ pub fn packages(root: &Path) -> Result<Vec<Package>, Problem> {
             built_from: Vec::new(),
             tested_with: Vec::new(),
             programs: programs(package).ok_or_else(unexpected)?,
+            guest_programs: guest_programs(package).ok_or_else(|| {
+                Problem(format!(
+                    "each of `package.metadata.guest-programs` in {manifest} has to be `musl` or `gnu`"
+                ))
+            })?,
         });
     }
     let own = |names: BTreeSet<&str>| -> Vec<String> {
@@ -193,6 +210,26 @@ fn programs(package: &Json) -> Option<Vec<Part>> {
     Some(programs)
 }
 
+/// The guest programs that a package's manifest names in `cargo metadata`, as
+/// `GuestPrograms` says, or nothing if one links neither C library.
+fn guest_programs(package: &Json) -> Option<Vec<GuestPrograms>> {
+    let named = (package.get("metadata")).and_then(|metadata| metadata.get("guest-programs"));
+    let programs = match named {
+        None => return Some(Vec::new()),
+        Some(Json::Obj(programs)) => programs,
+        Some(_) => return None,
+    };
+    (programs.iter())
+        .map(|(package, links)| {
+            let links = links.as_str()?;
+            ["musl", "gnu"].contains(&links).then(|| GuestPrograms {
+                package: package.clone(),
+                links: links.to_string(),
+            })
+        })
+        .collect()
+}
+
 /// The packages linked into a package, itself included. With `own_dev`,
 /// its dev-dependencies are too, as in its tests, but never those of the
 /// packages it depends on.
@@ -218,7 +255,7 @@ fn linked<'a>(
 
 #[cfg(test)]
 mod tests {
-    use super::programs;
+    use super::{GuestPrograms, guest_programs, programs};
     use crate::json;
 
     fn target(kind: &str, name: &str, test: bool, doctest: bool) -> String {
@@ -268,6 +305,27 @@ mod tests {
             target("custom-build", "build-script-build", false, false),
         ]);
         assert_eq!(found, [vec!["--bin", "xtask"]]);
+    }
+
+    #[test]
+    fn a_manifest_names_the_guest_programs_and_what_each_links() {
+        let found = |metadata: &str| {
+            let package = format!("{{\"metadata\":{metadata}}}");
+            guest_programs(&json::parse(&package).unwrap())
+        };
+        assert_eq!(found("null"), Some(Vec::new()));
+        assert_eq!(found("{\"other\":1}"), Some(Vec::new()));
+        let named = |package: &str, links: &str| GuestPrograms {
+            package: package.to_string(),
+            links: links.to_string(),
+        };
+        assert_eq!(
+            found("{\"guest-programs\":{\"ap\":\"musl\",\"compositor\":\"gnu\"}}"),
+            Some(vec![named("ap", "musl"), named("compositor", "gnu")])
+        );
+        for wrong in ["[\"ap\"]", "{\"ap\":\"glibc\"}", "{\"ap\":true}"] {
+            assert_eq!(found(&format!("{{\"guest-programs\":{wrong}}}")), None);
+        }
     }
 
     #[test]

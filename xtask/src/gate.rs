@@ -827,7 +827,8 @@ pub(crate) fn from_root(root: &Path, path: &Path) -> Option<String> {
 
 /// Whether each package's tests read a changed path, each from the root.
 /// They read what every build reads; the packages that they are built with,
-/// as Cargo's dependencies say; what the package's own code names; and what
+/// as Cargo's dependencies say; those whose binaries they run in a guest, as
+/// the package's manifest says; what the package's own code names; and what
 /// the code that each package they read is built from names, with what that
 /// package is built from. A path names itself, and each path under it.
 fn tested(root: &Path, packages: &[Package], reads: &[Reads], changed: &[String]) -> Vec<bool> {
@@ -842,6 +843,8 @@ fn tested(root: &Path, packages: &[Package], reads: &[Reads], changed: &[String]
         .map(|at| {
             let mut reached = BTreeSet::from([at]);
             reached.extend(packages[at].tested_with.iter().filter_map(place));
+            let guests = packages[at].guest_programs.iter();
+            reached.extend(guests.filter_map(|programs| place(&programs.package)));
             reached.extend(reads[at].all.packages.iter().copied());
             let mut paths: BTreeSet<&String> = reads[at].all.paths.iter().collect();
             let mut pending: Vec<usize> = reached.iter().copied().filter(|&q| q != at).collect();
@@ -3117,6 +3120,7 @@ mod external;
             built_from: from,
             tested_with,
             programs: Vec::new(),
+            guest_programs: Vec::new(),
         }
     }
 
@@ -3175,6 +3179,21 @@ mod external;
             ["vmm", "t1"]
         );
         assert_eq!(runs(&packages, &reads, &["LICENSE"]), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_package_runs_when_a_guest_program_that_its_manifest_names_changed() {
+        let mut packages = workspace(Path::new("/w"));
+        let reads = reads_of(&packages, &[]);
+        let ran =
+            |packages: &[Package]| runs(packages, &reads, &["crates/fake-harness/src/main.rs"]);
+        assert_eq!(ran(&packages), ["fake-harness"]);
+        let t1 = packages.iter_mut().find(|each| each.name == "t1").unwrap();
+        t1.guest_programs.push(workspace::GuestPrograms {
+            package: "fake-harness".to_string(),
+            links: "musl".to_string(),
+        });
+        assert_eq!(ran(&packages), ["t1", "fake-harness"]);
     }
 
     #[test]

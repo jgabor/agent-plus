@@ -617,7 +617,8 @@ struct Checked {
 /// what isn't there, and asks you to approve it. A lockfile that `ap build`
 /// can't read, or that pins an OS image it can't build with, stops it with
 /// what `ap build` prints: each error in the text of the Agentfile, and then
-/// the lockfile's.
+/// the lockfile's. The image is checked only once the Agentfile's lines
+/// parse and its settings, which name the tier, can be read.
 ///
 /// It never asks you anything, fetches, resolves a ref, starts `git` or a
 /// VM, connects to a host, reads a secret's value or a host variable, or

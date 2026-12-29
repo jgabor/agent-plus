@@ -275,6 +275,10 @@ impl View {
 struct Node {
     path: Option<Vec<u8>>,
     lookups: u64,
+    /// The inode number that a file which the guest has open keeps once
+    /// another server took its path away. If that server renamed the file,
+    /// the new name shows another number.
+    number: Option<u64>,
 }
 
 /// One entry of a directory listing.
@@ -449,10 +453,8 @@ pub(super) struct Cow {
     /// file share the file it checked. The root already leads there, by
     /// `..`, so it reaches nothing more.
     descriptors: OwnedFd,
-    /// The inode numbers of a share of your files. A share of kept state has
-    /// none, and shows a node as its number, because a file that another run
-    /// renamed gets a new one.
-    inodes: Option<RefCell<inodes::Inodes>>,
+    /// The inode numbers that the guest sees.
+    inodes: RefCell<inodes::Inodes>,
     next_node: u64,
     next_handle: u64,
 }
@@ -672,6 +674,8 @@ struct Kept {
     len: u64,
     /// Each move read with no `MOVED` after its group.
     moves: Vec<Move>,
+    /// Each path that a move read put a copy at.
+    moved: Vec<Vec<u8>>,
 }
 
 /// A move, as its group of records is read.
@@ -851,6 +855,7 @@ impl Kept {
         words.end()?;
         // An fsync syncs the records that aren't ours too, so it syncs what
         // they rely on.
+        let in_move = group.is_some();
         if let Some(group) = group {
             group.read(&path, &entry);
         }
@@ -858,6 +863,9 @@ impl Kept {
             return Some(None);
         }
         let deleted = (entry == Entry::Deleted).then(|| path.clone());
+        if in_move && deleted.is_none() {
+            self.moved.push(path.clone());
+        }
         self.entries.insert(path, entry);
         Some(deleted)
     }
@@ -1575,9 +1583,8 @@ impl Cow {
         listed: Option<(BTreeSet<Vec<u8>>, Store)>,
         mut kept: Kept,
     ) -> io::Result<Self> {
-        let stat = root.as_ref().map(|root| sys::fstat(root.as_fd()));
-        let numbers = |stat: libc::stat| RefCell::new(inodes::Inodes::new(stat.st_dev));
-        let inodes = stat.transpose()?.map(numbers);
+        let (device, _) = file_id(root.as_ref().unwrap_or(&store.tree).as_fd())
+            .map_err(io::Error::from_raw_os_error)?;
         let unsynced = kept.unsynced().collect();
         Ok(Self {
             root,
@@ -1598,6 +1605,7 @@ impl Cow {
                 Node {
                     path: Some(Vec::new()),
                     lookups: 1,
+                    number: None,
                 },
             )]),
             paths: BTreeMap::from([(Vec::new(), ROOT)]),
@@ -1607,7 +1615,7 @@ impl Cow {
             locks: BTreeMap::new(),
             held: Vec::new(),
             descriptors: descriptors()?,
-            inodes,
+            inodes: RefCell::new(inodes::Inodes::new(device)),
             next_node: ROOT + 1,
             next_handle: 1,
         })
@@ -1689,6 +1697,7 @@ impl Cow {
             xattrs: std::mem::take(&mut self.xattrs),
             len: self.shared().recorded.get(),
             moves: Vec::new(),
+            moved: Vec::new(),
         };
         let ours = |path: &[u8]| self.is_shared(path);
         let shared = self.shared();
@@ -1707,14 +1716,38 @@ impl Cow {
                             removed => removed,
                         };
                     }
+                    self.keep_numbers(&path);
                     self.move_nodes(&path, None);
                     self.removed.insert(path, false);
+                }
+                for path in kept.moved {
+                    // A later record may have removed it or moved it on.
+                    let copy = self.open_upper(&path, PATH_FLAGS);
+                    if let Ok(file) = copy.and_then(|copy| file_id(copy.as_fd())) {
+                        self.inodes.get_mut().renew(file);
+                    }
                 }
                 Ok(())
             }
             Err(error) => {
                 self.let_go();
                 Err(errno(error))
+            }
+        }
+    }
+
+    /// Has each file that the guest has open at `path` or beneath it keep
+    /// the inode number it has now.
+    fn keep_numbers(&mut self, path: &[u8]) {
+        let nodes: Vec<u64> = at(&self.paths, path).map(|(_, &node)| node).collect();
+        for node in nodes {
+            let open = self.handles_on(node).find_map(|(_, handle)| match handle {
+                Handle::File { fd, .. } => sys::fstat(fd.as_fd()).ok(),
+                Handle::Dir { .. } => None,
+            });
+            let number = open.and_then(|stat| self.shown((stat.st_dev, stat.st_ino)).ok());
+            if let Some(found) = self.nodes.get_mut(&node) {
+                found.number = number;
             }
         }
     }
@@ -2289,38 +2322,43 @@ impl Cow {
         copy_contents(from.as_fd(), copy).map_err(errno)
     }
 
-    /// The attributes of `node`, which `view` shows.
-    fn attributes(&self, node: u64, view: &View) -> Result<libc::stat, i32> {
-        self.numbered(node, view.stat()?)
+    /// The attributes of what `view` shows.
+    fn attributes(&self, view: &View) -> Result<libc::stat, i32> {
+        self.numbered(view.stat()?)
     }
 
-    /// The attributes `stat` of the file that is `node`, with the inode
-    /// number the guest sees.
-    fn numbered(&self, node: u64, mut stat: libc::stat) -> Result<libc::stat, i32> {
-        stat.st_ino = self.shown((stat.st_dev, stat.st_ino))?.unwrap_or(node);
+    /// The attributes `stat` of a file, with the inode number the guest sees.
+    fn numbered(&self, mut stat: libc::stat) -> Result<libc::stat, i32> {
+        stat.st_ino = self.shown((stat.st_dev, stat.st_ino))?;
         Ok(stat)
     }
 
-    /// The number the guest sees for `file`, a filesystem and an inode, in a
-    /// share of your files.
-    fn shown(&self, file: (u64, u64)) -> Result<Option<u64>, i32> {
-        let shown = |inodes: &RefCell<inodes::Inodes>| inodes.borrow_mut().shown(file.0, file.1);
-        self.inodes.as_ref().map(shown).transpose()
+    /// The attributes of the file that `fd`, a handle on `node`, has open,
+    /// once the node is gone.
+    fn unnamed(&self, node: u64, fd: BorrowedFd) -> Result<libc::stat, i32> {
+        let mut stat = sys::fstat(fd).map_err(errno)?;
+        stat.st_ino = match self.nodes.get(&node).and_then(|found| found.number) {
+            Some(number) => number,
+            None => self.shown((stat.st_dev, stat.st_ino))?,
+        };
+        Ok(stat)
+    }
+
+    /// The number the guest sees for `file`, a filesystem and an inode.
+    fn shown(&self, file: (u64, u64)) -> Result<u64, i32> {
+        self.inodes.borrow_mut().shown(file.0, file.1)
     }
 
     /// Gives `copy`, a filesystem and an inode, the number of your file that
     /// `stat` describes, whose place it takes.
     fn trade(&self, copy: (u64, u64), stat: &libc::stat) {
-        if let Some(inodes) = &self.inodes {
-            (inodes.borrow_mut()).trade(copy, (stat.st_dev, stat.st_ino));
-        }
+        (self.inodes.borrow_mut()).trade(copy, (stat.st_dev, stat.st_ino));
     }
 
     /// Gives the guest a node for `path`, and answers with its entry.
     fn remember(&mut self, path: Vec<u8>) -> Answer {
-        let view = self.view(&path)?;
-        let mut stat = view.stat()?;
-        let shown = self.shown((stat.st_dev, stat.st_ino))?;
+        let stat = self.view(&path)?.stat()?;
+        let shown = self.numbered(stat)?;
         let node = match self.paths.get(&path) {
             Some(&node) if !self.reads_another(node, &stat)? => {
                 let found = self.nodes.get_mut(&node).ok_or(libc::EIO)?;
@@ -2336,13 +2374,13 @@ impl Cow {
                     Node {
                         path: Some(path),
                         lookups: 1,
+                        number: None,
                     },
                 );
                 node
             }
         };
-        stat.st_ino = shown.unwrap_or(node);
-        Ok(entry(node, &stat, self.owner))
+        Ok(entry(node, &shown, self.owner))
     }
 
     fn lookup(&mut self, parent: u64, body: &[u8]) -> Answer {
@@ -2381,7 +2419,7 @@ impl Cow {
     fn getattr(&self, node: u64) -> Answer {
         if let Some(fd) = self.reading(node) {
             let stat = sys::fstat(fd.as_fd()).map_err(errno)?;
-            return Ok(attr_out(&self.numbered(node, stat)?, self.owner));
+            return Ok(attr_out(&self.numbered(stat)?, self.owner));
         }
         match self.path(node) {
             Ok(path) => {
@@ -2391,7 +2429,7 @@ impl Cow {
                     }
                     (view, _) => view?.stat()?,
                 };
-                Ok(attr_out(&self.numbered(node, stat)?, self.owner))
+                Ok(attr_out(&self.numbered(stat)?, self.owner))
             }
             Err(libc::ENOENT) => {
                 let open = self.handles_on(node).find_map(|(_, handle)| match handle {
@@ -2399,9 +2437,9 @@ impl Cow {
                     Handle::Dir { .. } => None,
                 });
                 let (fd, mode) = open.ok_or(libc::ENOENT)?;
-                let mut stat = sys::fstat(fd.as_fd()).map_err(errno)?;
+                let mut stat = self.unnamed(node, fd.as_fd())?;
                 stat.st_mode = mode;
-                Ok(attr_out(&self.numbered(node, stat)?, self.owner))
+                Ok(attr_out(&stat, self.owner))
             }
             Err(error) => Err(error),
         }
@@ -2509,15 +2547,12 @@ impl Cow {
         // `.git` or the root of a mount.
         let ino = |(device, layered): (u64, bool), name: &[u8], kind: u8, host: u64| {
             let path = join(path, name);
-            let elsewhere = self.inodes.is_some()
-                && (layered || matches!(kind, libc::DT_DIR | libc::DT_UNKNOWN));
+            let elsewhere = layered || matches!(kind, libc::DT_DIR | libc::DT_UNKNOWN);
             let file = match elsewhere.then(|| self.view(&path)?.stat()) {
                 Some(Ok(stat)) => (stat.st_dev, stat.st_ino),
                 _ => (device, host),
             };
-            let shown = self.shown(file)?;
-            let node = || self.paths.get(&path).copied().unwrap_or(1 << 63 | host);
-            Ok::<u64, i32>(shown.unwrap_or_else(node))
+            self.shown(file)
         };
         let mut uppers = Vec::new();
         if let Some(upper) = &view.upper {
@@ -2570,7 +2605,7 @@ impl Cow {
         }
         let dot = |name: &[u8], view: &View| -> Result<Dirent, i32> {
             Ok(Dirent {
-                ino: self.attributes(node, view)?.st_ino,
+                ino: self.attributes(view)?.st_ino,
                 kind: libc::S_IFDIR >> 12,
                 name: name.to_vec(),
             })
@@ -3206,10 +3241,7 @@ impl Cow {
             let modify = time(valid, FATTR_MTIME, FATTR_MTIME_NOW, field(40)?, word(60)?);
             self.store(&path).times.set(&path, &[access, modify])?;
         }
-        Ok(attr_out(
-            &self.attributes(node, &self.view(&path)?)?,
-            self.owner,
-        ))
+        Ok(attr_out(&self.attributes(&self.view(&path)?)?, self.owner))
     }
 
     /// Whether `SETATTR`'s owner, in `body`, is the one the guest sees
@@ -3258,7 +3290,7 @@ impl Cow {
                 .times
                 .set_unnamed(fd.as_fd(), &[access, modify])?;
         }
-        let mut stat = self.numbered(node, sys::fstat(fd.as_fd()).map_err(errno)?)?;
+        let mut stat = self.unnamed(node, fd.as_fd())?;
         if valid & FATTR_MODE != 0 {
             self.set_handle_modes(node, libc::S_IFREG | word(68)? & PERMISSIONS);
         }

@@ -663,8 +663,9 @@ fn keeps_inode_numbers(guest: &mut Guest) {
     }
 }
 
+// spec(PERSIST): Without `PERSIST home`, a file or a directory in persisted state keeps its inode number while a run lasts, even once the agent changes or renames it.
 #[test]
-fn a_file_or_a_directory_keeps_its_inode_number() {
+fn a_file_or_a_directory_in_kept_state_keeps_its_inode_number() {
     let dir = state("inodes");
     keeps_inode_numbers(&mut serve(&dir));
     // Some of the names are kept, and the others are the run's.

@@ -328,8 +328,9 @@ starts on later runs.
 
 - **Independent layers.** `AGENT` gets a layer of its own, and so does each
   `ADD`, `REPO`, `SKILL`, `PLUGIN`, and `MCP <source>`, keyed by the line and
-  its resolved inputs. Change one of these lines and only its layer rebuilds.
-  Lines such as `PROMPT` and `MODEL` have no layer of their own.
+  its resolved inputs. Lines such as `PROMPT` and `MODEL` have no layer of
+  their own. A small, final layer holds the harness's configuration. A change
+  rebuilds only the layers made from what changed.
 - **One store.** Layers are content-addressed and shared across agents, so
   the OS and the harness download once.
 - **Lazy everything.** The guest reads only the blocks it touches, memory is

@@ -1,6 +1,6 @@
 //! The real system calls.
 
-use crate::protocol::Size;
+use crate::protocol::{MEMORY_PORT, Size};
 use crate::{MOUNTS, Mount, System, net, root, share};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{
@@ -86,8 +86,15 @@ const WRITABLE: &str = "mode=0755,size=256m";
 
 const AF_INET: c_int = 2;
 const AF_INET6: c_int = 10;
+const AF_NETLINK: c_int = 16;
+const NETLINK_KOBJECT_UEVENT: c_int = 15;
 const SOCK_DGRAM: c_int = 2;
 const SOCK_CLOEXEC: c_int = 0o2000000;
+const SOCK_NONBLOCK: c_int = 0o4000;
+/// How long virtio-mem may take to bring the desktop's memory online, and
+/// how long one wait on its uevents lasts before re-checking.
+const MEMORY_WAIT: Duration = Duration::from_secs(30);
+const MEMORY_POLL: c_int = 50;
 const SIOCADDRT: c_ulong = 0x890b;
 const SIOCGIFFLAGS: c_ulong = 0x8913;
 const SIOCSIFFLAGS: c_ulong = 0x8914;
@@ -203,6 +210,15 @@ struct VsockAddress {
     zero: [u8; 3],
 }
 
+/// `struct sockaddr_nl`.
+#[repr(C)]
+struct NetlinkAddress {
+    family: u16,
+    pad: u16,
+    pid: u32,
+    groups: u32,
+}
+
 /// `struct winsize`.
 #[repr(C)]
 struct WindowSize {
@@ -237,6 +253,8 @@ unsafe extern "C" {
     fn sync();
     fn reboot(command: c_int) -> c_int;
     fn socket(domain: c_int, kind: c_int, protocol: c_int) -> c_int;
+    #[link_name = "bind"]
+    fn bind_socket(fd: c_int, address: *const NetlinkAddress, len: u32) -> c_int;
     fn connect(fd: c_int, address: *const VsockAddress, len: u32) -> c_int;
     fn syscall(number: c_long, ...) -> c_long;
     fn open(path: *const c_char, flags: c_int, ...) -> c_int;
@@ -1320,7 +1338,11 @@ fn mount_with(
 /// at a time.
 pub fn memory_block_size() -> io::Result<u64> {
     let size = fs::read_to_string(Path::new(MEMORY_BLOCKS).join("block_size_bytes"))?;
-    u64::from_str_radix(size.trim(), 16).map_err(io::Error::other)
+    let bytes = u64::from_str_radix(size.trim(), 16).map_err(io::Error::other)?;
+    if bytes == 0 {
+        return Err(io::Error::other("memory block size is zero"));
+    }
+    Ok(bytes)
 }
 
 /// The program of the desktop's compositor, as the kernel command line
@@ -1341,12 +1363,26 @@ pub fn calls() -> io::Result<bool> {
 /// block that is online already is left as it is, so a second call adds
 /// nothing, and a guest whose command line names no more memory has none to
 /// add.
+///
+/// On x86_64 the kernel exposes `probe` in sysfs, so each missing block is
+/// probed and onlined directly. On arm64 there is no `probe` file; instead
+/// the host attaches a virtio-mem device and this enables auto-onlining,
+/// asks the host over [`MEMORY_PORT`] to grow it, and waits until the online
+/// blocks reach the mapped size.
 pub fn grow_memory() -> io::Result<()> {
     let Some(mapped) = root::mapped_memory(&fs::read_to_string(COMMAND_LINE)?) else {
         return Ok(());
     };
     let size = memory_block_size()?;
     let blocks = Path::new(MEMORY_BLOCKS);
+    if blocks.join("probe").exists() {
+        grow_memory_by_probe(blocks, mapped, size)
+    } else {
+        grow_memory_by_virtio(blocks, mapped, size)
+    }
+}
+
+fn grow_memory_by_probe(blocks: &Path, mapped: u64, size: u64) -> io::Result<()> {
     for index in 0..mapped / size {
         let block = blocks.join(format!("memory{index}"));
         match fs::read_to_string(block.join("online")) {
@@ -1361,6 +1397,101 @@ pub fn grow_memory() -> io::Result<()> {
         fs::write(block.join("state"), "online")?;
     }
     Ok(())
+}
+
+fn grow_memory_by_virtio(blocks: &Path, mapped: u64, size: u64) -> io::Result<()> {
+    let target = (mapped / size) * size;
+    if online_blocks(blocks, size)? >= target {
+        return Ok(());
+    }
+    fs::write(blocks.join("auto_online_blocks"), "online")?;
+    // Listen for kernel uevents before asking the host, so no block can come
+    // online before we start waiting.
+    let mut uevents = open_uevents()?;
+    let mut host = connect_to_host(MEMORY_PORT)?;
+    // Wait for the host to accept and close, confirming the request arrived.
+    let _ = host.read(&mut [0]);
+    drop(host);
+    let deadline = Instant::now() + MEMORY_WAIT;
+    let mut scratch = [0; 4096];
+    loop {
+        if online_blocks(blocks, size)? >= target {
+            return Ok(());
+        }
+        let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "timed out waiting for virtio-mem to bring memory online",
+            ));
+        };
+        let wait = remaining.as_millis().min(MEMORY_POLL as u128) as c_int;
+        let mut fd = PollFd {
+            fd: uevents.as_raw_fd(),
+            events: POLLIN,
+            revents: 0,
+        };
+        // SAFETY: `fd` is one valid `PollFd`.
+        let ready = unsafe { poll(&raw mut fd, 1, wait) };
+        if ready > 0 {
+            while matches!(uevents.read(&mut scratch), Ok(n) if n > 0) {}
+        }
+    }
+}
+
+/// Opens a non-blocking netlink socket subscribed to kernel uevents.
+fn open_uevents() -> io::Result<File> {
+    // SAFETY: this call takes no pointers.
+    let fd = checked(unsafe {
+        socket(
+            AF_NETLINK,
+            SOCK_DGRAM | SOCK_CLOEXEC | SOCK_NONBLOCK,
+            NETLINK_KOBJECT_UEVENT,
+        )
+    })?;
+    // SAFETY: `socket` returned a new descriptor that nothing else owns.
+    let file = unsafe { File::from_raw_fd(fd) };
+    let address = NetlinkAddress {
+        family: AF_NETLINK as u16,
+        pad: 0,
+        pid: 0,
+        groups: 1,
+    };
+    // SAFETY: `address` outlives the call, and `size_of` gives its size.
+    checked(unsafe { bind_socket(fd, &address, size_of::<NetlinkAddress>() as u32) })?;
+    Ok(file)
+}
+
+/// Brings any offline memory block online, and returns the total bytes of
+/// online memory blocks. Counts blocks by directory entry rather than from
+/// index 0, so it works whatever physical address memory starts at.
+fn online_blocks(blocks: &Path, size: u64) -> io::Result<u64> {
+    let mut online = 0;
+    for entry in fs::read_dir(blocks)? {
+        let path = entry?.path();
+        let is_block = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .and_then(|name| name.strip_prefix("memory"))
+            .is_some_and(|rest| !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()));
+        if !is_block {
+            continue;
+        }
+        let state = match fs::read_to_string(path.join("online")) {
+            Ok(state) => state,
+            // A block mid-hotplug may not have exposed its files yet.
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error),
+        };
+        if state.trim() != "1" {
+            let _ = fs::write(path.join("state"), "online");
+            match fs::read_to_string(path.join("online")) {
+                Ok(state) if state.trim() == "1" => {}
+                _ => continue,
+            }
+        }
+        online += size;
+    }
+    Ok(online)
 }
 
 /// A call's result, or its error when it returns -1, as these calls do.
@@ -1467,7 +1598,8 @@ mod oracle {
 
     constants! {
         WNOHANG ECHILD ESRCH ELOOP RB_AUTOBOOT
-        AF_VSOCK AF_INET AF_INET6 SOCK_STREAM SOCK_DGRAM SOCK_CLOEXEC
+        AF_VSOCK AF_INET AF_INET6 AF_NETLINK NETLINK_KOBJECT_UEVENT
+        SOCK_STREAM SOCK_DGRAM SOCK_CLOEXEC SOCK_NONBLOCK
         POLLIN POLLOUT POLLRDHUP F_SETFD FIONREAD FIONBIO
         IN_MODIFY IN_CLOSE_NOWRITE IN_MOVED_TO IN_CREATE IN_Q_OVERFLOW IN_ONLYDIR IN_ISDIR IN_ONESHOT
         MS_RDONLY MS_MOVE MS_NOSUID MS_NODEV MS_REMOUNT MS_BIND MNT_DETACH
@@ -1503,6 +1635,8 @@ mod oracle {
         // `libc` keeps the fields of this one private.
         Ipv6Route in6_rtmsg {}
         VsockAddress sockaddr_vm { family svm_family port svm_port cid svm_cid }
+        // `libc` keeps `nl_pad` private; size and the other fields fix it.
+        NetlinkAddress sockaddr_nl { family nl_family pid nl_pid groups nl_groups }
         WindowSize winsize { rows ws_row columns ws_col x_pixels ws_xpixel y_pixels ws_ypixel }
         PollFd pollfd { fd fd events events revents revents }
     }
@@ -1616,5 +1750,32 @@ mod tests {
         );
         assert_eq!(stack_mount(Path::new("/dev2")), StackMount::Move);
         assert_eq!(stack_mount(Path::new("/tmp/sub")), StackMount::Move);
+    }
+
+    #[test]
+    fn online_blocks_counts_blocks_from_any_index_and_ignores_other_entries() {
+        let dir = env::temp_dir().join(format!("guest-online-blocks-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("memory8")).unwrap();
+        fs::create_dir_all(dir.join("memory9")).unwrap();
+        fs::create_dir_all(dir.join("memory10")).unwrap();
+        fs::create_dir_all(dir.join("memory11")).unwrap();
+        fs::create_dir_all(dir.join("memory_other")).unwrap();
+        fs::write(dir.join("block_size_bytes"), "8000000\n").unwrap();
+        fs::write(dir.join("memory8/online"), "1\n").unwrap();
+        fs::write(dir.join("memory9/online"), "1\n").unwrap();
+        // Offline block: `state` is written, and since `online` stays "0"
+        // here it isn't counted as online.
+        fs::write(dir.join("memory10/online"), "0\n").unwrap();
+        // `memory11` has no `online` file yet, as mid-hotplug.
+
+        let block_size = 128 << 20;
+        let total = online_blocks(&dir, block_size).unwrap();
+        assert_eq!(total, 2 * block_size);
+        assert_eq!(
+            fs::read_to_string(dir.join("memory10/state")).unwrap(),
+            "online"
+        );
+        let _ = fs::remove_dir_all(&dir);
     }
 }

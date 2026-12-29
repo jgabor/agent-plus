@@ -777,21 +777,24 @@ fn start_dropping_pools(state: &mut State) -> io::Result<()> {
     let client = handle.insert_client(served, Arc::new(()))?;
     let shm =
         (client.create_resource::<WlShm, (), State>(&handle, 1, ())).map_err(io::Error::other)?;
-    // `create_pool` is the interface's first request, and its message is 16
-    // bytes long. The pool is the client's first object, whose ID is 2, and
-    // is one byte long.
-    let request = [shm.id().protocol_id(), 16 << 16, 2, 1].map(u32::to_ne_bytes);
+    // Each message is its object's ID, its length in bytes over its request's
+    // number, and its arguments. `create_pool`, request 0, makes the client's
+    // first object, whose ID is 2, one byte long. `destroy` is request 1.
+    let requests = [shm.id().protocol_id(), 16 << 16, 2, 1, 2, (8 << 16) | 1];
+    let requests = requests.map(u32::to_ne_bytes);
     let memory = memfd_create("pool", MemfdFlags::CLOEXEC)?;
     let sent = [memory.as_fd()];
     let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(1))];
     let mut control = SendAncillaryBuffer::new(&mut space);
     control.push(SendAncillaryMessage::ScmRights(&sent));
-    let bytes = [io::IoSlice::new(request.as_flattened())];
+    let bytes = [io::IoSlice::new(requests.as_flattened())];
     sendmsg(&client_end, &bytes, &mut control, SendFlags::empty())?;
-    // The pool goes with its client.
-    drop(client_end);
-    unserved.dispatch_clients(state)?;
-    Ok(())
+    // It counts none for a client that made an error, as when Smithay can't
+    // map the pool.
+    match unserved.dispatch_clients(state)? {
+        2 => Ok(()),
+        _ => Err(io::Error::other("Smithay refused a shared memory pool")),
+    }
 }
 
 /// Starts XWayland at display [`X11_DISPLAY`], and on `x11` too, when

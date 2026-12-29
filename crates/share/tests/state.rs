@@ -599,15 +599,24 @@ fn a_rename_through_the_other_server_gives_a_new_inode_number() {
     new(&mut one, &["file", "other", "dir", "dir/child"]);
 
     // A file that this run has open is the one it was, though the other run
-    // gave it another name.
-    let open = one.walk("file").unwrap();
-    let handle = one.open(open, O_RDWR).unwrap();
-    let held = one.inode(open);
+    // gave it, or a directory above it, another name.
+    let open = ["file", "dir/child"].map(|path| {
+        let node = one.walk(path).unwrap();
+        (node, one.open(node, O_RDWR).unwrap(), one.inode(node))
+    });
     assert_eq!(two.rename(1, b"file", 1, b"moved", 0), 0);
     assert_eq!(two.rename(1, b"dir", 1, b"moved-dir", 0), 0);
     new(&mut one, &["moved", "moved-dir", "moved-dir/child"]);
-    assert_eq!(one.inode(open), held);
-    one.release(handle);
+    for (node, handle, inode) in open {
+        assert_eq!(one.inode(node), inode);
+        // `FATTR_SIZE | FATTR_FH`, through the handle, answers with it too.
+        let mut body = u64::from(FATTR_SIZE | 64).to_le_bytes().to_vec();
+        body.extend(handle.to_le_bytes());
+        body.resize(88, 0);
+        let (error, attr) = one.call(SETATTR, node, &body);
+        assert_eq!((error, &attr[16..24]), (0, &inode.to_le_bytes()[..]));
+        one.release(handle);
+    }
 
     let exchange = RENAME_EXCHANGE;
     assert_eq!(two.rename(1, b"moved", 1, b"other", exchange), 0);

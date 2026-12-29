@@ -238,7 +238,8 @@ struct View {
 }
 
 impl View {
-    /// The attributes the guest sees, before the inode is the node's.
+    /// The attributes the guest sees, but for the inode number, which
+    /// is the host's.
     fn stat(&self) -> Result<libc::stat, i32> {
         let source = match (&self.entry, &self.lower, &self.upper) {
             (None, Some(lower), _) => lower,
@@ -2543,11 +2544,12 @@ impl Cow {
             Ok((file_id(dir)?.0, is_on(dir, OVERLAYFS_SUPER_MAGIC)))
         };
         // The number of `name`, which a directory there lists as `host`. The
-        // guest can see another directory at `name`, such as the copy of your
-        // `.git` or the root of a mount.
+        // guest can see another directory of yours at `name`, such as the copy
+        // of your `.git` or the root of a mount.
         let ino = |(device, layered): (u64, bool), name: &[u8], kind: u8, host: u64| {
             let path = join(path, name);
-            let elsewhere = layered || matches!(kind, libc::DT_DIR | libc::DT_UNKNOWN);
+            let yours = !self.kept() && matches!(kind, libc::DT_DIR | libc::DT_UNKNOWN);
+            let elsewhere = layered || yours;
             let file = match elsewhere.then(|| self.view(&path)?.stat()) {
                 Some(Ok(stat)) => (stat.st_dev, stat.st_ino),
                 _ => (device, host),

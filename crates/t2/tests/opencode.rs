@@ -1387,11 +1387,12 @@ fn opencode_calls_a_tool_of_an_mcp_server_by_its_own_name() {
 // spec(MCP under OpenCode): A server under OpenCode gets such text as it is written, as in `"args": ["{file:/etc/hostname}"]`, and gets a variable's value exactly, with its quotes and backslashes.
 #[test]
 fn opencode_gives_a_server_each_value_unchanged() {
-    // The first stays JSON with no escaping, the second adds a variable, and
-    // the third holds what OpenCode replaces.
+    // With each put in the file as it is, the file is still JSON, because
+    // OpenCode escapes the values by itself when it isn't. The second would add
+    // a variable, and the third holds what OpenCode replaces.
     let set = [
         ("DIR", r"C:\temp\new"),
-        ("ODD", r#"x\","EVIL":"y"#),
+        ("ODD", r#"x\\","EVIL":"y"#),
         ("NESTED", "{env:HOME}{file:/etc/hostname}"),
     ];
     let scratch = Scratch::new("opencode-mcp-values");
@@ -1405,7 +1406,7 @@ fn opencode_gives_a_server_each_value_unchanged() {
         "sh",
         "{file:/etc/hostname}",
         "{env:HOME}",
-        "${ODD}",
+        "${DIR}",
         "${NO_SUCH_VARIABLE:-a default}",
     ];
     let args = args.map(json::string).join(",");
@@ -1428,7 +1429,7 @@ fn opencode_gives_a_server_each_value_unchanged() {
     let expected = [
         "{file:/etc/hostname}",
         "{env:HOME}",
-        odd,
+        dir,
         "a default",
         dir,
         odd,

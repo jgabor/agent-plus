@@ -1159,7 +1159,11 @@ fn run_agent(
     // `ap run` exits after it.
     let deadline = Instant::now() + SERVER_WAIT;
     for server in &mut servers {
-        wait_or_kill(server, deadline);
+        if !wait_or_kill(server, deadline) {
+            output::eprintln(format_args!(
+                "ap: a share server didn't end within a minute, so a power loss can still take what the agent changed last"
+            ));
+        }
     }
     // No server writes the agent's files now. An `ap apply` that starts
     // meanwhile syncs them itself. The run ended as it did, whatever this
@@ -1490,20 +1494,22 @@ const REPORTS_WAIT: Duration = Duration::from_secs(2);
 
 /// How long a run whose run process has exited waits for its share servers
 /// to answer what it sent and sync the records of its copy-on-write shares,
-/// before it kills them. A server answers one request at most by then, so
-/// only a hung one takes this long, or one that syncs thousands of copies of
-/// your files, whose records stay unsynced.
-const SERVER_WAIT: Duration = Duration::from_secs(10);
+/// before it kills them. A server answers one request at most by then, and
+/// syncs a thousand copies of your files in a second or so, or in 10 on a
+/// slow disk. So one that takes this long is most likely hung.
+const SERVER_WAIT: Duration = Duration::from_secs(60);
 
 /// Waits for `child` to exit, and kills it if it hasn't by `deadline`.
-/// Where the kernel can't time the wait, as Linux can't without pidfds, it
-/// waits as long as `child` takes.
-fn wait_or_kill(child: &mut Child, deadline: Instant) {
-    if let Ok(false) = runs::wait_for_exit(child.id(), Some(deadline)) {
+/// Returns whether it exited by itself. Where the kernel can't time the
+/// wait, as Linux can't without pidfds, it waits as long as `child` takes.
+fn wait_or_kill(child: &mut Child, deadline: Instant) -> bool {
+    let hung = matches!(runs::wait_for_exit(child.id(), Some(deadline)), Ok(false));
+    if hung {
         // Nothing has reaped it, so its process id is still its own.
         let _ = child.kill();
     }
     let _ = runs::reap(child);
+    !hung
 }
 
 /// An error from `ap run`'s own work, in this context.
@@ -4620,13 +4626,19 @@ mod tests {
         use std::os::unix::process::ExitStatusExt;
         let mut hung = Command::new("sleep").arg("60").spawn().unwrap();
         let started = Instant::now();
-        wait_or_kill(&mut hung, started + Duration::from_millis(100));
+        assert!(!wait_or_kill(
+            &mut hung,
+            started + Duration::from_millis(100)
+        ));
         assert!(started.elapsed() < Duration::from_secs(30));
         let status = hung.try_wait().unwrap().unwrap();
         assert_eq!(status.signal(), Some(libc::SIGKILL));
 
         let mut done = Command::new("true").spawn().unwrap();
-        wait_or_kill(&mut done, Instant::now() + Duration::from_secs(60));
+        assert!(wait_or_kill(
+            &mut done,
+            Instant::now() + Duration::from_secs(60)
+        ));
         assert!(done.try_wait().unwrap().unwrap().success());
     }
 

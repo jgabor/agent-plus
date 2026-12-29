@@ -1541,6 +1541,18 @@ fn a_rename_is_on_disk_before_the_records_say_it_was_made() {
     }
 }
 
+// Nothing syncs what a share of kept state holds when the run ends, so its
+// records don't say on disk that it is there.
+#[test]
+fn a_share_of_kept_state_syncs_nothing_when_the_vmm_hangs_up() {
+    let dir = state("hang-up");
+    let root = Root::new(OwnedFd::from(File::open(&*dir).unwrap()), Mode::State);
+    let (mut guest, log) = Guest::logging(root, &dir);
+    guest.create(1, b"new", 0).unwrap();
+    drop(guest);
+    assert_eq!(log.take(), [""; 0]);
+}
+
 // The run's own directory goes when the run ends, so a rename syncs only
 // what the share keeps.
 #[test]

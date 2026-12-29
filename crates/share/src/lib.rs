@@ -490,7 +490,8 @@ pub fn raise_descriptor_limit() {
 pub fn serve(socket: &mut (impl Read + Write), server: &mut Server) -> io::Result<()> {
     let answered = answer_each(socket, server);
     let synced = server.sync_records();
-    answered.and(synced)
+    // A socket that fails says only that the VMM is gone.
+    synced.and(answered)
 }
 
 fn answer_each(socket: &mut (impl Read + Write), server: &mut Server) -> io::Result<()> {

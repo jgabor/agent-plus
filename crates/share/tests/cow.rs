@@ -9,7 +9,6 @@ mod guest;
 use guest::*;
 use share::records::Words;
 use share::{Mode, Root, Server};
-use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::ffi::OsStr;
 use std::fs::{self, File};
@@ -19,7 +18,6 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
 
 /// A tree to share, and a place beside it for the pending directory.
 fn pending(tree: &Tree) -> PathBuf {
@@ -1641,6 +1639,14 @@ fn the_records_are_synced_once_the_vmm_hangs_up() {
     drop(guest);
     assert_eq!(log.take(), ["sync records"]);
 
+    // A rename syncs what it needs, but not the record that it was made.
+    let (mut guest, log) = logging("renamed");
+    guest.create(1, b"y", 0).unwrap();
+    assert_eq!(guest.rename(1, b"y", 1, b"z", 0), 0);
+    log.take();
+    drop(guest);
+    assert_eq!(log.take(), ["sync records"]);
+
     // What the agent synced last needs nothing more, and neither does a run
     // that changed nothing.
     let (mut guest, log) = logging("synced");
@@ -1660,7 +1666,10 @@ fn the_records_are_synced_once_the_vmm_hangs_up() {
 fn the_records_are_synced_when_the_vmm_hangs_up_on_an_answer() {
     let host = Tree::new("cow-hang-up-early");
     let pending = pending(&host);
-    let mut server = Server::new(vec![cow_root(&host.root, &pending)]).unwrap();
+    let root = cow_root(&host.root, &pending);
+    let mut server = start(|| Server::new(vec![root]).unwrap());
+    // A server that starts meanwhile would keep the VMM's end open.
+    let _quiet = no_server_starts();
     let (mut vmm, mut socket) = UnixStream::pair().unwrap();
     // `struct fuse_in_header` and `struct fuse_mkdir_in`, for share 0.
     let mut request = Vec::new();
@@ -1674,17 +1683,14 @@ fn the_records_are_synced_when_the_vmm_hangs_up_on_an_answer() {
     vmm.write_all(&request).unwrap();
     drop(vmm);
 
-    let synced = Rc::new(RefCell::new(BTreeSet::new()));
-    let seen = synced.clone();
-    share::when_a_descriptor_syncs(Some(Box::new(move |fd| {
-        let meta = File::from(fd.try_clone_to_owned().unwrap()).metadata();
-        let meta = meta.unwrap();
-        seen.borrow_mut().insert((meta.dev(), meta.ino()));
-    })));
-    let error = share::serve(&mut socket, &mut server).unwrap_err();
-    assert_eq!(error.kind(), ErrorKind::BrokenPipe);
+    let synced = Synced::default();
+    synced.watch();
+    let served = share::serve(&mut socket, &mut server);
+    // With one test at a time, the next one runs on this thread.
+    share::when_a_descriptor_syncs(None);
+    assert_eq!(served.unwrap_err().kind(), ErrorKind::BrokenPipe);
     assert_eq!(records(&pending).len(), 2, "{:?}", records(&pending));
-    assert_eq!(*synced.borrow(), ids_in(&pending, &["", "records", "tree"]));
+    assert_eq!(synced.take(), ids_in(&pending, &["", "records", "tree"]));
 }
 
 // A reader of a file you replaced stays on it, so its fsync isn't one of the

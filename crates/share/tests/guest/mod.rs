@@ -203,6 +203,12 @@ pub fn no_server_starts() -> RwLockReadGuard<'static, ()> {
     STARTING.read().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// The server that `make` makes, while no other is made.
+pub fn start(make: impl FnOnce() -> Server) -> Server {
+    let _starting = STARTING.write().unwrap_or_else(PoisonError::into_inner);
+    make()
+}
+
 impl Guest {
     pub fn new(root: &Path) -> Self {
         Self::with(root, Mode::ReadOnly)
@@ -240,9 +246,7 @@ impl Guest {
         let (mine, theirs) = UnixStream::pair().unwrap();
         let (ready, started) = mpsc::channel();
         let server = thread::spawn(move || {
-            let starting = STARTING.write().unwrap_or_else(PoisonError::into_inner);
-            let mut server = make();
-            drop(starting);
+            let mut server = start(make);
             let _ = ready.send(());
             let mut theirs = theirs;
             share::serve(&mut theirs, &mut server).unwrap();
@@ -793,6 +797,16 @@ pub fn state(label: &str) -> State {
 pub struct Synced(Arc<Mutex<BTreeSet<(u64, u64)>>>);
 
 impl Synced {
+    /// Adds each file a server on this thread syncs from now on.
+    pub fn watch(&self) {
+        let seen = self.clone();
+        share::when_a_descriptor_syncs(Some(Box::new(move |fd| {
+            let file = File::from(fd.try_clone_to_owned().unwrap());
+            let meta = file.metadata().unwrap();
+            seen.0.lock().unwrap().insert((meta.dev(), meta.ino()));
+        })));
+    }
+
     pub fn take(&self) -> BTreeSet<(u64, u64)> {
         std::mem::take(&mut self.0.lock().unwrap())
     }
@@ -861,11 +875,7 @@ impl Guest {
         let synced = Synced::default();
         let seen = synced.clone();
         let guest = Self::made(move || {
-            share::when_a_descriptor_syncs(Some(Box::new(move |fd| {
-                let file = File::from(fd.try_clone_to_owned().unwrap());
-                let meta = file.metadata().unwrap();
-                seen.0.lock().unwrap().insert((meta.dev(), meta.ino()));
-            })));
+            seen.watch();
             Server::new(vec![root]).unwrap()
         });
         (guest, synced)

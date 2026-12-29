@@ -2567,7 +2567,9 @@ Agent Plugins 1.0 `plugin.json` with no `extensions.com.openai` object, which
 folder that is one, such as `.antigravity-plugin -> x`, whether or not the
 folder has one, because `ap` reads no manifest through a symlink. A root
 `plugin.json` that is a symlink counts as one with either `$schema`, because
-`ap` can't see which it has.
+`ap` can't see which it has. So does one longer than 256 KiB, the most of a
+manifest that `ap` reads, and it is an error that names it when it is the
+first.
 
 Without names, a source with no plugin manifest and no marketplace
 manifest is read as a Claude Code plugin, from Claude Code's default

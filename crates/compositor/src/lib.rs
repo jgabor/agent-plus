@@ -83,7 +83,10 @@
 //! served after it. So the compositor holds XWayland's end of its Wayland
 //! connection too, and the connection outlives XWayland, as
 //! [`start_xwayland`] says. What XWayland had drawn then stays in memory,
-//! and XWayland stays a zombie, until the compositor ends.
+//! and XWayland stays a zombie, until the compositor ends. Smithay starts
+//! one more thread as the first shared memory pool goes away, so the
+//! compositor makes that happen before it takes a client, as
+//! [`start_dropping_pools`] says. It fails to start when that thread can't.
 //!
 //! An X11 app's override-redirect windows, such as its menus and tooltips,
 //! are its popups. Each shows where X has it, over its window, even when
@@ -140,10 +143,15 @@ use smithay::output::{Mode, Output, PhysicalProperties, Scale, Subpixel};
 use smithay::reexports::calloop::channel::{self, Channel};
 use smithay::reexports::calloop::generic::Generic;
 use smithay::reexports::calloop::{self, EventLoop, InsertError, Interest, PostAction};
+use smithay::reexports::rustix;
+use smithay::reexports::rustix::fs::{MemfdFlags, memfd_create};
+use smithay::reexports::rustix::net::{
+    SendAncillaryBuffer, SendAncillaryMessage, SendFlags, sendmsg,
+};
 use smithay::reexports::wayland_server::backend::ClientData;
 use smithay::reexports::wayland_server::protocol::wl_buffer::WlBuffer;
 use smithay::reexports::wayland_server::protocol::wl_seat::WlSeat;
-use smithay::reexports::wayland_server::protocol::wl_shm;
+use smithay::reexports::wayland_server::protocol::wl_shm::{self, WlShm};
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::reexports::wayland_server::{Client, Display, DisplayHandle, Resource};
 use smithay::reexports::x11rb::connection::Connection as _;
@@ -175,6 +183,7 @@ use std::cell::Cell;
 use std::collections::BTreeSet;
 use std::fs::{self, File};
 use std::io::{self, Read as _};
+use std::mem::MaybeUninit;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::os::unix::process::CommandExt;
@@ -649,6 +658,7 @@ impl Socket {
             None => (Showing::headless(), Vec::new()),
         };
         let mut state = State::new(&display, screen, drawn, init)?;
+        start_dropping_pools(&mut state)?;
         if let Some((keymap, layout)) = state.init.as_ref().and_then(|init| init.keymap.clone()) {
             // It says why on standard error.
             let _ = state.take_keymap(&keymap, &layout);
@@ -753,6 +763,35 @@ impl Socket {
         }
         Ok(())
     }
+}
+
+/// Starts the thread on which Smithay drops each shared memory pool. Smithay
+/// starts it once in the life of the process, as the first pool goes away.
+/// When it can't, it panics, and does so again for each later pool. So this
+/// makes a pool that goes away at once, on a display that serves nothing
+/// else, before the compositor has a client that the panic would cost.
+fn start_dropping_pools(state: &mut State) -> io::Result<()> {
+    let mut unserved = Display::<State>::new().map_err(io::Error::other)?;
+    let (served, client_end) = UnixStream::pair()?;
+    let mut handle = unserved.handle();
+    let client = handle.insert_client(served, Arc::new(()))?;
+    let shm =
+        (client.create_resource::<WlShm, (), State>(&handle, 1, ())).map_err(io::Error::other)?;
+    // `create_pool` is the interface's first request, and its message is 16
+    // bytes long. The pool is the client's first object, whose ID is 2, and
+    // is one byte long.
+    let request = [shm.id().protocol_id(), 16 << 16, 2, 1].map(u32::to_ne_bytes);
+    let memory = memfd_create("pool", MemfdFlags::CLOEXEC)?;
+    let sent = [memory.as_fd()];
+    let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(1))];
+    let mut control = SendAncillaryBuffer::new(&mut space);
+    control.push(SendAncillaryMessage::ScmRights(&sent));
+    let bytes = [io::IoSlice::new(request.as_flattened())];
+    sendmsg(&client_end, &bytes, &mut control, SendFlags::empty())?;
+    // The pool goes with its client.
+    drop(client_end);
+    unserved.dispatch_clients(state)?;
+    Ok(())
 }
 
 /// Starts XWayland at display [`X11_DISPLAY`], and on `x11` too, when

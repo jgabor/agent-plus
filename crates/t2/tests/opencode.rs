@@ -1231,6 +1231,7 @@ fn lists_servers(
 // spec(SKILL under OpenCode): Under OpenCode, the harness's skills directory is `~/.config/opencode/skills`.
 // spec(SKILL under OpenCode): OpenCode reads it after `~/.claude/skills` and `~/.agents/skills`, so a skill there wins over one with the same name in those.
 // spec(SKILL under OpenCode): A skill with that name in a project's `.opencode/skills` still wins over it.
+// spec(SKILL under OpenCode): Under `AGENT opencode`, a skill named `venv` produces a build warning that names it, because OpenCode never looks in a folder with that name, and is still installed.
 // spec(MCP under OpenCode): OpenCode also loads the servers in a project's `opencode.json` and `.opencode` directory.
 // spec(MCP under OpenCode): Where one has the name of a server in the adapter's file, OpenCode takes the adapter's, because it reads that file last.
 #[test]
@@ -1247,15 +1248,17 @@ fn opencode_lists_the_skill_and_the_servers_it_was_given() {
     fs::write(work.join("opencode.json"), &servers).unwrap();
     let servers = servers.replace("project", "directory");
     fs::write(work.join(".opencode/opencode.json"), servers).unwrap();
-    let skill = scratch.root.join("opencode/skills/in-adapter");
-    fs::create_dir_all(&skill).unwrap();
-    let described = "---\nname: in-adapter\ndescription: Says hello.\n---\nHello.\n";
-    fs::write(skill.join("SKILL.md"), described).unwrap();
+    for name in ["in-adapter", "venv"] {
+        let skill = scratch.root.join("opencode/skills").join(name);
+        fs::create_dir_all(&skill).unwrap();
+        let described = format!("---\nname: {name}\ndescription: Says hello.\n---\nHello.\n");
+        fs::write(skill.join("SKILL.md"), described).unwrap();
+    }
     build(
         &scratch,
         &format!(
             "ADD ./work ~/work\nWORKDIR ~/work\nNETWORK -\nPOLICY +helper\n\
-             SKILL ./skills/in-adapter\n{lines}"
+             SKILL ./skills in-adapter venv\n{lines}"
         ),
     );
     let mut run = Interactive::start(scratch.run("opencode"));
@@ -1268,8 +1271,10 @@ fn opencode_lists_the_skill_and_the_servers_it_was_given() {
 
     // `ADD` can't write in the first two, but the agent can. Each directory
     // gets a skill of its own too, which shows that OpenCode has loaded it, and
-    // OpenCode hasn't loaded either of the projects yet.
+    // OpenCode hasn't loaded either of the projects yet. The adapter's directory
+    // has `venv` beside `in-adapter`, and OpenCode lists only the other one.
     let script = r#"set -e
+test -f ~/.config/opencode/skills/venv/SKILL.md
 skill() {
   for name in "$2" tidy-notes; do
     mkdir -p "$1/$name"
@@ -1292,15 +1297,18 @@ mkdir ~/none"#;
         ),
     ] {
         let mut found = String::new();
+        let mut lists_venv = false;
         run.wait_until("OpenCode's skills", WITHIN, |_| {
             let path = located("/api/skill", &format!("/home/agent/{directory}"));
             let skills = api_list(&scratch, &name, &path);
             let named = |name: &str| skills.iter().find(|skill| field(skill, "name") == name);
             found = named("tidy-notes").map_or_else(String::new, |skill| field(skill, "path"));
+            lists_venv = named("venv").is_some();
             awaited.iter().all(|name| named(name).is_some())
         });
         let expected = format!("/home/agent/{from}/skills/tidy-notes/SKILL.md");
         assert_eq!(found, expected, "{directory}");
+        assert!(!lists_venv, "{directory}");
     }
 }
 

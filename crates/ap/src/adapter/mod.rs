@@ -217,7 +217,8 @@ pub fn nested_skills(harness: Harness) -> bool {
 }
 
 /// The warning for a skill named `name` when `harness` won't load it:
-/// Claude Code skips one named `synced`.
+/// Claude Code skips one named `synced`, and OpenCode one named `venv`, the
+/// only name a skill can have that it reads no folder with.
 pub fn unloaded(harness: Harness, name: &str) -> Option<String> {
     match harness {
         Harness::Claude => (name == claude::SYNCED).then(|| {
@@ -226,7 +227,10 @@ pub fn unloaded(harness: Harness, name: &str) -> Option<String> {
                  claude.ai, so it skips this one"
             )
         }),
-        Harness::Codex | Harness::Antigravity | Harness::OpenCode => None,
+        Harness::OpenCode => (!opencode::reads_folder(name)).then(|| {
+            format!("OpenCode never looks in a folder named `{name}`, so it skips this skill")
+        }),
+        Harness::Codex | Harness::Antigravity => None,
     }
 }
 

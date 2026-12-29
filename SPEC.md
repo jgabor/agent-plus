@@ -5255,6 +5255,9 @@ ends then, with status 1.
   `~/.agents/skills`, so a skill there wins over one with the same name in
   those. A skill with that name in a project's `.opencode/skills` still wins
   over it.
+- Under `AGENT opencode`, a skill named `venv` produces a build warning that
+  names it, because OpenCode never looks in a folder with that name, and is
+  still installed. `ap build --strict` makes that an error.
 
 #### MCP under OpenCode
 

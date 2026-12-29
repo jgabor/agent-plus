@@ -1266,9 +1266,11 @@ fn what_old_kitty_drops_hides_no_sequence() {
             [replaced, b"]52;c;aGk=\x07"].concat(),
         ),
         (
-            b"\x1b]\xff52;c;aGk=\x07".to_vec(),
-            [b"\x1b]", replaced, b"52;c;aGk=\x07"].concat(),
+            b"\x1b]5\xff2;c;aGk=\x07".to_vec(),
+            [b"\x1b]5", replaced, b"2;c;aGk=\x07"].concat(),
         ),
+        // Contour could read the first byte of U+FFFD as the code.
+        (b"\x1b]\xff52;c;aGk=\x07".to_vec(), vec![]),
         (
             [b"\x1b\xff", &command[..], b"\x1b\\"].concat(),
             [replaced, command, b"\x1b\\"].concat(),

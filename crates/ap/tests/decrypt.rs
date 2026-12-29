@@ -3002,9 +3002,9 @@ fn antigravity_s_key_host_refuses_a_form() {
         assert!(answer.is_ok(), "{target} {headers}: {answer:?}");
     }
 
-    // Google reads each as a form, with two exceptions. It ignores a second
-    // `Content-Type`, and it reads the upload headers only in an upload. The
-    // check can't read the last one's folded line.
+    // Google reads each as a form, with three exceptions. It ignores a second
+    // `Content-Type` and an `Accept`, and it reads the upload headers only in
+    // an upload. The check can't read the last one's folded line.
     let passed: Vec<_> = [
         "Content-Type: application/x-www-form-urlencoded",
         "content-type:APPLICATION/X-WWW-Form-Urlencoded",
@@ -3019,6 +3019,7 @@ fn antigravity_s_key_host_refuses_a_form() {
         "X-HTTP-Method-Override: GET\r\nContent-Type: application/x-www-form-urlencoded",
         "X-Goog-Upload-Header-Content-Type: application/x-www-form-urlencoded",
         "X-Goog-Upload-Content-Type: application/x-www-form-urlencoded",
+        "Accept: application/x-www-form-urlencoded",
         "Content-Type:\r\n application/x-www-form-urlencoded",
     ]
     .into_iter()

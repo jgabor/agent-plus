@@ -1039,7 +1039,7 @@ pub fn record_model(
     let mut text = String::new();
     file.read_to_string(&mut text).map_err(failed)?;
     let mut lock = Lock::read(&text)
-        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error.format_at(shown)))?;
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error.format_at(&shown)))?;
     if lock.harness.as_ref().map(|locked| locked.harness) != Some(harness) {
         return Ok(ModelRecord::Unmatched);
     }

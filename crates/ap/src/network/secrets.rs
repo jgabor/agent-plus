@@ -48,6 +48,8 @@ pub struct Injection {
     pub parameters: Vec<String>,
     /// The paths that no request to a key's host may have.
     pub paths: Vec<String>,
+    /// The headers that no request to a key's host may have.
+    pub refused_headers: Vec<String>,
     /// What no header's value may hold in a request to a key's host.
     pub values: Vec<String>,
     pub secrets: Vec<Hidden>,
@@ -72,6 +74,7 @@ impl Injection {
             headers: owned(adapter::headers(harness)),
             parameters: owned(adapter::parameters(harness)),
             paths: owned(adapter::paths(harness)),
+            refused_headers: owned(adapter::refused_headers(harness)),
             values: owned(adapter::values(harness)),
             secrets,
         }
@@ -123,6 +126,11 @@ impl Injection {
         self.paths.iter().map(String::as_str).collect()
     }
 
+    /// The refused headers, as [`net::has_header`] takes them.
+    pub fn refused_header_names(&self) -> Vec<&str> {
+        self.refused_headers.iter().map(String::as_str).collect()
+    }
+
     /// The headers' values, as [`net::has_value`] takes them.
     pub fn value_texts(&self) -> Vec<&str> {
         self.values.iter().map(String::as_str).collect()
@@ -130,7 +138,13 @@ impl Injection {
 
     fn encode(&self) -> Vec<u8> {
         let mut out = Vec::new();
-        for names in [&self.headers, &self.parameters, &self.paths, &self.values] {
+        for names in [
+            &self.headers,
+            &self.parameters,
+            &self.paths,
+            &self.refused_headers,
+            &self.values,
+        ] {
             count(&mut out, names.len());
             for name in names {
                 field(&mut out, name.as_bytes());
@@ -159,7 +173,8 @@ impl Injection {
                 .collect::<Option<Vec<_>>>()
         };
         let (headers, parameters) = (texts(bytes)?, texts(bytes)?);
-        let (paths, values) = (texts(bytes)?, texts(bytes)?);
+        let paths = texts(bytes)?;
+        let (refused_headers, values) = (texts(bytes)?, texts(bytes)?);
         let secrets = (0..number(bytes)?)
             .map(|_| {
                 Some(Hidden {
@@ -175,6 +190,7 @@ impl Injection {
             headers,
             parameters,
             paths,
+            refused_headers,
             values,
             secrets,
         })
@@ -295,6 +311,7 @@ mod tests {
             headers: vec!["Authorization".into(), "x-api-key".into()],
             parameters: vec!["access_token".into()],
             paths: vec!["/batch".into()],
+            refused_headers: vec!["X-Goog-Upload-Header-Authorization".into()],
             values: vec!["application/x-www-form-urlencoded".into()],
             secrets: vec![
                 Hidden {
@@ -357,6 +374,7 @@ mod tests {
             headers: vec!["Authorization".into()],
             parameters: Vec::new(),
             paths: Vec::new(),
+            refused_headers: Vec::new(),
             values: Vec::new(),
             secrets: vec![hidden.clone()],
         };

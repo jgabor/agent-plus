@@ -3033,6 +3033,85 @@ fn antigravity_s_key_host_refuses_a_form() {
     assert_eq!(seen.len(), others.len(), "{seen:?}");
 }
 
+// spec(NETWORK under Antigravity): With `AUTH key`, the proxy also refuses a request to the key's host that has an `X-Goog-Upload-Header-Authorization` or `X-Goog-Upload-Header-X-Goog-Api-Key` header, because Google reads a credential from each in an upload.
+// spec(NETWORK under Antigravity): It refuses one with a header whose value contains `multipart/`, in any case, too, because a part of a multipart upload can be a form.
+#[test]
+fn antigravity_s_key_host_refuses_an_upload_with_its_own_key() {
+    let (root, config) = server();
+    let (port, seen) = recording(Some(config));
+    let rules = format!("NETWORK -\nNETWORK +{NAME}\n");
+    let injection = key_under(agentfile::Harness::Antigravity, NAME);
+    let mut guest = Guest::injecting(&rules, vec![root], port, injection);
+    let mut sent = |target: &str, headers: &str| {
+        let headers = format!("X-Goog-Api-Key: {PLACEHOLDER}\r\n{headers}\r\n");
+        sent_to(&mut guest, target, &headers)
+    };
+
+    let files = "/upload/v1beta/files";
+    let start = "X-Goog-Upload-Protocol: resumable\r\nX-Goog-Upload-Command: start\r\n\
+                 Content-Type: application/json";
+    // A resumable upload passes, as does a raw one.
+    let others = [
+        format!(
+            "{start}\r\nX-Goog-Upload-Header-Content-Length: 4\r\n\
+             X-Goog-Upload-Header-Content-Type: image/png"
+        ),
+        "X-Goog-Upload-Offset: 0\r\nX-Goog-Upload-Command: upload, finalize".into(),
+        "X-Goog-Upload-Protocol: raw\r\nContent-Type: image/png".into(),
+    ];
+    for headers in &others {
+        let answer = sent(files, headers);
+        assert!(answer.is_ok(), "{headers}: {answer:?}");
+    }
+
+    // Google makes no multipart upload of the last two, because its type has
+    // to come first in `Content-Type`.
+    let key = "X-Goog-Upload-Header-X-Goog-Api-Key: other";
+    let token = "X-Goog-Upload-Header-Authorization: Bearer other";
+    let multipart = "Content-Type: multipart/related; boundary=b";
+    let protocol = "X-Goog-Upload-Protocol: multipart";
+    let passed: Vec<_> = [
+        (files, format!("{start}\r\n{key}")),
+        (files, format!("{start}\r\n{token}")),
+        (files, format!("{}\r\n{start}", key.to_lowercase())),
+        (files, format!("{}\r\n{start}", token.to_uppercase())),
+        (files, format!("{protocol}\r\n{key}")),
+        (files, format!("{protocol}\r\n{token}")),
+        (files, format!("{protocol}\r\n{multipart}")),
+        (files, format!("{protocol}\r\n{}", multipart.to_uppercase())),
+        (
+            "/upload/v1beta/files?uploadType=multipart",
+            multipart.into(),
+        ),
+        (
+            "/upload/v1beta/files?upload_protocol=multipart",
+            multipart.into(),
+        ),
+        (
+            "/resumable/upload/v1beta/files",
+            format!("{protocol}\r\n{multipart}"),
+        ),
+        (
+            "/resumable/upload/v1beta/files",
+            format!("{start}\r\n{key}"),
+        ),
+        (
+            files,
+            "Content-Type: application/json, multipart/related; boundary=b".into(),
+        ),
+        (files, format!("{protocol}\r\nAccept: multipart/related")),
+    ]
+    .into_iter()
+    .filter(|(target, headers)| sent(target, headers).is_ok())
+    .collect();
+    assert!(passed.is_empty(), "{passed:?}");
+
+    // Only the first requests reached the destination.
+    drop(guest);
+    let seen = settled(seen);
+    assert_eq!(seen.len(), others.len(), "{seen:?}");
+}
+
 // spec(NETWORK): The proxy also refuses a chunked request with trailers there, because they can hold a key of their own.
 #[test]
 fn a_key_s_host_refuses_a_chunked_request_with_trailers() {

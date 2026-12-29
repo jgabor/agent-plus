@@ -1136,6 +1136,15 @@ pub fn paths(harness: Harness) -> &'static [&'static str] {
     }
 }
 
+/// The headers that a key's host reads a credential from, and the proxy never
+/// puts one in, in a run of `harness`, so it refuses a request that has one.
+pub fn refused_headers(harness: Harness) -> &'static [&'static str] {
+    match harness {
+        Harness::Antigravity => antigravity::REFUSED_HEADERS,
+        Harness::Claude | Harness::Codex | Harness::OpenCode => &[],
+    }
+}
+
 /// What a header's value holds when a key's host reads a credential from the
 /// request's body, in a run of `harness`, so the proxy refuses the request.
 pub fn values(harness: Harness) -> &'static [&'static str] {

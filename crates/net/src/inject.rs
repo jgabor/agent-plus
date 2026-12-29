@@ -123,6 +123,15 @@ pub fn has_path(head: &[u8], paths: &[&str]) -> bool {
         .is_some_and(|path| paths.iter().any(|named| parts(&path).eq(parts(named))))
 }
 
+/// Whether `head` has a header that `names` holds, in any case.
+pub fn has_header(head: &[u8], names: &[&str]) -> bool {
+    let mut fields = [httparse::EMPTY_HEADER; crate::check::HEADERS];
+    parsed(head, &mut fields).is_some_and(|request| {
+        let mut fields = request.headers.iter().map(|header| header.name);
+        fields.any(|field| names.iter().any(|name| name.eq_ignore_ascii_case(field)))
+    })
+}
+
 /// Whether a header of `head`, whatever its name, has a value that contains
 /// one of `texts`, in any case.
 pub fn has_value(head: &[u8], texts: &[&str]) -> bool {

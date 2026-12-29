@@ -5671,6 +5671,12 @@ With `AUTH key`, the proxy also refuses a request to the key's host when a
 header's value contains `application/x-www-form-urlencoded`, in any case,
 because Google reads a key from a form in the body.
 
+With `AUTH key`, the proxy also refuses a request to the key's host that has an
+`X-Goog-Upload-Header-Authorization` or `X-Goog-Upload-Header-X-Goog-Api-Key`
+header, because Google reads a credential from each in an upload. It refuses one
+with a header whose value contains `multipart/`, in any case, too, because a
+part of a multipart upload can be a form.
+
 #### Guest environment under Antigravity
 
 | Variable | Set in |

@@ -143,12 +143,24 @@ pub const PARAMETERS: &[&str] = &[
 /// it.
 pub const PATHS: &[&str] = &["/batch", "/upload/batch", "/resumable/upload/batch"];
 
-/// The type of a form, whose `key` or `$key` wins over the key in
-/// `X-Goog-Api-Key` on [`KEY_HOSTS`], as Google answered on 2026-12-29. It
-/// reads a body as a form when this is anywhere in the first `Content-Type`,
-/// in any case, or in the `X-Goog-Upload-Header-Content-Type` or
-/// `X-Goog-Upload-Content-Type` of an upload with no `Content-Type`.
-pub const VALUES: &[&str] = &["application/x-www-form-urlencoded"];
+/// The headers that bring a credential to [`KEY_HOSTS`] in a resumable or a
+/// multipart upload, as Google answered on 2026-12-29. Each wins over the key
+/// in `X-Goog-Api-Key`. It ignores `X-Api-Key` after the same prefix, and a
+/// prefix that comes twice.
+pub const REFUSED_HEADERS: &[&str] = &[
+    "X-Goog-Upload-Header-Authorization",
+    "X-Goog-Upload-Header-X-Goog-Api-Key",
+];
+
+/// The types of a body that can hold a form, whose `key` or `$key` wins over
+/// the key in `X-Goog-Api-Key` on [`KEY_HOSTS`], as Google answered on
+/// 2026-12-29. It reads a body as a form when the form's type is anywhere in
+/// the first `Content-Type`, in any case, or in the
+/// `X-Goog-Upload-Header-Content-Type` or `X-Goog-Upload-Content-Type` of an
+/// upload with no `Content-Type`. It reads the first part of a multipart
+/// upload as a form when the part has that type, and the first `Content-Type`
+/// starts with `multipart/`, in any case.
+pub const VALUES: &[&str] = &["application/x-www-form-urlencoded", "multipart/"];
 
 /// The hosts Antigravity connects to for its model API and Google sign-in.
 /// `generativelanguage.googleapis.com` serves the Gemini API key path;

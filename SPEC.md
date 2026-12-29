@@ -713,11 +713,14 @@ directory) and writes an image into the local store.
   except the query `50;?` that BEL or `ESC \` ends, because the font it sets on
   xterm could make the question about a URL unreadable. Any OSC 710 is removed
   too, except the query `710;?` that BEL or `ESC \` ends, because the font it
-  sets on rxvt-unicode could make that question unreadable. Any OSC 720 or 721
-  is removed too, because the scrolling it does on rxvt-unicode could move that
-  question out of view. `CSI ? 1010 h` and `CSI ? 1010 l`, which set whether
-  output takes your terminal back to the bottom, pass, because neither scrolls
-  it, so that question can be out of view after you scroll up. ENQ (0x05),
+  sets on rxvt-unicode could make that question unreadable. Any OSC 7770 or
+  7777 is removed too, except the queries `7770;?` and `7777;?` that BEL or
+  `ESC \` ends, because the font size it sets on mintty could make that question
+  unreadable. Any OSC 720 or 721 is removed too, because the scrolling it does
+  on rxvt-unicode could move that question out of view. `CSI ? 1010 h` and
+  `CSI ? 1010 l`, which set whether output takes your terminal back to the
+  bottom, pass, because neither scrolls it, so that question can be out of view
+  after you scroll up. ENQ (0x05),
   `CSI 1337 n`, `DCS 1000 p`, and `DCS 2000 p` are removed, because some
   terminals, such as PuTTY and iTerm2, reply to them with text that looks
   typed, which could answer that question. `ESC SP G` and DECSCL are removed,

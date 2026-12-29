@@ -165,7 +165,7 @@ use ap::runs::{self, End, FromRun, LayerName};
 use ap::session::{FromClient, ModelRecorder, Question, SessionTranscript, ToClient, Transcript};
 use ap::store::{Image, called};
 use control::Host as _;
-use control::calls::{self, First};
+use control::calls::{self, First, Queue};
 use guest::agent::{HOME, OPENER};
 use guest::protocol::Share as GuestShare;
 use guest::protocol::{Call, Driver, GuestFile, Size, Start};
@@ -1268,14 +1268,21 @@ fn asker(asking: Option<&Arc<Asking>>, client: Option<&Arc<AskingClient>>) -> As
 
 /// A first run's chain: where its calls go, and the thread that answers
 /// them.
-type Chain = (mpsc::Sender<(u32, Option<Call>)>, thread::JoinHandle<()>);
+type Chain = (Arc<Queue>, thread::JoinHandle<()>);
 
 impl Calls {
     /// Passes on the call with this id, or with `None`, that the guest gave
-    /// up on it: to the chain, or to `client`.
-    fn call<W: Write>(&mut self, id: u32, call: Option<Call>, client: Option<&AskingClient<W>>) {
+    /// up on it: to the chain, or to `client`. Returns whether the chain had
+    /// room for it, as [`Queue::push`] says.
+    fn call<W: Write>(
+        &mut self,
+        id: u32,
+        call: Option<Call>,
+        client: Option<&AskingClient<W>>,
+    ) -> bool {
         if let Some((first, host, to_run, asker)) = self.first.take() {
-            let (calls, taken) = mpsc::channel();
+            let calls = Arc::new(Queue::default());
+            let taken = Arc::clone(&calls);
             let served = thread::spawn(move || {
                 let answer = |id, frames: &[u8]| {
                     let mut to_run = to_run.lock().unwrap_or_else(PoisonError::into_inner);
@@ -1287,25 +1294,24 @@ impl Calls {
                         host.warn(&warning);
                     }
                 };
-                calls::serve(&host, first, taken, answer, ask);
+                calls::serve(&host, first, &taken, answer, ask);
             });
             self.chain = Some((calls, served));
         }
         match (&self.chain, client) {
-            (Some((calls, _)), _) => {
-                let _ = calls.send((id, call));
-            }
+            (Some((calls, _)), _) => return calls.push(id, call),
             (None, Some(client)) => client.send(&FromRun::Call(id, call)),
             // Only a session's run is a called run.
             (None, None) => {}
         }
+        true
     }
 
     /// Ends a first run's chain, which stops each run that it called, and
     /// returns once each one has ended.
     fn end(self) {
         if let Some((calls, served)) = self.chain {
-            drop(calls);
+            calls.end();
             let _ = served.join();
         }
     }
@@ -2120,6 +2126,12 @@ fn relay<W: Write>(
     calls: &mut Calls,
     mut on_model_line: impl FnMut(&str),
 ) -> io::Result<End> {
+    let malformed = || {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            "a message from the run is malformed",
+        )
+    };
     let mut stdout_filter = Filter::default();
     let mut stderr_filter = Filter::default();
     loop {
@@ -2167,17 +2179,16 @@ fn relay<W: Write>(
                 continue;
             }
             Some(FromRun::Call(id, call)) => {
-                calls.call(id, call, turns.client().map(|client| &**client));
+                // A run process passes on no more calls than its guest has
+                // connections, so only one that is broken gets here.
+                if !calls.call(id, call, turns.client().map(|client| &**client)) {
+                    return Err(malformed());
+                }
                 continue;
             }
             Some(FromRun::End(end)) => return Ok(end),
             // Only `ap attach` reads this, from `ap run`.
-            Some(FromRun::Attached(_)) => {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "a message from the run is malformed",
-                ));
-            }
+            Some(FromRun::Attached(_)) => return Err(malformed()),
             None => {
                 return Err(io::Error::new(
                     io::ErrorKind::UnexpectedEof,
@@ -6768,6 +6779,49 @@ mod tests {
         assert_eq!(next(&mut run), "stop");
         assert_eq!(next(&mut run), "answer 2");
         assert!(client.left_unread.load(Ordering::SeqCst));
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_run_process_that_passes_on_more_calls_than_a_guest_can_make_is_an_error() {
+        let root = std::env::temp_dir().join(format!("ap-run-calls-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let (mut host_end, mut run_end) = UnixStream::pair().unwrap();
+        // The chain takes none of them, as when your host is slow to list
+        // your agents.
+        let queue = Arc::new(Queue::default());
+        for id in 1..=calls::MAX_QUEUED as u32 {
+            assert!(queue.push(id, Some(Call::List)));
+        }
+        let mut calls = Calls {
+            first: None,
+            chain: Some((queue, thread::spawn(|| {}))),
+        };
+        runs::send_to_exec(&mut run_end, &FromRun::Call(0, Some(Call::List))).unwrap();
+        runs::send_to_exec(&mut run_end, &FromRun::End(End::Exited(0))).unwrap();
+        let execs = serve_execs(&root);
+        let mut log = runs::Log::new(File::create(root.join("run.log")).unwrap()).unwrap();
+        let transcript = SessionTranscript::new(
+            "helper-1".to_owned(),
+            "helper".to_owned(),
+            Vec::new(),
+            File::create(root.join("transcript")).unwrap(),
+            || {},
+        );
+        let mut turns: Turns<Sent> = Turns::File(transcript, None);
+        let error = relay(
+            &mut host_end,
+            &execs,
+            &mut log,
+            None,
+            &mut turns,
+            &mut calls,
+            |_| {},
+        )
+        .unwrap_err();
+        assert_eq!(error.to_string(), "a message from the run is malformed");
+        calls.end();
         fs::remove_dir_all(&root).unwrap();
     }
 

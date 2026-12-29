@@ -78,6 +78,9 @@ pub struct Fake {
     /// Whether the server has asked for a run of [`SLOW`], and whether the
     /// test has let it start.
     pub(crate) slow: Watched<(bool, bool)>,
+    /// How many times the server has asked for the agents, and whether the
+    /// test holds each answer back.
+    pub(crate) lists: Watched<(usize, bool)>,
     pub(crate) warnings: Mutex<Vec<String>>,
 }
 
@@ -92,6 +95,7 @@ impl Fake {
             policies: BTreeMap::new(),
             started: Watched::new(Vec::new()),
             slow: Watched::new((false, false)),
+            lists: Watched::new((0, false)),
             warnings: Mutex::new(Vec::new()),
         }
     }
@@ -121,6 +125,27 @@ impl Fake {
         self.slow.change(|(_, let_start)| *let_start = true);
     }
 
+    /// Holds back each list of the agents, until [`Fake::let_list`].
+    pub fn hold_lists(&self) {
+        self.lists.change(|(_, held)| *held = true);
+    }
+
+    /// Lets the server have each list of the agents.
+    pub fn let_list(&self) {
+        self.lists.change(|(_, held)| *held = false);
+    }
+
+    /// How many times the server has asked for the agents.
+    pub fn lists(&self) -> usize {
+        self.lists.lock().0
+    }
+
+    /// Waits until the server has asked for the agents `count` times.
+    pub fn wait_lists(&self, count: usize) {
+        self.lists
+            .wait(|(asked, _)| (*asked >= count).then_some(()));
+    }
+
     pub fn warnings(&self) -> Vec<String> {
         self.warnings.lock().unwrap().clone()
     }
@@ -130,6 +155,8 @@ impl Host for Fake {
     type Run = FakeRun;
 
     fn agents(&self) -> Vec<AgentInfo> {
+        self.lists.change(|(asked, _)| *asked += 1);
+        self.lists.wait(|(_, held)| (!held).then_some(()));
         self.agents.clone()
     }
 

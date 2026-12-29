@@ -6,14 +6,14 @@ mod fake;
 
 use acp::{AgentInfo, OptionKind, Outcome, PermissionOption};
 use agentfile::{Policy, Sign};
-use control::calls::{self, Caller, Effect, First, Question, To};
+use control::calls::{self, Caller, Effect, First, MAX_QUEUED, Question, Queue, To};
 use control::{Host, Start};
 use fake::{Client, Fake, FakeRun, PATIENCE, result, said, update};
 use guest::protocol::{Call, ToGuest};
 use serde_json::{Value as Json, json};
 use std::collections::BTreeMap;
 use std::sync::Arc;
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc::{self, Receiver};
 use std::thread::{self, JoinHandle};
 
 /// A `POLICY` that allows only the agents in `allowed`.
@@ -52,7 +52,7 @@ fn first(allowed: &[&str]) -> First {
 /// calls, and the questions of the runs it called, which the test answers
 /// for whoever started the first run.
 struct Chain {
-    calls: Option<Sender<(u32, Option<Call>)>>,
+    calls: Arc<Queue>,
     answers: Receiver<(u32, Vec<u8>)>,
     answered: BTreeMap<u32, Vec<u8>>,
     questions: Receiver<Question>,
@@ -64,7 +64,8 @@ impl Chain {
     /// `allowed`.
     fn serve(fake: &Arc<Fake>, allowed: &[&str]) -> Chain {
         let first = first(allowed);
-        let (calls, received) = mpsc::channel();
+        let calls = Arc::new(Queue::default());
+        let taken = Arc::clone(&calls);
         let (answer, answers) = mpsc::channel();
         let (ask, questions) = mpsc::channel();
         let fake = fake.clone();
@@ -72,10 +73,10 @@ impl Chain {
             let answer = |id, frames: &[u8]| answer.send((id, frames.to_vec())).unwrap();
             // A test that has ended answers none, as no one does.
             let ask = |question| drop(ask.send(question));
-            calls::serve(&*fake, first, received, answer, ask);
+            calls::serve(&*fake, first, &taken, answer, ask);
         });
         Chain {
-            calls: Some(calls),
+            calls,
             answers,
             answered: BTreeMap::new(),
             questions,
@@ -85,12 +86,12 @@ impl Chain {
 
     /// The first run's guest makes `call`, whose answer has this ID.
     fn call(&self, id: u32, call: Call) {
-        self.calls.as_ref().unwrap().send((id, Some(call))).unwrap();
+        assert!(self.calls.push(id, Some(call)), "no room for call {id}");
     }
 
     /// The first run's guest gives up on its call with this ID.
     fn give_up(&self, id: u32) {
-        self.calls.as_ref().unwrap().send((id, None)).unwrap();
+        assert!(self.calls.push(id, None), "no room to give up on {id}");
     }
 
     /// The answer to the first run's call with this ID, once it has one.
@@ -116,10 +117,15 @@ impl Chain {
         self.questions.recv_timeout(PATIENCE).unwrap()
     }
 
+    /// The first run ends.
+    fn hang_up(&self) {
+        self.calls.end();
+    }
+
     /// The first run ends, and the chain with it, once each run it called
     /// has ended.
     fn end(&mut self) {
-        drop(self.calls.take());
+        self.hang_up();
         self.served.take().unwrap().join().unwrap();
     }
 }
@@ -577,6 +583,9 @@ fn a_turn_goes_on_after_its_caller_gives_up_on_a_message_or_a_wait() {
     // At most 64 calls wait on the run at once, and these no longer do.
     for id in 3..=67 {
         chain.call(id, wait(helper.name()));
+        // The chain takes calls in order, so the wait began by now.
+        chain.call(100 + id, Call::List);
+        chain.answer(100 + id);
         chain.give_up(id);
     }
     chain.call(68, wait(helper.name()));
@@ -588,6 +597,87 @@ fn a_turn_goes_on_after_its_caller_gives_up_on_a_message_or_a_wait() {
     assert!((2..=67).all(|id| !chain.answered(id)));
     assert!(!helper.stopped());
     chain.end();
+}
+
+// spec(Agents calling agents): A call that a chain's first run makes does nothing when its client gives up on it before `ap` starts on it.
+#[test]
+fn calls_that_a_guest_makes_and_gives_up_on_without_end_leave_nothing_queued() {
+    let fake = store(&[("boss", &[]), ("helper", &[])]);
+    let mut chain = Chain::serve(&fake, &["helper"]);
+    let helper = started(&mut chain, &fake, 1, "helper", 0);
+    // The chain can't end this call, so each one after it is queued.
+    let lists = fake.lists();
+    fake.hold_lists();
+    chain.call(2, Call::List);
+    fake.wait_lists(lists + 1);
+    for id in 3..=1000 {
+        let call = match id % 4 {
+            0 => Call::List,
+            1 => start("helper", "go"),
+            2 => message(helper.name(), "more"),
+            _ => stop(helper.name()),
+        };
+        chain.call(id, call);
+        chain.give_up(id);
+    }
+    chain.call(1001, Call::List);
+    fake.let_list();
+    assert_eq!(chain.answer(2), listed(&["helper"]));
+    assert_eq!(chain.answer(1001), listed(&["helper"]));
+    assert!((3..=1000).all(|id| !chain.answered(id)));
+    // The chain took the calls that still had a caller, and no other.
+    assert_eq!(fake.lists(), lists + 2);
+    assert_eq!(fake.started(), 1);
+    assert_eq!(helper.sent_count(), 1);
+    assert!(!helper.stopped());
+    chain.end();
+}
+
+#[test]
+fn the_64_calls_that_a_guest_can_have_wait_at_once_are_each_answered() {
+    let fake = store(&[("boss", &[]), ("helper", &[])]);
+    let mut chain = Chain::serve(&fake, &["helper"]);
+    fake.hold_lists();
+    for id in 1..=64 {
+        chain.call(id, Call::List);
+    }
+    fake.wait_lists(1);
+    fake.let_list();
+    for id in 1..=64 {
+        assert_eq!(chain.answer(id), listed(&["helper"]));
+    }
+    chain.end();
+}
+
+#[test]
+fn a_queue_of_calls_that_no_one_takes_holds_no_more_than_its_limit() {
+    let calls = Queue::default();
+    let limit = MAX_QUEUED as u32;
+    assert!((1..=limit).all(|id| calls.push(id, Some(Call::List))));
+    assert!(!calls.push(limit + 1, Some(Call::List)));
+    // Nor does it hold that the guest gave up on a call it doesn't have.
+    assert!(!calls.push(limit + 1, None));
+    // A call that the guest gives up on leaves room for one more.
+    assert!(calls.push(1, None));
+    assert!(calls.push(limit + 2, Some(Call::List)));
+    assert!(!calls.push(limit + 3, Some(Call::List)));
+}
+
+#[test]
+fn a_run_that_ends_does_not_wait_for_the_calls_that_it_left_queued() {
+    let fake = store(&[("boss", &[]), ("helper", &[])]);
+    let mut chain = Chain::serve(&fake, &["helper"]);
+    fake.hold_lists();
+    chain.call(1, Call::List);
+    fake.wait_lists(1);
+    for id in 2..=64 {
+        chain.call(id, start("helper", "go"));
+    }
+    chain.hang_up();
+    fake.let_list();
+    chain.end();
+    assert_eq!(fake.lists(), 1);
+    assert_eq!(fake.started(), 0);
 }
 
 // spec(Agents calling agents): `start_agent`, `message_agent`, and `wait_agent` return a JSON object whose fields are `run`, the called run's name, `stop`, ACP's stop reason for the turn, or `null` while the turn goes on, and `text`, what the agent wrote in the turn so far.

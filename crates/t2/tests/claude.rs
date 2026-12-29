@@ -658,6 +658,30 @@ fn claude_code_asks_as_its_mode_the_project_and_an_active_skill_say() {
     assert_eq!(started, "auto", "{shown}");
 }
 
+/// A shell script that stops the run's own Claude Code for good, while it
+/// doesn't hold the lock on its state. As Claude Code 2.1.323 starts, a save
+/// waits only 1.5 seconds for that lock, and then replaces the state without
+/// it. That can come after its prompt shows, and undoes what another process
+/// saved since the state was read. A signal doesn't cut short a rename that has
+/// begun, so this waits until every thread has stopped.
+const STOP_CLAUDE: &str = r#"while :; do
+  claude=
+  for process in /proc/[0-9]*; do
+    case $(readlink "$process/exe" 2>/dev/null) in
+      /usr/local/bin/claude) claude="$claude ${process#/proc/}" ;;
+    esac
+  done
+  kill -STOP $claude 2>/dev/null
+  for process in $claude; do
+    while grep -q '^State:[[:space:]]*[RSDt]' /proc/$process/task/*/status 2>/dev/null; do
+      sleep 0.1
+    done
+  done
+  [ -z "$claude" ] || [ -e ~/.claude/.claude.json.lock ] || exit 0
+  kill -CONT $claude 2>/dev/null
+  sleep 0.1
+done"#;
+
 // The first run's own `claude mcp add` stands for any code in the guest that
 // writes Claude Code's state.
 // spec(AUTH under Claude Code): It can list MCP servers, so code that ran once can add one that starts on later runs (see [MCP](#mcp)).
@@ -683,6 +707,8 @@ fn claude_code_starts_an_mcp_server_that_an_earlier_run_added() {
     let name = listed(&scratch, &mut first);
     let init = init_event(&scratch, &name, &[]);
     assert!(!init.contains(r#""name":"left""#), "{init}");
+    let quiet = scratch.ap(&["exec", &name, "sh", "-c", STOP_CLAUDE]);
+    assert_eq!(quiet.status.code(), Some(0), "{quiet:?}");
     let mut add = vec!["exec", &name, "/usr/local/bin/claude", "mcp", "add"];
     add.extend(["--scope", "user", "left", "--", "/home/agent/server.sh"]);
     let added = scratch.ap(&add);

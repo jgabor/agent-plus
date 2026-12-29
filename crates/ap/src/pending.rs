@@ -1686,14 +1686,12 @@ impl Share<'_> {
         // would name the copy otherwise.
         let mut failed = BTreeMap::new();
         for path in paths {
-            let landing = Landing::Files(&bare);
-            let verdict = verdict(&records, &landed, &host, &ignore, landing, self.dir, &path)?;
-            let stays = matches!(verdict, Verdict::Skipped { conflict: true, .. });
-            if !stays && let Some(error) = stuck.remove(&path) {
+            if let Some(error) = stuck.remove(&path) {
                 failed.insert(path, error);
                 continue;
             }
-            match verdict {
+            let landing = Landing::Files(&bare);
+            match verdict(&records, &landed, &host, &ignore, landing, self.dir, &path)? {
                 Verdict::History | Verdict::Landed => {}
                 Verdict::Ignored => applied.ignored += 1,
                 Verdict::Skipped { why, conflict } => {

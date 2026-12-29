@@ -3517,7 +3517,7 @@ fn a_file_stays_pending_while_its_partial_copy_can_t_be_removed() {
     // each `ap apply` prints.
     let cases = [
         ("landed", [agents, agents], [failed.as_str(), ""]),
-        ("changed", [yours, yours], [changed, changed]),
+        ("changed", [yours, yours], [&failed, changed]),
         ("ignored", [None, None], [&failed, ignored]),
         ("made-again", [None, agents], [&failed, ""]),
     ];
@@ -3574,7 +3574,7 @@ fn a_copy_that_a_failed_write_leaves_goes_with_a_later_apply() {
     let partial = share.join("partial");
     fs::create_dir(&partial).unwrap();
 
-    let calls = "?renameat,unlinkat";
+    let calls = "?renameat,renameat2,unlinkat";
     let options = [
         "-e",
         &format!("trace={calls}"),

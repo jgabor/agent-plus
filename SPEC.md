@@ -464,9 +464,10 @@ directory) and writes an image into the local store.
 - **Layers.** The agent's lowest layers are those of its tier's OS image.
   `AGENT` produces one layer, and so does each `ADD`, `REPO`, `SKILL`,
   `PLUGIN`, and `MCP <source>`. `SYSTEM`, `PROMPT`, `MODEL`, `EFFORT`,
-  `MODE`, and `COMPRESSION` produce no layer of their own. A layer is keyed
-  by the instruction, its arguments, and its resolved inputs: commit SHAs,
-  URL digests, and file hashes. A final, small layer holds the harness
+  `MODE`, and `COMPRESSION` produce no layer of their own. A harness or OS
+  layer is keyed by its name and the digests of what `ap` downloads for it,
+  and any other layer by the instruction, its arguments, and its resolved
+  inputs: commit SHAs and file hashes. A final, small layer holds the harness
   configuration rendered from `SYSTEM`, `PROMPT`, and `MCP`, and from other
   instructions where the harness needs them, such as `MODE` for Claude Code
   and `PLUGIN` for Codex. Layers are independent, so a change rebuilds only

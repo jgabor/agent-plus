@@ -260,6 +260,75 @@ fn errors_name_the_agentfile_by_its_path() {
     );
 }
 
+// spec(Build): **Paths in messages.** A build's warnings and errors escape what approval prompts escape in the paths of the Agentfile, its lockfile, and its directory, and never quote those paths.
+#[test]
+fn the_agentfiles_path_prints_escaped_in_build_messages() {
+    let scratch = Scratch::new("escape-path");
+    let raw = "n\u{202e}o\x1b[8m\nte s";
+    let shown = agentfile::printable(raw);
+    let agent = "AGENT claude\nOS minimal\n";
+    // Builds `raw` with `args`, and gives what it printed on standard error.
+    let build = |args: &[&str], code: i32| {
+        let output = scratch.ap(&scratch.root, &[&["build", raw], args].concat());
+        let message = stderr(&output);
+        assert_eq!(output.status.code(), Some(code), "{message:?}");
+        // Each message is one line, so a newline only ends one.
+        assert_eq!(message.lines().count(), 1, "{message:?}");
+        let hidden = |c: char| c != '\n' && (c.is_control() || agentfile::changes_direction(c));
+        assert!(!message.contains(hidden), "{message:?}");
+        message
+    };
+    let starts = |message: String, start: &str| {
+        assert!(message.starts_with(start), "{message:?} {start:?}");
+    };
+    let named = &["-t", "notes"];
+
+    // The directory and the Agentfile that aren't there.
+    let missing = format!("ap: {shown} isn't a directory\n");
+    assert_eq!(build(named, 1), missing);
+    fs::create_dir(scratch.root.join(raw)).unwrap();
+    assert_eq!(build(named, 1), format!("ap: no Agentfile in {shown}\n"));
+
+    // An error about a line, and a name that the directory can't give.
+    let dir = scratch.project(raw, &format!("{agent}NOPE x\n"));
+    starts(build(named, 1), &format!("{shown}/Agentfile:3: "));
+    let unnamed = format!("ap: the directory name `{shown}` can't name an agent");
+    starts(build(&[], 1), &unnamed);
+
+    // A warning, and with `--strict` an error.
+    scratch.write_agentfile(&dir, &format!("{agent}ADD ./data\n"));
+    fs::create_dir(dir.join("data")).unwrap();
+    common::mkfifo(&dir.join("data/pipe"));
+    let warning = format!("{shown}/Agentfile:3: warning: skipped ");
+    starts(build(named, 0), &warning);
+    let strict = format!("{shown}/Agentfile:3: skipped ");
+    starts(build(&["-t", "notes", "--strict"], 1), &strict);
+    fs::remove_dir_all(dir.join("data")).unwrap();
+
+    // A name that another directory has.
+    scratch.write_agentfile(&dir, agent);
+    let other = scratch.project("other", agent);
+    scratch.build(&other, &[]);
+    let taken = build(&["-t", "other"], 1);
+    assert!(taken.contains(&format!("/{shown}")), "{taken:?}");
+
+    // Files that can't be read.
+    let lockfile = dir.join("Agentfile.lock");
+    fs::write(&lockfile, "NOPE\n").unwrap();
+    starts(build(named, 1), &format!("{shown}/Agentfile.lock:1: "));
+    fs::write(&lockfile, b"\xff").unwrap();
+    let lockfile = format!("ap: {shown}/Agentfile.lock isn't UTF-8 text\n");
+    assert_eq!(build(named, 1), lockfile);
+    fs::write(dir.join("Agentfile"), b"\xff").unwrap();
+    let text = format!("ap: {shown}/Agentfile isn't UTF-8 text\n");
+    assert_eq!(build(named, 1), text);
+
+    // A link to an Agentfile that its own directory doesn't lead to.
+    fs::rename(dir.join("Agentfile"), dir.join("agent")).unwrap();
+    symlink("agent", dir.join("Agentfile")).unwrap();
+    starts(build(named, 1), &format!("ap: {shown}/Agentfile links to "));
+}
+
 // spec(Build): `ap build --strict` turns warnings into errors.
 #[test]
 fn strict_turns_a_warning_into_an_error() {

@@ -547,6 +547,9 @@ directory) and writes an image into the local store.
 - **Translation.** The harness adapter renders `SYSTEM`, `PLUGIN`, `SKILL`,
   and `MCP` into the harness's own files. Anything it cannot translate is a
   build warning. `ap build --strict` turns warnings into errors.
+- **Paths in messages.** A build's warnings and errors escape what approval
+  prompts escape in the paths of the Agentfile, its lockfile, and its
+  directory, and never quote those paths.
 - **Lint.** `ap build` prints no finding of [ap lint](#ap-lint)'s rules.
 - **Network hints.** `ap build` lists the hosts that plugins and MCP servers
   declare, such as a remote MCP server's URL. It prints the list on standard

@@ -936,6 +936,13 @@ pub fn prompt_end_turn(client: &mut Client, session: &str, text: &str) -> Vec<Va
     events
 }
 
+/// The names of the commands that `message` lists, if it lists any.
+pub fn listed_commands(message: &Value) -> Option<Vec<String>> {
+    let update = message.get("params")?.get("update")?;
+    let commands = update.get("availableCommands")?.as_array()?;
+    Some((commands.iter().filter_map(|command| at(command, &["name"]))).collect())
+}
+
 /// Waits, with no prompt sent, until the client gets the commands that the
 /// harness of `session` lists, and checks that `names` are among them.
 pub fn assert_lists_commands(client: &mut Client, session: &str, names: &[&str]) {
@@ -943,16 +950,9 @@ pub fn assert_lists_commands(client: &mut Client, session: &str, names: &[&str])
         let message = client.read();
         let named = at(&message, &["params", "sessionId"]);
         assert_eq!(named.as_deref(), Some(session), "{message:?}");
-        let update = message
-            .get("params")
-            .and_then(|params| params.get("update"));
-        let Some(commands) = update.and_then(|update| update.get("availableCommands")) else {
+        let Some(listed) = listed_commands(&message) else {
             continue;
         };
-        let commands = commands.as_array().unwrap_or_default();
-        let listed: Vec<_> = (commands.iter())
-            .filter_map(|command| at(command, &["name"]))
-            .collect();
         for name in names {
             assert!(listed.iter().any(|listed| listed == name), "{listed:?}");
         }

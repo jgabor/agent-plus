@@ -40,6 +40,13 @@
 //! Codex isn't signed in. What Codex writes about another thread, such as a
 //! subagent's, goes nowhere.
 //!
+//! Codex's app server lists no slash commands, only its skills. The driver
+//! asks for those with `skills/list` once the thread has started, and again
+//! when Codex says that they changed, and they become an
+//! `available_commands_update`. Codex takes `/` and a skill's name for text,
+//! so the driver adds the skill to the input of a prompt that starts with
+//! that. Such a prompt waits for the list.
+//!
 //! Codex's question about a command, a patch, or more permissions becomes a
 //! `session/request_permission`, and the host's answer becomes Codex's
 //! decision. `reject_once` declines that one call, and the turn goes on. A
@@ -60,9 +67,9 @@ use crate::session::{
     json_line as to_codex, object, options, outlined, prompt_text, reported, string, text, update,
 };
 use acp::{
-    Content, Error, Id, MAX_MESSAGE, Message, Notification, OptionKind, PlanEntry, PlanStatus,
-    Priority, Request, SessionUpdate, StopReason, ToolCall, ToolCallUpdate, ToolContent, ToolKind,
-    ToolStatus, TurnUsage, UsageUpdate, Value,
+    AvailableCommand, Content, Error, Id, MAX_MESSAGE, Message, Notification, OptionKind,
+    PlanEntry, PlanStatus, Priority, Request, SessionUpdate, StopReason, ToolCall, ToolCallUpdate,
+    ToolContent, ToolKind, ToolStatus, TurnUsage, UsageUpdate, Value,
 };
 use extensions::json;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -72,8 +79,9 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 /// a time costs no more than this for each part.
 pub const SHOWN: usize = 4 << 10;
 
-/// The IDs of the driver's own requests to start the thread. The others
-/// count up from [`THREAD_START`].
+/// The IDs of the driver's own requests to start the thread. Those for
+/// Codex's skills count down from -1, and the others up from
+/// [`THREAD_START`].
 const INITIALIZE: i64 = 0;
 const THREAD_START: i64 = 1;
 
@@ -101,9 +109,9 @@ pub struct Codex {
     lines: Lines,
     cwd: String,
     stage: Stage,
-    /// The host's prompts that wait for the thread or for the turn before
-    /// them, each with its input for Codex.
-    queued: VecDeque<(Id, Vec<Value>)>,
+    /// The host's prompts that wait for the thread, for Codex's skills, or for
+    /// the turn before them.
+    queued: VecDeque<(Id, Vec<Content>)>,
     turn: Option<Turn>,
     /// The tool calls of the turn that haven't ended, by Codex's item ID.
     calls: BTreeMap<String, Call>,
@@ -115,6 +123,12 @@ pub struct Codex {
     asked: BTreeMap<i64, Asked>,
     /// The ID of the driver's last request, to either side.
     sent: i64,
+    /// How many times the driver has asked for Codex's skills.
+    lists: i64,
+    /// Whether the last of those has no answer yet.
+    listing: bool,
+    /// The skills that the host last got as commands.
+    skills: Vec<Skill>,
     /// The thread's tokens as Codex last reported them, because it can report
     /// the same response again.
     last_total: Option<Value>,
@@ -132,6 +146,14 @@ enum Stage {
     Open(String),
     /// The thread couldn't start.
     Failed,
+}
+
+/// A skill of Codex's, as a command.
+#[derive(PartialEq)]
+struct Skill {
+    command: AvailableCommand,
+    /// Its `SKILL.md`, by which Codex tells it from another of that name.
+    path: String,
 }
 
 /// The turn of one of the host's prompts.
@@ -194,6 +216,9 @@ impl Codex {
             streamed: BTreeSet::new(),
             asked: BTreeMap::new(),
             sent: THREAD_START,
+            lists: 0,
+            listing: false,
+            skills: Vec::new(),
             last_total: None,
             ended: false,
             closing: Closing::default(),
@@ -224,7 +249,7 @@ impl Drive for Codex {
         let sent = lines
             .flat_map(|line| match line {
                 Ok(line) => self.line(&line),
-                Err(outline) => self.long_line(&outline).into_iter().collect(),
+                Err(outline) => self.long_line(&outline),
             })
             .collect();
         self.closing.pass(sent)
@@ -243,8 +268,7 @@ impl Codex {
                 id,
                 request: Request::Prompt { prompt, .. },
             }) => {
-                let input = prompt.iter().map(input).collect();
-                self.queued.push_back((id, input));
+                self.queued.push_back((id, prompt));
                 self.next_turn()
             }
             Ok(Message::Notification(Notification::Cancel { .. })) => self.cancel(),
@@ -261,7 +285,7 @@ impl Codex {
 
     /// Starts a turn with the prompt that waits first, once the thread has
     /// started and no turn runs, and ends Codex's input once none waits and
-    /// the host's has ended.
+    /// the host's has ended. A prompt that may name a skill waits for them.
     fn next_turn(&mut self) -> Vec<Out> {
         let Stage::Open(thread) = &self.stage else {
             return Vec::new();
@@ -269,9 +293,22 @@ impl Codex {
         if self.turn.is_some() {
             return Vec::new();
         }
-        let Some((prompt, input)) = self.queued.pop_front() else {
+        let named = |(_, prompt): &(Id, Vec<Content>)| command(prompt).is_some();
+        if self.listing && self.queued.front().is_some_and(named) {
+            return Vec::new();
+        }
+        let Some((prompt, content)) = self.queued.pop_front() else {
             return self.ending();
         };
+        let mut input: Vec<Value> = content.iter().map(input).collect();
+        let skill = |name| self.skills.iter().find(|skill| skill.command.name == name);
+        input.extend(command(&content).and_then(skill).map(|skill| {
+            object(vec![
+                ("type", text("skill")),
+                ("name", text(&skill.command.name)),
+                ("path", text(&skill.path)),
+            ])
+        }));
         self.sent += 1;
         let start = vec![("threadId", text(thread)), ("input", Value::Array(input))];
         match request(self.sent, "turn/start", start) {
@@ -369,12 +406,23 @@ impl Codex {
     }
 
     /// What a line of Codex's that is too long for a message sends, from its
-    /// `outline`: a tool call's start, or how one ended.
-    fn long_line(&mut self, outline: &[u8]) -> Option<Out> {
-        let message = outlined(outline)?;
+    /// `outline`: a tool call's start, or how one ended. If a list of skills
+    /// is too long, the host keeps those it has.
+    fn long_line(&mut self, outline: &[u8]) -> Vec<Out> {
+        let Some(message) = outlined(outline) else {
+            return Vec::new();
+        };
+        match (message.get("method"), message.get("id")) {
+            (None, Some(Value::Number(id))) if self.lists(id.parse().ok()) => self.listed(None),
+            _ => self.long_item(&message).into_iter().collect(),
+        }
+    }
+
+    /// What a notification that is too long for a message sends.
+    fn long_item(&mut self, message: &Value) -> Option<Out> {
         let params = message.get("params").filter(|params| self.runs(params))?;
         let item = params.get("item")?;
-        match string(&message, "method")? {
+        match string(message, "method")? {
             "item/started" => self.started(item, true),
             "item/completed" => {
                 let (status, _) = result(item, "")?;
@@ -426,6 +474,7 @@ impl Codex {
                             .map(|model| Out::Model(model.to_owned()))
                             .into_iter()
                             .collect();
+                        sent.extend(self.list());
                         sent.extend(self.next_turn());
                         sent
                     }
@@ -433,6 +482,7 @@ impl Codex {
                 },
                 Err(why) => self.fail(format!("Codex couldn't start a thread: {why}")),
             },
+            (Stage::Open(_), id) if self.lists(Some(id)) => self.listed(result.ok()),
             (Stage::Open(_), id) if self.turn.as_ref().is_some_and(|t| t.request == id) => {
                 match result {
                     Ok(started) => {
@@ -455,6 +505,62 @@ impl Codex {
         }
     }
 
+    /// The request for Codex's skills.
+    fn list(&mut self) -> Option<Out> {
+        self.lists += 1;
+        let cwds = Value::Array(vec![text(&self.cwd)]);
+        let sent = request(-self.lists, "skills/list", vec![("cwds", cwds)]);
+        self.listing = sent.is_some();
+        sent
+    }
+
+    /// Whether an answer to the request `id` is the one that the driver's last
+    /// request for Codex's skills waits for.
+    fn lists(&self, id: Option<i64>) -> bool {
+        self.listing && id == Some(-self.lists)
+    }
+
+    /// What Codex's `answer` to that request sends: its skills as commands, if
+    /// they changed, and the prompt that waited for them. Codex lists first
+    /// the nearest of the skills that have one name. If it couldn't list them,
+    /// the host keeps those it has.
+    fn listed(&mut self, answer: Option<&Value>) -> Vec<Out> {
+        self.listing = false;
+        let data = answer.and_then(|answer| answer.get("data")?.as_array());
+        let mut sent = Vec::new();
+        if let Some(data) = data {
+            let mut skills: Vec<Skill> = Vec::new();
+            let listed = data.iter().filter_map(|of| of.get("skills")?.as_array());
+            for listed in listed.flatten() {
+                let (Some(name), Some(path), Some(Value::Bool(true))) = (
+                    string(listed, "name"),
+                    string(listed, "path"),
+                    listed.get("enabled"),
+                ) else {
+                    continue;
+                };
+                if skills.iter().any(|skill| skill.command.name == name) {
+                    continue;
+                }
+                skills.push(Skill {
+                    command: AvailableCommand {
+                        name: name.to_owned(),
+                        description: string(listed, "description").unwrap_or_default().to_owned(),
+                        hint: None,
+                    },
+                    path: path.to_owned(),
+                });
+            }
+            if skills != self.skills {
+                let commands = skills.iter().map(|skill| skill.command.clone()).collect();
+                sent.extend(update(SessionUpdate::AvailableCommands(commands)));
+                self.skills = skills;
+            }
+        }
+        sent.extend(self.next_turn());
+        sent
+    }
+
     /// Records Codex's ID for the turn, if it hasn't one.
     fn named(&mut self, id: Option<&str>) {
         if let (Some(turn), Some(id)) = (&mut self.turn, id) {
@@ -469,8 +575,11 @@ impl Codex {
     }
 
     /// What a notification of Codex's sends: only those about the thread's
-    /// turn, while one runs.
+    /// turn, while one runs, and that its skills changed.
     fn notified(&mut self, method: &str, params: &Value) -> Vec<Out> {
+        if method == "skills/changed" && matches!(self.stage, Stage::Open(_)) {
+            return self.list().into_iter().collect();
+        }
         if !self.runs(params) {
             return Vec::new();
         }
@@ -746,6 +855,15 @@ impl Codex {
         self.asked.insert(self.sent, asked);
         vec![sent]
     }
+}
+
+/// The name of the command that a prompt's text starts with, if it does.
+fn command(prompt: &[Content]) -> Option<&str> {
+    let Some(Content::Text(said)) = prompt.first() else {
+        return None;
+    };
+    let name = said.strip_prefix('/')?.split(char::is_whitespace).next();
+    name.filter(|name| !name.is_empty())
 }
 
 /// One block of a prompt, as Codex's input: text.

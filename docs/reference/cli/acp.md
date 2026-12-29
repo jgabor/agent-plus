@@ -59,10 +59,14 @@ result. The rest differs:
 | A file that a tool call changed, as a `diff` | Only from `Edit`, `Write`, and `NotebookEdit` | Only from `apply_patch` | Only from `write_file` and `edit_file` | Only from `edit` and `patch` |
 | A turn's stop reason | `end_turn`, `max_tokens`, `refusal`, or `cancelled` | `end_turn` or `cancelled` | `end_turn` or `cancelled` | `end_turn`, `refusal`, or `cancelled` |
 | The options of a question | `allow_once` and `reject_once`, and `allow_always` when Claude Code suggests a rule, unless it says not to offer one | `allow_once` and `reject_once`, and `allow_always` when Codex offers to remember the answer for the session, or suggests a rule | `allow_once` and `reject_once` | `allow_once` and `reject_once`, and `allow_always` when OpenCode offers to save a rule |
+| The harness's commands, as `available_commands_update` | Its commands and skills, without those that it marks as only for a terminal | Its enabled skills. Its app server lists no slash commands, and gives one such as `/compact` to the model as text | The commands that it lists | The commands that it lists |
 
-- With Antigravity and OpenCode, you also get the harness's commands, such as
-  Antigravity's `/plan`, as `available_commands_update`, as soon as the
-  harness lists them. Claude Code and Codex list no commands.
+- You get the harness's commands, such as Antigravity's `/plan`, as
+  `available_commands_update`, before you send a prompt. With Claude Code and
+  Codex, the whole list comes again each time that it changes.
+- To run a command, start a prompt with `/` and its name, such as
+  `/deploy staging`. With Codex, `ap` then gives Codex the skill of that name
+  beside your prompt's text.
 - The adapter turns on no harness's plan tool. Each entry of a plan has the
   priority `medium`, because no harness gives one.
 - A file that a shell command changes, such as with `sed -i`, is in no

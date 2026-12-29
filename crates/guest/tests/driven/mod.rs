@@ -116,6 +116,18 @@ pub fn updates(messages: &[Message]) -> Vec<SessionUpdate> {
     messages.iter().filter_map(update).collect()
 }
 
+/// The names in each list of the harness's commands.
+pub fn commands(messages: &[Message]) -> Vec<Vec<String>> {
+    (updates(messages).into_iter())
+        .filter_map(|update| match update {
+            SessionUpdate::AvailableCommands(commands) => {
+                Some(commands.into_iter().map(|command| command.name).collect())
+            }
+            _ => None,
+        })
+        .collect()
+}
+
 /// Each time that `sent` starts or updates a tool call: the call's ID, its
 /// status, and how many pieces of content the message gives it, if any.
 pub fn calls(sent: &[Message]) -> Vec<(String, ToolStatus, Option<usize>)> {

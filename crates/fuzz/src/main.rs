@@ -2359,8 +2359,27 @@ const TARGETS: [Target; 57] = [
                 r#"{"type":"control_response","response":{"subtype":"success","request_id":"00000000-0000-4000-8000-000000000002","response":{"cancelled":true}}}"#,
                 "\n>!",
             ),
+            // Its commands, a turn whose start names one more that only works in a
+            // terminal, and a list that changed.
+            concat!(
+                r#"{"type":"control_response","response":{"subtype":"success","request_id":"ap-commands","response":{"commands":[{"name":"a","description":"A","argumentHint":"[b]"},{"name":"color","description":"C"},{"name":"d","description":"D"}]}}}"#,
+                "\n",
+                r#">{"jsonrpc":"2.0","id":1,"method":"session/prompt","params":{"sessionId":"run","prompt":[{"type":"text","text":"/a b"}]}}"#,
+                "\n",
+                r#"{"type":"system","subtype":"init","terminal_slash_commands":["color","d"]}"#,
+                "\n",
+                r#"{"type":"system","subtype":"commands_changed","commands":[{"name":"e","description":"E"}]}"#,
+                "\n",
+                r#"{"type":"result","subtype":"success","stop_reason":"end_turn"}"#,
+            ),
         ],
         words: &[
+            "\"type\":\"system\",",
+            "\"subtype\":\"init\",",
+            "\"subtype\":\"commands_changed\",",
+            "\"commands\":[{\"name\":\"a\",\"description\":\"A\"}]",
+            "\"terminal_slash_commands\":[\"a\"]",
+            "\"request_id\":\"ap-commands\",",
             "\n",
             ">",
             ">!",
@@ -2504,8 +2523,38 @@ const TARGETS: [Target; 57] = [
                 "\n",
                 r#">{"jsonrpc":"2.0","id":1,"method":"session/prompt","params":{"sessionId":"run","prompt":[]}}"#,
             ),
+            // Its skills, for which a prompt that names one waits, and skills that
+            // changed, which it can't list.
+            concat!(
+                r#"{"id":0,"result":{}}"#,
+                "\n",
+                r#"{"id":1,"result":{"thread":{"id":"t"}}}"#,
+                "\n",
+                r#">{"jsonrpc":"2.0","id":1,"method":"session/prompt","params":{"sessionId":"run","prompt":[{"type":"text","text":"/a b"}]}}"#,
+                "\n",
+                r#"{"id":-1,"result":{"data":[{"cwd":"/work","skills":[{"name":"a","description":"A","path":"/a","enabled":true}]}]}}"#,
+                "\n",
+                r#"{"id":2,"result":{"turn":{"id":"u"}}}"#,
+                "\n",
+                r#"{"method":"skills/changed","params":{}}"#,
+                "\n",
+                r#"{"method":"turn/completed","params":{"threadId":"t","turn":{"id":"u","status":"completed"}}}"#,
+                "\n",
+                r#">{"jsonrpc":"2.0","id":2,"method":"session/prompt","params":{"sessionId":"run","prompt":[{"type":"text","text":"/a"}]}}"#,
+                "\n",
+                r#"{"id":-2,"error":{"message":"no"}}"#,
+                "\n",
+                r#"{"id":3,"result":{"turn":{"id":"v"}}}"#,
+                "\n",
+                r#"{"method":"turn/completed","params":{"threadId":"t","turn":{"id":"v","status":"completed"}}}"#,
+            ),
         ],
         words: &[
+            "\"id\":-1,",
+            "\"id\":-2,",
+            "\"method\":\"skills/changed\",",
+            "\"data\":[{\"skills\":[{\"name\":\"a\",\"path\":\"/a\",\"enabled\":true}]}]",
+            "\"text\":\"/a\"",
             "\n",
             ">",
             ">!",
@@ -5668,6 +5717,8 @@ struct Drove {
     model_reported: bool,
     /// The IDs of the calls that make a plan, which are no tool calls.
     plans: Vec<String>,
+    /// Whether the driver has asked for Claude Code's commands.
+    asked_first: bool,
 }
 
 impl Drove {
@@ -5771,12 +5822,13 @@ impl Drove {
 
     /// Checks that the host gets only a session's update, a permission
     /// request, and the answer to one of its prompts, once, and that
-    /// Claude Code gets only a line of JSON each time: one of the host's
-    /// prompts, when it has answered the one before, a withdrawal and
-    /// interrupts after a cancel, and an answer to a request it made, once. A
-    /// prompt that Claude Code got ends at the line that ends it, and at no
-    /// other, and one that waits ends at a cancel. Its input ends once, after
-    /// the host's has, and once no prompt waits.
+    /// Claude Code gets only a line of JSON each time: the request for its
+    /// commands, once, one of the host's prompts, when it has answered the
+    /// one before, a withdrawal and interrupts after a cancel, and an
+    /// answer to a request it made, once. A prompt that Claude Code got
+    /// ends at the line that ends it, and at no other, and one that waits
+    /// ends at a cancel. Its input ends once, after the host's has, and
+    /// once no prompt waits.
     fn check(&mut self, input: &str, sent: Vec<guest::session::Out>) {
         for out in sent {
             match out {
@@ -5823,6 +5875,13 @@ impl Drove {
                             self.started = false;
                             self.cancelled = false;
                             self.unsent -= 1;
+                        }
+                        Some("control_request")
+                            if text(request.and_then(|r| r.get("subtype")))
+                                == Some("initialize") =>
+                        {
+                            assert!(!self.asked_first, "{input:?}");
+                            self.asked_first = true;
                         }
                         Some("control_request")
                             if matches!(
@@ -6079,12 +6138,13 @@ impl Coded {
     /// Checks that the host gets only a session's update, a permission
     /// request, and the answer to one of its prompts, once, and that Codex
     /// gets only a line of JSON each time: `initialize`, `initialized`,
-    /// and `thread/start`, once each and in order, then a turn for one of
-    /// the host's prompts when no other turn runs, an interrupt of a turn
-    /// the host cancelled, once, and an answer to a request it made, once.
-    /// A cancel ends the prompts that wait at once. Codex's input ends once,
-    /// after the host's has, once no turn runs and no prompt waits, and
-    /// nothing passes either way once the thread couldn't start.
+    /// and `thread/start`, once each and in order, then requests for its
+    /// skills, a turn for one of the host's prompts when no other turn
+    /// runs, an interrupt of a turn the host cancelled, once, and an answer
+    /// to a request it made, once. A cancel ends the prompts that wait at
+    /// once. Codex's input ends once, after the host's has, once no turn
+    /// runs and no prompt waits, and nothing passes either way once the
+    /// thread couldn't start.
     fn check(&mut self, input: &str, sent: Vec<guest::session::Out>) {
         for out in sent {
             assert!(
@@ -6163,6 +6223,7 @@ impl Coded {
                             self.cancelled = false;
                             self.interrupted = false;
                         }
+                        Some("skills/list") => assert!(self.opened, "{input:?}"),
                         Some("turn/interrupt") => {
                             assert!(
                                 self.running.is_some() && self.cancelled && !self.interrupted,
@@ -11391,7 +11452,14 @@ mod tests {
             .collect();
         assert_eq!(
             drove,
-            [(0, true), (6, true), (3, true), (2, true), (2, true)]
+            [
+                (0, true),
+                (6, true),
+                (3, true),
+                (2, true),
+                (2, true),
+                (4, true)
+            ]
         );
     }
 
@@ -11403,7 +11471,14 @@ mod tests {
             .collect();
         assert_eq!(
             coded,
-            [(0, false), (8, true), (3, true), (2, true), (0, false)]
+            [
+                (0, false),
+                (8, true),
+                (3, true),
+                (2, true),
+                (0, false),
+                (3, true)
+            ]
         );
     }
 

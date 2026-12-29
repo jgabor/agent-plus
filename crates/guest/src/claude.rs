@@ -44,6 +44,13 @@
 //! Code's allow or deny. A question that wants more than a yes or a no is
 //! denied at once, and an MCP server's form or link is declined. The `model`
 //! of the first `system/init` event becomes [`Out::Model`], once per session.
+//!
+//! The driver first asks Claude Code for its commands with `initialize`, which
+//! it answers before any prompt, and they become an
+//! `available_commands_update`. A `commands_changed` event has the whole list
+//! again. Neither says which commands only work in a terminal. Only the
+//! `system/init` that starts each turn does, so until the first one the driver
+//! leaves out those in [`TERMINAL`].
 //! Every other request from Claude Code gets an error, and the driver drops
 //! everything else that either side sends.
 //!
@@ -58,8 +65,8 @@ use crate::session::{
     update,
 };
 use acp::{
-    Content, Cost, Error, Id, MAX_MESSAGE, Message, Notification, OptionKind, PlanEntry,
-    PlanStatus, Priority, Request, SessionUpdate, StopReason, ToolCall, ToolCallUpdate,
+    AvailableCommand, Content, Cost, Error, Id, MAX_MESSAGE, Message, Notification, OptionKind,
+    PlanEntry, PlanStatus, Priority, Request, SessionUpdate, StopReason, ToolCall, ToolCallUpdate,
     ToolContent, ToolKind, ToolStatus, TurnUsage, UsageUpdate, Value,
 };
 use extensions::json;
@@ -72,6 +79,12 @@ const OUTLINED: [&str; 5] = ["type", "message", "content", "tool_use_id", "is_er
 
 /// The tools whose calls make a plan, and are no tool call of their own.
 const PLAN_TOOLS: [&str; 3] = ["TodoWrite", "TaskCreate", "TaskUpdate"];
+
+/// The ID of the driver's request for Claude Code's commands.
+const COMMANDS: &str = "ap-commands";
+
+/// The commands that 2.1.323 says only work in a terminal.
+const TERMINAL: [&str; 4] = ["color", "doctor", "focus", "reload-plugins"];
 
 /// What Claude Code's model reads when a question is denied because it
 /// wants more than a yes or a no.
@@ -107,6 +120,12 @@ pub struct Claude {
     asked: BTreeMap<i64, Asked>,
     /// The ID of the driver's last request, to either side.
     sent: i64,
+    /// Every command that Claude Code last listed.
+    commands: Vec<AvailableCommand>,
+    /// The names of those that only work in a terminal.
+    terminal: Vec<String>,
+    /// The commands that the host last got.
+    offered: Vec<AvailableCommand>,
     /// Whether the first `system/init` event of the session has been seen.
     init_seen: bool,
     /// The model reported by `system/init`, used to look up `contextWindow`.
@@ -279,8 +298,9 @@ struct Asked {
 }
 
 impl Claude {
-    pub fn new() -> Claude {
-        Claude {
+    /// A driver, and what it sends first.
+    pub fn new() -> (Claude, Vec<Out>) {
+        let driver = Claude {
             lines: Lines::outlining(&OUTLINED),
             queued: VecDeque::new(),
             turn: None,
@@ -290,19 +310,18 @@ impl Claude {
             blocks: Blocks::default(),
             asked: BTreeMap::new(),
             sent: 0,
+            commands: Vec::new(),
+            terminal: TERMINAL.map(str::to_owned).to_vec(),
+            offered: Vec::new(),
             init_seen: false,
             model: None,
             context_size: 0,
             context_used: 0,
             ended: false,
             closing: Closing::default(),
-        }
-    }
-}
-
-impl Default for Claude {
-    fn default() -> Claude {
-        Claude::new()
+        };
+        let initialize = request(COMMANDS, vec![("subtype", text("initialize"))]);
+        (driver, initialize.into_iter().collect())
     }
 }
 
@@ -432,18 +451,52 @@ impl Claude {
         }
     }
 
-    /// What Claude Code's answer to a request of the driver's sends: the end
-    /// of the prompt it has, if it withdrew that. A version that says nothing
-    /// of a prompt's progress says only here that it dropped one.
-    fn withdrawn(&mut self, message: &Value) -> Vec<Out> {
+    /// What Claude Code's answer to a request of the driver's sends: its
+    /// commands, or the end of the prompt it has, if it withdrew that. A
+    /// version that says nothing of a prompt's progress says only here that it
+    /// dropped one.
+    fn answered(&mut self, message: &Value) -> Vec<Out> {
         let Some(response) = message.get("response") else {
             return Vec::new();
         };
-        let cancelled = (response.get("response")).and_then(|response| response.get("cancelled"));
-        match cancelled {
-            Some(Value::Bool(true)) => self.dropped(string(response, "request_id")),
+        let id = string(response, "request_id");
+        let answer = |key| response.get("response").and_then(|answer| answer.get(key));
+        match answer("cancelled") {
+            _ if id == Some(COMMANDS) => self.listed(answer("commands")).into_iter().collect(),
+            Some(Value::Bool(true)) => self.dropped(id),
             _ => Vec::new(),
         }
+    }
+
+    /// What a list of Claude Code's `commands` sends.
+    fn listed(&mut self, commands: Option<&Value>) -> Option<Out> {
+        let command = |command: &Value| {
+            let hint = string(command, "argumentHint").filter(|hint| !hint.is_empty());
+            Some(AvailableCommand {
+                name: string(command, "name")?.to_owned(),
+                description: string(command, "description")
+                    .unwrap_or_default()
+                    .to_owned(),
+                hint: hint.map(str::to_owned),
+            })
+        };
+        let commands = commands.and_then(Value::as_array)?;
+        self.commands = commands.iter().filter_map(command).collect();
+        self.offer()
+    }
+
+    /// The commands that work without a terminal, for the host, unless it got
+    /// the same ones last.
+    fn offer(&mut self) -> Option<Out> {
+        let offered: Vec<_> = (self.commands.iter())
+            .filter(|command| !self.terminal.contains(&command.name))
+            .cloned()
+            .collect();
+        if offered == self.offered {
+            return None;
+        }
+        self.offered.clone_from(&offered);
+        update(SessionUpdate::AvailableCommands(offered))
     }
 
     /// Ends the prompt that Claude Code has as cancelled, if it is the one
@@ -488,7 +541,7 @@ impl Claude {
             Some("result") => self.finished(&message),
             Some("control_request") => self.asks(&message),
             Some("command_lifecycle") => self.progress(&message),
-            Some("control_response") => self.withdrawn(&message),
+            Some("control_response") => self.answered(&message),
             Some("control_cancel_request") => {
                 let request = message.get("request_id");
                 self.asked
@@ -520,15 +573,27 @@ impl Claude {
             .collect()
     }
 
-    /// What a `system` event sends: the `model` of the first `system/init`
-    /// event, once per session.
+    /// What a `system` event sends: the commands, when they changed, and the
+    /// `model` of the first `system/init` event, once per session.
     fn system(&mut self, message: &Value) -> Vec<Out> {
-        if string(message, "subtype") != Some("init") || self.init_seen {
-            return Vec::new();
+        let mut sent = Vec::new();
+        match string(message, "subtype") {
+            Some("init") => {
+                if !mem::replace(&mut self.init_seen, true) {
+                    self.model = string(message, "model").map(str::to_owned);
+                    sent.extend(self.model.clone().map(Out::Model));
+                }
+                let terminal = message.get("terminal_slash_commands");
+                if let Some(terminal) = terminal.and_then(Value::as_array) {
+                    let names = terminal.iter().filter_map(Value::as_str);
+                    self.terminal = names.map(str::to_owned).collect();
+                    sent.extend(self.offer());
+                }
+            }
+            Some("commands_changed") => sent.extend(self.listed(message.get("commands"))),
+            _ => {}
         }
-        self.init_seen = true;
-        self.model = string(message, "model").map(str::to_owned);
-        self.model.clone().map(Out::Model).into_iter().collect()
+        sent
     }
 
     /// What one block of the model's message sends.

@@ -11,7 +11,7 @@ use acp::{
     Content, Message, OptionKind, PlanEntry, PlanStatus, Priority, Request, SessionUpdate,
     StopReason, ToolContent, ToolKind, ToolStatus, Value,
 };
-use driven::{answers, calls, path, text, updates};
+use driven::{answers, calls, commands, path, text, updates};
 use guest::codex::SHOWN;
 use guest::protocol::Driver;
 use guest::session::{self, Drive, Out};
@@ -30,6 +30,30 @@ fn methods(sent: &[Value]) -> Vec<&str> {
     (sent.iter())
         .map(|line| text(line.get("method")).unwrap_or("answer"))
         .collect()
+}
+
+// spec(ap acp across harnesses): | The harness's commands, as `available_commands_update` | Its commands and skills, without those that it marks as only for a terminal | Its enabled skills. Its app server lists no slash commands, and gives one such as `/compact` to the model as text | The commands that it lists | The commands that it lists |
+// spec(ap acp across harnesses): The commands of Claude Code and Codex also reach the client without a prompt, and the whole list comes again each time that it changes.
+// spec(ap acp across harnesses): A prompt to Codex that starts with `/` and the name of a listed skill, alone or before whitespace, gives Codex that skill beside the prompt's text.
+#[test]
+fn the_host_gets_codexs_skills_as_commands_and_a_prompt_runs_one() {
+    let sent = golden("commands");
+    assert_eq!(
+        commands(&sent),
+        [vec!["deploy", "skill-creator"], vec!["deploy"]]
+    );
+    let skills: Vec<_> = (to_codex("commands").iter())
+        .filter(|sent| text(sent.get("method")) == Some("turn/start"))
+        .map(|sent| {
+            let input = path(sent, &["params", "input"]).and_then(Value::as_array);
+            let skill = input.unwrap().last().unwrap();
+            text(skill.get("path")).map(str::to_owned)
+        })
+        .collect();
+    let deploy = "/work/.agents/skills/deploy/SKILL.md".to_owned();
+    let deploy = || Some(deploy.clone());
+    assert_eq!(skills, [deploy(), None, deploy(), None, deploy()]);
+    assert_eq!(answers(&sent), vec![Ok(StopReason::EndTurn); 5]);
 }
 
 // spec(ap acp across harnesses): | The model's reasoning, as `agent_thought_chunk` | A summary of it, which the adapter asks for with `--thinking-display summarized` | A summary of it | A summary of it | What the model's provider sends of it |
@@ -63,7 +87,13 @@ fn the_agents_text_and_the_summary_of_its_reasoning_become_chunks() {
     let sent = to_codex("text");
     assert_eq!(
         methods(&sent),
-        ["initialize", "initialized", "thread/start", "turn/start"]
+        [
+            "initialize",
+            "initialized",
+            "thread/start",
+            "skills/list",
+            "turn/start"
+        ]
     );
     let start = &sent[2];
     assert_eq!(text(path(start, &["params", "cwd"])), Some("/work"));
@@ -71,7 +101,7 @@ fn the_agents_text_and_the_summary_of_its_reasoning_become_chunks() {
         path(start, &["params", "config", "bypass_hook_trust"]),
         Some(&Value::Bool(true))
     );
-    let input = path(&sent[3], &["params", "input"]).and_then(Value::as_array);
+    let input = path(&sent[4], &["params", "input"]).and_then(Value::as_array);
     let input: Vec<_> = (input.unwrap().iter())
         .map(|block| (text(block.get("type")), text(block.get("text"))))
         .collect();
@@ -679,7 +709,7 @@ fn codex_reports_the_model_from_thread_start_once_and_ignores_later_changes() {
         let (mut driver, _) = session::start(Driver::Codex, "/work");
         driver.harness_output(b"{\"id\":0,\"result\":{}}\n");
         let out = driver.harness_output(format!("{{\"id\":1,\"result\":{result}}}\n").as_bytes());
-        assert!(out.is_empty(), "{result}: {out:?}");
+        assert!(matches!(&out[..], [Out::Harness(_)]), "{result}: {out:?}");
         assert_eq!(driver.host_ended(), [Out::End], "{result}");
     }
 
@@ -697,7 +727,10 @@ fn codex_reports_the_model_from_thread_start_once_and_ignores_later_changes() {
     let out = driver.harness_output(
         b"{\"id\":1,\"result\":{\"thread\":{\"id\":\"t\"},\"model\":\"gpt-5.5\"}}\n",
     );
-    assert_eq!(out, [Out::Model("gpt-5.5".to_owned()), Out::End]);
+    let [Out::Model(model), Out::Harness(_), Out::End] = &out[..] else {
+        panic!("{out:?}");
+    };
+    assert_eq!(model, "gpt-5.5");
 }
 
 // spec(ap trace): `ap/usage` holds the turn's tokens, added up over each request that the harness made to its model for the turn.

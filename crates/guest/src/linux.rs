@@ -1669,12 +1669,15 @@ mod tests {
         const LASTS: Duration = Duration::from_secs(60);
         let lasts = LASTS.as_secs();
         let script = format!("sh -c 'echo; read go; sleep {lasts} & echo; wait'; :");
-        let mut root = Command::new("sh")
-            .args(["-c", &script])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()
-            .unwrap();
+        // Another test's `spawn` reaps any child of this process, so only a
+        // child that `spawn` started is sure to get its status.
+        let (mut root, ended) = spawn(
+            Command::new("sh")
+                .args(["-c", &script])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped()),
+        )
+        .unwrap();
         let mut go = root.stdin.take();
         let mut output = root.stdout.take().unwrap();
         let start = Instant::now();
@@ -1692,7 +1695,7 @@ mod tests {
             }
             found
         });
-        root.wait().unwrap();
+        ended.recv().unwrap().unwrap();
         // What the tree started holds this open until it ends.
         output.read_to_end(&mut Vec::new()).unwrap();
         let took = start.elapsed();

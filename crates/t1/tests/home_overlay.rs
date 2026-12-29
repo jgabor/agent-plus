@@ -65,7 +65,7 @@ echo \"replaced=$(ls -A replaced)\"
 /// after what the agent made is changed and renamed, and the caches are
 /// dropped once more. The kernel can keep an entry that was used since it last
 /// looked, so `drop` goes on until a directory of the image has a new number,
-/// or 20 times.
+/// and fails when it has none after 20 tries.
 const NUMBERS: &str = "set -e
 cd /home/agent/seed
 look() {
@@ -80,8 +80,11 @@ drop() {
   before=$(stat -c %i replaced)
   for try in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
     echo 3 > /proc/sys/vm/drop_caches
-    [ $(stat -c %i replaced) = $before ] || break
+    echo 3 > /proc/sys/vm/drop_caches
+    [ $(stat -c %i replaced) = $before ] || return 0
   done
+  echo \"the caches still hold replaced\" >&2
+  return 1
 }
 look image changed.txt kept.txt replaced
 mkdir dir
@@ -314,7 +317,11 @@ fn what_the_agent_makes_in_a_persisted_home_keeps_its_inode_number() {
     }
 
     for name in ["changed.txt", "replaced"] {
-        assert_ne!(found("dropped", name), found("image", name), "{printed}");
+        assert_ne!(
+            found("dropped", name).1,
+            found("image", name).1,
+            "{printed}"
+        );
     }
     let image = ["changed.txt", "kept.txt", "replaced"].map(|name| found("image", name).1);
     assert!(image.iter().all(|&inode| inode > 1 << 63), "{printed}");

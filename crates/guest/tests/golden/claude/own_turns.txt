@@ -1,3 +1,4 @@
+  to claude: {"type":"control_request","request_id":"ap-commands","request":{"subtype":"initialize"}}
 # A cancel reaches Claude Code before it starts the prompt, which it drops. No result follows.
 host> {"jsonrpc":"2.0","id":1,"method":"session/prompt","params":{"sessionId":"s","prompt":[{"type":"text","text":"Start the tests"}]}}
   to claude: {"type":"user","message":{"role":"user","content":[{"type":"text","text":"Start the tests"}]},"parent_tool_use_id":null,"session_id":"","uuid":"00000000-0000-4000-8000-000000000001"}

@@ -1,3 +1,4 @@
+  to claude: {"type":"control_request","request_id":"ap-commands","request":{"subtype":"initialize"}}
 host> {"jsonrpc":"2.0","id":1,"method":"session/prompt","params":{"sessionId":"s","prompt":[{"type":"text","text":"Hi"}]}}
   to claude: {"type":"user","message":{"role":"user","content":[{"type":"text","text":"Hi"}]},"parent_tool_use_id":null,"session_id":"","uuid":"00000000-0000-4000-8000-000000000001"}
 claude> {"type":"result","subtype":"success","is_error":false,"duration_ms":900,"duration_api_ms":800,"num_turns":1,"result":"Hello.","stop_reason":"end_turn","session_id":"9f0c","total_cost_usd":0.01,"uuid":"u1"}

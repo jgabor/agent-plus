@@ -54,7 +54,7 @@ fn the_agents_text_and_its_reasoning_become_chunks() {
             ("message", "They say to ship it.".to_string()),
         ]
     );
-    let prompt = &to_claude("text")[0];
+    let prompt = &to_claude("text")[1];
     assert_eq!(text(prompt.get("type")), Some("user"));
     let blocks = path(prompt, &["message", "content"]).and_then(Value::as_array);
     let blocks: Vec<_> = blocks

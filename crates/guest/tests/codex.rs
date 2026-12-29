@@ -86,7 +86,13 @@ fn the_agents_text_and_the_summary_of_its_reasoning_become_chunks() {
     let sent = to_codex("text");
     assert_eq!(
         methods(&sent),
-        ["initialize", "initialized", "thread/start", "turn/start"]
+        [
+            "initialize",
+            "initialized",
+            "thread/start",
+            "skills/list",
+            "turn/start"
+        ]
     );
     let start = &sent[2];
     assert_eq!(text(path(start, &["params", "cwd"])), Some("/work"));
@@ -94,7 +100,7 @@ fn the_agents_text_and_the_summary_of_its_reasoning_become_chunks() {
         path(start, &["params", "config", "bypass_hook_trust"]),
         Some(&Value::Bool(true))
     );
-    let input = path(&sent[3], &["params", "input"]).and_then(Value::as_array);
+    let input = path(&sent[4], &["params", "input"]).and_then(Value::as_array);
     let input: Vec<_> = (input.unwrap().iter())
         .map(|block| (text(block.get("type")), text(block.get("text"))))
         .collect();
@@ -702,7 +708,7 @@ fn codex_reports_the_model_from_thread_start_once_and_ignores_later_changes() {
         let (mut driver, _) = session::start(Driver::Codex, "/work");
         driver.harness_output(b"{\"id\":0,\"result\":{}}\n");
         let out = driver.harness_output(format!("{{\"id\":1,\"result\":{result}}}\n").as_bytes());
-        assert!(out.is_empty(), "{result}: {out:?}");
+        assert!(matches!(&out[..], [Out::Harness(_)]), "{result}: {out:?}");
         assert_eq!(driver.host_ended(), [Out::End], "{result}");
     }
 
@@ -720,7 +726,10 @@ fn codex_reports_the_model_from_thread_start_once_and_ignores_later_changes() {
     let out = driver.harness_output(
         b"{\"id\":1,\"result\":{\"thread\":{\"id\":\"t\"},\"model\":\"gpt-5.5\"}}\n",
     );
-    assert_eq!(out, [Out::Model("gpt-5.5".to_owned()), Out::End]);
+    let [Out::Model(model), Out::Harness(_), Out::End] = &out[..] else {
+        panic!("{out:?}");
+    };
+    assert_eq!(model, "gpt-5.5");
 }
 
 // spec(ap trace): `ap/usage` holds the turn's tokens, added up over each request that the harness made to its model for the turn.

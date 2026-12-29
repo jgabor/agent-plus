@@ -15,17 +15,17 @@
 //! the init is the guest's one program that runs as root. A compositor
 //! that runs as root itself, as a test's may, takes every connection as a
 //! client's. The init asks
-//! for what only the compositor knows there, as `guest::protocol` says, and
+//! for what only the compositor knows there, as `desktop::protocol` says, and
 //! [`answer_init`] answers it from a thread of its own, so a slow reader
 //! holds back nothing else. Each window has an ID, which the compositor
 //! gives it when it opens, from 1 up, and never gives again while it runs.
 //! A request that changes a window is answered once the screen settles, as
-//! `vmm::gpu::Settling` says, which the compositor knows from its own draws.
+//! `desktop::screen::Settling` says, which the compositor knows from its own draws.
 //!
 //! On the guest's devices, the keyboard uses the keymap that the init keeps
-//! at `guest::agent::KEYMAP`, or the default layout when there is none
+//! at `desktop::KEYMAP`, or the default layout when there is none
 //! there, and selects the layout of it that the init keeps at
-//! `guest::agent::LAYOUT`. It reads them when it starts, and again when the
+//! `desktop::LAYOUT`. It reads them when it starts, and again when the
 //! init asks.
 //! Headless, it uses the default layout, unless [`Headless::layout`] sets
 //! another. It types a text for the init with keymaps of its own, as
@@ -65,7 +65,7 @@
 //! holds no copy, so connections that no XWayland can take are refused.
 //! Smithay can't take a socket, and runs XWayland as [`XWAYLAND`], by its
 //! name, from the `PATH` it is given. So the compositor gives it
-//! `guest::agent::XWAYLAND_DIRECTORY`, where the init links that name to
+//! `desktop::XWAYLAND_DIRECTORY`, where the init links that name to
 //! the compositor, which runs the real XWayland with the socket, as
 //! [`exec_xwayland`] says. XWayland shows what is drawn in a window only if
 //! the root window's children are redirected as it maps, and Smithay's
@@ -110,12 +110,16 @@ pub mod typing;
 
 use atspi::{App, Element};
 use blit::{Canvas, Format, Image, Rect};
-use extensions::json;
-use guest::agent::{ACCESSIBILITY_BUS, KEYMAP, LAYOUT, X11_DISPLAY, XWAYLAND, XWAYLAND_DIRECTORY};
-use guest::protocol::{
+use desktop::protocol::{
     FromCompositor, LAUNCH_WAIT, MAX_OUTPUT, MAX_TEXT, Point as Pixel, ToCompositor,
     Window as Listed,
 };
+use desktop::screen::{
+    MAX_MOTION_HINTS, MOTION_HINT_BUFFER_BYTES, MotionHint, Settle, Settling, encode_motion_hints,
+    validate_motion_hint,
+};
+use desktop::text::json_string;
+use desktop::{ACCESSIBILITY_BUS, KEYMAP, LAYOUT, X11_DISPLAY, XWAYLAND, XWAYLAND_DIRECTORY};
 use input::{
     ABS_X, ABS_Y, BUTTONS, EV_ABS, EV_KEY, EV_LED, EV_REL, EV_SYN, LED_CAPSL, REL_HWHEEL,
     REL_WHEEL, SYN_REPORT,
@@ -196,10 +200,6 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use std::{iter, mem, panic, slice};
 use text_input::TextInputs;
 use typing::{Action, Part};
-use vmm::gpu::{
-    MAX_MOTION_HINTS, MOTION_HINT_BUFFER_BYTES, MotionHint, Settle, Settling, encode_motion_hints,
-    validate_motion_hint,
-};
 
 /// Where XWayland is in the guest.
 const XWAYLAND_PROGRAM: &str = "/usr/bin/Xwayland";
@@ -1135,7 +1135,7 @@ fn peer(stream: &UnixStream) -> io::Result<libc::ucred> {
 }
 
 /// Answers the init's one request on `stream`, which asks the event loop
-/// through `handle`, as `guest::protocol` says, and closes the connection.
+/// through `handle`, as `desktop::protocol` says, and closes the connection.
 /// A window that the event loop captures becomes a PNG here, and a change
 /// waits here for the screen to settle, off the event loop. The init is
 /// trusted no more than it must be: a request that doesn't come within
@@ -1187,7 +1187,7 @@ fn answer(request: ToCompositor, handle: &Handle) -> Option<Vec<FromCompositor>>
             Some(match answer.recv().ok()? {
                 None => vec![FromCompositor::Refused(missing(id).into_bytes())],
                 Some(pixels) => {
-                    let png = vmm::gpu::png(&pixels.rgb(), pixels.width, pixels.height);
+                    let png = desktop::png::png(&pixels.rgb(), pixels.width, pixels.height);
                     (png.chunks(MAX_OUTPUT))
                         .map(|part| FromCompositor::Png(part.to_vec()))
                         .chain([FromCompositor::Done])
@@ -1288,7 +1288,7 @@ fn tree_json(element: &Element, origin: Point<i32, Logical>) -> String {
         ),
         _ => String::new(),
     };
-    let actions: Vec<String> = element.actions.iter().map(|a| json::string(a)).collect();
+    let actions: Vec<String> = element.actions.iter().map(|a| json_string(a)).collect();
     let children: Vec<String> = (element.children.iter())
         .map(|child| tree_json(child, origin))
         .collect();
@@ -1298,9 +1298,9 @@ fn tree_json(element: &Element, origin: Point<i32, Logical>) -> String {
     };
     format!(
         r#"{{"id":{},"role":{},"name":{},{place}"actions":[{}],"children":[{}]{unread}}}"#,
-        json::string(&element.id),
-        json::string(&element.role),
-        json::string(&element.name),
+        json_string(&element.id),
+        json_string(&element.role),
+        json_string(&element.name),
         actions.join(","),
         children.join(","),
     )
@@ -3474,7 +3474,7 @@ delegate_xwayland_shell!(State);
 #[cfg(test)]
 mod tests {
     use super::*;
-    use vmm::gpu::QUIET;
+    use desktop::screen::QUIET;
 
     // XWayland writes its display number and the newline after it apart,
     // so a pipe it has written only part to hasn't hung up.

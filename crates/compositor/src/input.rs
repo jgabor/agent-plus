@@ -9,17 +9,11 @@ use std::os::fd::AsRawFd;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
-pub const EV_SYN: u16 = 0;
-pub const EV_KEY: u16 = 1;
-pub const EV_REL: u16 = 2;
-pub const EV_ABS: u16 = 3;
-pub const EV_LED: u16 = 0x11;
-pub const SYN_REPORT: u16 = 0;
-pub const ABS_X: u16 = 0;
-pub const ABS_Y: u16 = 1;
-pub const REL_HWHEEL: u16 = 6;
-pub const REL_WHEEL: u16 = 8;
-pub const LED_CAPSL: u16 = 1;
+pub use desktop::input::{
+    ABS_X, ABS_Y, EV_ABS, EV_KEY, EV_LED, EV_REL, EV_SYN, LED_CAPSL, REL_HWHEEL, REL_WHEEL,
+    SYN_REPORT,
+};
+
 /// Key codes in this range are buttons, and the rest are keys.
 pub const BUTTONS: std::ops::Range<u16> = 0x100..0x160;
 

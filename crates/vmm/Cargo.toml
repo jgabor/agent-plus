@@ -6,7 +6,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
-miniz_oxide = { version = "0.9", default-features = false, features = ["with-alloc"] }
+desktop = { path = "../desktop" }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 applevisor-sys = { version = "1.0.0", default-features = false, features = ["macos-15-0"] }
@@ -14,7 +14,6 @@ vm-fdt = "0.3.0"
 vm-superio = "0.8.2"
 
 [dev-dependencies]
-png = "0.18.1"
 # Every host's tests check the arm64 loader, which writes the device tree.
 vm-fdt = "0.3.0"
 

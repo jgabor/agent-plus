@@ -135,6 +135,9 @@ use crate::protocol::{
 use crate::replay;
 use crate::session::{self, Drive, Out};
 use crate::transcript::Follower;
+pub use desktop::{
+    ACCESSIBILITY_BUS, KEYMAP, LAYOUT, X11_DISPLAY, X11_SOCKET_FD, XWAYLAND, XWAYLAND_DIRECTORY,
+};
 use extensions::json::Value;
 use extensions::plugin::{ANTIGRAVITY, GEMINI, ROOT};
 use std::ffi::{OsStr, OsString};
@@ -215,40 +218,18 @@ pub const RUNTIME_DIRECTORY: &str = "/run/user/1000";
 /// The name of the desktop's Wayland socket in [`RUNTIME_DIRECTORY`], as
 /// `WAYLAND_DISPLAY` gives it.
 pub const DISPLAY: &str = "wayland-0";
-/// The name of the accessibility bus in [`RUNTIME_DIRECTORY`], which the
-/// compositor serves beside [`DISPLAY`], and which `AT_SPI_BUS_ADDRESS`
-/// names for each program that `launch` starts.
-pub const ACCESSIBILITY_BUS: &str = "at-spi-bus";
 /// Where D-Bus, and any other program, reads the machine's id. Each boot
 /// with a desktop writes its own.
 const MACHINE_ID: &str = "/etc/machine-id";
 /// Where the kernel gives a new random version 4 UUID on each read.
 const RANDOM_UUID: &str = "/proc/sys/kernel/random/uuid";
-/// The number of the X11 display that the compositor's XWayland serves,
-/// which `DISPLAY` names.
-pub const X11_DISPLAY: u32 = 0;
-/// The descriptor that the compositor gets the socket of display
-/// [`X11_DISPLAY`] as, from the init.
-pub const X11_SOCKET_FD: RawFd = 3;
 /// Where X11's display sockets are. Anyone may add a socket there, and only
 /// its owner may remove it, as on any system with X11.
 const X11_SOCKETS: &str = "/tmp/.X11-unix";
-/// The name that Smithay runs XWayland by.
-pub const XWAYLAND: &str = "Xwayland";
-/// The directory that holds only [`XWAYLAND`], a link to the compositor,
-/// which the compositor runs XWayland through, as it says.
-pub const XWAYLAND_DIRECTORY: &str = "/run/ap-xwayland";
 /// The display device that the compositor draws on.
 const DISPLAY_DEVICE: &str = "/dev/dri/card0";
 /// Where the keyboard and the pointer that the compositor reads are.
 const INPUT_DEVICES: &str = "/dev/input";
-/// Where the init keeps the keymap of your keyboard layout, as XKB text,
-/// which the compositor reads. Only root can write there.
-pub const KEYMAP: &str = "/run/ap-keymap";
-/// Where the init keeps the index, from 0, of the layout of [`KEYMAP`] that
-/// you selected, as decimal text, which the compositor reads with it. With
-/// none there, the keymap's first is selected. Only root can write there.
-pub const LAYOUT: &str = "/run/ap-layout";
 /// Whether a compositor runs, or is starting, so that it reads
 /// [`KEYMAP`] and [`LAYOUT`] again when they change.
 static COMPOSITOR_RUNS: AtomicBool = AtomicBool::new(false);

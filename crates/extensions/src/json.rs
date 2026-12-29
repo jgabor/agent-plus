@@ -6,6 +6,8 @@
 //! as JSON, [`line`] writes one on one line that the reader takes, and
 //! [`string`] writes a JSON string.
 
+pub use desktop::text::json_string as string;
+
 /// A JSON value. An object keeps each of its members in order, even one
 /// whose name came before, so that a reader can refuse it.
 #[derive(Clone, Debug, PartialEq)]
@@ -188,24 +190,6 @@ fn write(text: &mut String, value: &Value, layout: Layout, depth: usize) {
         line(text, depth);
     }
     text.push(close);
-}
-
-/// `text` as a JSON string, escaping each control character and bidirectional
-/// override as a JSON `\u` escape.
-pub fn string(text: &str) -> String {
-    let mut quoted = String::from('"');
-    for character in text.chars() {
-        match character {
-            '"' => quoted.push_str("\\\""),
-            '\\' => quoted.push_str("\\\\"),
-            character if character.is_control() || agentfile::changes_direction(character) => {
-                quoted.push_str(&format!("\\u{:04x}", u32::from(character)));
-            }
-            character => quoted.push(character),
-        }
-    }
-    quoted.push('"');
-    quoted
 }
 
 /// Reads `text` as one JSON value, or `None` if it isn't one.

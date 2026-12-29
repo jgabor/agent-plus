@@ -4608,7 +4608,7 @@ fn a_branch_that_can_t_be_taken_back_is_named() {
 /// and deleted a file in `lib`, and left it all uncommitted with a change to
 /// `main.c`. It deleted `gone`, which lands. It deleted `made` too, and made
 /// the directory again with a file in it, so that submodule stays.
-// spec(SHARE): Where the agent's `HEAD` holds a submodule, and a directory is in its place in the share, `ap diff` and `ap apply` skip each file the agent changed in that directory, and say why.
+// spec(SHARE): Where the agent's `HEAD` holds a submodule, and a directory is in its place in the share, `ap diff` and `ap apply` skip each file the agent changed in that directory, and say why, because a branch holds only a submodule's commit.
 #[test]
 fn files_the_agent_changed_in_a_submodule_are_skipped() {
     let before = |share: &Path| {
@@ -4662,7 +4662,7 @@ fn files_the_agent_changed_in_a_submodule_are_skipped() {
 /// uncommitted there, so no file in it differs from yours, and then
 /// committed its new commit, which your repository doesn't have. With no
 /// commit in `lib`, nothing is said of it.
-// spec(SHARE): Where the agent wrote an object, such as a commit, in a submodule's git directory, `ap diff` and `ap apply` skip that directory, and say why.
+// spec(SHARE): Where the agent wrote an object, such as a commit, in a submodule's git directory beneath `.git/modules`, `ap diff` and `ap apply` skip that directory, and say why.
 #[test]
 fn commits_the_agent_made_in_a_submodule_are_skipped() {
     for committed in [false, true] {

@@ -804,8 +804,8 @@ fn a_file_in_place_of_a_directory_with_an_ignored_file_gets_a_line() {
 /// that says it is skipped. One where it wrote only an index, or a branch
 /// named `objects/ab/c`, gets none. The files of `gone`, which the agent
 /// deleted, show as deleted.
-// spec(SHARE): Where the agent's `HEAD` holds a submodule, and a directory is in its place in the share, `ap diff` and `ap apply` skip each file the agent changed in that directory, and say why.
-// spec(SHARE): Where the agent wrote an object, such as a commit, in a submodule's git directory, `ap diff` and `ap apply` skip that directory, and say why.
+// spec(SHARE): Where the agent's `HEAD` holds a submodule, and a directory is in its place in the share, `ap diff` and `ap apply` skip each file the agent changed in that directory, and say why, because a branch holds only a submodule's commit.
+// spec(SHARE): Where the agent wrote an object, such as a commit, in a submodule's git directory beneath `.git/modules`, `ap diff` and `ap apply` skip that directory, and say why.
 // spec(SHARE): So does a file that `ap apply` would skip, other than a git-ignored one, and the line says why.
 #[cfg(target_os = "linux")]
 #[test]

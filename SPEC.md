@@ -3365,6 +3365,13 @@ those can run commands.
   - Where the agent's `HEAD` holds a git-ignored file, and a directory is in
     its place in the share, `ap apply` skips each file and symlink the agent
     wrote in that directory, and says why.
+  - Where the agent's `HEAD` holds a submodule, and a directory is in its place
+    in the share, `ap diff` and `ap apply` skip each file the agent changed in
+    that directory, and say why, because a branch holds only a submodule's
+    commit.
+  - Where the agent wrote an object, such as a commit, in a submodule's git
+    directory beneath `.git/modules`, `ap diff` and `ap apply` skip that
+    directory, and say why.
   - With no `git` on your host, or in a repository whose object format isn't
     SHA-1, `ap apply` refuses the branch import, says why, and everything
     stays pending.

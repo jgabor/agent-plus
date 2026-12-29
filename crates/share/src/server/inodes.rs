@@ -1,4 +1,4 @@
-//! The inode numbers a share of your files shows. The guest sees a share as
+//! The inode numbers a share shows. The guest sees a share as
 //! one device, but a share can hold more than one of the host's
 //! filesystems, such as a btrfs subvolume or a mount, and each one numbers
 //! its files on its own.
@@ -14,6 +14,9 @@
 //! number, and the file takes the copy's. So the guest sees one number before
 //! and after the copy is made, and no two files ever have the same one, even
 //! when the file still shows at another name.
+//!
+//! In a share of kept state, a file that another server renamed takes a number
+//! of no file, because the guest sees another file at the new name.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -23,6 +26,10 @@ use std::collections::{BTreeMap, BTreeSet};
 /// number that a program which reads it as a double, as Node.js does,
 /// still tells apart.
 const KEPT: u32 = 40;
+
+/// The filesystem of the numbers that [`Inodes::renew`] gives, which the host
+/// has none with.
+const RENEWED: u64 = u64::MAX;
 
 /// Which upper parts of a share's inode numbers are whose.
 pub struct Inodes {
@@ -37,8 +44,11 @@ pub struct Inodes {
     /// Each upper part below this, but for 0, is in `own` or was given.
     next: u64,
     /// The file whose number each file has in place of its own, each by
-    /// filesystem and inode. Each file here has exactly one other's.
+    /// filesystem and inode. Each file here has exactly one other's, or one
+    /// of [`RENEWED`]'s.
     traded: BTreeMap<(u64, u64), (u64, u64)>,
+    /// How many numbers of [`RENEWED`]'s were given.
+    renewed: u64,
 }
 
 impl Inodes {
@@ -50,6 +60,7 @@ impl Inodes {
             given: BTreeMap::new(),
             next: 1,
             traded: BTreeMap::new(),
+            renewed: 0,
         }
     }
 
@@ -61,15 +72,21 @@ impl Inodes {
         self.traded.insert(other, numbers[0]);
     }
 
+    /// Gives `file`, a filesystem and an inode, a number that no file had.
+    pub fn renew(&mut self, file: (u64, u64)) {
+        self.traded.insert(file, (RENEWED, self.renewed));
+        self.renewed += 1;
+    }
+
     /// The file whose number `file` has.
     fn numbered_as(&self, file: (u64, u64)) -> (u64, u64) {
         self.traded.get(&file).copied().unwrap_or(file)
     }
 
     /// The number the guest sees for the file `inode` on the filesystem
-    /// `device`, which is the same each time, unless the file trades it. It
-    /// fails with `EOVERFLOW`, as `stat` does for a number that doesn't fit,
-    /// once no upper part is left.
+    /// `device`, which is the same each time, unless the file trades it or
+    /// gets a new one. It fails with `EOVERFLOW`, as `stat` does for a number
+    /// that doesn't fit, once no upper part is left.
     pub fn shown(&mut self, device: u64, inode: u64) -> Result<u64, i32> {
         let (device, inode) = self.numbered_as((device, inode));
         let upper = inode >> KEPT;
@@ -162,5 +179,20 @@ mod tests {
         trade(1);
         // The first copy is gone, and the copy of another file has its inode.
         trade(2);
+    }
+
+    #[test]
+    fn a_renewed_file_has_a_number_that_no_file_had() {
+        let mut inodes = Inodes::new(ROOT);
+        let [file, other] = [(ROOT, 0), (8, 0)];
+        let mut seen = BTreeSet::new();
+        for _ in 0..3 {
+            for (device, inode) in [file, other] {
+                let shown = inodes.shown(device, inode).unwrap();
+                assert!(seen.insert(shown), "{shown:x} of {seen:x?}");
+                assert_eq!(inodes.shown(device, inode), Ok(shown));
+                inodes.renew((device, inode));
+            }
+        }
     }
 }

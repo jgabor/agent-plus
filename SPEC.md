@@ -3602,6 +3602,8 @@ PERSIST sessions
   harness's own locks work across runs. <!-- waived: vendor -->Those locks
   protect the file, not the token exchange, so two runs can still race a
   refresh.
+- Without `PERSIST home`, a file or a directory in persisted state keeps its
+  inode number while a run lasts, even once the agent changes or renames it.
 - While job control suspends one run of an agent, the agent's other runs
   still reach the persisted state.
 - With `PERSIST home`, a second run of the agent fails while one is active, and

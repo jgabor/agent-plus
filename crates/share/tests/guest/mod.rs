@@ -484,6 +484,22 @@ impl Guest {
         Ok(node)
     }
 
+    /// The inode number an `fstat` of the guest's gives for `node`.
+    pub fn inode(&mut self, node: u64) -> u64 {
+        let (error, attr) = self.call(GETATTR, node, &[0; 16]);
+        assert_eq!(error, 0, "{node}");
+        u64::from_le_bytes(attr[16..24].try_into().unwrap())
+    }
+
+    /// The inode number that a `stat` of `path` gives the guest, which forgets
+    /// the file afterwards, as its kernel does with one that nothing uses.
+    pub fn inode_of(&mut self, path: &str) -> u64 {
+        let node = self.walk(path).unwrap();
+        let inode = self.inode(node);
+        self.call(FORGET, node, &u64::MAX.to_le_bytes());
+        inode
+    }
+
     /// Creates `name` in `parent`, and returns its node and handle.
     pub fn create(&mut self, parent: u64, name: &[u8], flags: u32) -> Result<(u64, u64), i32> {
         let mut body = Vec::new();

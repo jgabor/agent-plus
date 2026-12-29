@@ -10,7 +10,7 @@ mod guest;
 
 use guest::*;
 use share::{Mode, Names, Root, Server};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::CString;
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
@@ -572,6 +572,114 @@ fn a_rename_through_the_other_server_is_a_removal_and_a_new_file() {
     ] {
         assert_ne!(one.walk(new).unwrap(), old);
     }
+}
+
+// spec(PERSIST): When another run renames a file or directory, a run sees it removed and made again at the new name, with a new inode number.
+#[test]
+fn a_rename_through_the_other_server_gives_a_new_inode_number() {
+    let dir = state("renamed-inodes");
+    let mut one = serve(&dir);
+    let mut two = serve(&dir);
+    write_new(&mut one, 1, b"file", b"first");
+    write_new(&mut one, 1, b"other", b"second");
+    let made = one.mkdir(1, b"dir").unwrap();
+    write_new(&mut one, made, b"child", b"third");
+    let mut seen = BTreeSet::new();
+    let mut new = |guest: &mut Guest, paths: &[&str]| {
+        for path in paths {
+            let inode = guest.inode_of(path);
+            assert!(seen.insert(inode), "{path} has {inode} of {seen:?}");
+            // It keeps that one, which its directory lists too.
+            assert_eq!(guest.inode_of(path), inode, "{path}");
+            let (parent, name) = path.rsplit_once('/').unwrap_or(("", path));
+            let parent = guest.walk(parent).unwrap();
+            assert_eq!(guest.list_inodes(parent)[name], inode, "{path}");
+        }
+    };
+    new(&mut one, &["file", "other", "dir", "dir/child"]);
+
+    // A file that this run has open is the one it was, though the other run
+    // gave it, or a directory above it, another name.
+    let open = ["file", "dir/child"].map(|path| {
+        let node = one.walk(path).unwrap();
+        (node, one.open(node, O_RDWR).unwrap(), one.inode(node))
+    });
+    assert_eq!(two.rename(1, b"file", 1, b"moved", 0), 0);
+    assert_eq!(two.rename(1, b"dir", 1, b"moved-dir", 0), 0);
+    new(&mut one, &["moved", "moved-dir", "moved-dir/child"]);
+    for (node, handle, inode) in open {
+        assert_eq!(one.inode(node), inode);
+        // `FATTR_SIZE | FATTR_FH`, through the handle, answers with it too.
+        let mut body = u64::from(FATTR_SIZE | 64).to_le_bytes().to_vec();
+        body.extend(handle.to_le_bytes());
+        body.resize(88, 0);
+        let (error, attr) = one.call(SETATTR, node, &body);
+        assert_eq!((error, &attr[16..24]), (0, &inode.to_le_bytes()[..]));
+        one.release(handle);
+    }
+
+    let exchange = RENAME_EXCHANGE;
+    assert_eq!(two.rename(1, b"moved", 1, b"other", exchange), 0);
+    new(&mut one, &["moved", "other"]);
+
+    // This run's own rename keeps the number that the other's gave.
+    let inodes = ["moved", "moved-dir/child"].map(|path| one.inode_of(path));
+    assert_eq!(one.rename(1, b"moved", 1, b"mine", 0), 0);
+    assert_eq!(one.rename(1, b"moved-dir", 1, b"my-dir", 0), 0);
+    assert_eq!(
+        ["mine", "my-dir/child"].map(|path| one.inode_of(path)),
+        inodes
+    );
+}
+
+/// Writes, changes, and renames files and directories in a share, and checks
+/// that each keeps its inode number, though the guest forgets it each time.
+fn keeps_inode_numbers(guest: &mut Guest) {
+    let made = guest.mkdir(1, b"made").unwrap();
+    write_new(guest, made, b"file", b"first");
+    write_new(guest, 1, b"kept", b"first");
+    guest.symlink(1, b"link", b"kept").unwrap();
+    let mut paths = ["", "made", "made/file", "kept", "link"];
+    let before = paths.map(|path| guest.inode_of(path));
+    let different: BTreeSet<_> = before.iter().collect();
+    assert_eq!(different.len(), paths.len(), "{before:?}");
+    let unchanged = |guest: &mut Guest, paths: [&str; 5]| {
+        assert_eq!(paths.map(|path| guest.inode_of(path)), before);
+        for (path, inode) in paths.into_iter().zip(before).skip(1) {
+            let (parent, name) = path.rsplit_once('/').unwrap_or(("", path));
+            let parent = guest.walk(parent).unwrap();
+            assert_eq!(guest.list_inodes(parent)[name], inode, "{path}");
+        }
+        let made = guest.walk(paths[1]).unwrap();
+        let listed = guest.list_inodes(made);
+        assert_eq!((listed["."], listed[".."]), (before[1], before[0]));
+    };
+    unchanged(guest, paths);
+    for path in ["made/file", "kept"] {
+        guest.overwrite(path, b"second").unwrap();
+        unchanged(guest, paths);
+    }
+    for path in ["", "made", "kept"] {
+        let node = guest.walk(path).unwrap();
+        assert_eq!(guest.setattr(node, FATTR_MODE, 0, 0o700), 0);
+        unchanged(guest, paths);
+    }
+    for (at, from, to) in [(1, "made", "moved"), (3, "kept", "new"), (4, "link", "to")] {
+        assert_eq!(guest.rename(1, from.as_bytes(), 1, to.as_bytes(), 0), 0);
+        paths[at] = to;
+        paths[2] = "moved/file";
+        unchanged(guest, paths);
+    }
+}
+
+// spec(PERSIST): Without `PERSIST home`, a file or a directory in persisted state keeps its inode number while a run lasts, even once the agent changes or renames it.
+#[test]
+fn a_file_or_a_directory_in_kept_state_keeps_its_inode_number() {
+    let dir = state("inodes");
+    keeps_inode_numbers(&mut serve(&dir));
+    // Some of the names are kept, and the others are the run's.
+    let (kept, run) = (state("inodes-kept"), state("inodes-run"));
+    keeps_inode_numbers(&mut serve_names(&kept, &run, &["made", "moved", "new"]));
 }
 
 /// A share of kept state in `kept` that keeps only `names` at its root,

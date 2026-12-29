@@ -406,10 +406,13 @@ fn a_harness_or_os_layer_is_keyed_by_its_name_and_its_digests() {
     // The version that the lockfile records, named in the Agentfile.
     assert_eq!(build("AGENT claude:0.0.0\nOS minimal\n", &lock), none);
     assert_eq!((layers(), read()), (first.clone(), lock.clone()));
-    // Another version, with the same digest.
-    let newer = lock.replace(" claude 0.0.0 ", " claude 0.0.1 ");
-    assert_ne!(newer, lock);
+    // Another version of each, with the same digest.
+    let os_version = format!(" {} ", ap::fetch::os_version("minimal"));
+    let newer_os = format!("{}0 ", os_version.trim_end());
+    let newer = (lock.replace(" claude 0.0.0 ", " claude 0.0.1 ")).replace(&os_version, &newer_os);
+    assert!(newer.contains(" claude 0.0.1 ") && newer.contains(&newer_os));
     assert_eq!(build("AGENT claude:0.0.1\nOS minimal\n", &newer), none);
+    assert_eq!(layers()[0], first[0]);
     assert_eq!(layers()[1].key, first[1].key);
 
     // Another tier, which stands on the same `OS minimal` layer.
@@ -419,9 +422,13 @@ fn a_harness_or_os_layer_is_keyed_by_its_name_and_its_digests() {
     assert_eq!(standard[0], first[0]);
     assert_eq!(standard[1].instruction, "OS standard");
     assert_eq!(standard[2..], first[1..]);
-    // Another name, with the same digest. A build finds an OS layer by its
-    // digest, so only the key it records tells the two apart.
-    let same = read().replace(&standard[1].digest, &first[0].digest);
+    // Another name, with the same version and digest. A build finds an OS
+    // layer by its digest, so only the key it records tells the two apart.
+    let standard_version = format!(" {} ", ap::fetch::os_version("standard"));
+    let same = (read().replace(&standard[1].digest, &first[0].digest))
+        .replace(&os_version, &newer_os)
+        .replace(&standard_version, &newer_os);
+    assert_eq!(same.matches(&newer_os).count(), 2, "{same}");
     assert_eq!(build("AGENT claude\nOS standard\n", &same), none);
     let same = layers();
     assert_eq!(same[1].digest, same[0].digest);
@@ -453,6 +460,7 @@ fn a_harness_or_os_layer_is_keyed_by_its_name_and_its_digests() {
         alone.clone(),
         format!("{digest} {digest} -"),
         format!("{digest} {changed} -"),
+        format!("{digest} - {changed}"),
         format!("{digest} {changed} {digest}"),
         format!("{digest} {changed} {changed}"),
     ] {

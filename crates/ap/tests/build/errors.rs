@@ -324,8 +324,9 @@ fn the_agentfiles_path_prints_escaped_in_build_messages() {
     assert_eq!(build(named, 1), text);
 
     // A link to an Agentfile that its own directory doesn't lead to.
-    fs::rename(dir.join("Agentfile"), dir.join("agent")).unwrap();
-    symlink("agent", dir.join("Agentfile")).unwrap();
+    fs::create_dir(dir.join("sub")).unwrap();
+    fs::rename(dir.join("Agentfile"), dir.join("sub/agent")).unwrap();
+    symlink("sub/agent", dir.join("Agentfile")).unwrap();
     starts(build(named, 1), &format!("ap: {shown}/Agentfile links to "));
 }
 

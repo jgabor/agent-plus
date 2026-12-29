@@ -852,6 +852,12 @@ fn scrolling_that_could_hide_a_question_on_rxvt_unicode_is_removed() {
     assert_passes(b"\x1b]72;50\x07\x1b]722;50\x07\x1b]7200;50\x07");
 }
 
+// spec(Run): `CSI ? 1010 h` and `CSI ? 1010 l`, which set whether output takes your terminal back to the bottom, pass, because neither scrolls it, so that question can be out of view after you scroll up.
+#[test]
+fn whether_output_takes_the_terminal_back_to_the_bottom_passes() {
+    assert_passes(b"\x1b[?1010h\x1b[?1010l");
+}
+
 // spec(Run): Any OSC 21 is removed too, because kitty 0.48.2 and older can answer it with text that the guest chose, such as a command for your shell.
 #[test]
 fn kittys_color_control_is_removed() {

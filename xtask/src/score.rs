@@ -798,6 +798,7 @@ mod tests {
             built_from: Vec::new(),
             tested_with: Vec::new(),
             programs,
+            guest_programs: Vec::new(),
         }
     }
 

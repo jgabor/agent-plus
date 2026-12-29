@@ -1,10 +1,14 @@
-//! Builds programs that run inside a guest, which are static musl binaries
-//! for the host's own architecture, but for the compositor. The gate's `cargo
-//! test` builds for the GNU target, so tests ask for them. Each program builds
-//! once in a process, which every test of it shares.
+//! Finds or builds programs that run inside a guest, which are static musl
+//! binaries for the host's own architecture, but for the compositor. The
+//! gate's `cargo test` builds for the GNU target, so tests ask for them. The
+//! gate builds each before the tests start, as
+//! `[workspace.metadata.guest-programs]` in the root manifest says, and a test
+//! finds it. In a test run by hand, each program builds once
+//! in a process, which every test of it shares.
 
 use std::collections::BTreeMap;
 use std::env;
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Mutex, PoisonError};
@@ -21,42 +25,65 @@ const DYNAMIC: &str = if cfg!(target_arch = "aarch64") {
     "x86_64-unknown-linux-gnu"
 };
 
-/// Builds the binary `name` of this package, and returns its path.
+/// The path of each program that the gate built for this process's tests,
+/// joined as `PATH` is, and empty if it built none. Nothing sets it for a test
+/// run by hand.
+const BUILT: &str = "XTASK_GUEST_PROGRAMS";
+
+/// Finds or builds the binary `name` of this package, and returns its path.
 pub fn build(name: &str) -> PathBuf {
     build_in("t1", name)
 }
 
-/// Builds `ap` itself, which boots as its own guest's init.
+/// Finds or builds `ap` itself, which boots as its own guest's init.
 pub fn ap() -> PathBuf {
     build_in("ap", "ap")
 }
 
-/// Builds the fake harness, which stands in for a coding agent in the guest.
+/// Finds or builds the fake harness, which stands in for a coding agent in the
+/// guest.
 pub fn fake_harness() -> PathBuf {
     build_in("fake-harness", "fake-harness")
 }
 
-/// Builds the fake upstream, which stands in for a server on your host.
+/// Finds or builds the fake upstream, which stands in for a server on your
+/// host.
 pub fn fake_upstream() -> PathBuf {
     build_in("fake-upstream", "fake-upstream")
 }
 
-/// Builds the fake client, which stands in for a tool of yours that speaks
-/// the control API.
+/// Finds or builds the fake client, which stands in for a tool of yours that
+/// speaks the control API.
 pub fn fake_client() -> PathBuf {
     build_in("fake-client", "fake-client")
 }
 
-/// Builds the compositor, which runs with the host's dynamic loader and the
-/// libraries it finds.
+/// Finds or builds the compositor, which runs with the host's dynamic loader
+/// and the libraries it finds.
 pub fn compositor() -> PathBuf {
     once("compositor", "compositor", || {
-        cargo_build("compositor", "compositor", DYNAMIC)
+        find_or_build("compositor", "compositor", DYNAMIC)
     })
 }
 
 fn build_in(package: &str, name: &str) -> PathBuf {
-    once(package, name, || cargo_build(package, name, TARGET))
+    once(package, name, || find_or_build(package, name, TARGET))
+}
+
+fn find_or_build(package: &str, name: &str, target: &str) -> PathBuf {
+    let Some(built) = env::var_os(BUILT) else {
+        return cargo_build(package, name, target);
+    };
+    find(&built, name).unwrap_or_else(|| {
+        panic!(
+            "the gate built no `{name}`. Name `{package}` for this test's package in `[workspace.metadata.guest-programs]`"
+        )
+    })
+}
+
+/// The program `name` among those that the gate built.
+fn find(built: &OsStr, name: &str) -> Option<PathBuf> {
+    env::split_paths(built).find(|program| program.file_name() == Some(OsStr::new(name)))
 }
 
 /// The path that `build` returned the first time this process asked for
@@ -86,6 +113,17 @@ fn cargo_build(package: &str, name: &str, target: &str) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_program_that_the_gate_built_is_found_by_its_whole_name() {
+        let built = env::join_paths(["/t/compositor-init", "/t/compositor"]).unwrap();
+        assert_eq!(
+            find(&built, "compositor").as_deref(),
+            Some(Path::new("/t/compositor"))
+        );
+        assert_eq!(find(&built, "init"), None);
+        assert_eq!(find(OsStr::new(""), "init"), None);
+    }
 
     #[test]
     fn a_program_builds_once_in_a_process() {

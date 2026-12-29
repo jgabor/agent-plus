@@ -331,6 +331,8 @@ struct Exec {
     frames: VecDeque<Vec<u8>>,
     /// How many messages of its output are on their way to `ap exec`.
     unread: usize,
+    /// The guest said how it ended.
+    ended: bool,
     /// `ap exec` is gone.
     hung_up: bool,
 }
@@ -1670,8 +1672,11 @@ impl<'vm, F: FnMut(FromGuest), I: Line> Machine<'vm, F, I> {
 
     /// Gives each new command beside the harness a connection, passes on
     /// what was sent to each, and reports what each has done, as far as its
-    /// window allows. The connection of a command whose `ap exec` is gone is
-    /// reset, because a close would wait for the command to read its input.
+    /// window allows. The connection of a command that ended is closed once
+    /// `ap run` has written all its output, because the guest holds the
+    /// harness's status until a forwarded connection's is. The connection of
+    /// a command whose `ap exec` is gone is reset, because a close would wait
+    /// for the command to read its input.
     fn serve_execs(&mut self) {
         let Some(input) = self.input else {
             return;
@@ -1708,8 +1713,13 @@ impl<'vm, F: FnMut(FromGuest), I: Line> Machine<'vm, F, I> {
                 exec.frames.pop_front();
                 reports.push(ExecReport::Took(*id));
             }
-            if let Some(end) = receive_exec(vsock, *connection, frame, exec, *id, &mut reports) {
+            if !exec.ended
+                && let Some(end) = receive_exec(vsock, *connection, frame, exec, *id, &mut reports)
+            {
                 reports.push(ExecReport::Message(*id, end));
+                exec.ended = true;
+            }
+            if exec.ended && exec.unread == 0 {
                 ended.push((*id, false));
             }
         }

@@ -1472,8 +1472,10 @@ impl Execs {
     /// Relays `connection` to `port` on the guest's loopback, as a command
     /// is relayed to its `ap exec`, and reads none of what passes. Once
     /// `connection` ends what it sends, the guest's end does too, and the
-    /// relay lasts until the guest's connection ends. If `connection` fails,
-    /// the guest's connection is reset.
+    /// relay lasts until the guest's connection ends, and `connection` has
+    /// all it sent. The guest holds the harness's status until then, so the
+    /// run doesn't end first. If `connection` fails, the guest's connection
+    /// is reset.
     fn forward(self: Arc<Execs>, connection: TcpStream, port: u16) {
         let Ok(mut writer) = connection.try_clone() else {
             return;
@@ -1514,9 +1516,11 @@ impl Execs {
                 Err(_) => break false,
             }
         };
-        if ended && window.take() && self.send(id, END_OF_INPUT, &[]).is_ok() {
-            let _ = writing.join();
+        if !(ended && window.take() && self.send(id, END_OF_INPUT, &[]).is_ok()) {
+            // Nothing more is awaited, so the writer ends after what it has.
+            self.clients().remove(&id);
         }
+        let _ = writing.join();
         self.clients().remove(&id);
         let _ = self.send(id, HUNG_UP, &[]);
     }

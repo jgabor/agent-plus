@@ -5,22 +5,21 @@ codex> {"id":0,"result":{"userAgent":"ap/0.171.0 (Linux; x86_64) unknown (ap; 0.
 codex> {"id":1,"result":{"thread":{"id":"thr_1","cwd":"/work"},"model":"gpt-5.5"}}
   model: gpt-5.5
   to codex: {"id":-1,"method":"skills/list","params":{"cwds":["/work"]}}
-# A prompt that starts with `/` waits for the list, in case it names a skill.
-host> {"jsonrpc":"2.0","id":1,"method":"session/prompt","params":{"sessionId":"s","prompt":[{"type":"text","text":"/deploy staging"},{"type":"resource_link","uri":"/work/notes.md","name":"notes.md"}]}}
-# A skill that is off isn't listed, and of two with one name, the first is.
+# Codex lists its skills before it gets a prompt. One that is off isn't listed, and of two with one name, the first is.
 codex> {"id":-1,"result":{"data":[{"cwd":"/work","skills":[{"name":"deploy","description":"Deploy it","path":"/work/.agents/skills/deploy/SKILL.md","scope":"repo","enabled":true,"pluginId":null},{"name":"deploy","description":"Deploy it otherwise","path":"/home/agent/.codex/skills/deploy/SKILL.md","scope":"user","enabled":true,"pluginId":null},{"name":"off","description":"Never","path":"/home/agent/.codex/skills/off/SKILL.md","scope":"user","enabled":false,"pluginId":null},{"name":"skill-creator","description":"Create or update a skill","path":"/home/agent/.codex/skills/.system/skill-creator/SKILL.md","scope":"system","enabled":true,"pluginId":null}],"errors":[]}]}}
   to host: {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"","update":{"sessionUpdate":"available_commands_update","availableCommands":[{"name":"deploy","description":"Deploy it"},{"name":"skill-creator","description":"Create or update a skill"}]}}}
-  to codex: {"id":2,"method":"turn/start","params":{"threadId":"thr_1","input":[{"type":"text","text":"/deploy staging","text_elements":[]},{"type":"text","text":"/work/notes.md","text_elements":[]},{"type":"skill","name":"deploy","path":"/work/.agents/skills/deploy/SKILL.md"}]}}
-codex> {"id":2,"result":{"turn":{"id":"turn_1","items":[],"itemsView":"notLoaded","status":"inProgress","error":null}}}
-# Codex says when its skills change, and the driver asks again.
+# Codex says when its skills change, and the driver asks again. A prompt that may name a skill waits for the list.
 codex> {"method":"skills/changed","params":{}}
   to codex: {"id":-2,"method":"skills/list","params":{"cwds":["/work"]}}
+host> {"jsonrpc":"2.0","id":1,"method":"session/prompt","params":{"sessionId":"s","prompt":[{"type":"text","text":"/deploy staging"},{"type":"resource_link","uri":"/work/notes.md","name":"notes.md"}]}}
 codex> {"method":"skills/changed","params":{}}
   to codex: {"id":-3,"method":"skills/list","params":{"cwds":["/work"]}}
 # Only the answer to the last request counts.
 codex> {"id":-2,"result":{"data":[{"cwd":"/work","skills":[],"errors":[]}]}}
 codex> {"id":-3,"result":{"data":[{"cwd":"/work","skills":[{"name":"deploy","description":"Deploy it","path":"/work/.agents/skills/deploy/SKILL.md","scope":"repo","enabled":true,"pluginId":null}],"errors":[]}]}}
   to host: {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"","update":{"sessionUpdate":"available_commands_update","availableCommands":[{"name":"deploy","description":"Deploy it"}]}}}
+  to codex: {"id":2,"method":"turn/start","params":{"threadId":"thr_1","input":[{"type":"text","text":"/deploy staging","text_elements":[]},{"type":"text","text":"/work/notes.md","text_elements":[]},{"type":"skill","name":"deploy","path":"/work/.agents/skills/deploy/SKILL.md"}]}}
+codex> {"id":2,"result":{"turn":{"id":"turn_1","items":[],"itemsView":"notLoaded","status":"inProgress","error":null}}}
 codex> {"method":"turn/completed","params":{"threadId":"thr_1","turn":{"id":"turn_1","items":[],"itemsView":"notLoaded","status":"completed","error":null}}}
   to host: {"jsonrpc":"2.0","id":1,"result":{"stopReason":"end_turn"}}
 # A name that no skill has is only text.
@@ -33,10 +32,24 @@ codex> {"method":"turn/completed","params":{"threadId":"thr_1","turn":{"id":"tur
 codex> {"method":"skills/changed","params":{}}
   to codex: {"id":-4,"method":"skills/list","params":{"cwds":["/work"]}}
 host> {"jsonrpc":"2.0","id":3,"method":"session/prompt","params":{"sessionId":"s","prompt":[{"type":"text","text":"/deploy"}]}}
-host>
 codex> {"id":-4,"error":{"code":-32603,"message":"no skills"}}
   to codex: {"id":4,"method":"turn/start","params":{"threadId":"thr_1","input":[{"type":"text","text":"/deploy","text_elements":[]},{"type":"skill","name":"deploy","path":"/work/.agents/skills/deploy/SKILL.md"}]}}
 codex> {"id":4,"result":{"turn":{"id":"turn_3","items":[],"itemsView":"notLoaded","status":"inProgress","error":null}}}
 codex> {"method":"turn/completed","params":{"threadId":"thr_1","turn":{"id":"turn_3","items":[],"itemsView":"notLoaded","status":"completed","error":null}}}
   to host: {"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}
+# They stay too when the list is too long. A prompt that names nothing after its `/` doesn't wait for it.
+codex> {"method":"skills/changed","params":{}}
+  to codex: {"id":-5,"method":"skills/list","params":{"cwds":["/work"]}}
+host> {"jsonrpc":"2.0","id":4,"method":"session/prompt","params":{"sessionId":"s","prompt":[{"type":"text","text":"/ is the root"}]}}
+  to codex: {"id":5,"method":"turn/start","params":{"threadId":"thr_1","input":[{"type":"text","text":"/ is the root","text_elements":[]}]}}
+codex> {"id":5,"result":{"turn":{"id":"turn_4","items":[],"itemsView":"notLoaded","status":"inProgress","error":null}}}
+codex> {"method":"turn/completed","params":{"threadId":"thr_1","turn":{"id":"turn_4","items":[],"itemsView":"notLoaded","status":"completed","error":null}}}
+  to host: {"jsonrpc":"2.0","id":4,"result":{"stopReason":"end_turn"}}
+host> {"jsonrpc":"2.0","id":5,"method":"session/prompt","params":{"sessionId":"s","prompt":[{"type":"text","text":"/deploy\nto staging"}]}}
+codex> {"id":-5,"result":{"data":[{"cwd":"/work","skills":[{"name":"deploy","description":"<over 4 MiB>"}]}]}}
+  to codex: {"id":6,"method":"turn/start","params":{"threadId":"thr_1","input":[{"type":"text","text":"/deploy\u000ato staging","text_elements":[]},{"type":"skill","name":"deploy","path":"/work/.agents/skills/deploy/SKILL.md"}]}}
+codex> {"id":6,"result":{"turn":{"id":"turn_5","items":[],"itemsView":"notLoaded","status":"inProgress","error":null}}}
+codex> {"method":"turn/completed","params":{"threadId":"thr_1","turn":{"id":"turn_5","items":[],"itemsView":"notLoaded","status":"completed","error":null}}}
+  to host: {"jsonrpc":"2.0","id":5,"result":{"stopReason":"end_turn"}}
+host>
   end

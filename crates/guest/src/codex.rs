@@ -406,8 +406,8 @@ impl Codex {
     }
 
     /// What a line of Codex's that is too long for a message sends, from its
-    /// `outline`: a tool call's start, or how one ended. A list of skills that
-    /// is too long lists none.
+    /// `outline`: a tool call's start, or how one ended. If a list of skills
+    /// is too long, the host keeps those it has.
     fn long_line(&mut self, outline: &[u8]) -> Vec<Out> {
         let Some(message) = outlined(outline) else {
             return Vec::new();
@@ -862,7 +862,8 @@ fn command(prompt: &[Content]) -> Option<&str> {
     let Some(Content::Text(said)) = prompt.first() else {
         return None;
     };
-    said.strip_prefix('/')?.split(char::is_whitespace).next()
+    let name = said.strip_prefix('/')?.split(char::is_whitespace).next();
+    name.filter(|name| !name.is_empty())
 }
 
 /// One block of a prompt, as Codex's input: text.

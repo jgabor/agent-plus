@@ -4294,7 +4294,7 @@ What else a turn in `ap acp` reports differs by harness:
 - The commands of Claude Code and Codex also reach the client without a prompt,
   and the whole list comes again each time that it changes.
 - A prompt to Codex that starts with `/` and the name of a listed skill, alone
-  or before a space, gives Codex that skill beside the prompt's text.
+  or before whitespace, gives Codex that skill beside the prompt's text.
 - The adapter turns on no harness's plan tool.
 - Each entry of a plan has the `priority` `medium`, because no harness gives
   one.

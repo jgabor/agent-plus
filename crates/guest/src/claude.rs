@@ -474,7 +474,9 @@ impl Claude {
             let hint = string(command, "argumentHint").filter(|hint| !hint.is_empty());
             Some(AvailableCommand {
                 name: string(command, "name")?.to_owned(),
-                description: string(command, "description")?.to_owned(),
+                description: string(command, "description")
+                    .unwrap_or_default()
+                    .to_owned(),
                 hint: hint.map(str::to_owned),
             })
         };

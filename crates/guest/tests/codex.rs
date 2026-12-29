@@ -34,7 +34,7 @@ fn methods(sent: &[Value]) -> Vec<&str> {
 
 // spec(ap acp across harnesses): | The harness's commands, as `available_commands_update` | Its commands and skills, without those that it marks as only for a terminal | Its enabled skills. Its app server lists no slash commands, and gives one such as `/compact` to the model as text | The commands that it lists | The commands that it lists |
 // spec(ap acp across harnesses): The commands of Claude Code and Codex also reach the client without a prompt, and the whole list comes again each time that it changes.
-// spec(ap acp across harnesses): A prompt to Codex that starts with `/` and the name of a listed skill, alone or before a space, gives Codex that skill beside the prompt's text.
+// spec(ap acp across harnesses): A prompt to Codex that starts with `/` and the name of a listed skill, alone or before whitespace, gives Codex that skill beside the prompt's text.
 #[test]
 fn the_host_gets_codexs_skills_as_commands_and_a_prompt_runs_one() {
     let sent = golden("commands");
@@ -51,8 +51,9 @@ fn the_host_gets_codexs_skills_as_commands_and_a_prompt_runs_one() {
         })
         .collect();
     let deploy = "/work/.agents/skills/deploy/SKILL.md".to_owned();
-    assert_eq!(skills, [Some(deploy.clone()), None, Some(deploy)]);
-    assert_eq!(answers(&sent), vec![Ok(StopReason::EndTurn); 3]);
+    let deploy = || Some(deploy.clone());
+    assert_eq!(skills, [deploy(), None, deploy(), None, deploy()]);
+    assert_eq!(answers(&sent), vec![Ok(StopReason::EndTurn); 5]);
 }
 
 // spec(ap acp across harnesses): | The model's reasoning, as `agent_thought_chunk` | A summary of it, which the adapter asks for with `--thinking-display summarized` | A summary of it | A summary of it | What the model's provider sends of it |

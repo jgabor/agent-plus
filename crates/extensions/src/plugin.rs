@@ -472,11 +472,11 @@ pub enum Problem {
 /// from Claude Code's default locations, and is named after `directory`.
 ///
 /// `open` opens a file. A manifest that it can't open, such as one behind a
-/// symlink, fails the plugin when it comes first, and a root `plugin.json`
-/// that it can't open could have either `$schema`. No more than
-/// [`mcp::MAX_FILE`]` + 1` bytes of a JSON or a command's file are read, and no
-/// more than [`skill::MAX_FRONT_MATTER`]` + 1` of a skill's or a subagent's, so
-/// a file that is too long is never read whole.
+/// symlink, fails the plugin when it comes first, and so does one that is too
+/// long. A root `plugin.json` that is either could have either `$schema`. No
+/// more than [`mcp::MAX_FILE`]` + 1` bytes of a JSON or a command's file are
+/// read, and no more than [`skill::MAX_FRONT_MATTER`]` + 1` of a skill's or a
+/// subagent's, so a file that is too long is never read whole.
 pub fn read<'a, R: io::Read>(
     directory: &str,
     paths: impl IntoIterator<Item = &'a str>,
@@ -603,10 +603,17 @@ impl<'a, R: io::Read, O: FnMut(&str) -> io::Result<R>> Source<'a, O> {
             Some(Ok(manifest)) => schema(manifest),
             _ => None,
         };
-        // One that can't be opened could have Antigravity's `$schema` too, and
-        // fails the same way as either.
-        let agent_plugins =
-            root_schema == Some(SCHEMA) || matches!(root, Some(Err(Error::Read { .. })));
+        // One that can't be opened, or is too long to read, could have
+        // Antigravity's `$schema` too, and fails the same way as either.
+        let is_unread = matches!(
+            root,
+            Some(Err(Error::Read { .. }
+                | Error::Invalid {
+                    problem: Problem::TooLong,
+                    ..
+                }))
+        );
+        let agent_plugins = root_schema == Some(SCHEMA) || is_unread;
         let antigravity = ([ANTIGRAVITY, GEMINI].into_iter())
             .find(|file| self.files.contains(file))
             .or((root_schema == Some(ANTIGRAVITY_SCHEMA)).then_some(ROOT));

@@ -672,6 +672,64 @@ fn a_plugin_whose_manifest_is_behind_a_symlink_is_not_read_from_another() {
     builds("claude");
 }
 
+// spec(PLUGIN): So does one longer than 256 KiB, the most of a manifest that `ap` reads, and it is an error that names it when it is the first.
+#[test]
+fn a_plugin_whose_root_manifest_is_too_long_is_not_read_from_another() {
+    const MOST: usize = 256 * 1024;
+    let scratch = Scratch::new("plugin-long-manifest");
+    let dir = scratch.project("notes", "AGENT claude\nOS minimal\n");
+    let tools = dir.join("tools");
+    let root = tools.join("plugin.json");
+    let pad = |len: usize| {
+        let mut text = fs::read_to_string(&root).unwrap();
+        text.extend(std::iter::repeat_n(' ', len - text.len()));
+        fs::write(&root, text).unwrap();
+    };
+    let build = |agent: &str| {
+        let agentfile = format!("AGENT {agent}\nOS minimal\nPLUGIN ./tools\n");
+        scratch.write_agentfile(&dir, &agentfile);
+        scratch.ap(&dir, &["build"])
+    };
+    let builds = |agent: &str| {
+        let output = build(agent);
+        assert_eq!(
+            output.status.code(),
+            Some(0),
+            "{agent}: {}",
+            stderr(&output)
+        );
+    };
+    for (agent, later) in [
+        ("claude", ".codex-plugin"),
+        ("codex:0.171.0", ".codex-plugin"),
+        ("codex:0.171.0", ".claude-plugin"),
+        ("antigravity:1.5.30", ".claude-plugin"),
+        ("opencode:2.5.1", ".claude-plugin"),
+    ] {
+        agent_plugin(&tools, "tools");
+        fs::create_dir(tools.join(later)).unwrap();
+        let manifest = tools.join(later).join("plugin.json");
+        fs::write(manifest, "{\"name\": \"later\"}\n").unwrap();
+        pad(MOST);
+        builds(agent);
+        pad(MOST + 1);
+        let output = build(agent);
+        let expected = format!(
+            "Agentfile:3: {}: it is longer than {MOST} bytes\n",
+            root.display()
+        );
+        assert_eq!(stderr(&output), expected, "{agent} with {later}");
+        assert_eq!(output.status.code(), Some(1));
+        fs::remove_dir_all(&tools).unwrap();
+    }
+
+    // One that comes after the harness's own manifest changes nothing.
+    agent_plugin(&tools, "tools");
+    claude_plugin(&tools, Some("tools"));
+    pad(MOST + 1);
+    builds("claude");
+}
+
 // spec(PLUGIN): `ap` translates it for the harness set by `AGENT`, whatever format the plugin was written in.
 // spec(Build): **Translation.** The harness adapter renders `SYSTEM`, `PLUGIN`, `SKILL`, and `MCP` into the harness's own files.
 // spec(Build): Anything it cannot translate is a build warning.

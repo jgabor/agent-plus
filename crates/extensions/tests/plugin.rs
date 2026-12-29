@@ -1741,6 +1741,20 @@ fn a_file_longer_than_the_bound_is_refused_before_it_is_read_as_json() {
     assert_eq!(plugin.agents[0].name, "near");
 }
 
+// spec(PLUGIN): So does one longer than 256 KiB, the most of a manifest that `ap` reads, and it is an error that names it when it is the first.
+#[test]
+fn a_root_manifest_that_is_too_long_is_not_skipped_for_another_under_any_harness() {
+    let long = root("from-root") + &" ".repeat(MAX_FILE);
+    let source = Source::new(&[(ROOT, &long), (CODEX, &named("from-codex"))]);
+    for target in ALL {
+        let read = source.read(target);
+        assert!(
+            matches!(&read, Err(Error::Invalid { path, problem: Problem::TooLong }) if path == ROOT),
+            "{target:?}: {read:?}"
+        );
+    }
+}
+
 /// Reads a plugin whose one file, at `path`, never ends. Returns what was
 /// read, and how many bytes of the file were taken.
 fn endless(path: &str) -> (Result<Plugin, Error>, u64) {

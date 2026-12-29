@@ -105,7 +105,6 @@ fn listed(scratch: &Scratch) -> String {
 // spec(ap mcp): `ap mcp <run>` lets an app on your host, such as Claude Desktop, Cursor, VS Code, or Codex, drive the desktop of an active run.
 // spec(ap mcp): It attaches to a run that is already going, and never starts or stops a VM.
 // spec(ap mcp): It finds the run whatever `XDG_RUNTIME_DIR` the app starts it with, if any.
-// spec(ap mcp): Ending `ap mcp` leaves the run running.
 // spec(ap mcp): If the run ends while the app is connected, `ap mcp` says so on standard error and exits with status 125.
 // spec(ap mcp): The agent and each app attached to its run share one desktop, so each sees what the others do there.
 // spec(ap mcp): Starting `ap mcp` is your approval, so it needs no grant, and `ap` asks nothing before an app connects.

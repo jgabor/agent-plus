@@ -766,27 +766,20 @@ pub fn mcp_carried(carried: Carried) -> mcp::Carried {
 /// compositor says which window it opened first, unless the program, and
 /// every process in its group, ends before the compositor answers. It runs
 /// as root, as the init does, because the compositor answers only root.
-///
-/// The pixel-level tools of the agent and of each app run one at a time, and
-/// one that is no longer `wanted` when its turn comes does nothing.
-pub fn carry_out(
-    tool: &Tool,
-    launch: Launch,
-    wanted: impl FnOnce() -> bool,
-) -> Result<Carried, String> {
+/// A pixel-level tool whose `client` gives up on it before its turn does
+/// nothing, and a call of an agent ends when its `client` does. Any other
+/// tool that has begun finishes, so none leaves a key or a button pressed.
+pub fn carry_out(tool: &Tool, client: Client, launch: Launch) -> Result<Carried, String> {
     match tool {
         Tool::Host(request) => {
             // A compositor that can't start says why itself, and the host
-            // carries out the tool without it.
-            let _ = ask_compositor(&ToCompositor::Windows, || None);
-            // The host carries out one at a time, but it doesn't know how
-            // long the compositor types.
-            static ONE: Mutex<()> = Mutex::new(());
-            let _one = ONE.lock().unwrap_or_else(PoisonError::into_inner);
-            match wanted() {
-                true => ask_host(request),
-                false => Err("the call was cancelled".to_owned()),
-            }
+            // carries out the tool without it. The tool asks in its turn, so
+            // that the Caps Lock LED, which the compositor sets before it
+            // answers, counts the keys of the call before.
+            in_turn(client, || {
+                let _ = ask_compositor(&ToCompositor::Windows, || None);
+                ask_host(request)
+            })
         }
         Tool::Compositor(request) => ask_compositor(request, || None),
         Tool::Call(call) => {
@@ -812,13 +805,10 @@ pub fn carry_out(
 }
 
 /// Carries out `tool` for an app on the host, which asked for it on `host`,
-/// and answers it there, as [`read_answer`] reads the answer. An app that
-/// cancels a call hangs up on it.
+/// and answers it there, as [`read_answer`] reads the answer. The host hangs
+/// up on a call that the app cancels, so it is the call's [`Client`].
 pub fn answer_app(tool: &Tool, host: &mut File, launch: Launch) -> Result<(), ProtocolError> {
-    // The host sends nothing after the tool, so all that is left to read is
-    // the end.
-    let wanted = || !linux::readable_within(host.as_fd(), 0).unwrap_or(true);
-    let carried = carry_out(tool, launch, wanted);
+    let carried = carry_out(tool, Client(Some(host.as_fd())), launch);
     let mut answer = Vec::new();
     write_answer(carried, &mut answer)?;
     for part in answer.chunks(MAX_OUTPUT) {
@@ -867,6 +857,40 @@ pub fn write_answer(
         }
     };
     (parts.iter().chain([&end])).try_for_each(|part| part.write(answer))
+}
+
+/// Carries out `act`, a pixel-level tool, once no other one runs, unless its
+/// `client` has given up on it by then. The host carries out one at a time,
+/// but it doesn't know how long the compositor types.
+fn in_turn<T>(client: Client, act: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+    static ONE: Mutex<()> = Mutex::new(());
+    let _one = ONE.lock().unwrap_or_else(PoisonError::into_inner);
+    client.still_waits()?;
+    act()
+}
+
+/// A connection to the host for a client's call, which reads nothing more
+/// once the client gives up on it.
+struct Answering<'a, S>(S, Client<'a>);
+
+impl<S: Read + AsFd> Read for Answering<'_, S> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        if let Client(Some(socket)) = self.1 {
+            linux::wait_readable_or_hung_up(self.0.as_fd(), socket)?;
+            (self.1.still_waits()).map_err(|_| io::ErrorKind::ConnectionAborted)?;
+        }
+        self.0.read(buffer)
+    }
+}
+
+impl<S: Write> Write for Answering<'_, S> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0.write(bytes)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.0.flush()
+    }
 }
 
 /// Asks the host to carry out `request`, on a connection of its own to

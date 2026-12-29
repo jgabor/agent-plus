@@ -399,7 +399,8 @@ pub fn serve(
                 if desktop && connect.is_some() {
                     offer(TOOL_PORT, Arc::clone(&context), linux::connect_reserved);
                 }
-                Ok((harness(&start, driver.is_some(), resolved)?, context))
+                let command = harness(&start, driver.is_some(), resolved, save_lock)?;
+                Ok((command, context))
             });
         // Before anything of the agent's starts, and once what it writes in is mounted.
         // The run goes on without a transcript of its turns.
@@ -606,32 +607,23 @@ impl Relays {
 /// Opens a connection to `port` on the host, and does what it asks for
 /// there, after opening the next one: on [`EXEC_PORT`], it runs a command, or
 /// relays a connection, and on [`TOOL_PORT`], it carries out a tool for an
-/// app. The host refuses a connection only while it holds as many as it can,
-/// so a refused one is tried again [`REFUSED_RETRY`] later. One that can't
-/// open for another reason, or that ends first, takes no request, and offers
-/// no more.
+/// app. One that can't open, or that ends before the host asks for anything,
+/// is offered again [`OFFER_RETRY`] later.
 fn offer(port: u32, context: Arc<Context>, connect: Connect) {
     thread::spawn(move || {
-        let mut channel = loop {
-            match connect(port) {
-                Ok(channel) => break channel,
-                Err(error) if error.kind() == io::ErrorKind::ConnectionReset => {
-                    #[expect(
-                        clippy::disallowed_methods,
-                        reason = "the host refuses a connection only while it holds as many as it can, so a refused one is offered again later"
-                    )]
-                    thread::sleep(REFUSED_RETRY);
-                }
-                Err(_) => return,
+        let (mut channel, request) = loop {
+            if let Ok(mut channel) = connect(port)
+                && let Ok(Some(
+                    request @ (ToGuest::Exec(_) | ToGuest::Connect(_) | ToGuest::Tool(_)),
+                )) = ToGuest::read(&mut channel)
+            {
+                break (channel, request);
             }
             #[expect(
                 clippy::disallowed_methods,
                 reason = "nothing tells the guest when the host can take a connection again"
             )]
             thread::sleep(OFFER_RETRY);
-        };
-        let Ok(Some(request)) = ToGuest::read(&mut channel) else {
-            return;
         };
         offer(port, Arc::clone(&context), connect);
         // A host that hung up has nobody left to tell.
@@ -1239,8 +1231,8 @@ pub fn accessible_chromium(root: &Path) -> io::Result<()> {
 /// `offered`, which launches each program as `context` says, as a command
 /// beside the harness.
 fn serve_mcp(offered: mcp::Offered, context: Arc<Context>) -> Result<(), String> {
-    mcp::start(offered, move |tool| {
-        mcp::carry_out(tool, &|command| launch(command, &context), || true)
+    mcp::start(offered, move |tool, client| {
+        mcp::carry_out(tool, client, &|command| launch(command, &context))
     })
     .map_err(|error| format!("can't serve the built-in MCP server: {error}"))
 }
@@ -3366,7 +3358,7 @@ mod tests {
             directory: Vec::new(),
             relays: Relays::new(HANG).unwrap(),
         };
-        offer_exec(Arc::new(context), connect);
+        offer(EXEC_PORT, Arc::new(context), connect);
 
         // The host hangs up before it asks for anything, and the attempt
         // after that fails.

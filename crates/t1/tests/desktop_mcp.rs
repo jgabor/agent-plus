@@ -134,7 +134,7 @@ fn boot_compositor(argument: &str, clients: &[&str]) -> (Option<u8>, Vec<u8>, St
         mode: 0o755,
         contents,
     }));
-    boot(true, argument, &files, None)
+    boot(true, argument, &files, &[])
 }
 
 /// What follows each header named `name` in `stdout`, as `mcp-probe` frames
@@ -497,9 +497,7 @@ fn window_pattern(width: u32, height: u32, mask: u32) -> Vec<u8> {
 // spec(OS): The `desktop` tier starts lazily: when a program in the guest first opens the display, on the first computer-use call, or when a window opens with `--gui`.
 #[test]
 fn a_screenshot_as_the_first_computer_use_call_starts_the_compositor() {
-    let compositor = desktop::compositor(COMPOSITOR);
-    let files: Vec<Entry> = compositor.iter().map(desktop::File::entry).collect();
-    let (status, stdout, stderr) = boot(true, "screenshot", &files, &[]);
+    let (status, stdout, stderr) = boot_compositor("screenshot", &[]);
     let (before, rest) = frames(&stdout, "compositors");
     let (answers, rest) = frames(rest, "answer");
     let (after, rest) = frames(rest, "compositors");
@@ -530,15 +528,7 @@ fn a_screenshot_as_the_first_computer_use_call_starts_the_compositor() {
 // spec(OS): The `desktop` tier starts lazily: when a program in the guest first opens the display, on the first computer-use call, or when a window opens with `--gui`.
 #[test]
 fn a_program_in_the_guest_lists_the_windows_and_captures_each_through_the_built_in_server() {
-    let compositor = desktop::compositor(COMPOSITOR);
-    let client = fs::read(guest_binary::build("window-client")).unwrap();
-    let mut files: Vec<Entry> = compositor.iter().map(desktop::File::entry).collect();
-    files.push(Entry::File {
-        path: "window-client",
-        mode: 0o755,
-        contents: &client,
-    });
-    let (status, stdout, stderr) = boot(true, "windows", &files, &[]);
+    let (status, stdout, stderr) = boot_compositor("windows", &["window-client"]);
     let (answers, rest) = frames(&stdout, "answer");
     assert_eq!(
         (status, answers.len(), rest),
@@ -623,15 +613,7 @@ fn listed(result: &Value) -> Vec<String> {
 // spec(OS): A window stays wholly on the screen, so one that is moved or grows where it wouldn't fit goes as far left and up as it must.
 #[test]
 fn a_program_in_the_guest_launches_focuses_moves_and_closes_windows_through_the_built_in_server() {
-    let compositor = desktop::compositor(COMPOSITOR);
-    let client = fs::read(guest_binary::build("window-client")).unwrap();
-    let mut files: Vec<Entry> = compositor.iter().map(desktop::File::entry).collect();
-    files.push(Entry::File {
-        path: "window-client",
-        mode: 0o755,
-        contents: &client,
-    });
-    let (status, stdout, stderr) = boot(true, "launch", &files, &[]);
+    let (status, stdout, stderr) = boot_compositor("launch", &["window-client"]);
     let (first, rest) = frames(&stdout, "answer");
     let (launched, rest) = frames(rest, "launched");
     let (answers, rest) = frames(rest, "answer");
@@ -740,15 +722,7 @@ fn a_program_in_the_guest_launches_focuses_moves_and_closes_windows_through_the_
 // spec(OS): When the window that has the keyboard closes, or its app hides it, the window that its app says it belongs to is raised and gets the keyboard, or else the topmost window left gets it.
 #[test]
 fn an_x11_app_that_connects_first_starts_the_desktop_and_opens_its_window() {
-    let compositor = desktop::compositor(COMPOSITOR);
-    let client = fs::read(guest_binary::build("x11-client")).unwrap();
-    let mut files: Vec<Entry> = compositor.iter().map(desktop::File::entry).collect();
-    files.push(Entry::File {
-        path: "x11-client",
-        mode: 0o755,
-        contents: &client,
-    });
-    let (status, stdout, stderr) = boot(true, "x11", &files, &[]);
+    let (status, stdout, stderr) = boot_compositor("x11", &["x11-client"]);
     let printed = String::from_utf8_lossy(&stdout);
     let (answers, rest) = frames(&stdout, "answer");
     let (x11, rest) = frames(rest, "x11");
@@ -812,18 +786,7 @@ fn an_x11_app_that_connects_first_starts_the_desktop_and_opens_its_window() {
 // spec(OS): A window's app is told that the window is active while the window or one of its menus has the keyboard, and at no other time.
 #[test]
 fn keys_reach_an_x11_window_and_focus_moves_them_between_it_and_a_wayland_one() {
-    let compositor = desktop::compositor(COMPOSITOR);
-    let x11 = fs::read(guest_binary::build("x11-client")).unwrap();
-    let wayland = fs::read(guest_binary::build("window-client")).unwrap();
-    let mut files: Vec<Entry> = compositor.iter().map(desktop::File::entry).collect();
-    for (path, contents) in [("x11-client", &x11), ("window-client", &wayland)] {
-        files.push(Entry::File {
-            path,
-            mode: 0o755,
-            contents,
-        });
-    }
-    let (status, stdout, stderr) = boot(true, "x11-keys", &files, &[]);
+    let (status, stdout, stderr) = boot_compositor("x11-keys", &["x11-client", "window-client"]);
     let (answers, rest) = frames(&stdout, "answer");
     let (x11, rest) = frames(rest, "x11");
     let (wayland, rest) = frames(rest, "wayland");
@@ -960,15 +923,7 @@ fn keys_reach_an_x11_window_and_focus_moves_them_between_it_and_a_wayland_one() 
 // spec(OS): | `focus` | `window` | Raises the window and gives it the keyboard |
 #[test]
 fn an_x11_app_s_menus_show_and_are_captured_where_it_has_them_and_clicks_reach_what_focus_raised() {
-    let compositor = desktop::compositor(COMPOSITOR);
-    let client = fs::read(guest_binary::build("x11-client")).unwrap();
-    let mut files: Vec<Entry> = compositor.iter().map(desktop::File::entry).collect();
-    files.push(Entry::File {
-        path: "x11-client",
-        mode: 0o755,
-        contents: &client,
-    });
-    let (status, stdout, stderr) = boot(true, "x11-menu", &files, &[]);
+    let (status, stdout, stderr) = boot_compositor("x11-menu", &["x11-client"]);
     let (answers, rest) = frames(&stdout, "answer");
     let (x11, rest) = frames(rest, "x11");
     assert_eq!(
@@ -1068,15 +1023,7 @@ fn an_x11_app_s_menus_show_and_are_captured_where_it_has_them_and_clicks_reach_w
 // spec(OS): Every tool that sends input or changes a window waits this way, the pixel-level tools too, and each step of a batch waits before the next one starts.
 #[test]
 fn a_program_in_the_guest_clicks_and_types_into_a_window_with_one_batch_call() {
-    let compositor = desktop::compositor(COMPOSITOR);
-    let client = fs::read(guest_binary::build("window-client")).unwrap();
-    let mut files: Vec<Entry> = compositor.iter().map(desktop::File::entry).collect();
-    files.push(Entry::File {
-        path: "window-client",
-        mode: 0o755,
-        contents: &client,
-    });
-    let (status, stdout, stderr) = boot(true, "batch", &files, &[]);
+    let (status, stdout, stderr) = boot_compositor("batch", &["window-client"]);
     let (answers, rest) = frames(&stdout, "answer");
     let (client, rest) = frames(rest, "client");
     assert_eq!(
@@ -1146,7 +1093,7 @@ fn no_program_the_init_starts_holds_its_connections_to_the_host() {
     assert!(!said.contains("=vsock"), "{said}");
 }
 
-// spec(ap mcp): The pixel-level tools run one at a time for all of them, so one's pixel-level call waits while another's runs.
+// spec(OS): The pixel-level tools run one at a time, so a call that comes while another runs waits for it to return.
 #[test]
 fn the_drags_of_the_agent_and_of_two_apps_never_overlap() {
     // Each app drags in a column of its own, and the agent in column 1.

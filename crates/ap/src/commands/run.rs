@@ -138,8 +138,8 @@ use std::net::{Shutdown, TcpListener};
 use std::ops::RangeInclusive;
 use std::os::fd::{AsFd, AsRawFd, OwnedFd};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, symlink};
-use std::os::unix::net::{UnixListener, UnixStream};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -845,18 +845,6 @@ fn run_agent(
         .collect();
 
     let dir = runs::runtime_dir(std::env::var_os("XDG_RUNTIME_DIR").as_deref(), root);
-    DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(&dir)
-        .map_err(fail(&format!("can't create {}", dir.display())))?;
-    let opened = File::open(&dir).map_err(fail(&format!("can't open {}", dir.display())))?;
-    let socket_name = runs::socket_name(&run.name);
-    let socket = runs::short_path(&opened, &socket_name);
-    // What connects to the run looks in the store, because an app can start
-    // `ap mcp` without your `XDG_RUNTIME_DIR`. So the socket has a link there.
-    let in_store = runs::runtime_dir(None, root);
-    let link = in_store.join(&socket_name);
     // The cleanup process starts before the socket exists, so that it
     // removes the socket however this process ends. The name is the run's
     // alone, so there's no other socket it could remove.
@@ -868,28 +856,15 @@ fn run_agent(
     }
     cleanup
         .arg0(runs::CLEANUP)
-        .arg(dir.join(&socket_name))
-        .arg(&link)
+        .args(runs::socket_paths(&dir, root, &run.name))
         .args(&run_states.0)
         .stdin(lifeline)
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .process_group(0)
-        .spawn()
-        .map_err(fail("can't start the run's cleanup"))?;
-    let listener = UnixListener::bind(&socket).map_err(fail("can't create the run's socket"))?;
-    if dir != in_store {
-        (DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(&in_store))
-        .and_then(|()| match symlink(dir.join(&socket_name), &link) {
-            // Both paths lead to one directory, which has the socket.
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(()),
-            linked => linked,
-        })
-        .map_err(fail("can't link the run's socket"))?;
-    }
+        .process_group(0);
+    runs::spawn_past_stops(&mut cleanup).map_err(fail("can't start the run's cleanup"))?;
+    let listener =
+        runs::bind(&dir, root, &run.name).map_err(fail("can't create the run's socket"))?;
     // What the run's other processes say shows through this process. Dropped
     // after each of their sockets, however this ends, it shows what they said
     // before this process says why the run failed.
@@ -1433,7 +1408,7 @@ fn share_screen(_command: &mut Command) -> io::Result<(Option<Screens>, String, 
 /// tier `os`, which has no desktop.
 fn share_with_attach(name: &str, os: Os, screens: Option<Screens>) -> runs::ShareScreen {
     let Some(screens) = screens else {
-        let refused = match has_desktop("ap attach --gui", agent, os) {
+        let refused = match has_desktop("ap attach --gui", name, os) {
             // No window opens on macOS yet.
             Ok(()) => "`ap attach --gui` is not built yet".to_owned(),
             Err(refused) => refused,
@@ -1446,14 +1421,15 @@ fn share_with_attach(name: &str, os: Os, screens: Option<Screens>) -> runs::Shar
     })
 }
 
-/// Why `command` can't use the desktop of the agent `agent`, if it can't:
-/// the agent has the tier `os`, which has no desktop.
-fn has_desktop(command: &str, agent: &str, os: Os) -> Result<(), String> {
+/// Why `command` can't use the desktop of a run, if it can't: the image that
+/// `name` names has the tier `os`, which has no desktop.
+fn has_desktop(command: &str, name: &str, os: Os) -> Result<(), String> {
     match os {
         Os::Desktop => Ok(()),
         Os::Minimal | Os::Standard => Err(format!(
-            "`{command}` needs `OS {}`, and agent {agent} has `OS {}`",
+            "`{command}` needs `OS {}`, and {} has `OS {}`",
             Os::Desktop.name(),
+            called(name),
             os.name()
         )),
     }
@@ -6713,6 +6689,7 @@ mod tests {
             Arc::new(Mutex::new(to_run)),
             None,
             share_with_attach("helper", Os::Minimal, None),
+            has_desktop("ap mcp", "helper", Os::Minimal),
         )
     }
 
@@ -6882,26 +6859,8 @@ mod tests {
                     runs::send_to_exec(&mut run_end, frame).unwrap();
                 }
                 drop(run_end);
-                // Bind through a short link in `/tmp`, because a socket's
-                // address holds about 104 bytes, fewer than a long `TMPDIR`
-                // (such as `cargo mutants`'s `target/mutants/tmp`) leaves.
-                let sock = root.join("exec.sock");
-                let _ = fs::remove_file(&sock);
-                let link = PathBuf::from(format!("/tmp/ap-run-model-sock-{}", std::process::id()));
-                let _ = fs::remove_file(&link);
-                std::os::unix::fs::symlink(&root, &link).unwrap();
-                let listener = UnixListener::bind(link.join("exec.sock"));
-                fs::remove_file(&link).unwrap();
-                let listener = listener.unwrap();
-                let (dummy_a, _dummy_b) = UnixStream::pair().unwrap();
-                let execs = runs::Execs::serve(
-                    listener,
-                    Arc::new(Mutex::new(dummy_a)),
-                    None,
-                    share_with_attach("helper", Os::Minimal, None),
-                    has_desktop("ap mcp", "helper", Os::Minimal),
-                );
-                let mut log_file = File::options()
+                let execs = serve_execs(&root);
+                let log_file = File::options()
                     .create(true)
                     .truncate(true)
                     .write(true)

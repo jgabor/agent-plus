@@ -258,7 +258,7 @@ fn tools() -> Vec<(&'static str, Value, Tool, Carried)> {
 }
 
 // spec(ap mcp): It is an MCP server on its standard input and output, so the app starts it as it starts any local MCP server.
-// spec(ap mcp): It reads and writes one JSON-RPC message per line, in UTF-8, as MCP's transport on standard input and output says, and writes nothing else to standard output.
+// spec(Commands): `ap acp` and `ap mcp` read and write one JSON-RPC message per line, in UTF-8, as their protocol's transport on standard input and output says, and write nothing else to standard output.
 // spec(ap mcp): `ap mcp` speaks MCP's versions `2026-07-28`, `2025-11-25`, and `2025-06-18`.
 // spec(ap mcp): It offers the computer-use tools that the guest's built-in MCP server gives the agent, the ones that [OS](#os) lists, with the same arguments and results.
 // spec(ap mcp): It offers none of the tools that call agents.
@@ -343,8 +343,11 @@ fn refused(scratch: &Scratch, run: &str) -> Output {
     output
 }
 
-// spec(ap mcp): If the run has finished or doesn't exist, `ap mcp` says so on standard error and exits with status 125, before it reads a message.
-// spec(ap mcp): It writes its own messages to standard error.
+// spec(Commands): When the agent or the run that a command acts on doesn't exist, the command says so on standard error.
+// spec(Commands): It exits with status 125 if it is `ap run`, `ap attach`, `ap exec`, `ap acp`, `ap mcp`, or `ap inspect --network`, and with status 1 if it is any other.
+// spec(Commands): `ap acp` and `ap mcp` do so before they read a message.
+// spec(Commands): `ap attach`, `ap exec`, and `ap mcp` do the same for a run that has finished.
+// spec(Commands): They write their own messages, such as a warning, to standard error.
 #[test]
 fn ap_mcp_for_a_run_that_has_finished_or_was_never_there_says_so_and_fails() {
     let scratch = Scratch::new("gone");
@@ -363,7 +366,7 @@ fn ap_mcp_for_a_run_that_has_finished_or_was_never_there_says_so_and_fails() {
     }
 }
 
-// spec(ap mcp): When `ap mcp` can't serve for any other reason, it says why on standard error and exits with status 125.
+// spec(Commands): When `ap acp`, `ap api`, or `ap mcp` can't serve for any other reason, it says why on standard error and exits with status 125.
 #[test]
 fn ap_mcp_that_the_run_refuses_says_why_and_fails_before_it_reads_a_message() {
     let scratch = Scratch::new("refused");

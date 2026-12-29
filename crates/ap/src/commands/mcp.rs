@@ -25,10 +25,9 @@ use std::os::unix::net::UnixStream;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 
-use acp::{Envelope, Error, Id, Message};
+use acp::{Error, Id};
 use ap::output;
 use ap::runs::{self, End, FromRun};
-use extensions::json;
 use guest::mcp::{app_answer, guest_tool, mcp_carried};
 use mcp::{Carried, Offered};
 
@@ -130,24 +129,24 @@ impl Server<'_> {
                         continue;
                     }
                 };
-                match sent(&line) {
-                    Sent::Call(id) => match self.begin(id.clone()) {
-                        Some(call) => {
-                            scope.spawn(move || self.answer(&call, &line));
-                        }
-                        None => {
-                            let why = format!("{MAX_CALLS} calls are under way already");
-                            say(&error(id, Error::INTERNAL, why));
-                        }
-                    },
-                    Sent::Cancel(id) => self.cancel(&id),
-                    // It calls no tool.
-                    Sent::Other => {
-                        let answer = mcp::answer(&line, OFFERED, &|_| Err(String::new()));
-                        if let Some(answer) = answer {
-                            say(answer.json());
+                match mcp::read_line(&line) {
+                    mcp::Message::Request(request) if request.calls_tool() => {
+                        match self.begin(request.id.clone()) {
+                            Some(call) => {
+                                scope.spawn(move || self.answer(&call, &request));
+                            }
+                            None => {
+                                let why = format!("{MAX_CALLS} calls are under way already");
+                                say(&error(request.id, Error::INTERNAL, why));
+                            }
                         }
                     }
+                    mcp::Message::Request(request) => {
+                        say(request.answer(OFFERED, &|_| Err(String::new())).json());
+                    }
+                    mcp::Message::Answered(answer) => say(answer.json()),
+                    mcp::Message::Cancelled(id) => self.cancel(&id),
+                    mcp::Message::Quiet => {}
                 }
             }
         });
@@ -166,18 +165,15 @@ impl Server<'_> {
         })
     }
 
-    /// Answers `call`, which is the message `line`, unless the app cancels it
-    /// first.
-    fn answer(&self, call: &Arc<Call>, line: &[u8]) {
-        let answer = mcp::answer(line, OFFERED, &|tool| self.carry_out(call, tool));
+    /// Answers `call`, which is `request`, unless the app cancels it first.
+    fn answer(&self, call: &Arc<Call>, request: &mcp::Request) {
+        let answer = request.answer(OFFERED, &|tool| self.carry_out(call, tool));
         // The call counts as under way until its answer can be written, so
         // an app that doesn't read has no more answers kept for it than
         // calls. It stops counting before the app can have read the answer.
         let stdout = output::stdout().lock();
         lock(&self.calls).retain(|other| !Arc::ptr_eq(other, call));
-        if let Some(answer) = answer
-            && !lock(&call.state).cancelled
-        {
+        if !lock(&call.state).cancelled {
             say_on(stdout, answer.json());
         }
     }
@@ -214,31 +210,6 @@ impl Server<'_> {
     }
 }
 
-/// What the app sent.
-enum Sent {
-    /// A call of a tool, with this ID.
-    Call(Id),
-    /// The app wants no answer to the request with this ID.
-    Cancel(Id),
-    /// Anything else, which [`mcp::answer`] answers without a tool.
-    Other,
-}
-
-/// What `line` holds.
-fn sent(line: &[u8]) -> Sent {
-    let message = std::str::from_utf8(line).ok().and_then(json::parse);
-    match message.map(Envelope::read) {
-        Some(Ok(Envelope::Request { id, method, .. })) if method == "tools/call" => Sent::Call(id),
-        Some(Ok(Envelope::Notification { method, params }))
-            if method == "notifications/cancelled" =>
-        {
-            let id = params.as_ref().and_then(|params| params.get("requestId"));
-            id.and_then(Id::read).map_or(Sent::Other, Sent::Cancel)
-        }
-        _ => Sent::Other,
-    }
-}
-
 /// Sends the app `message`, on a line of its own.
 fn say(message: &str) {
     say_on(output::stdout().lock(), message);
@@ -262,7 +233,9 @@ fn error(id: Id, code: i32, message: String) -> String {
         message,
         data: None,
     });
-    Message::Response { id, result }.write().unwrap_or_default()
+    acp::Message::Response { id, result }
+        .write()
+        .unwrap_or_default()
 }
 
 /// What the run answers a tool with, which comes as a command's output.

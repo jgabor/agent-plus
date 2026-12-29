@@ -1,6 +1,6 @@
 //! The real system calls.
 
-use crate::protocol::{Size, is_reserved};
+use crate::protocol::{MEMORY_PORT, Size, is_reserved};
 use crate::{MOUNTS, Mount, System, net, root, share};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{
@@ -256,10 +256,8 @@ unsafe extern "C" {
     fn reboot(command: c_int) -> c_int;
     fn socket(domain: c_int, kind: c_int, protocol: c_int) -> c_int;
     #[link_name = "bind"]
-    fn bind_socket(fd: c_int, address: *const NetlinkAddress, len: u32) -> c_int;
+    fn bind_socket(fd: c_int, address: *const c_void, len: u32) -> c_int;
     fn connect(fd: c_int, address: *const VsockAddress, len: u32) -> c_int;
-    #[link_name = "bind"]
-    fn bind_socket(fd: c_int, address: *const VsockAddress, len: u32) -> c_int;
     fn syscall(number: c_long, ...) -> c_long;
     fn open(path: *const c_char, flags: c_int, ...) -> c_int;
     fn fcntl(fd: c_int, command: c_int, ...) -> c_int;
@@ -897,7 +895,10 @@ pub fn connect_reserved(port: u32) -> io::Result<File> {
         let from = 1 + NEXT.fetch_add(1, Ordering::Relaxed) % RESERVED;
         let (address, length) = vsock_address(ANY_CID, from);
         // SAFETY: `address` outlives the call, and `length` is its size.
-        taken = checked(unsafe { bind_socket(stream.as_raw_fd(), &address, length) }).map(drop);
+        taken = checked(unsafe {
+            bind_socket(stream.as_raw_fd(), (&raw const address).cast(), length)
+        })
+        .map(drop);
         if !matches!(&taken, Err(error) if error.kind() == io::ErrorKind::AddrInUse) {
             break;
         }
@@ -1502,7 +1503,13 @@ fn open_uevents() -> io::Result<File> {
         groups: 1,
     };
     // SAFETY: `address` outlives the call, and `size_of` gives its size.
-    checked(unsafe { bind_socket(fd, &address, size_of::<NetlinkAddress>() as u32) })?;
+    checked(unsafe {
+        bind_socket(
+            fd,
+            (&raw const address).cast(),
+            size_of::<NetlinkAddress>() as u32,
+        )
+    })?;
     Ok(file)
 }
 

@@ -1865,12 +1865,8 @@ its standard input and output, so the app starts it as it starts any local
 MCP server.
 
 - It attaches to a run that is already going, and never starts or stops a VM.
-- It reads and writes one JSON-RPC message per line, in UTF-8, as MCP's
-  transport on standard input and output says, and writes nothing else to
-  standard output.
 - It answers a line longer than 4 MiB with an error, and does nothing else
   with it.
-- It writes its own messages to standard error.
 - It offers the computer-use tools that the guest's built-in MCP server gives
   the agent, the ones that [OS](#os) lists, with the same arguments and
   results.
@@ -1881,8 +1877,6 @@ MCP server.
   cancelled before its turn does nothing, and one that has started goes on to
   its end, so no key or button stays pressed.
 - It finds the run whatever `XDG_RUNTIME_DIR` the app starts it with, if any.
-- If the run has finished or doesn't exist, `ap mcp` says so on standard
-  error and exits with status 125, before it reads a message.
 - If the run's agent has any tier but `desktop`, `ap mcp` names that tier on
   standard error and exits with status 125, before it reads a message.
 - If the run ends while the app is connected, `ap mcp` says so on standard

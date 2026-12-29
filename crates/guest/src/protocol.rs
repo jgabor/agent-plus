@@ -69,11 +69,16 @@ pub const COMPUTER_PORT: u32 = 1028;
 /// The vsock port that a program in the guest connects to on the host, once
 /// for each call of another agent that it asks the host for.
 pub const CALL_PORT: u32 = 1029;
+/// The vsock port that an arm64 desktop guest connects to in order to ask the
+/// host's virtio-mem device to grow the guest's memory. Any guest process can
+/// connect, so the caller isn't trusted; growing up to the already-mapped
+/// desktop limit is already reachable by opening the display.
+pub const MEMORY_PORT: u32 = 1030;
 /// The vsock port that the init connects to on the host, once for each
 /// computer-use tool that an app on the host may ask it for. The host takes
 /// one only from a port that [`is_reserved`] in the guest, so the agent
 /// can't answer an app in the init's place.
-pub const TOOL_PORT: u32 = 1030;
+pub const TOOL_PORT: u32 = 1031;
 /// Whether only root in the guest can connect from `port`: Linux gives a
 /// vsock port below 1024 to no other user.
 pub const fn is_reserved(port: u32) -> bool {

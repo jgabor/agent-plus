@@ -18,8 +18,8 @@ use std::time::{Duration, Instant};
 
 use guest::protocol::{
     Button, CALL_PORT, COMPUTER_PORT, Call, Computer, Driver, EXEC_PORT, KEYS_PORT, MAX_ACP,
-    MAX_BODY, MAX_KEYMAP, MAX_OUTPUT, OPEN_PORT, PORT, Point, Start, TOOL_PORT, ToGuest, ToHost,
-    is_reserved,
+    MAX_BODY, MAX_KEYMAP, MAX_OUTPUT, MEMORY_PORT, OPEN_PORT, PORT, Point, Start, TOOL_PORT,
+    ToGuest, ToHost, frames, is_reserved,
 };
 #[cfg(target_os = "linux")]
 use guest::{
@@ -405,6 +405,7 @@ impl Input {
             (ToGuest::Exec(_) | ToGuest::Connect(_) | ToGuest::Tool(_), Some(_)) | (_, None) => {
                 return Ok(());
             }
+            (_, Some(exec)) if exec.ended => return Ok(()),
             (_, Some(exec)) => exec.frames.push_back(frame),
         }
         drop(execs);
@@ -1546,20 +1547,24 @@ impl<'vm, F: FnMut(FromGuest), I: Line> Machine<'vm, F, I> {
         let mem = (parts.mem).and_then(|mem| Some((mem, lines.next()?)));
         // Only a run has keys for its harness, commands beside it, URLs to
         // open, and agents to call. A run, or a machine with a desktop,
-        // answers computer-use requests.
-        let ports: &[u32] = match (input, &display) {
-            (Some(_), _) => &[
-                PORT,
+        // answers computer-use requests. A machine with a virtio-mem device
+        // grows it when the guest connects to `MEMORY_PORT`.
+        let mut ports = vec![PORT];
+        if input.is_some() {
+            ports.extend([
                 EXEC_PORT,
                 KEYS_PORT,
                 OPEN_PORT,
                 COMPUTER_PORT,
                 CALL_PORT,
                 TOOL_PORT,
-            ],
-            (None, Some(_)) => &[PORT, COMPUTER_PORT],
-            (None, None) => &[PORT],
-        };
+            ]);
+        } else if display.is_some() {
+            ports.push(COMPUTER_PORT);
+        }
+        if mem.is_some() {
+            ports.push(MEMORY_PORT);
+        }
         Machine {
             vsock: Vsock::new(GUEST_CID, &ports),
             disks,
@@ -1637,10 +1642,14 @@ impl<'vm, F: FnMut(FromGuest), I: Line> Machine<'vm, F, I> {
     /// to [`EXEC_PORT`] waits for a command, one to [`OPEN_PORT`] asks to
     /// open a URL, unless another still does, each to [`COMPUTER_PORT`]
     /// asks for a computer-use tool, in its turn, each to [`CALL_PORT`]
-    /// asks to call an agent, and each to [`TOOL_PORT`] waits for the tool of
-    /// an app on the host. The agent can connect to any of these, but an app
-    /// must hear from the init alone, so the last has to come from a port
-    /// that only the init can take.
+    /// asks to call an agent, each to [`TOOL_PORT`] waits for the tool of an
+    /// app on the host, and each to [`MEMORY_PORT`] asks the virtio-mem
+    /// device to grow. The agent can connect to any of these, but an app
+    /// must hear from the init alone, so one to [`TOOL_PORT`] has to come
+    /// from a port that only the init can take. First it lets go of those
+    /// that ended while they waited for a command, for a tool, or for their
+    /// turn, as all do when the guest resets the device, which then takes as
+    /// many again.
     fn accept(&mut self) {
         let vsock = &mut self.vsock;
         let mut is_open = |connection: Connection| {
@@ -1651,6 +1660,7 @@ impl<'vm, F: FnMut(FromGuest), I: Line> Machine<'vm, F, I> {
             !ended
         };
         self.spares.retain(|connection| is_open(*connection));
+        self.tool_spares.retain(|connection| is_open(*connection));
         self.waiting.retain(|(connection, _)| is_open(*connection));
         while let Some(connection) = self.vsock.accept() {
             match connection.port() {
@@ -4118,19 +4128,23 @@ mod tests {
     }
 
     #[test]
-    fn a_command_gets_no_connection_that_the_guest_ended_before_it() {
+    fn a_command_or_a_tool_gets_no_connection_that_the_guest_ended_before_it() {
         let memory = memory();
         let input = Input::new([-1, -1]);
         let mut driver = started(&memory, &input);
-        driver.connect(COMMAND, EXEC_PORT);
-        driver.packet(COMMAND, EXEC_PORT, OP_SHUTDOWN, SHUTDOWN_BOTH, &[]);
-        // The device takes another on the same port once the host let go.
-        driver.connect(COMMAND, EXEC_PORT);
-        driver.seen();
-        input.send_exec(7, &exec()).unwrap();
-        driver.woken();
-        assert_eq!(driver.received(COMMAND), frames(&[exec()]));
-        assert_eq!(driver.seen(), [Seen::ExecTook(7)]);
+        let tool = ToGuest::Tool(Tool::Host(Computer::Screenshot));
+        for (id, from, to, request) in [(7, COMMAND, EXEC_PORT, exec()), (8, 1023, TOOL_PORT, tool)]
+        {
+            driver.connect(from, to);
+            driver.packet(from, to, OP_SHUTDOWN, SHUTDOWN_BOTH, &[]);
+            // The device takes another on the same port once the host let go.
+            driver.connect(from, to);
+            driver.seen();
+            input.send_exec(id, &request).unwrap();
+            driver.woken();
+            assert_eq!(driver.received(from), frames(&[request]));
+            assert_eq!(driver.seen(), [Seen::ExecTook(id)]);
+        }
     }
 
     #[test]
@@ -4959,6 +4973,16 @@ mod tests {
         driver.ring();
         assert_eq!(driver.received(COMPUTING), frames(&[ToGuest::Done]));
         assert!(driver.shut_down(COMPUTING));
+    }
+
+    /// Fills the keyboard's queue with a window's keys, which its driver,
+    /// not started yet, leaves there.
+    fn fill_keyboard(input: &Input, driver: &mut Driver) {
+        // Each press and each release is a report of two events.
+        for value in [1, 0].repeat(MAX_QUEUED / 4) {
+            input.send_events(Kind::Keyboard, &[pressed(KEY_B, value)]);
+            driver.woken();
+        }
     }
 
     #[test]

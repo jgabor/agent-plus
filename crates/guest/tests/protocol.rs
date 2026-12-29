@@ -4,7 +4,7 @@ use guest::protocol::{
     Button, Call, Computer, ConfigKey, ConfigSetting, Driver, Exec, FromCompositor, GuestFile,
     MAX_ACP, MAX_BODY, MAX_OUTPUT, MAX_PROMPT, MAX_TEXT, PassThroughConfig, Point, ProtocolError,
     Replay, Servers, SessionFiles, SessionFormat, Share, Size, Start, ToCompositor, ToGuest,
-    ToHost, Tool, Window, is_reserved,
+    ToHost, Tool, Window, frames, is_reserved,
 };
 use std::io::{self, Cursor, Read};
 

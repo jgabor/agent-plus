@@ -748,11 +748,13 @@ directory) and writes an image into the local store.
   character past ASCII comes first, because WezTerm and Ghostty read that
   character a byte at a time too.
 - **Blocked hosts.** When a run ends, `ap` prints the hosts that `NETWORK`
-  blocked and the rule that would allow each one, on standard error. It
-  never asks during the run, and it never adds a rule itself. It lists each
-  host once, and at most 100 hosts, and then says that it left others out.
-  It leaves out what a host's URL rules refuse because it isn't HTTP, UDP
-  included. It leaves out a connection to a name that gets no address. Where no
+  blocked and the rule that would allow each one, on standard error. On a
+  terminal, it first ends any sequence that the guest left open, such as a
+  title, and resets the text's color and style. It never asks during the
+  run, and it never adds a rule itself. It lists each host once, and at most
+  100 hosts, and then says that it left others out. It leaves out what a
+  host's URL rules refuse because it isn't HTTP, UDP included. It leaves out
+  a connection to a name that gets no address. Where no
   rule for a host alone would allow what it blocked, such as a request that a
   `-` URL rule denies, it says so. Where a host or URL rule, or a harness host,
   would allow a connection to cloud metadata or a local address that the default
@@ -1309,7 +1311,9 @@ decisions. <!-- waived: pointer -->[Grants](#grants) says what it escapes.
   stops writing to both.
 - It prints the run's network decisions after its output, on standard
   error. Each line has the time, `allow` or `deny`, the destination, and
-  the rule that decided.
+  the rule that decided. On a terminal, it first ends and resets what the
+  output left, as `ap run` does before it lists the hosts it blocked (see
+  [Run](#run)).
 - A connection's destination is its name, or else its address, with its
   port. A name that the resolver refuses is a decision too, and its
   destination is the name alone.
@@ -4230,9 +4234,10 @@ goes on. A computer-use tool that has begun finishes.
   modes are put back. So does what `ap` warns of as it answers a call.
   All of it then shows on standard error, escaped as approval prompts are,
   after the hosts that the first run's `NETWORK` blocked and a line that says
-  it was held back. Past 1 MiB of it, the oldest lines are left out, and that
-  line says how many bytes they held. When a signal ends the first run, none
-  of it shows.
+  it was held back. On a terminal, what the first run's guest left open is
+  ended and reset before it, as before those hosts. Past 1 MiB of it, the
+  oldest lines are left out, and that line says how many bytes they held.
+  When a signal ends the first run, none of it shows.
 - Any code in the agent, including plugin code, can use this server, and
   whatever `POLICY` allows, it allows to all of that code.
 

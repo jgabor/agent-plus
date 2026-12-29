@@ -1901,6 +1901,36 @@ fn an_interactive_run_shows_all_of_the_grant_that_a_called_run_asks_for() {
     assert_eq!(run.exit_status().code(), Some(STATUS));
 }
 
+// spec(Run): On a terminal, it first ends any sequence that the guest left open, such as a title, and resets the text's color and style.
+#[test]
+fn what_the_guest_left_open_hides_no_blocked_host_on_a_terminal() {
+    let scratch = scratch("blocked-left-open");
+    scratch.build("notes", &fake(""));
+    let mut run = Interactive::start(&scratch, &["notes"], size(24, 80));
+    run.wait_for_report();
+    let connect = "exec 3<>/dev/tcp/blocked.example/443";
+    let connected = scratch.exec(&only_run(&scratch), &["bash", "-c", connect], b"");
+    assert_ne!(connected.status.code(), Some(0), "{connected:?}");
+
+    // The guest conceals its text, and begins a title that it doesn't end.
+    let left = "typed \x1b[8m\x1b]0;half a title";
+    run.type_line("\x1b[8m\x1b]0;half a title");
+    run.wait_for(left);
+    run.type_line("exit");
+    assert_eq!(run.exit_status().code(), Some(STATUS));
+    let list = "ap: NETWORK blocked 1 host. The rule beside each would allow it:\r\n  \
+                blocked.example  NETWORK +blocked.example\r\n";
+    let screen = run.wait_for(list);
+    let (_, after) = screen.split_once(left).unwrap();
+    let (guest, _) = after.split_once(list).unwrap();
+    let guest = guest.strip_suffix("\x1b\\\x1b[?2026l\x1b[0;10m\x1b(B\x0f");
+    // Nothing before that ends the title.
+    assert!(
+        guest.is_some_and(|guest| !guest.contains("\x1b\\")),
+        "{screen:?}"
+    );
+}
+
 /// An MCP server that writes a line to standard error, in red, and opens a
 /// connection that `NETWORK -` blocks.
 const LOUD_SERVER: &str = "#!/bin/sh\nprintf '\\033[31mloud\\n' >&2\nbash -c 'exec 3<>/dev/tcp/blocked.example/443' 2>/dev/null\nexit 0\n";

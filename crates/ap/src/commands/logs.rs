@@ -59,6 +59,7 @@ fn print(name: &str) -> Result<(), String> {
         log,
         &mut output::stdout().lock(),
         &mut output::stderr().lock(),
+        &output::after_guest(),
     );
     shown.or_else(|failed| failed.report(&format!("the log of run {name}")))
 }
@@ -83,12 +84,13 @@ impl Failed {
 }
 
 /// Writes the output in `log` to `stdout` and `stderr`, each part where it
-/// was shown, then the network decisions to `stderr`, each on a line of its
-/// own with its time.
+/// was shown, then any network decisions to `stderr`, each on a line of its
+/// own with its time. `after`, from [`output::after_guest`], comes before them.
 fn show(
     mut log: impl Read,
     stdout: &mut impl Write,
     stderr: &mut impl Write,
+    after: &str,
 ) -> Result<(), Failed> {
     let mut decisions = Vec::new();
     // Whether the output shown last on standard output, and on standard
@@ -117,8 +119,9 @@ fn show(
         .map_err(Failed::Write)?;
     }
     stdout.flush().map_err(Failed::Write)?;
-    if ended.contains(&false) && !decisions.is_empty() {
-        decisions.insert(0, "\n".to_owned());
+    if !decisions.is_empty() {
+        let newline = if ended.contains(&false) { "\n" } else { "" };
+        decisions.insert(0, format!("{after}{newline}"));
     }
     stderr
         .write_all(decisions.concat().as_bytes())
@@ -161,7 +164,7 @@ mod tests {
         runs::write_log(&mut log, false, b"more").unwrap();
         for log in [&log[..finished], &log[..log.len() - 1]] {
             let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
-            show(log, &mut stdout, &mut stderr).unwrap();
+            show(log, &mut stdout, &mut stderr, "").unwrap();
             assert_eq!(String::from_utf8(stdout).unwrap(), "out\n");
             assert_eq!(
                 String::from_utf8(stderr).unwrap(),
@@ -178,7 +181,7 @@ mod tests {
         runs::write_log(&mut log, true, b"no newline").unwrap();
         runs::write_decision(&mut log, 0, "deny   denied.example  the default").unwrap();
         let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
-        show(&log[..], &mut stdout, &mut stderr).unwrap();
+        show(&log[..], &mut stdout, &mut stderr, "").unwrap();
         assert_eq!(
             String::from_utf8(stderr).unwrap(),
             "no newline\n1970-01-01T00:00:00Z  deny   denied.example  the default\n"
@@ -189,7 +192,7 @@ mod tests {
         runs::write_log(&mut log, false, b"done\n").unwrap();
         runs::write_decision(&mut log, 0, "deny   denied.example  the default").unwrap();
         let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
-        show(&log[..], &mut stdout, &mut stderr).unwrap();
+        show(&log[..], &mut stdout, &mut stderr, "").unwrap();
         assert_eq!(
             String::from_utf8(stderr).unwrap(),
             "error\n1970-01-01T00:00:00Z  deny   denied.example  the default\n"
@@ -198,7 +201,7 @@ mod tests {
         let mut log = Vec::new();
         runs::write_decision(&mut log, 0, "deny   denied.example  the default").unwrap();
         let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
-        show(&log[..], &mut stdout, &mut stderr).unwrap();
+        show(&log[..], &mut stdout, &mut stderr, "").unwrap();
         assert_eq!(
             String::from_utf8(stderr).unwrap(),
             "1970-01-01T00:00:00Z  deny   denied.example  the default\n"

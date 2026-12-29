@@ -15,7 +15,30 @@
 )]
 
 use std::fmt::{self, Display};
-use std::io::{self, Write};
+use std::io::{self, IsTerminal, Write};
+
+/// Ends what a guest's output can leave open, in which your terminal would
+/// show nothing of what follows. ST ends any string sequence, and comes
+/// first, because kitty ends one at no other escape and would read this as
+/// the rest of it. Then it ends any synchronized update, in which the
+/// terminal would draw nothing until it timed out.
+pub const END_OPEN: &str = "\x1b\\\x1b[?2026l";
+
+/// Draws what follows in your terminal's default colors and style, in ASCII,
+/// and in the primary font, whatever the guest set. SGR 10 selects the font,
+/// because after SGR 12 a Linux console that isn't in UTF-8 sets the high bit
+/// of each letter, even after SI.
+pub const PLAIN: &str = "\x1b[0;10m\x1b(B\x0f";
+
+/// What `ap` writes to standard error before it says something after a
+/// guest's output, so that nothing in that output hides it. It is empty when
+/// standard error isn't a terminal, because a file or a pipe shows it all.
+pub fn after_guest() -> String {
+    match stderr().is_terminal() {
+        true => [END_OPEN, PLAIN].concat(),
+        false => String::new(),
+    }
+}
 
 /// `value`, which a source, an agent, or a remote chose, as a message shows
 /// it, as [`agentfile::printable`] escapes it.

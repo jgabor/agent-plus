@@ -3134,11 +3134,7 @@ fn what_a_killed_discard_removed_is_synced_by_the_next() {
 
     let text = scratch.traced(&args);
 
-    let expected = [
-        "sync partial",
-        "remove the pending tree",
-        "remove pending",
-    ];
+    let expected = ["sync partial", "remove the pending tree", "remove pending"];
     assert_eq!(steps(&text, share, &pending), expected, "{text}");
 }
 

@@ -2885,7 +2885,11 @@ fn hints(
         if denied.is_empty() {
             return format!("host {host}");
         }
-        let suggestion = denied[0].allowing(network, harness).filter(|rule| {
+        // A rule for one port doesn't suit a server whose port isn't known.
+        let first = (denied.iter())
+            .find(|asked| matches!(asked, Asked::Address { port: None, .. }))
+            .unwrap_or(&denied[0]);
+        let suggestion = first.allowing(network, harness).filter(|rule| {
             let mut with_rule = network_args.to_vec();
             with_rule.push(OsString::from(rule));
             denied

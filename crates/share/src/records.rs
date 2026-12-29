@@ -381,7 +381,7 @@ fn sync_moves(tree: &Path, text: &[u8]) -> io::Result<()> {
 /// the other path of an exchange, which its group deletes and then names. A
 /// whiteout at an old name is in no need of a sync, because the next server
 /// makes one that the tree lacks.
-fn unfinished(text: &[u8]) -> BTreeSet<Vec<u8>> {
+pub(crate) fn unfinished(text: &[u8]) -> BTreeSet<Vec<u8>> {
     let mut paths = BTreeSet::new();
     let mut lines = text.split(|&byte| byte == b'\n').peekable();
     while let Some(line) = lines.next() {

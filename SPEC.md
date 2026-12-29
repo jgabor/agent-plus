@@ -3257,6 +3257,9 @@ How it works:
   replace or remove that file.
 - In a copy-on-write share, `fstat` on a file that the agent has open still
   describes that file, after the agent removes it or renames another over it.
+- In a copy-on-write share, the agent can still change the mode and times of
+  a file that it made or changed, and has open, after it removes that file or
+  renames another over it.
 - In a copy-on-write share, once you replace or remove a file that the agent
   has open for reading, and hasn't written, changing its mode or times
   through the open file fails.

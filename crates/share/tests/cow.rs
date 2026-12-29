@@ -1042,6 +1042,48 @@ fn a_file_the_agent_has_open_is_still_described_once_it_removes_or_replaces_it()
     assert_eq!(size_of(&mut guest, made, None), Err(ENOENT));
 }
 
+// spec(SHARE): In a copy-on-write share, the agent can still change the mode and times of a file that it made or changed, and has open, after it removes that file or renames another over it.
+#[test]
+fn a_file_the_agent_has_open_still_changes_once_it_removes_or_replaces_it() {
+    let tree = Tree::new("cow-removed-changes");
+    let mut guest = Guest::cow(&tree.root, &pending(&tree));
+    // One the agent made, one of yours that it changed, and one it only reads.
+    let (made, _) = guest.create(1, b"made", 0).unwrap();
+    let changed = guest.walk("hello.txt").unwrap();
+    guest.overwrite("hello.txt", b"changed").unwrap();
+    guest.open(changed, 0).unwrap();
+    let dir = guest.walk("dir").unwrap();
+    let read = guest.walk("dir/nested.txt").unwrap();
+    guest.open(read, 0).unwrap();
+    assert_eq!(guest.remove(UNLINK, 1, b"made"), 0);
+    guest.create(1, b"other", 0).unwrap();
+    assert_eq!(guest.rename(1, b"other", 1, b"hello.txt", 0), 0);
+    assert_eq!(guest.remove(UNLINK, dir, b"nested.txt"), 0);
+    let new = guest.walk("hello.txt").unwrap();
+    let kept = (mode_of(&mut guest, new), mtime_of(&mut guest, new));
+
+    // As `fchmod` and `futimens` ask, with no handle.
+    for node in [made, changed] {
+        assert_eq!(guest.setattr(node, FATTR_MODE, 0, 0o600), 0);
+        assert_eq!(mode_of(&mut guest, node), S_IFREG | 0o600);
+        assert_ne!(mtime_of(&mut guest, node), 0);
+        assert_eq!(guest.setattr(node, FATTR_MTIME, 0, 0), 0);
+        assert_eq!(mtime_of(&mut guest, node), 0);
+        assert_eq!(mode_of(&mut guest, node), S_IFREG | 0o600);
+    }
+    // What is at the name now is another file, and yours never changes.
+    assert_eq!(mode_of(&mut guest, new), kept.0);
+    assert_eq!(mtime_of(&mut guest, new), kept.1);
+    let yours = tree.root.join("dir/nested.txt");
+    let before = fs::metadata(&yours).unwrap();
+    for change in [FATTR_MODE, FATTR_MTIME] {
+        assert_eq!(guest.setattr(read, change, 0, 0o600), ENOENT);
+    }
+    let after = fs::metadata(&yours).unwrap();
+    assert_eq!(after.mode(), before.mode());
+    assert_eq!(after.mtime(), before.mtime());
+}
+
 #[test]
 fn an_open_for_writing_that_races_your_replacement_of_a_file_it_reads_copies_nothing() {
     let tree = Tree::new("cow-reader-raced");

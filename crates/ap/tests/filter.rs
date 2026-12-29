@@ -882,8 +882,8 @@ fn mlterms_commands_are_removed() {
         "5379;search_prev a",
         "5379;fontsize=1",
         "5379;close_pty",
-        // Replies with text that looks typed.
-        "5380;pwd",
+        // A wrong challenge replies `#forbidden`, which looks typed.
+        "5380;1;pwd",
         "5381;fontsize",
         // Older versions saved a setting with it.
         "5382;fontsize=1",

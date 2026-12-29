@@ -2554,6 +2554,10 @@ Code reads them.
 - An entry whose source is the marketplace's root, and that sets `skills`,
   gives its plugin only the skills that it lists.
 
+A Codex marketplace's entry that sets `skills`, `mcpServers`, `apps`, or
+`hooks` is the `.codex-plugin/plugin.json` of a plugin that has no manifest.
+Otherwise, a Codex marketplace's entry adds nothing to its plugin.
+
 <!-- waived: pointer -->
 [Sources](#sources) has the limits on every remote source. `ap build` also
 fails, with an error that names the source, when a remote `PLUGIN`'s plugins'

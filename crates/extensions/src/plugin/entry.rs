@@ -1,7 +1,9 @@
-//! Gives a plugin the components that its entry in a Claude Code marketplace
-//! sets, as Claude Code 2.1.323 combines the two: as one
-//! `.claude-plugin/plugin.json`, which the reader and a harness read as any
-//! other, and the files that it takes the place of.
+//! Gives a plugin the components that its entry in a marketplace sets: as one
+//! manifest, which the reader and a harness read as any other, and the files
+//! that it takes the place of.
+//!
+//! An entry in a Claude Code marketplace makes a `.claude-plugin/plugin.json`,
+//! as Claude Code 2.1.323 combines the two:
 //!
 //! - Without a manifest of the plugin's own, the entry is its manifest, but
 //!   its paths add to the default locations, and its hooks replace the
@@ -17,8 +19,15 @@
 //!   that is in a folder it lists, but not for one in the default `commands/`.
 //!   A command whose text is in the entry, under `content`, is left out.
 //!
-//! An entry is part of a plugin's Claude Code format, so it adds nothing to a
-//! plugin that is read in another one.
+//! Such an entry is part of a plugin's Claude Code format, so it adds nothing
+//! to a plugin that is read in another one.
+//!
+//! An entry in a Codex marketplace makes a `.codex-plugin/plugin.json` for a
+//! plugin that has no manifest, and adds nothing to one that has. That follows
+//! `marketplace_plugin_manifest_fallback` in
+//! `codex-rs/core-plugins/src/marketplace.rs`, and `resolve_install_manifest`
+//! in `codex-rs/core-plugins/src/store.rs`, in openai/codex at tag
+//! `rust-v0.172.0`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
@@ -26,8 +35,8 @@ use std::io;
 use agentfile::Harness;
 
 use super::{
-    CLAUDE_CODE, Error, Format, HOOKS, Kind, Origin, Problem, Source, below, events, invalid, once,
-    path, paths, stem,
+    CLAUDE_CODE, CODEX, Error, Format, HOOKS, Kind, Origin, Problem, Source, below, events,
+    invalid, once, path, paths, stem,
 };
 use crate::json::{self, Layout, Value};
 
@@ -42,6 +51,8 @@ const ADDED: [&str; 6] = [
 ];
 /// The keys that count only in the entry of a plugin with no manifest.
 const MANIFEST: [&str; 4] = ["mcpServers", "lspServers", "userConfig", "channels"];
+/// The keys that name components in a Codex marketplace's entry.
+const CODEX_NAMED: [&str; 4] = ["skills", "mcpServers", "apps", "hooks"];
 
 type Members = Vec<(String, Value)>;
 
@@ -51,35 +62,59 @@ pub struct Components {
     /// The entry's `name` and `version`, and each key that adds something,
     /// with the themes under `experimental` as `themes`.
     entry: Value,
-    /// Whether the entry can add to a plugin that has a manifest.
-    strict: bool,
-    /// Whether the plugin is the marketplace's root.
-    root: bool,
+    combined: Combined,
+}
+
+/// How an entry and its plugin go together.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Combined {
+    ClaudeCode {
+        /// Whether the entry can add to a plugin that has a manifest.
+        strict: bool,
+        /// Whether the plugin is the marketplace's root.
+        root: bool,
+    },
+    Codex,
 }
 
 /// What [`Components::merge`] makes of a plugin.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Merged {
-    /// Its [`CLAUDE_CODE`].
+    /// Where its manifest is: [`CLAUDE_CODE`] or [`CODEX`].
+    pub file: &'static str,
     pub manifest: Vec<u8>,
     /// The files that go, relative to its root.
     pub removed: Vec<String>,
 }
 
 impl Components {
-    /// What `entry` adds to its plugin, which is the marketplace's `root` or
-    /// isn't, or `None` if it adds nothing.
-    pub(crate) fn read(entry: &Value, root: bool) -> Option<Components> {
-        let keys = ["name", "version"].into_iter().chain(ADDED).chain(MANIFEST);
+    /// What `entry`, in a Claude Code marketplace, adds to its plugin, which
+    /// is the marketplace's `root` or isn't, or `None` if it adds nothing.
+    pub(crate) fn claude_code(entry: &Value, root: bool) -> Option<Components> {
+        let strict = !matches!(entry.get("strict"), Some(Value::Bool(false)));
+        let combined = Combined::ClaudeCode { strict, root };
+        Components::read(entry, ADDED.into_iter().chain(MANIFEST), combined)
+    }
+
+    /// As [`Components::claude_code`], for an entry in a Codex marketplace.
+    pub(crate) fn codex(entry: &Value) -> Option<Components> {
+        Components::read(entry, CODEX_NAMED, Combined::Codex)
+    }
+
+    fn read(
+        entry: &Value,
+        keys: impl IntoIterator<Item = &'static str>,
+        combined: Combined,
+    ) -> Option<Components> {
+        let keys = ["name", "version"].into_iter().chain(keys);
         let members: Members = keys
             .filter_map(|key| Some((key.to_string(), own(entry, key)?.clone())))
             .filter(|(_, value)| !matches!(value, Value::Null))
             .collect();
         let adds = |(key, _): &(String, Value)| key != "name" && key != "version";
-        members.iter().any(adds).then(|| Components {
+        members.iter().any(adds).then_some(Components {
             entry: Value::Object(members),
-            strict: !matches!(entry.get("strict"), Some(Value::Bool(false))),
-            root,
+            combined,
         })
     }
 
@@ -92,8 +127,15 @@ impl Components {
         paths: impl IntoIterator<Item = &'a str>,
         open: impl FnMut(&str) -> io::Result<R>,
     ) -> Result<Option<Merged>, Error> {
-        let at = |problem| invalid(CLAUDE_CODE, problem);
         let mut source = Source::new("", target, paths.into_iter().collect(), open);
+        let (strict, root) = match self.combined {
+            Combined::ClaudeCode { strict, root } => (strict, root),
+            Combined::Codex => {
+                let has_none = source.manifests().found.is_none();
+                return Ok(has_none.then(|| merged(CODEX, &self.entry, Vec::new())));
+            }
+        };
+        let at = |problem| invalid(CLAUDE_CODE, problem);
         let has_manifest = !source.files.insert(CLAUDE_CODE);
         if source.manifests().found != Some(Format::ClaudeCode) {
             return Ok(None);
@@ -104,7 +146,7 @@ impl Components {
         };
         let mut manifest = match has_manifest {
             true if added().next().is_none() => return Ok(None),
-            true if !self.strict => {
+            true if !strict => {
                 let name = self.entry.get("name").and_then(Value::as_str);
                 return Err(at(Problem::Strict(name.unwrap_or_default().to_string())));
             }
@@ -122,7 +164,7 @@ impl Components {
         let mut removed = Vec::new();
         for (key, value) in added() {
             let has = own(&manifest, key);
-            let merged = match key {
+            let value = match key {
                 "commands" => source.with_commands(has, value)?,
                 "hooks" => {
                     if source.files.contains(HOOKS) {
@@ -130,7 +172,7 @@ impl Components {
                     }
                     source.with_hooks(has_manifest, has, value)?
                 }
-                "skills" if self.root => {
+                "skills" if root => {
                     removed.extend(source.unlisted(value).map_err(at)?);
                     value.clone()
                 }
@@ -138,14 +180,19 @@ impl Components {
                     .with_paths(has_manifest, has, key, value)
                     .map_err(at)?,
             };
-            set(&mut manifest, key, merged);
+            set(&mut manifest, key, value);
         }
-        let mut manifest = json::text(&manifest, Layout::Indented);
-        manifest.push('\n');
-        Ok(Some(Merged {
-            manifest: manifest.into_bytes(),
-            removed,
-        }))
+        Ok(Some(merged(CLAUDE_CODE, &manifest, removed)))
+    }
+}
+
+fn merged(file: &'static str, manifest: &Value, removed: Vec<String>) -> Merged {
+    let mut manifest = json::text(manifest, Layout::Indented);
+    manifest.push('\n');
+    Merged {
+        file,
+        manifest: manifest.into_bytes(),
+        removed,
     }
 }
 

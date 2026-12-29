@@ -1,6 +1,7 @@
 use super::antigravity_plugins::{ANTIGRAVITY_PLUGINS, antigravity_plugin};
 use super::hooks::plugin_hooks;
 use super::mcp::{CLAUDE_MCP, CODEX_MCP, NOTES_MCP, NOTES_PLUGINS_MCP, json_server, mcp_source};
+use super::remote_plugins::listing;
 use super::skills::skill;
 use super::*;
 
@@ -317,6 +318,102 @@ fn names_select_plugins_from_a_marketplace_in_the_harness_s_own_format() {
         message.contains("it lists `tools`, `tidy`, `remote`, `both`"),
         "{message}"
     );
+}
+
+/// The entry of `tidy` is its manifest, `tools` has one of its own, and the
+/// entry of `plain` names no component.
+// spec(PLUGIN): A Codex marketplace's entry that sets `skills`, `mcpServers`, `apps`, or `hooks` is the `.codex-plugin/plugin.json` of a plugin that has no manifest.
+// spec(PLUGIN): Otherwise, a Codex marketplace's entry adds nothing to its plugin.
+#[test]
+fn a_codex_marketplace_s_entry_is_the_manifest_of_a_plugin_that_has_none() {
+    let entry = |name: &str, keys: &str| {
+        format!("{{\"name\": \"{name}\", \"source\": \"./plugins/{name}\", {keys}}}")
+    };
+    let keys = "\"skills\": \"./extra\", \"mcpServers\": {\"entry\": {\"command\": \"entry\"}}, \
+                \"apps\": \"./apps.json\", \"hooks\": {\"hooks\": {\"Stop\": [{\"hooks\": \
+                [{\"type\": \"command\", \"command\": \"entry\"}]}]}}";
+    let entries = [
+        entry("tidy", keys),
+        entry("tools", keys),
+        entry("plain", "\"category\": \"code\""),
+    ];
+    let label = "PLUGIN ./market tidy tools plain";
+    for (agent, scratch, at) in [
+        (
+            "codex:0.171.0",
+            "plugin-codex-entry",
+            ["tidy", "tools", "plain"].map(|name| format!("{CODEX_PLUGINS}/{name}/local")),
+        ),
+        (
+            "claude",
+            "plugin-codex-entry-claude",
+            ["1", "2", "3"].map(|number| format!("{CLAUDE_PLUGINS}/{number}")),
+        ),
+    ] {
+        let scratch = Scratch::new(scratch);
+        let dir = scratch.project("notes", &format!("AGENT {agent}\nOS minimal\n{label}\n"));
+        let market = dir.join("market");
+        listing(&market, "codex", &entries);
+        for (name, manifest) in [("tidy", None), ("tools", Some("tools")), ("plain", None)] {
+            let plugin = market.join("plugins").join(name);
+            claude_plugin(&plugin, manifest);
+            let servers = plugin.join(".mcp.json");
+            let named = fs::read_to_string(&servers).unwrap().replace("notes", name);
+            fs::write(&servers, named).unwrap();
+            skill(&plugin.join("extra/polish"));
+        }
+        let output = scratch.ap(&dir, &["build"]);
+        let message = stderr(&output);
+        assert_eq!(output.status.code(), Some(0), "{message}");
+        let found = at.map(|at| plugin_files(&scratch, "notes", label, &at));
+        let skills = found.each_ref().map(|found| {
+            let paths = found.keys();
+            let names =
+                paths.filter_map(|path| (path.strip_prefix("skills/")?).strip_suffix("/SKILL.md"));
+            names.collect::<Vec<_>>()
+        });
+        assert_eq!(skills, [["polish"], ["lint"], ["lint"]]);
+        let [tidy, tools, plain] = &found;
+        let servers = file_text(tidy, ".mcp.json");
+        assert!(servers.contains("\"entry\""), "{servers}");
+        assert!(!servers.contains("\"tidy\""), "{servers}");
+        // Under Claude Code, the command first sets Codex's variables.
+        let hooks = file_text(tidy, "hooks/hooks.json");
+        assert!(hooks.contains("\"Stop\""), "{hooks}");
+        assert!(hooks.contains("entry\""), "{hooks}");
+        assert!(!tools.contains_key("hooks/hooks.json"), "{tools:?}");
+        assert!(message.contains("the plugin `tidy`'s apps"), "{message}");
+        assert!(!message.contains("the plugin `tools`'s apps"), "{message}");
+        // Codex's format has no commands, and Claude Code's, which `plain` is
+        // read in, does.
+        assert!(
+            !message.contains("the plugin `tidy`'s command"),
+            "{message}"
+        );
+        match agent {
+            "claude" => {
+                assert!(!tidy.contains_key("commands/hello.md"), "{tidy:?}");
+                assert!(plain.contains_key("commands/hello.md"), "{plain:?}");
+            }
+            _ => assert!(
+                message.contains("the plugin `plain`'s command `hello`"),
+                "{message}"
+            ),
+        }
+    }
+
+    let scratch = Scratch::new("plugin-codex-entry-bad");
+    let lines = "AGENT codex:0.171.0\nOS minimal\nPLUGIN ./market tidy\n";
+    let dir = scratch.project("notes", lines);
+    let market = dir.join("market");
+    listing(&market, "codex", &[entry("tidy", "\"skills\": \"./none\"")]);
+    claude_plugin(&market.join("plugins/tidy"), None);
+    let output = scratch.ap(&dir, &["build"]);
+    let message = stderr(&output);
+    assert_eq!(output.status.code(), Some(1), "{message}");
+    let problem = "plugins/tidy/.codex-plugin/plugin.json, with its marketplace entry: `./none` \
+                   names nothing in the plugin";
+    assert!(message.contains(problem), "{message}");
 }
 
 // spec(PLUGIN): With `<name>` arguments, `<source>` must be a marketplace, and the names select the plugins to install.

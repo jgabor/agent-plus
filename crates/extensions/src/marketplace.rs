@@ -49,7 +49,7 @@ impl Format {
 pub struct Entry {
     pub name: String,
     pub source: Source,
-    /// What a Claude Code entry adds to its plugin, if it adds anything.
+    /// What the entry adds to its plugin, if it adds anything.
     pub components: Option<Components>,
 }
 
@@ -149,10 +149,11 @@ pub fn read(
             .ok_or_else(|| invalid(Problem::Unnamed(index + 1)))?;
         let source = self::source(format, entry, root)
             .map_err(|problem| invalid(Problem::Entry(name.to_string(), problem)))?;
-        // Codex reads an entry's other keys only for a plugin with no manifest.
         let components = match format {
-            Format::ClaudeCode => Components::read(entry, source == Source::Path(String::new())),
-            Format::Codex => None,
+            Format::ClaudeCode => {
+                Components::claude_code(entry, source == Source::Path(String::new()))
+            }
+            Format::Codex => Components::codex(entry),
         };
         read.push(Entry {
             name: name.to_string(),

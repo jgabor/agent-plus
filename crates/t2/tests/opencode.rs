@@ -2677,6 +2677,12 @@ fn slots_cap_concurrent_runs_and_release_on_unwind() {
     assert!(!proc_stat_in_group("42 (ap-run-process) S 40 99 99 0", 40));
 }
 
+/// A PNG of one red pixel.
+const DOT_PNG: &[u8] = b"\x89PNG\r\n\x1a\n\
+    \0\0\0\rIHDR\0\0\0\x01\0\0\0\x01\x08\x02\0\0\0\x90wS\xde\
+    \0\0\0\x0cIDATx\x9cc\xf8\xcf\xc0\0\0\x03\x01\x01\0\xc9\xfe\x92\xef\
+    \0\0\0\0IEND\xaeB`\x82";
+
 /// An `ap acp opencode` command wired to `upstream`.
 fn acp_command(scratch: &Scratch, upstream: &Path) -> Command {
     reaching(scratch.ap_command(&["acp", "opencode"]), upstream)
@@ -2705,6 +2711,7 @@ fn option_id(permission: &Value, wanted: &str) -> Option<String> {
 // spec(ap acp across harnesses): | A turn's stop reason | `end_turn`, `max_tokens`, `refusal`, or `cancelled` | `end_turn` or `cancelled` | `end_turn` or `cancelled` | `end_turn`, `refusal`, or `cancelled` |
 // spec(ap acp across harnesses): | The options of a question it asks | `allow_once` and `reject_once`, and `allow_always` when Claude Code suggests a rule, unless it says not to offer one | `allow_once` and `reject_once`, and `allow_always` when Codex offers to remember the answer for the session, or suggests a rule | `allow_once` and `reject_once` | `allow_once` and `reject_once`, and `allow_always` when OpenCode offers to save a rule |
 // spec(ap acp across harnesses): Once Antigravity or OpenCode has started its session, the commands that it lists reach the client at once, as `available_commands_update`, whether or not the client has sent a prompt.
+// spec(Turns): `ap` leaves an image, and any other content that isn't text, a link, a file, or a diff, out of a tool call, and sends the client the rest of the update, such as the call's status.
 #[test]
 fn opencode_session_takes_turn_with_tool_call_approval_diff_and_stop_reasons() {
     let scratch = Scratch::new("opencode-session");
@@ -2720,6 +2727,7 @@ fn opencode_session_takes_turn_with_tool_call_approval_diff_and_stop_reasons() {
     let project = scratch.root.join("project");
     fs::create_dir(&project).unwrap();
     fs::write(project.join("note.txt"), "old line\n").unwrap();
+    fs::write(project.join("dot.png"), DOT_PNG).unwrap();
 
     let mut acp = acp_command(&scratch, &upstream);
     let mut client = Client::start(&mut acp);
@@ -2941,7 +2949,31 @@ fn opencode_session_takes_turn_with_tool_call_approval_diff_and_stop_reasons() {
     assert_eq!(at(diff, &["oldText"]).as_deref(), Some("old line\n"));
     assert_eq!(at(diff, &["newText"]).as_deref(), Some("new line\n"));
 
-    // Turn 4: `refusal` returns `stopReason: "refusal"`.
+    // Turn 4: `read` gives the model an image, and the client sees the call
+    // end without it.
+    forget_requests(&upstream);
+    let read = calls(&[("read", &[("path", "dot.png")])]);
+    let seen = prompt_end_turn(&mut client, &session, &read);
+    let sent = requests(&upstream);
+    assert!(
+        sent.iter().any(|request| request.contains("image/png")),
+        "the model got no image: {sent:?}"
+    );
+    let ends: Vec<&Value> = (seen.iter())
+        .filter_map(|message| message.get("params")?.get("update"))
+        .filter(|update| at(update, &["status"]).as_deref() == Some("completed"))
+        .collect();
+    let [end] = ends[..] else {
+        panic!("not one completed call: {seen:?}");
+    };
+    let content = end.get("content").and_then(Value::as_array);
+    let content = content.unwrap_or_else(|| panic!("no content: {end:?}"));
+    assert!(
+        (content.iter()).all(|item| at(item, &["content", "type"]).as_deref() == Some("text")),
+        "{end:?}"
+    );
+
+    // Turn 5: `refusal` returns `stopReason: "refusal"`.
     let (refused, answer) =
         client.request("session/prompt", &prompt_params(&session, "stop: refusal"));
     assert_eq!(
@@ -2950,7 +2982,7 @@ fn opencode_session_takes_turn_with_tool_call_approval_diff_and_stop_reasons() {
         "{refused:?}\nanswer={answer:?}"
     );
 
-    // Turn 5: `max_tokens` triggers two continuations in OpenCode 2.5.1 and
+    // Turn 6: `max_tokens` triggers two continuations in OpenCode 2.5.1 and
     // ends the turn with an error while keeping the session alive.
     let (truncated, answer) = client.request(
         "session/prompt",
@@ -2965,7 +2997,7 @@ fn opencode_session_takes_turn_with_tool_call_approval_diff_and_stop_reasons() {
 
     client.hang_up();
 
-    // Turn 6 (`cancelled`): send `session/cancel` deterministically once a
+    // Turn 7 (`cancelled`): send `session/cancel` deterministically once a
     // permission request arrives, and verify `stopReason` is `cancelled`.
     let mut child = Started(
         acp_command(&scratch, &upstream)

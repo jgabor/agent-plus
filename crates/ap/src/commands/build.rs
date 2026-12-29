@@ -256,6 +256,15 @@ fn failed(message: impl fmt::Display) -> String {
     format!("ap: {}", agentfile::printable(&message.to_string()))
 }
 
+/// What `ap build` prints for `errors` in the Agentfile that it shows as
+/// `shown`, one on each line.
+fn report(shown: &str, errors: &[Error]) -> String {
+    let lines: Vec<String> = (errors.iter())
+        .map(|error| ap::format_agentfile_error(shown, error))
+        .collect();
+    lines.join("\n")
+}
+
 /// Finds the Agentfile in `dir`, or else in the current directory, and
 /// reads it. It returns the error `ap build` prints when it can't.
 pub fn locate(dir: Option<&Path>) -> Result<Located, String> {
@@ -607,7 +616,8 @@ struct Checked {
 /// pins. Reading as `ap build` does gives none, because it fetches
 /// what isn't there, and asks you to approve it. A lockfile that `ap build`
 /// can't read, or that pins an OS image it can't build with, stops it with
-/// the error `ap build` prints.
+/// what `ap build` prints: each error in the text of the Agentfile, and then
+/// the lockfile's.
 ///
 /// It never asks you anything, fetches, resolves a ref, starts `git` or a
 /// VM, connects to a host, reads a secret's value or a host variable, or
@@ -629,6 +639,21 @@ pub fn read(
     let context = &located.context;
     let dir_name = &directory_name(context);
     let (instructions, errors) = agentfile::parse_lines(&located.source, ap::adapter::reserved);
+    let lockfile = located.path.with_file_name("Agentfile.lock");
+    // `error`, which is about the lockfile, after each error in the text of
+    // the Agentfile, of which `errors` are those that parsing found.
+    let beside = |errors: Vec<Error>, error: String| {
+        let errors = with_line_errors(&instructions, errors, dir_name);
+        if errors.is_empty() {
+            return error;
+        }
+        let shown = agentfile::printable(&located.path.display().to_string());
+        format!("{}\n{error}", report(&shown, &errors))
+    };
+    let locked = match read_lock(&lockfile, context, &reach) {
+        Ok(locked) => locked,
+        Err(error) => return Err(beside(errors, error)),
+    };
     if !errors.is_empty() {
         let errors = with_line_errors(&instructions, errors, dir_name);
         return Ok(Reading {
@@ -639,8 +664,7 @@ pub fn read(
             checked: None,
         });
     }
-    let lockfile = located.path.with_file_name("Agentfile.lock");
-    let (mut lock, legacy_lock, unread) = match read_lock(&lockfile, context, &reach)? {
+    let (mut lock, legacy_lock, unread) = match locked {
         ReadLock::Missing => (Lock::default(), false, None),
         ReadLock::Read(lock, format) => (*lock, format == lock::Format::Legacy, None),
         ReadLock::Unread(why) => (Lock::default(), false, Some(why)),
@@ -677,10 +701,8 @@ pub fn read(
     }
     let model_dropped = had_model && lock.model.is_none();
     if let Some(error) = (image.iter()).find_map(|layer| layer.unsupported(Arch::HOST)) {
-        return Err(agentfile::printable(&format!(
-            "{}: {error}",
-            lockfile.display()
-        )));
+        let error = agentfile::printable(&format!("{}: {error}", lockfile.display()));
+        return Err(beside(Vec::new(), error));
     }
     let mut resolved = Resolved {
         context: context.clone(),
@@ -776,12 +798,7 @@ fn build(args: &Args) -> Result<(String, Vec<String>), String> {
     // and nothing a source named can drive your terminal, or pass for a line
     // of the approval prompt that follows.
     let at = |line: usize, message: &dyn fmt::Display| ap::diagnostic_at(&shown, line, message);
-    let report = |errors: Vec<Error>| {
-        let lines: Vec<String> = (errors.iter())
-            .map(|error| ap::format_agentfile_error(&shown, error))
-            .collect();
-        lines.join("\n")
-    };
+    let report = |errors: Vec<Error>| report(&shown, &errors);
     // Prints warnings, or with `--strict` fails on them.
     let strict = args.strict;
     let warn = |warnings: &[Error]| {

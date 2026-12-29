@@ -5823,12 +5823,12 @@ impl Drove {
     /// Checks that the host gets only a session's update, a permission
     /// request, and the answer to one of its prompts, once, and that
     /// Claude Code gets only a line of JSON each time: the request for its
-    /// commands, once, one of the host's
-    /// prompts, when it has answered the one before, a withdrawal and
-    /// interrupts after a cancel, and an answer to a request it made, once. A
-    /// prompt that Claude Code got ends at the line that ends it, and at no
-    /// other, and one that waits ends at a cancel. Its input ends once, after
-    /// the host's has, and once no prompt waits.
+    /// commands, once, one of the host's prompts, when it has answered the
+    /// one before, a withdrawal and interrupts after a cancel, and an
+    /// answer to a request it made, once. A prompt that Claude Code got
+    /// ends at the line that ends it, and at no other, and one that waits
+    /// ends at a cancel. Its input ends once, after the host's has, and
+    /// once no prompt waits.
     fn check(&mut self, input: &str, sent: Vec<guest::session::Out>) {
         for out in sent {
             match out {
@@ -6139,11 +6139,12 @@ impl Coded {
     /// request, and the answer to one of its prompts, once, and that Codex
     /// gets only a line of JSON each time: `initialize`, `initialized`,
     /// and `thread/start`, once each and in order, then requests for its
-    /// skills, a turn for one of the host's prompts when no other turn runs, an interrupt of a turn
-    /// the host cancelled, once, and an answer to a request it made, once.
-    /// A cancel ends the prompts that wait at once. Codex's input ends once,
-    /// after the host's has, once no turn runs and no prompt waits, and
-    /// nothing passes either way once the thread couldn't start.
+    /// skills, a turn for one of the host's prompts when no other turn
+    /// runs, an interrupt of a turn the host cancelled, once, and an answer
+    /// to a request it made, once. A cancel ends the prompts that wait at
+    /// once. Codex's input ends once, after the host's has, once no turn
+    /// runs and no prompt waits, and nothing passes either way once the
+    /// thread couldn't start.
     fn check(&mut self, input: &str, sent: Vec<guest::session::Out>) {
         for out in sent {
             assert!(

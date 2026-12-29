@@ -62,7 +62,7 @@ use ap::boot::{self, FromGuest, Guest, Input, Report};
 use ap::filter::Filter;
 use ap::session::{MAX_TRANSCRIPT_BYTES, ModelRecorder, SessionTranscript};
 use ap::window::Damage;
-use control::calls::{self, First};
+use control::calls::{self, First, Queue};
 use control::{Received, Start, Started};
 use guest::protocol::{
     Button, Call, Computer, Driver as GuestDriver, MAX_ACP, MAX_BODY, MAX_OUTPUT, MAX_PROMPT,
@@ -2772,9 +2772,7 @@ fn vm_owner_process() {
         },
     };
     let host = CallHost::default();
-    let (calls, taken) = mpsc::channel();
-    // Taken once the machine has ended, which ends the chain.
-    let calls = Mutex::new(Some(calls));
+    let calls = Queue::default();
     let answer = directory.join("answer").exists();
     let model_dir = directory.join("model-dir");
     let model_attack = model_dir.exists();
@@ -2856,9 +2854,7 @@ fn vm_owner_process() {
         Report::Ready(_) | Report::Exec(..) | Report::ExecTook(_) => {}
         // As a first run's `ap` takes it.
         Report::Call(id, call) => {
-            if let Some(calls) = &*calls.lock().unwrap() {
-                let _ = calls.send((id, call.clone()));
-            }
+            assert!(calls.push(id, call.clone()), "no room for call {id}");
         }
         Report::Stdout(bytes) => {
             plant(vmm, bytes);
@@ -2918,10 +2914,11 @@ fn vm_owner_process() {
     let result = thread::scope(|scope| {
         let input = &input;
         let host = &host;
+        let calls = &calls;
         scope.spawn(move || {
             let answer = |id, frames: &[u8]| input.answer_call(id, frames);
             // No one answers a called run's question here, so each says no.
-            calls::serve(host, first, taken, answer, drop);
+            calls::serve(host, first, calls, answer, drop);
         });
         let result = match (shared, model_attack || transcript.is_some()) {
             (Some(shared), _) => boot::boot_desktop(guest, Some(shared), &mut None, handle_report),
@@ -2948,7 +2945,7 @@ fn vm_owner_process() {
             }),
             (None, false) => boot::boot(guest, handle_report),
         };
-        drop(calls.lock().unwrap().take());
+        calls.end();
         result
     });
     if model_attack {

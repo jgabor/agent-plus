@@ -24,10 +24,9 @@ use acp::{Content, Error, Id, Message, Notification, Outcome, Request};
 use acp::{OptionKind, PermissionOption, RequestPermission, SessionUpdate, StopReason};
 use agentfile::Policy;
 use guest::protocol::{Call, MAX_OUTPUT, MAX_TEXT, ToGuest, frames};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::mem;
-use std::sync::mpsc::Receiver;
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Condvar, Mutex, PoisonError, Weak};
 use std::thread::{self, Scope};
 
 /// How many calls below its chain's first run a called run can be.
@@ -42,6 +41,10 @@ pub const MAX_TURN_TEXT: usize = 64 * 1024;
 /// calls it, whose guest has at most this many connections open, and a call
 /// that the guest gave up on no longer waits.
 const MAX_WAITING: usize = 64;
+/// How many entries a [`Queue`] holds: a call for each connection that the
+/// first run's guest can have open at once, and as many that the chain took
+/// and the guest has since given up on.
+pub const MAX_QUEUED: usize = 2 * MAX_WAITING;
 
 /// The run that made a call: the chain's first run, or a run that the chain
 /// called, by name.
@@ -741,15 +744,74 @@ fn keep_last(text: &mut String, part: &str) {
     }
 }
 
+/// The calls of a chain's first run that [`serve`] has yet to take, the
+/// first first. A guest can make calls, and give up on them, faster than your
+/// host answers them, so a call that it gave up on leaves the queue.
+#[derive(Default)]
+pub struct Queue {
+    queued: Mutex<Queued>,
+    changed: Condvar,
+}
+
+#[derive(Default)]
+struct Queued {
+    /// Each call with its ID, or with `None`, that the guest gave up on the
+    /// call with this ID, which the chain took before.
+    calls: VecDeque<(u32, Option<Call>)>,
+    /// Whether the first run has ended.
+    ended: bool,
+}
+
+impl Queue {
+    /// Adds the call with this ID, or with `None`, takes back the one that
+    /// the guest gave up on. Returns whether there was room, which there
+    /// always is for the calls of a guest that has at most [`MAX_WAITING`]
+    /// connections open.
+    #[must_use]
+    pub fn push(&self, id: u32, call: Option<Call>) -> bool {
+        let calls = &mut lock(&self.queued).calls;
+        if call.is_none()
+            && let Some(at) = calls.iter().position(|(queued, _)| *queued == id)
+        {
+            calls.remove(at);
+            return true;
+        }
+        let room = calls.len() < MAX_QUEUED;
+        if room {
+            calls.push_back((id, call));
+            self.changed.notify_one();
+        }
+        room
+    }
+
+    /// Ends the queue, as the first run ends, and drops what it holds,
+    /// because nothing would read an answer.
+    pub fn end(&self) {
+        let mut queued = lock(&self.queued);
+        queued.ended = true;
+        queued.calls.clear();
+        self.changed.notify_one();
+    }
+
+    /// The next entry, once there is one, or `None` once the queue ended.
+    fn next(&self) -> Option<(u32, Option<Call>)> {
+        let mut queued = (self.changed)
+            .wait_while(lock(&self.queued), |queued| {
+                queued.calls.is_empty() && !queued.ended
+            })
+            .unwrap_or_else(PoisonError::into_inner);
+        queued.calls.pop_front()
+    }
+}
+
 /// Answers the calls of the chain whose first run is `first`, which come on
-/// `calls` with their IDs, with `answer`, until `calls` ends, as it does
-/// once the first run ends. Each called run's question goes to `ask`. Then
-/// it stops each run that the chain called, and returns once each one has
-/// ended.
+/// `calls`, with `answer`, until `calls` ends. Each called run's question
+/// goes to `ask`. Then it stops each run that the chain called, and returns
+/// once each one has ended.
 pub fn serve<H: Host>(
     host: &H,
     first: First,
-    calls: Receiver<(u32, Option<Call>)>,
+    calls: &Queue,
     answer: impl Fn(u32, &[u8]) + Sync,
     ask: impl Fn(Question) + Sync,
 ) {
@@ -760,7 +822,7 @@ pub fn serve<H: Host>(
         ask,
     };
     thread::scope(|scope| {
-        for (id, call) in calls {
+        while let Some((id, call)) = calls.next() {
             driver.call(scope, Caller::First, id, call);
         }
         let effects = lock(&driver.chain).hang_up();

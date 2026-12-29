@@ -6,14 +6,14 @@ mod fake;
 
 use acp::{AgentInfo, OptionKind, Outcome, PermissionOption};
 use agentfile::{Policy, Sign};
-use control::calls::{self, Caller, Effect, First, Question, To};
+use control::calls::{self, Caller, Effect, First, MAX_QUEUED, Question, Queue, To};
 use control::{Host, Start};
 use fake::{Client, Fake, FakeRun, PATIENCE, result, said, update};
 use guest::protocol::{Call, ToGuest};
 use serde_json::{Value as Json, json};
 use std::collections::BTreeMap;
 use std::sync::Arc;
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc::{self, Receiver};
 use std::thread::{self, JoinHandle};
 
 /// A `POLICY` that allows only the agents in `allowed`.
@@ -52,7 +52,7 @@ fn first(allowed: &[&str]) -> First {
 /// calls, and the questions of the runs it called, which the test answers
 /// for whoever started the first run.
 struct Chain {
-    calls: Option<Sender<(u32, Option<Call>)>>,
+    calls: Arc<Queue>,
     answers: Receiver<(u32, Vec<u8>)>,
     answered: BTreeMap<u32, Vec<u8>>,
     questions: Receiver<Question>,
@@ -64,7 +64,8 @@ impl Chain {
     /// `allowed`.
     fn serve(fake: &Arc<Fake>, allowed: &[&str]) -> Chain {
         let first = first(allowed);
-        let (calls, received) = mpsc::channel();
+        let calls = Arc::new(Queue::default());
+        let taken = Arc::clone(&calls);
         let (answer, answers) = mpsc::channel();
         let (ask, questions) = mpsc::channel();
         let fake = fake.clone();
@@ -72,10 +73,10 @@ impl Chain {
             let answer = |id, frames: &[u8]| answer.send((id, frames.to_vec())).unwrap();
             // A test that has ended answers none, as no one does.
             let ask = |question| drop(ask.send(question));
-            calls::serve(&*fake, first, received, answer, ask);
+            calls::serve(&*fake, first, &taken, answer, ask);
         });
         Chain {
-            calls: Some(calls),
+            calls,
             answers,
             answered: BTreeMap::new(),
             questions,
@@ -85,12 +86,12 @@ impl Chain {
 
     /// The first run's guest makes `call`, whose answer has this ID.
     fn call(&self, id: u32, call: Call) {
-        self.calls.as_ref().unwrap().send((id, Some(call))).unwrap();
+        assert!(self.calls.push(id, Some(call)), "no room for call {id}");
     }
 
     /// The first run's guest gives up on its call with this ID.
     fn give_up(&self, id: u32) {
-        self.calls.as_ref().unwrap().send((id, None)).unwrap();
+        assert!(self.calls.push(id, None), "no room to give up on {id}");
     }
 
     /// The answer to the first run's call with this ID, once it has one.
@@ -117,8 +118,8 @@ impl Chain {
     }
 
     /// The first run ends.
-    fn hang_up(&mut self) {
-        drop(self.calls.take());
+    fn hang_up(&self) {
+        self.calls.end();
     }
 
     /// The first run ends, and the chain with it, once each run it called
@@ -648,6 +649,20 @@ fn the_64_calls_that_a_guest_can_have_wait_at_once_are_each_answered() {
         assert_eq!(chain.answer(id), listed);
     }
     chain.end();
+}
+
+#[test]
+fn a_queue_of_calls_that_no_one_takes_holds_no_more_than_its_limit() {
+    let calls = Queue::default();
+    let limit = MAX_QUEUED as u32;
+    assert!((1..=limit).all(|id| calls.push(id, Some(Call::List))));
+    assert!(!calls.push(limit + 1, Some(Call::List)));
+    // Nor does it hold that the guest gave up on a call it doesn't have.
+    assert!(!calls.push(limit + 1, None));
+    // A call that the guest gives up on leaves room for one more.
+    assert!(calls.push(1, None));
+    assert!(calls.push(limit + 2, Some(Call::List)));
+    assert!(!calls.push(limit + 3, Some(Call::List)));
 }
 
 #[test]

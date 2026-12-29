@@ -12,6 +12,8 @@ use std::ptr;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
+use vm_superio::Rtc;
+use vm_superio::rtc_pl031::NoEvents;
 
 /// EL1 with its own stack pointer, and every interrupt masked.
 const EL1H_MASKED: u64 = 0x3c5;
@@ -150,6 +152,7 @@ impl Vm {
         Ok(Vcpu {
             id,
             exit,
+            clock: Rtc::new(),
             _machine: Rc::clone(&self.machine),
         })
     }
@@ -196,6 +199,9 @@ pub struct Vcpu {
     id: hv_vcpu_t,
     /// Where the framework says why a run ended. It lives as long as the vCPU.
     exit: *const hv_vcpu_exit_t,
+    /// The clock that the guest reads the date from as it starts, which has the
+    /// host's time.
+    clock: Rtc<NoEvents>,
     /// A VM can't end before its vCPU.
     _machine: Rc<Machine>,
 }
@@ -233,8 +239,8 @@ impl Vcpu {
     }
 
     /// Runs the guest on this thread until it stops, or `timeout` passes. The
-    /// guest reaches `serial` as its serial port, and `bus` at every other
-    /// address outside its RAM.
+    /// guest reaches `serial` as its serial port, a clock of the vCPU's own, and
+    /// `bus` at every other address outside its RAM.
     pub fn run(
         &mut self,
         timeout: Duration,
@@ -254,12 +260,11 @@ impl Vcpu {
         bus: &mut impl Bus,
         waker: &Waker,
     ) -> io::Result<Stop> {
-        let this = &*self;
         // SAFETY: the vCPU outlives the call, and this thread made it.
         unsafe {
-            run::until_stop(Kick(this.id), deadline, waker, bus, |bus, timed_out| {
-                check("hv_vcpu_run", hv_vcpu_run(this.id))?;
-                this.handle_exit(timed_out, serial, bus)
+            run::until_stop(Kick(self.id), deadline, waker, bus, |bus, timed_out| {
+                check("hv_vcpu_run", hv_vcpu_run(self.id))?;
+                self.handle_exit(timed_out, serial, bus)
             })
         }
     }
@@ -267,7 +272,7 @@ impl Vcpu {
     /// Handles the exit that ended the last run. Returns why the vCPU stops,
     /// or `None` if the guest can go on.
     fn handle_exit(
-        &self,
+        &mut self,
         timed_out: &AtomicBool,
         serial: &mut Serial,
         bus: &mut impl Bus,
@@ -318,15 +323,22 @@ impl Vcpu {
     /// Carries out the guest's `access` to `address`, which is outside its
     /// RAM.
     fn access(
-        &self,
+        &mut self,
         access: &Access,
         address: u64,
         serial: &mut Serial,
         bus: &mut impl Bus,
     ) -> io::Result<()> {
-        let port = (address.checked_sub(boot::SERIAL))
-            .filter(|register| *register < u64::from(serial::REGISTERS))
-            .map(|register| serial::BASE + register as u16);
+        let register_of = |device, size| {
+            (address.checked_sub(device))
+                .filter(|register| *register < size)
+                .map(|register| register as u16)
+        };
+        let port = register_of(boot::SERIAL, u64::from(serial::REGISTERS))
+            .map(|register| serial::BASE + register);
+        // Each register of the clock is four bytes. An access of another size
+        // reads zeros, or does nothing.
+        let clock = register_of(boot::CLOCK, boot::CLOCK_SIZE);
         let mut data = [0; 8];
         let data = &mut data[..access.size];
         if access.write {
@@ -335,15 +347,25 @@ impl Vcpu {
                 None => 0,
             };
             data.copy_from_slice(&value.to_le_bytes()[..access.size]);
-            match port {
-                Some(port) => serial.write_port(port, data),
-                None => bus.mmio_write(address, data),
+            match (port, clock) {
+                (Some(port), _) => serial.write_port(port, data),
+                (_, Some(register)) => {
+                    if let Ok(word) = (&*data).try_into() {
+                        self.clock.write(register, word);
+                    }
+                }
+                _ => bus.mmio_write(address, data),
             }
             return Ok(());
         }
-        match port {
-            Some(port) => serial.read_port(port, data),
-            None => bus.mmio_read(address, data),
+        match (port, clock) {
+            (Some(port), _) => serial.read_port(port, data),
+            (_, Some(register)) => {
+                if let Ok(word) = (&mut *data).try_into() {
+                    self.clock.read(register, word);
+                }
+            }
+            _ => bus.mmio_read(address, data),
         }
         match access.register {
             Some(register) => self.set_register(register, access.extend(data)),

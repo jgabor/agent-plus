@@ -12,8 +12,8 @@ fn main() {
     for mount in &MOUNTS {
         system.mount(mount).expect("the init should mount");
     }
-    let now = (SystemTime::now().duration_since(UNIX_EPOCH))
-        .expect("the clock should be past 1970");
+    let now =
+        (SystemTime::now().duration_since(UNIX_EPOCH)).expect("the clock should be past 1970");
     let line = format!("test-init reached at {}\n", now.as_millis());
     // The kernel's log is polled out to the serial port, which has no
     // interrupts for a write to its own device to wait on.

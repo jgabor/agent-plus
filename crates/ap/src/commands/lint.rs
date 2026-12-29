@@ -90,7 +90,7 @@ pub fn read_agent(located: &Located) -> Result<build::Reading, String> {
     let cache = places.cache()?;
     let approved = ::store::Approvals::new(&places.root)
         .get(located.agentfile.path())
-        .map_err(|error| format!("ap: {error}"))?;
+        .map_err(|error| format!("ap: {}", output::chosen(error)))?;
     let reach = Reach::Approved(approved.map(Box::new));
     build::read(located, &places.home, Some(cache), reach, false)
 }
@@ -101,14 +101,12 @@ pub fn read_agent(located: &Located) -> Result<build::Reading, String> {
 pub fn run(args: &Args) -> u8 {
     // Findings show the Agentfile by the path `ap fmt` shows, and not the
     // path of the file that a linked Agentfile leads to.
-    let path = super::fmt::shown(args.dir.as_deref());
-    let shown = path.display();
+    let shown = super::fmt::shown(args.dir.as_deref());
     let located = match locate(args.dir.as_deref(), &shown) {
         Ok(Some(located)) => located,
         Ok(None) => {
             if args.cost {
-                let table =
-                    lint::cost::table(&[lint::cost::Row::not_checked(1, &shown.to_string())], None);
+                let table = lint::cost::table(&[lint::cost::Row::not_checked(1, &shown)], None);
                 output::print(table);
             }
             return u8::from(args.strict);

@@ -799,6 +799,66 @@ fn a_file_in_place_of_a_directory_with_an_ignored_file_gets_a_line() {
     );
 }
 
+/// From #3420: a file that the agent changed in the submodule `lib`, and
+/// each git directory of a submodule that it wrote an object in, gets a line
+/// that says it is skipped. One where it wrote only an index, or a branch
+/// named `objects/ab/c`, gets none. The files of `gone`, which the agent
+/// deleted, show as deleted.
+// spec(SHARE): Where the agent's `HEAD` holds a submodule, and a directory is in its place in the share, `ap diff` and `ap apply` skip each file the agent changed in that directory, and say why.
+// spec(SHARE): Where the agent wrote an object, such as a commit, in a submodule's git directory, `ap diff` and `ap apply` skip that directory, and say why.
+// spec(SHARE): So does a file that `ap apply` would skip, other than a git-ignored one, and the line says why.
+#[cfg(target_os = "linux")]
+#[test]
+fn what_the_agent_changed_in_a_submodule_gets_a_line() {
+    let scratch = Scratch::new("submodule");
+    let share = &scratch.share;
+    repo::run(share, &["init", "-q"]);
+    let start = repo::commit(share, "README", "hello\n", "start");
+    for path in ["lib", "gone"] {
+        let gitlink = format!("160000,{start},{path}");
+        repo::run(share, &["update-index", "--add", "--cacheinfo", &gitlink]);
+        fs::create_dir(share.join(path)).unwrap();
+        fs::write(share.join(path).join("a.c"), "yours\n").unwrap();
+    }
+    repo::run(share, &["commit", "-q", "-m", "submodules"]);
+    let (run, pending) = scratch.run("notes", 1);
+    repo::capture(share, &pending);
+    record(&pending, &base(share, "lib/a.c"));
+    write(&pending, "lib/a.c", 0o644, b"the agent's\n");
+    for path in ["gone/a.c", "gone"] {
+        record(&pending, &base(share, path));
+        record(&pending, &format!("DELETE \"{path}\""));
+    }
+    let object = format!("ab/{}", "c".repeat(38));
+    for path in [
+        &format!("lib/objects/{object}"),
+        "lib/modules/deep/objects/pack/pack-1.pack",
+        "other/index",
+        "other/refs/heads/objects/ab/c",
+    ] {
+        write(&pending, &format!(".git/modules/{path}"), 0o644, b"x");
+    }
+
+    let output = scratch.ap(&["diff", &run]);
+
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(
+        stdout(&output),
+        format!(
+            "branch ap/notes/{run} would carry 0 commits\n\
+             skipped .git/modules/lib: a submodule's commits are never applied\n\
+             skipped .git/modules/lib/modules/deep: a submodule's commits are never applied\n\
+             diff --git a/gone/a.c b/gone/a.c\n\
+             deleted file mode 100644\n\
+             --- a/gone/a.c\n\
+             +++ /dev/null\n\
+             @@ -1 +0,0 @@\n\
+             -yours\n\
+             skipped lib/a.c: it is in a submodule\n"
+        )
+    );
+}
+
 /// A commit of yours that the agent's history names, whose tree `ap diff`
 /// can't read, because the agent wrote other contents under its name, is
 /// history that can't be read, said on the first line.

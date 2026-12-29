@@ -1068,9 +1068,9 @@ pub(super) fn tool_hook_warning(event: &str) -> String {
 
 /// The build warning for the `SessionStart` hooks that the plugin `tools`
 /// keeps for Antigravity.
-pub(super) const SESSION_START_WARNING: &str = "Antigravity has its own form for a hook's answer, so the plugin `tools`'s \
-     `SessionStart` hooks still run, but one written only for another harness can't give the \
-     model context";
+pub(super) const SESSION_START_WARNING: &str = "\
+     Antigravity has its own form for a hook's answer, so the plugin `tools`'s `SessionStart` \
+     hooks still run, but one written only for another harness can't give the model context";
 
 // spec(PLUGIN under Antigravity): In a plugin rendered for Antigravity, a `SessionStart` group whose matcher, read the same way, doesn't match `startup` is left out with a build warning that names it, because Antigravity runs a `SessionStart` hook only when a conversation starts.
 // spec(PLUGIN under Antigravity): A matcher that is empty, `*`, `startup,resume`, `^startup$`, or `start.*` matches it, and `start(up)?`, which has a group inside a part, doesn't.

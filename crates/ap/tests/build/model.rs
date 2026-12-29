@@ -364,7 +364,8 @@ fn update_drops_the_model_line() {
     );
 }
 
-// spec(MODEL): When another directory has taken the place of that one since the build, `ap` adds no `MODEL` line to its lockfile, says so on standard error, and goes on with the run.
+// spec(MODEL): When another directory has taken the place of that one since the build, and its lockfile has no `MODEL` line, `ap` adds none, says so on standard error, and goes on with the run.
+// spec(MODEL): Where the lockfile there has one, the session compares the model with it.
 // spec(MODEL): A directory that you made again, such as by cloning its repository again, is another one until you build the agent again.
 #[test]
 fn a_session_adds_no_model_to_a_directory_that_replaced_the_agents() {

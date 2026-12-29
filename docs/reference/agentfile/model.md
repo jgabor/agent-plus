@@ -107,10 +107,10 @@ A session neither records nor compares a model:
   changed, and the run goes on.
 
 When another directory has taken the place of the one the agent was built
-from, `ap` adds no line to the lockfile there, and says so on standard error.
-A directory you made again, such as by cloning its repository again, is
-another one until you build the agent again. The session still compares the
-model with a line that is already there.
+from, and its lockfile has no `MODEL` line, `ap` adds none, and says so on
+standard error. The session still compares the model with a line that is
+already there. A directory you made again, such as by cloning its repository
+again, is another one until you build the agent again.
 
 ### The line and builds
 

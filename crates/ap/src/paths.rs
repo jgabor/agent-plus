@@ -108,9 +108,16 @@ impl HostPath {
     /// fails instead of following it. Read the path only through the handle.
     /// The handle is nonblocking, which matters only for a special file.
     pub fn open(&self) -> io::Result<File> {
+        self.open_with_parent().map(|(_, file)| file)
+    }
+
+    /// Opens the canonical path as `open` does, and returns the directory that
+    /// it was opened in, as `open_parent` does, and then its handle.
+    pub fn open_with_parent(&self) -> io::Result<(File, File)> {
         let (parent, name) = self.open_parent()?;
         // Nonblocking, so a FIFO can't hang it.
-        self.open_at(&parent, &name, libc::O_RDONLY | libc::O_NONBLOCK)
+        let file = self.open_at(&parent, &name, libc::O_RDONLY | libc::O_NONBLOCK)?;
+        Ok((parent, file))
     }
 
     /// Opens the directory that holds the canonical path the way `open`
@@ -413,28 +420,16 @@ pub fn directory_id(dir: &File) -> io::Result<String> {
 /// filesystem doesn't say. The standard library can't tell with musl.
 #[cfg(target_os = "linux")]
 fn created(file: &File) -> io::Result<Option<(i64, u32)>> {
-    /// The kernel's `struct statx`, which `libc` lacks for musl.
-    #[repr(C)]
-    struct Statx {
-        mask: u32,
-        _before: [u32; 19],
-        seconds: i64,
-        nanoseconds: u32,
-        _after: [u32; 41],
-    }
-    const _: () = assert!(size_of::<Statx>() == 256);
-    const STATX_BTIME: libc::c_uint = 0x800;
-    let mut stat = std::mem::MaybeUninit::<Statx>::zeroed();
+    let mut stat = std::mem::MaybeUninit::<libc::statx>::zeroed();
     // SAFETY: the descriptor is open, the name is a valid C string, and
-    // `statx` writes one `struct statx`, which is 256 bytes, through the
-    // pointer.
+    // `statx` writes one `struct statx` through the pointer.
     let read = unsafe {
         libc::syscall(
             libc::SYS_statx,
             file.as_raw_fd(),
             c"".as_ptr(),
             libc::AT_EMPTY_PATH,
-            STATX_BTIME,
+            libc::STATX_BTIME,
             stat.as_mut_ptr(),
         )
     };
@@ -443,7 +438,8 @@ fn created(file: &File) -> io::Result<Option<(i64, u32)>> {
     }
     // SAFETY: the struct started zeroed, and holds only integers.
     let stat = unsafe { stat.assume_init() };
-    Ok((stat.mask & STATX_BTIME != 0).then_some((stat.seconds, stat.nanoseconds)))
+    let created = stat.stx_btime;
+    Ok((stat.stx_mask & libc::STATX_BTIME != 0).then_some((created.tv_sec, created.tv_nsec)))
 }
 
 fn c_name(name: &[u8]) -> io::Result<CString> {

@@ -214,6 +214,7 @@ fn a_record_that_is_not_in_the_syntax_is_an_error() {
         "DIRECTORY /a\nDIRECTORY /b\n".to_string(),
         "DIRECTORY relative\n".to_string(),
         "DIRECTORY relative 7:1\n".to_string(),
+        "DIRECTORY /work/notes \"\"\nAGENTFILE /work/notes/Agentfile\n".to_string(),
         "DIRECTORY /work/notes 7:1 7:1\nAGENTFILE /work/notes/Agentfile\n".to_string(),
     ] {
         fs::write(&path, &text).unwrap();

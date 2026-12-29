@@ -734,7 +734,7 @@ fn read_record(name: &str, text: &str) -> Result<Agent, String> {
             "DIRECTORY" => match arguments.as_slice() {
                 _ if directory.is_some() => return Err(fail("a second `DIRECTORY`".to_string())),
                 [path] if path.starts_with('/') => directory = arguments.pop(),
-                [path, _] if path.starts_with('/') => {
+                [path, id] if path.starts_with('/') && !id.is_empty() => {
                     directory_id = arguments.pop();
                     directory = arguments.pop();
                 }

@@ -1730,6 +1730,12 @@ pub(crate) mod tests {
         );
         assert_eq!(fs::read_to_string(&path).unwrap(), base);
 
+        // An agent's record from before builds recorded the directory.
+        let error = super::record_model(&path, None, Harness::Claude, Some("opus"), "x");
+        let error = error.unwrap_err().to_string();
+        assert!(error.contains("build the agent again"), "{error}");
+        assert_eq!(fs::read_to_string(&path).unwrap(), base);
+
         // First session records MODEL line atomically, leaving no temp file.
         assert_eq!(
             record_model(&path, Harness::Claude, Some("opus"), "claude-opus-5-5").unwrap(),

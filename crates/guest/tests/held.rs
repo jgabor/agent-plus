@@ -266,6 +266,8 @@ fn a_connection_to_a_server_that_hasnt_started_is_shut_down_at_the_limit() {
         let (ended, running) = io::pipe().unwrap();
         let start = Instant::now();
         thread::scope(|scope| {
+            // A check that fails here closes it, which ends the wait too.
+            let _running = running;
             let ending = scope.spawn(|| held.end_after(within, each, id, ended));
             for attempt in ["first", "second"] {
                 let read = connect(&stuck).read(&mut [0]);
@@ -275,7 +277,6 @@ fn a_connection_to_a_server_that_hasnt_started_is_shut_down_at_the_limit() {
             run.begin_a_turn();
             ending.join().unwrap();
         });
-        drop(running);
         fs::remove_file(run.0.join(TRANSCRIPT)).unwrap();
     }
     assert_open(&mut to_notes);

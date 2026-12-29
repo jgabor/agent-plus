@@ -838,10 +838,10 @@ fn build(args: &Args) -> Result<(String, Vec<String>), String> {
         && old.directory != directory
         && !args.replace
     {
-        return Err(format!(
-            "ap: agent {name} was built from {}, not {directory}. If you moved it, build with `--replace` to take over the name",
+        return Err(failed(format_args!(
+            "agent {name} was built from {}, not {directory}. If you moved it, build with `--replace` to take over the name",
             old.directory
-        ));
+        )));
     }
     // The grants come from the resolutions the layers are made from, so a
     // path that changes on the host can't put what you didn't approve in a
@@ -1088,10 +1088,10 @@ fn build(args: &Args) -> Result<(String, Vec<String>), String> {
                 .and_then(|()| runs.move_pending(&name, old, new))
                 // Never `NotFound`, which says that a layer is gone.
                 .map_err(|error| {
-                    io::Error::other(format!(
+                    io::Error::other(agentfile::printable(&format!(
                         "can't move the history and pending changes of {name} from {}: {error}",
                         old.display()
-                    ))
+                    )))
                 })
         };
         match agents.record_moving(&agent_lock, &agent, args.replace, Some(held), before) {
@@ -1100,7 +1100,12 @@ fn build(args: &Args) -> Result<(String, Vec<String>), String> {
             Err(error) if error.kind() == io::ErrorKind::NotFound && use_cache => {
                 use_cache = false;
             }
-            Err(error) => return Err(failed(error)),
+            // Another build took the name, from the directory this names.
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                return Err(failed(error));
+            }
+            // This can list runs, a line each.
+            Err(error) => return Err(format!("ap: {error}")),
         }
     };
     lockfile.before = None;

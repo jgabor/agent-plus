@@ -168,7 +168,7 @@ fn line(text: &str) -> Instruction {
 /// A destination that `ap inspect --network` asks about.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Asked {
-    /// A name, on its port, if it has one. A URL also has its request: its
+    /// A name, on its port, if one is known. A URL also has its request: its
     /// scheme, and its target, from the path on.
     Name {
         name: String,
@@ -224,7 +224,7 @@ impl Asked {
                 Some(target),
             ) => Ok(Asked::Name {
                 name: host,
-                port,
+                port: Some(port.unwrap_or(scheme.port())),
                 request: Some((scheme, target)),
             }),
             (Destination::Host { name, port }, None) => Ok(Asked::Name {
@@ -251,8 +251,10 @@ impl Asked {
 
     /// Reads a remote server's URL (`http`, `https`, `ws`, or `wss`), whose
     /// host may be a name or an IP address, with its port (defaulting to the
-    /// scheme's) and its request target. `None` when the URL has no host a
-    /// `NETWORK` rule can name, such as one a `${VAR}` stands for.
+    /// scheme's) and its request target. A user before the host changes
+    /// nothing, and a port that a `${VAR}` stands for isn't known. `None` when
+    /// the URL has no host a `NETWORK` rule can name, such as one a `${VAR}`
+    /// stands for.
     pub fn url(text: &str) -> Option<Asked> {
         let (scheme, rest) = text.split_once("://")?;
         let scheme = match scheme.to_ascii_lowercase().as_str() {
@@ -261,25 +263,22 @@ impl Asked {
             _ => return None,
         };
         let (authority, target) = split_url_target(rest);
-        // Strip at most one trailing dot from a hostname or IPv4 authority so
+        let (_, host, port) = agentfile::split_authority(authority);
+        // Strip at most one trailing dot from a hostname or IPv4 address so
         // FQDN URLs match as `agentfile::normal_host` does.
-        let authority = if !authority.starts_with('[') {
-            match authority.split_once(':') {
-                Some((host, port)) => format!("{}:{port}", host.strip_suffix('.').unwrap_or(host)),
-                None => authority.strip_suffix('.').unwrap_or(authority).to_owned(),
-            }
-        } else {
-            authority.to_owned()
-        };
-        match Asked::read(&authority).ok()? {
+        let host = host.strip_suffix('.').unwrap_or(host);
+        let known = crate::adapter::references(port).is_empty();
+        let port = if known { port } else { "" };
+        let on = |port: Option<u16>| known.then(|| port.unwrap_or(scheme.port()));
+        match Asked::read(&format!("{host}{port}")).ok()? {
             Asked::Name { name, port, .. } => Some(Asked::Name {
                 name,
-                port: Some(port.unwrap_or(scheme.port())),
+                port: on(port),
                 request: Some((scheme, target)),
             }),
             Asked::Address { address, port } => Some(Asked::Address {
                 address,
-                port: Some(port.unwrap_or(scheme.port())),
+                port: on(port),
             }),
         }
     }
@@ -319,10 +318,20 @@ impl Asked {
     /// The rule that denies this destination under the network process's
     /// `args`, named as `ap inspect --network` names it, or `None` when the
     /// destination is allowed, on the guest's own loopback, or `args` can't
-    /// be read.
+    /// be read. Without a port, it is denied only when it is on every port.
     pub fn denied(&self, args: &[OsString]) -> Option<String> {
         if self.is_guest_loopback() {
             return None;
+        }
+        let (Asked::Name { port, .. } | Asked::Address { port, .. }) = self;
+        if port.is_none() {
+            let (network, _) = super::rules(args).ok()?;
+            for some in network.ports() {
+                let mut asked = self.clone();
+                let (Asked::Name { port, .. } | Asked::Address { port, .. }) = &mut asked;
+                *port = Some(some);
+                asked.denied(args)?;
+            }
         }
         // What a secret is bound to never changes which rule decides.
         let answer = answer(args, &Injection::default(), self)?;
@@ -381,10 +390,7 @@ pub fn answer(args: &[OsString], injection: &Injection, asked: &Asked) -> Option
             port,
             request,
         } => {
-            let default = request
-                .as_ref()
-                .map_or(any_port, |(scheme, _)| scheme.port());
-            let port = port.unwrap_or(default);
+            let port = port.unwrap_or(any_port);
             let request = (request.as_ref()).map(|(scheme, target)| Request {
                 scheme: *scheme,
                 target,
@@ -756,6 +762,16 @@ pub(super) mod tests {
 
         let ws = Asked::url("wss://socket.example.com:9443/ws").unwrap();
         assert_eq!(ws.host(), "socket.example.com");
+
+        // A user, and a port that only a run knows.
+        let user = Asked::url("https://me:pw@API.Example.com./v1/mcp").unwrap();
+        assert_eq!(user, named);
+        assert!(matches!(
+            Asked::url("https://api.example.com:${PORT:-8443}/mcp"),
+            Some(Asked::Name { name, port: None, .. }) if name == "api.example.com"
+        ));
+        assert_eq!(Asked::url("https://me@${MCP_HOST}:${PORT}/mcp"), None);
+        assert_eq!(Asked::url("https://api.example.com:port/mcp"), None);
 
         let ip = Asked::url("https://10.0.0.5/mcp").unwrap();
         assert_eq!(ip.host(), "10.0.0.5");

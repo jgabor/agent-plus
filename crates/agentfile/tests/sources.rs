@@ -908,6 +908,26 @@ fn a_url_needs_a_host() {
 }
 
 #[test]
+fn an_authority_splits_into_its_user_its_host_and_its_port() {
+    for (authority, split) in [
+        ("example.com", (None, "example.com", "")),
+        ("example.com:8443", (None, "example.com", ":8443")),
+        ("me@example.com.", (Some("me"), "example.com.", "")),
+        ("me:p@w@[::1]:80", (Some("me:p@w"), "[::1]", ":80")),
+        (
+            "example.com:${PORT:-80}",
+            (None, "example.com", ":${PORT:-80}"),
+        ),
+        ("user@:443", (Some("user"), "", ":443")),
+        ("[::1", (None, "[::1", "")),
+        ("[::1]80", (None, "[::1]", "80")),
+        ("", (None, "", "")),
+    ] {
+        assert_eq!(agentfile::split_authority(authority), split, "{authority}");
+    }
+}
+
+#[test]
 fn history_written_anywhere_but_last_is_an_error() {
     for line in [
         "REPO owner/a history history\n",

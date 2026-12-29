@@ -699,18 +699,8 @@ fn valid_url(url: &str) -> bool {
         return false;
     }
     let authority = &rest[..rest.find(['/', '?']).unwrap_or(rest.len())];
-    if authority.contains('@') {
+    let (None, host, port) = agentfile::split_authority(authority) else {
         return false;
-    }
-    let (host, port) = match authority.strip_prefix('[') {
-        Some(literal) => match literal.split_once(']') {
-            Some((address, port)) => (Host::V6(address), port),
-            None => return false,
-        },
-        None => {
-            let (name, port) = authority.split_at(authority.rfind(':').unwrap_or(authority.len()));
-            (Host::Name(name), port)
-        }
     };
     let port = match port {
         "" => true,
@@ -718,26 +708,24 @@ fn valid_url(url: &str) -> bool {
             digits.bytes().all(|b| b.is_ascii_digit()) && digits.parse::<u16>().is_ok()
         }),
     };
-    let loopback = match host {
-        Host::V6(address) => match address.parse::<Ipv6Addr>() {
-            Ok(address) => address.is_loopback(),
-            Err(_) => return false,
-        },
-        Host::Name(name) => {
+    let loopback = match host.strip_prefix('[') {
+        Some(literal) => {
+            let address = literal.strip_suffix(']').map(str::parse::<Ipv6Addr>);
+            let Some(Ok(address)) = address else {
+                return false;
+            };
+            address.is_loopback()
+        }
+        None => {
             let allowed = |b: u8| b.is_ascii_alphanumeric() || b"-._~%!$&'()*+,;=".contains(&b);
-            if name.is_empty() || !name.bytes().all(allowed) {
+            if host.is_empty() || !host.bytes().all(allowed) {
                 return false;
             }
-            name.eq_ignore_ascii_case("localhost")
-                || name.parse::<Ipv4Addr>().is_ok_and(|ip| ip.is_loopback())
+            host.eq_ignore_ascii_case("localhost")
+                || host.parse::<Ipv4Addr>().is_ok_and(|ip| ip.is_loopback())
         }
     };
     port && (secure || loopback)
-}
-
-enum Host<'a> {
-    Name(&'a str),
-    V6(&'a str),
 }
 
 /// An HTTP field: a name that is a token, and a value of visible

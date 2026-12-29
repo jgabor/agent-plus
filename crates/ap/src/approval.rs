@@ -28,7 +28,7 @@ use std::thread;
 
 use acp::Outcome;
 use agentfile::printable;
-use agentfile::{Error, Grants, Instruction, Location, print_argument};
+use agentfile::{Error, Grants, Instruction, Location, print_argument, split_authority};
 use control::calls::Question;
 use store::{Approvals, Subject};
 
@@ -419,12 +419,12 @@ fn openable(url: &[u8]) -> Option<&str> {
     let url = std::str::from_utf8(url).ok()?;
     let rest = url.strip_prefix("https://")?;
     let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
-    if authority.contains('@') {
+    let (None, host, _) = split_authority(authority) else {
         return None;
-    }
-    let host = match authority.strip_prefix('[') {
-        Some(literal) => literal.split_once(']')?.0,
-        None => authority.split(':').next().unwrap_or_default(),
+    };
+    let host = match host.strip_prefix('[') {
+        Some(literal) => literal.strip_suffix(']')?,
+        None => host,
     };
     (!host.is_empty()).then_some(url)
 }

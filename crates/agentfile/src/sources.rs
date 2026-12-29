@@ -322,7 +322,8 @@ fn mcp(line: usize, arguments: &[&str]) -> Result<Mcp, String> {
                 ));
             };
             let authority = rest.split(['/', '?', '#']).next().unwrap_or(rest);
-            if host_of(authority).is_empty() {
+            let (_, host, _) = split_authority(authority);
+            if host.is_empty() {
                 return Err(format!(
                     "`MCP <name> <url>` takes an `https` or `http` URL with a host, but found `{url}`"
                 ));
@@ -393,7 +394,7 @@ fn shorthand(text: &str) -> Result<Remote, String> {
 /// Reads a forge URL or a Git URL, which is `<scheme>://<rest>`.
 fn url(text: &str, scheme: &str, rest: &str) -> Result<Remote, String> {
     let (authority, path) = rest.split_once('/').unwrap_or((rest, ""));
-    let host = host_of(authority);
+    let (_, host, _) = split_authority(authority);
     let path = path.trim_end_matches('/');
     if host.is_empty() || path.is_empty() {
         return Err(format!(
@@ -529,13 +530,20 @@ fn forge(
     })
 }
 
-/// The host in a URL's authority, without its user or port.
-fn host_of(authority: &str) -> &str {
-    let host = authority.rsplit('@').next().unwrap_or(authority);
-    if host.starts_with('[') {
-        return host.split_inclusive(']').next().unwrap_or(host);
-    }
-    host.split(':').next().unwrap_or(host)
+/// A URL's authority, split into its user, if it has one, its host, and what
+/// follows the host, which is empty or `:` and a port in a URL written right.
+/// The host of an IPv6 address keeps its brackets. It checks none of them.
+pub fn split_authority(authority: &str) -> (Option<&str>, &str, &str) {
+    let (user, rest) = match authority.rsplit_once('@') {
+        Some((user, rest)) => (Some(user), rest),
+        None => (None, authority),
+    };
+    let end = match rest.starts_with('[') {
+        true => rest.find(']').map(|at| at + 1),
+        false => rest.find(':'),
+    };
+    let (host, port) = rest.split_at(end.unwrap_or(rest.len()));
+    (user, host, port)
 }
 
 /// Decodes the `%XX` escapes in a part of a URL, the URL `text`.

@@ -242,8 +242,7 @@ impl Network {
         if url || split || !named {
             return false;
         }
-        let (ports, _) = self.cases();
-        ports.iter().all(|&port| {
+        self.ports().iter().all(|&port| {
             let name = self.name_decision(&host, Scheme::Https, port, "/");
             name.unwrap_or(self.default) == Sign::Allow
                 && !self.address_decisions(port).contains(&Some(Sign::Deny))
@@ -282,7 +281,7 @@ impl Network {
             default: self.default,
             rules: [&before.rules[..], &self.rules].concat(),
         };
-        let (mut ports, _) = both.cases();
+        let mut ports = both.ports();
         ports.retain(|&port| before.rules.iter().any(|rule| rule.narrows(gone, port)));
         // Host rules decide a name that none names as the nearest one above
         // it, and a URL rule is for its own host alone. So each name here
@@ -306,6 +305,12 @@ impl Network {
                         && self.reaches(harness, &name, Some(port))
                 })
             })
+    }
+
+    /// Each port that a rule names, the schemes' own, and one that no rule
+    /// names, so that they stand for every port.
+    pub fn ports(&self) -> Vec<u16> {
+        self.cases().0
     }
 
     /// Each port and path a rule names, and one that none names, so that
@@ -521,7 +526,7 @@ pub(crate) fn decrypting(
         rules: read.rules,
     };
     let shown = |at: usize| written[at].arguments[0].as_str();
-    let (ports, _) = network.cases();
+    let ports = network.ports();
     // Each harness host that no URL rule names, each port that a name rule
     // allows it on, and each host rule it is under, in that order. `narrows`
     // checks that the rule is `+` and covers the port. It doesn't depend on

@@ -331,6 +331,8 @@ struct Exec {
     frames: VecDeque<Vec<u8>>,
     /// How many messages of its output are on their way to `ap exec`.
     unread: usize,
+    /// The guest said how it ended.
+    ended: bool,
     /// `ap exec` is gone.
     hung_up: bool,
 }
@@ -396,6 +398,7 @@ impl Input {
                 execs.insert(id, exec);
             }
             (ToGuest::Exec(_) | ToGuest::Connect(_), Some(_)) | (_, None) => return Ok(()),
+            (_, Some(exec)) if exec.ended => return Ok(()),
             (_, Some(exec)) => exec.frames.push_back(frame),
         }
         drop(execs);
@@ -1670,8 +1673,11 @@ impl<'vm, F: FnMut(FromGuest), I: Line> Machine<'vm, F, I> {
 
     /// Gives each new command beside the harness a connection, passes on
     /// what was sent to each, and reports what each has done, as far as its
-    /// window allows. The connection of a command whose `ap exec` is gone is
-    /// reset, because a close would wait for the command to read its input.
+    /// window allows. The connection of a command that ended is closed once
+    /// `ap run` has written all its output, because the guest holds the
+    /// harness's status until a forwarded connection's is. The connection of
+    /// a command whose `ap exec` is gone is reset, because a close would wait
+    /// for the command to read its input.
     fn serve_execs(&mut self) {
         let Some(input) = self.input else {
             return;
@@ -1708,8 +1714,14 @@ impl<'vm, F: FnMut(FromGuest), I: Line> Machine<'vm, F, I> {
                 exec.frames.pop_front();
                 reports.push(ExecReport::Took(*id));
             }
-            if let Some(end) = receive_exec(vsock, *connection, frame, exec, *id, &mut reports) {
+            if !exec.ended
+                && let Some(end) = receive_exec(vsock, *connection, frame, exec, *id, &mut reports)
+            {
                 reports.push(ExecReport::Message(*id, end));
+                exec.ended = true;
+                exec.frames.clear();
+            }
+            if exec.ended && exec.unread == 0 {
                 ended.push((*id, false));
             }
         }
@@ -3956,6 +3968,9 @@ mod tests {
             Seen::Exec(7, ToHost::Stderr(b"e".to_vec())),
         ];
         assert_eq!(driver.seen(), expected);
+        for _ in &output {
+            input.exec_taken(7);
+        }
 
         driver.say(COMMAND, EXEC_PORT, &[ToHost::Exited(4)]);
         driver.woken();
@@ -3980,6 +3995,41 @@ mod tests {
         assert_eq!(driver.seen(), [one()]);
         driver.woken();
         assert_eq!(driver.seen(), []);
+    }
+
+    // spec(PORT): When the harness exits, the run's end waits for what the server sent on each forwarded connection to reach your client, for 5 seconds at most.
+    #[test]
+    fn a_forwarded_connection_is_hung_up_on_only_once_the_client_has_its_answer() {
+        let memory = memory();
+        let input = Input::new([-1, -1]);
+        let mut driver = started(&memory, &input);
+        driver.connect(COMMAND, EXEC_PORT);
+        input.send_exec(7, &ToGuest::Connect(80)).unwrap();
+        driver.woken();
+        driver.seen();
+
+        let answer = [ToHost::Stdout(b"a".to_vec()), ToHost::Stdout(b"b".to_vec())];
+        driver.say(COMMAND, EXEC_PORT, &answer);
+        driver.say(COMMAND, EXEC_PORT, &[ToHost::Exited(0)]);
+        driver.woken();
+        let [a, b] = answer.map(|message| Seen::Exec(7, message));
+        assert_eq!(driver.seen(), [a, b, Seen::Exec(7, ToHost::Exited(0))]);
+
+        // The guest holds the harness's status until the host hangs up, and
+        // gets nothing more meanwhile.
+        driver.received(COMMAND);
+        input.send_exec(7, &ToGuest::EndOfInput).unwrap();
+        for _ in 0..2 {
+            assert!(!driver.shut_down(COMMAND));
+            input.exec_taken(7);
+            driver.woken();
+        }
+        assert!(driver.shut_down(COMMAND));
+        assert!(!driver.was_reset(COMMAND));
+        assert!(input.execs().is_empty());
+        // The end was reported once.
+        assert_eq!(driver.seen(), []);
+        assert_eq!(driver.received(COMMAND), b"");
     }
 
     #[test]

@@ -1472,8 +1472,10 @@ impl Execs {
     /// Relays `connection` to `port` on the guest's loopback, as a command
     /// is relayed to its `ap exec`, and reads none of what passes. Once
     /// `connection` ends what it sends, the guest's end does too, and the
-    /// relay lasts until the guest's connection ends. If `connection` fails,
-    /// the guest's connection is reset.
+    /// relay lasts until the guest's connection ends, and `connection` has
+    /// all it sent. The guest holds the harness's status until then, so the
+    /// run doesn't end first. If `connection` fails, the guest's connection
+    /// is reset.
     fn forward(self: Arc<Execs>, connection: TcpStream, port: u16) {
         let Ok(mut writer) = connection.try_clone() else {
             return;
@@ -1514,9 +1516,11 @@ impl Execs {
                 Err(_) => break false,
             }
         };
-        if ended && window.take() && self.send(id, END_OF_INPUT, &[]).is_ok() {
-            let _ = writing.join();
+        if !(ended && window.take() && self.send(id, END_OF_INPUT, &[]).is_ok()) {
+            // Nothing more is awaited, so the writer ends after what it has.
+            self.clients().remove(&id);
         }
+        let _ = writing.join();
         self.clients().remove(&id);
         let _ = self.send(id, HUNG_UP, &[]);
     }
@@ -3907,6 +3911,36 @@ mod tests {
         assert_eq!(for_exec(&mut run), (id, END_OF_INPUT, Vec::new()));
         reset(browser);
         assert_eq!(for_exec(&mut run), (id, HUNG_UP, Vec::new()));
+    }
+
+    // spec(PORT): When the harness exits, the run's end waits for what the server sent on each forwarded connection to reach your client, for 5 seconds at most.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_relay_hangs_up_on_the_guest_only_once_the_client_has_the_last_answer() {
+        let (execs, mut run) = execs();
+        // A guard against a hang, far past the slowest run.
+        let guard = Some(Duration::from_secs(60));
+        run.set_read_timeout(guard).unwrap();
+        let (listener, port, _) = callback();
+        execs.forward_one(listener, port, CALLBACK_WAIT);
+        let mut browser = TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port)).unwrap();
+        browser.set_read_timeout(guard).unwrap();
+        let (id, tag, _) = for_exec(&mut run);
+        assert_eq!(tag, EXEC);
+        // More than the sockets hold, so the writer waits for the browser,
+        // which reads nothing yet.
+        let answer = vec![b'a'; 32 << 20];
+        execs.deliver(id, STDOUT, answer.clone());
+        execs.deliver(id, EXITED, vec![0]);
+        // The relay finds the guest's end when the browser ends its request,
+        // so it has nothing left to pass on.
+        browser.shutdown(Shutdown::Write).unwrap();
+        let hearing = thread::spawn(move || [for_exec(&mut run), for_exec(&mut run)]);
+        let mut received = Vec::new();
+        browser.read_to_end(&mut received).unwrap();
+        assert!(received == answer, "{} bytes came", received.len());
+        let heard = hearing.join().unwrap();
+        assert_eq!(heard, [TAKEN, HUNG_UP].map(|tag| (id, tag, Vec::new())));
     }
 
     /// This thread, as [`waits_for_a_child`] names it.

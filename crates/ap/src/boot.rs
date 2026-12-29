@@ -2506,8 +2506,15 @@ impl Channel for Host {
         ToHost::Ready(release.trim_ascii().to_vec())
             .write(&mut channel)
             .map_err(protocol_failed)?;
-        agent::serve(&mut channel, Some(linux::connect_to_host), resolved)
-            .map_err(protocol_failed)?;
+        let save_lock =
+            |file: &guest::protocol::GuestFile| crate::adapter::claude::save_lock(&file.path);
+        agent::serve(
+            &mut channel,
+            Some(linux::connect_to_host),
+            resolved,
+            save_lock,
+        )
+        .map_err(protocol_failed)?;
         // The host hangs up only once it has what the init last sent. Until
         // then the guest's kernel can still hold it, queued for a worker
         // that the power-off never runs.

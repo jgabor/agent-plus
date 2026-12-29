@@ -58,6 +58,9 @@ pub const CONFIG_DIR_VARIABLE: &str = "CLAUDE_CONFIG_DIR";
 /// [`CONFIG_DIR_VARIABLE`] names [`super::CLAUDE_CONFIG_DIR`], as a run with
 /// `AUTH login` has it.
 pub const LOGIN_STATE: &str = "/home/agent/.claude/.claude.json";
+/// The directory Claude Code 2.1.323 makes as its lock while it saves
+/// [`LOGIN_STATE`].
+const LOGIN_STATE_LOCK: &str = "/home/agent/.claude/.claude.json.lock";
 /// The skill name Claude Code keeps for the skills it downloads from
 /// claude.ai, so it skips a skill you author with it, as
 /// <https://code.claude.com/docs/en/skills> says.
@@ -306,6 +309,13 @@ pub fn added(state: &[u8], run: &[u8], directory: &str) -> Option<Vec<u8>> {
     let approved = approving(&mut state, &keys)?;
     (trusted || approved)
         .then(|| format!("{}{after}", json::text(&state, Layout::Indented)).into_bytes())
+}
+
+/// The lock for saving the file at the guest path `path`, if another run can
+/// save it too. Only the runs of an agent with `AUTH login` share a state, in
+/// [`LOGIN_STATE`]. `PERSIST home` keeps [`STATE`], for one run at a time.
+pub fn save_lock(path: &[u8]) -> Option<&'static str> {
+    (path == LOGIN_STATE.as_bytes()).then_some(LOGIN_STATE_LOCK)
 }
 
 /// Approves each of `keys` in `state`, after the keys it approves already,

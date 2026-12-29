@@ -6313,7 +6313,7 @@ fn auth_login_trusts_the_working_directory_in_a_kept_claude_json() {
 // before it adds to the one it finds, which changes the time of the directory
 // that keeps them. So the first run saves only once the second has come that
 // far.
-// spec(PERSIST under Claude Code): With `AUTH login`, a run that has something to add there takes Claude Code's lock for saving the file first, so it never undoes what another run just saved.
+// spec(PERSIST under Claude Code): With `AUTH login`, a run that has something to add to a kept `.claude.json` takes Claude Code's lock for saving it first, so it never undoes what another run just saved.
 #[test]
 fn a_run_that_starts_keeps_what_another_run_saves_in_claude_json() {
     let scratch = scratch("login-save");

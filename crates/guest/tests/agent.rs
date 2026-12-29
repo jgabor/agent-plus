@@ -19,7 +19,7 @@ static TURN: Mutex<()> = Mutex::new(());
 
 fn serve(channel: &mut impl Split) -> Result<(), ProtocolError> {
     let _turn = TURN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    agent::serve(channel, None, |_, _, _| None)
+    agent::serve(channel, None, |_, _, _| None, |_| None)
 }
 
 /// Fails the test instead of the machine when a program floods the channel.

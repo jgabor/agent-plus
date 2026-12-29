@@ -1367,9 +1367,9 @@ fn antigravity_lists_a_translated_plugin_as_its_own_import_does() {
                 {"matcher": "Edit|Write", "hooks": [
                     {"type": "command", "command": "touch /home/agent/fired/edit; echo '{}'"}]}],
             "SessionStart": [{"hooks": [
-                {"type": "command", "command": "touch /home/agent/fired/plain; echo Plain context."},
-                {"type": "command", "command": "touch /home/agent/fired/added; echo '{\"hookSpecificOutput\": {\"hookEventName\": \"SessionStart\", \"additionalContext\": \"Added context.\"}}'"},
-                {"type": "command", "command": "echo '{\"injectSteps\": [{\"systemMessage\": {\"systemMessage\": \"Injected context.\"}}]}'"}]}],
+                {"type": "command", "command": "touch /tmp/plain; echo Plain context."},
+                {"type": "command", "command": "touch /tmp/added; echo '{\"hookSpecificOutput\": {\"hookEventName\": \"SessionStart\", \"additionalContext\": \"Added context.\"}}'"},
+                {"type": "command", "command": "until [ -e /tmp/plain ] && [ -e /tmp/added ]; do sleep 0.1; done; echo '{\"injectSteps\": [{\"systemMessage\": {\"systemMessage\": \"Injected context.\"}}]}'"}]}],
             "Stop": [{"hooks": [
                 {"type": "command", "command": "${CLAUDE_PLUGIN_ROOT}/stop.sh"}]}]}}"#,
     );
@@ -1485,20 +1485,20 @@ fn antigravity_lists_a_translated_plugin_as_its_own_import_does() {
     assert!(asked.contains(&format!("Review it {own}")), "{asked}");
 
     // Of what the `SessionStart` hooks wrote, only the answer in Antigravity's
-    // own form reached the model.
+    // own form reached the model. That hook waits in its VM for the other two
+    // to run.
     let reached = |context: &str| seen.iter().any(|request| request.contains(context));
     assert!(reached("Injected context."), "{seen:?}");
     for context in ["Plain context.", "Added context."] {
         assert!(!reached(context), "{context} {seen:?}");
     }
 
-    // Those hooks ran, and that call fired the ones on Claude Code's `Task`,
-    // and no other.
+    // That call fired the hooks on Claude Code's `Task`, and no other.
     let mut names: Vec<_> = (fs::read_dir(&fired).unwrap())
         .map(|hook| hook.unwrap().file_name())
         .collect();
     names.sort();
-    assert_eq!(names, ["added", "plain", "task", "task-exit"]);
+    assert_eq!(names, ["task", "task-exit"]);
     // They got the call in Antigravity's form, and not in Claude Code's.
     let given = fs::read_to_string(fired.join("task")).unwrap();
     let given = json::parse(&given).unwrap_or_else(|| panic!("{given}"));

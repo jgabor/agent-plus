@@ -13,7 +13,11 @@ mod screen;
 
 /// The compositor's input events, which a probe only parses.
 #[path = "../../compositor/src/input.rs"]
-#[expect(dead_code, reason = "a probe reads events, and doesn't handle them")]
+#[expect(
+    dead_code,
+    unused_imports,
+    reason = "a probe reads events, and doesn't handle them"
+)]
 mod input;
 
 const CARD: &str = "/dev/dri/card0";

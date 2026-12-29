@@ -745,6 +745,13 @@ fn the_description_is_read_from_the_front_matter() {
         Some("Use this: now")
     );
     assert_eq!(&odd[skill::body(odd.as_bytes())..], "# pdf\n");
+    // In one that the specification takes, it is the text that `find` gives.
+    for (value, text) in [("~", "~"), ("null", "null"), ("\"a:\tb\"", "a:\tb")] {
+        let file = format!("---\nname: pdf\ndescription: {value}\n---\n");
+        let found = skill::find("pdf", ["SKILL.md"], &[], |_| Ok(file.as_bytes())).unwrap();
+        assert_eq!(found[0].description, text);
+        assert_eq!(skill::description(file.as_bytes()).as_deref(), Some(text));
+    }
     for missing in [
         "# pdf\n",
         "---\nname: pdf\n---\n",

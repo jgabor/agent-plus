@@ -9,6 +9,7 @@ use compositor::input::{ABS_X, ABS_Y, EV_ABS, EV_KEY, EV_SYN, Event, SYN_REPORT}
 use guest::mcp::{self, Carried};
 use guest::protocol::{Point, ToCompositor, Window};
 use smithay::input::keyboard::{Keycode, xkb};
+use smithay::reexports::rustix::fs::{MemfdFlags, memfd_create};
 use smithay::reexports::rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
 use std::fs::File;
 use std::io::{self, Read, Write};
@@ -1905,6 +1906,38 @@ fn the_compositor_drops_a_connection_it_has_no_thread_for_and_serves_the_rest() 
     }
     let compositor = Compositor::start("compositor-no-thread");
     let directory = &compositor.directory.link;
+    let limit = no_thread();
+    dropped(&directory.join(guest::agent::ACCESSIBILITY_BUS));
+    setrlimit(Resource::Nproc, limit).unwrap();
+    let mut window = Opened::new(&compositor, "after", None);
+    window.show(&directory.join("after"), 4, 4, 0);
+    assert_eq!(titles(&compositor), ["after"]);
+    compositor.stop();
+}
+
+/// Smithay starts a thread as the first pool of its process goes away.
+#[test]
+fn the_compositor_serves_on_when_its_first_pool_goes_away_and_no_thread_can_start() {
+    if !alone("the_compositor_serves_on_when_its_first_pool_goes_away_and_no_thread_can_start") {
+        return;
+    }
+    let compositor = Compositor::start("compositor-no-pool-thread");
+    let mut first = Opened::new(&compositor, "first", None);
+    let limit = no_thread();
+    let memory = memfd_create("pool", MemfdFlags::CLOEXEC).unwrap();
+    let pool = (first.shm).create_pool(memory.as_fd(), 4, &first.handle, ());
+    pool.destroy();
+    first.queue.roundtrip(&mut first.client).unwrap();
+    let mut second = Opened::new(&compositor, "second", None);
+    second.show(&compositor.directory.link.join("second"), 4, 4, 0);
+    assert_eq!(titles(&compositor), ["second"]);
+    setrlimit(Resource::Nproc, limit).unwrap();
+    compositor.stop();
+}
+
+/// Keeps this process from starting a thread, and returns its limit on them
+/// as it was.
+fn no_thread() -> Rlimit {
     let limit = getrlimit(Resource::Nproc);
     let none = Rlimit {
         current: Some(0),
@@ -1914,12 +1947,7 @@ fn the_compositor_drops_a_connection_it_has_no_thread_for_and_serves_the_rest() 
     // Root has no such limit, so this can't run as root.
     let started = thread::Builder::new().spawn(|| {});
     assert!(started.is_err(), "a thread started past the limit");
-    dropped(&directory.join(guest::agent::ACCESSIBILITY_BUS));
-    setrlimit(Resource::Nproc, limit).unwrap();
-    let mut window = Opened::new(&compositor, "after", None);
-    window.show(&directory.join("after"), 4, 4, 0);
-    assert_eq!(titles(&compositor), ["after"]);
-    compositor.stop();
+    limit
 }
 
 /// Connects to `socket`, checks that the compositor drops the connection,

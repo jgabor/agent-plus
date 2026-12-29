@@ -39,9 +39,10 @@
 //! draws them with it, and tells them when to draw their next frame, as it
 //! tells the window. A popup goes where its positioner puts it, over the
 //! window's older ones. One that wouldn't fit on the screen there flips,
-//! slides, or shrinks, as far as its positioner allows, when it opens and
-//! when its app repositions it. One that asks for a grab, as a menu does,
-//! raises its window, and has the keyboard until it closes, through
+//! slides, or shrinks, as far as its positioner allows, when it opens, when
+//! its app repositions it, and, if its positioner is reactive, when its
+//! window or the popup it opened from moves. One that asks for a grab, as a
+//! menu does, raises its window, and has the keyboard until it closes, through
 //! Smithay's grabs. The compositor dismisses it once a click is outside its
 //! window, or another window gets the keyboard.
 //!
@@ -1742,6 +1743,7 @@ impl State {
             at.0.set((x, y).into());
         }
         self.place(&window);
+        self.refit(&window);
         Ok(())
     }
 
@@ -1775,6 +1777,24 @@ impl State {
         // An error means XWayland has gone, and the window with it.
         if let Some(x11) = window.x11_surface() {
             let _ = x11.configure(Rectangle::new(to, x11.geometry().size));
+        }
+    }
+
+    /// Fits each open popup of `window` whose positioner is reactive to the
+    /// screen again, now that the window or a popup of it may have moved, and
+    /// tells its app when that changes the popup's place or size.
+    fn refit(&self, window: &Window) {
+        for (popup, _) in self.popups_of(window) {
+            let PopupKind::Xdg(popup) = popup else {
+                continue;
+            };
+            let positioner = popup.with_pending_state(|state| state.positioner);
+            if positioner.reactive && popup.is_initial_configure_sent() {
+                self.position(&popup, positioner);
+                // An error means that its app hasn't drawn it since it made
+                // the positioner reactive, and it is fitted once it does.
+                let _ = popup.send_pending_configure();
+            }
         }
     }
 
@@ -3040,6 +3060,7 @@ impl CompositorHandler for State {
         // window's surfaces moved.
         (self.damage).extend(reported.into_iter().map(|area| (surface.clone(), area)));
         self.place(&window);
+        self.refit(&window);
         self.show(&window);
         self.committed = true;
     }

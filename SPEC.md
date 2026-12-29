@@ -1676,7 +1676,7 @@ it, and stay commands.
   if that fits.
 - Where a `tool_call_update` of Antigravity's or OpenCode's is longer than
   4 MiB, `ap` sends one with only the call's ID and status in its place, if it
-  has a status.
+  has a status and no ID in it is longer than 4 KiB.
 - A harness's question that nests more than 64 arrays and objects deep once
   its adapter has translated it is answered as no.
 - `_ap/agents` answers with `agents`, an array with an object for each agent

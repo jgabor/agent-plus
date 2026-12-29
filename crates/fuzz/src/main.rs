@@ -5352,7 +5352,7 @@ fn pass_through_input(input: &str) -> (usize, bool) {
                 driver.host_message(message.as_bytes())
             }
             None if line.contains('%') => {
-                pass_through_long(&mut driver, line, passed.opened && !passed.failed)
+                pass_through_long(&mut driver, line, passed.named && !passed.failed)
             }
             None => {
                 passed.harness_says(line);
@@ -5388,7 +5388,7 @@ fn unlimited(line: &str) -> Option<acp::Value> {
 }
 
 /// The ID of each tool call that `sent` gives a status, and that status, where
-/// `sent` is what a driver sent the host for a line that is too long. It
+/// `sent` is what a translating driver sent for a line that is too long. It
 /// says nothing else of the call, whose start showed more.
 fn statuses(sent: &[guest::session::Out]) -> Vec<(String, acp::ToolStatus)> {
     let status = |out: &guest::session::Out| {
@@ -5418,16 +5418,17 @@ fn statuses(sent: &[guest::session::Out]) -> Vec<(String, acp::ToolStatus)> {
 }
 
 /// Gives the pass-through driver `line` from the harness, [`lengthened`], and
-/// returns what it sends the host: the ID and status of the call that a
-/// `tool_call_update` gives a status, once the session is `open`, and nothing
-/// for any other message. The harness gets the one answer to a request, a no
-/// to a permission request and an error to any other, unless its ID leaves an
-/// answer no room. The driver doesn't check that all of a line this long is
-/// JSON, so one that isn't may get an answer or end a call too.
+/// returns what it sends the host: only the ID and status of the call that a
+/// `tool_call_update` gives a status, if the harness has `named` its session,
+/// and nothing for any other message. The harness gets the one answer to a
+/// request, a no to a permission request and an error to any other, unless
+/// its ID leaves an answer no room. The driver doesn't check that all of a
+/// line this long is JSON, so one that isn't may get an answer or give a
+/// status too.
 fn pass_through_long(
     driver: &mut guest::session::PassThrough,
     line: &str,
-    open: bool,
+    named: bool,
 ) -> Vec<guest::session::Out> {
     let long = lengthened(line);
     let (first, second) = long.as_bytes().split_at(long.len() / 2);
@@ -5435,26 +5436,42 @@ fn pass_through_long(
     sent.extend(driver.harness_output(&[second, b"\n"].concat()));
     let (host, harness): (Vec<_>, Vec<_>) =
         (sent.into_iter()).partition(|out| matches!(out, guest::session::Out::Host(_)));
-    let ended = statuses(&host);
-    assert_eq!(ended.len(), host.len(), "{line:?}");
-    // The line with a gap that leaves it short enough to read. What changes
-    // with the gap has the gap in it, so it is too long to keep.
+    let updates: Vec<_> = (host.iter())
+        .map(|out| match out {
+            guest::session::Out::Host(message) => acp::read(message),
+            other => panic!("{other:?} for {line:?}"),
+        })
+        .collect();
+    // The line with a gap that leaves it short enough to read. An ID that
+    // changes with the gap has the gap in it, so it is too long to keep.
     let short = |gap: &str| acp::read(line.replacen('%', gap, 1).as_bytes());
-    let named = |message: &_| match message {
+    let status = |message: &_| match message {
         Ok(acp::Message::Notification(acp::Notification::Update {
             session_id,
             update: acp::SessionUpdate::ToolCallUpdate(call),
-        })) => Some((session_id.clone(), call.id.clone(), call.status)),
+        })) if call.status.is_some() => {
+            let only = acp::ToolCallUpdate {
+                id: call.id.clone(),
+                status: call.status,
+                ..acp::ToolCallUpdate::default()
+            };
+            let update = acp::Notification::Update {
+                session_id: session_id.clone(),
+                update: acp::SessionUpdate::ToolCallUpdate(only),
+            };
+            Some(Ok(acp::Message::Notification(update)))
+        }
         _ => None,
     };
     let read = short(" ");
-    match named(&read).filter(|call| named(&short("  ")).as_ref() == Some(call)) {
-        Some((_, id, Some(status))) if open => assert_eq!(ended, [(id, status)], "{line:?}"),
-        Some((_, id, Some(status))) => {
-            assert!(ended.is_empty() || ended == [(id, status)], "{line:?}");
-        }
-        _ if read.is_ok() => assert_eq!(ended, [], "{line:?}"),
-        _ => assert!(ended.len() <= 1, "{line:?}"),
+    let expected =
+        status(&read).filter(|only| named && status(&short("  ")).as_ref() == Some(only));
+    // In a line this short, no ID is too long without the gap.
+    if read.is_ok() && line.len() <= 4 << 10 {
+        assert_eq!(updates, Vec::from_iter(expected), "{line:?}");
+    } else {
+        let only = |sent| status(sent).as_ref() == Some(sent);
+        assert!(updates.len() <= 1 && updates.iter().all(only), "{line:?}");
     }
     let answers: Vec<_> = (harness.iter())
         .map(|out| match out {
@@ -5502,6 +5519,9 @@ struct PassedThrough {
     /// whether that answer named a session.
     new_session: Option<acp::Id>,
     named: bool,
+    /// The ID of the last `session/set_mode` or `session/set_config_option`,
+    /// until the harness answers it. A refusal ends the session.
+    setting: Option<acp::Id>,
     mode_set: bool,
     /// Whether the harness's session has opened (a prompt, question, model, or
     /// end has crossed after setup). An update can cross before that.
@@ -5550,6 +5570,10 @@ impl PassedThrough {
                 self.named = result.is_ok_and(|result| {
                     acp::Answer::read(acp::Method::NewSession, &result).is_ok()
                 });
+            }
+            Ok(acp::Message::Response { id, result }) if self.setting.as_ref() == Some(&id) => {
+                self.setting = None;
+                self.named &= result.is_ok();
             }
             _ => {}
         }
@@ -5623,15 +5647,16 @@ impl PassedThrough {
                             self.new_session = Some(id);
                         }
                         Ok(acp::Message::Request {
+                            id,
                             request: acp::Request::SetMode { .. },
-                            ..
                         }) if !self.failed && self.new_sessions > 0 && !self.mode_set => {
                             self.mode_set = true;
+                            self.setting = Some(id);
                         }
                         Ok(acp::Message::Request {
+                            id,
                             request: acp::Request::SetConfigOption { .. },
-                            ..
-                        }) if !self.failed && self.new_sessions > 0 => {}
+                        }) if !self.failed && self.new_sessions > 0 => self.setting = Some(id),
                         Ok(acp::Message::Request {
                             request: acp::Request::Prompt { .. },
                             ..
@@ -11485,14 +11510,18 @@ mod tests {
     }
 
     #[test]
-    fn the_long_pass_through_corpus_reaches_the_host_only_with_the_short_update() {
+    fn the_long_pass_through_corpus_reaches_the_host_only_with_a_short_update_or_a_status() {
         let target = (TARGETS.iter())
             .find(|t| t.name == "pass-through-long")
             .unwrap();
         let passed: Vec<_> = (target.corpus.iter())
             .map(|input| pass_through_input(input))
             .collect();
-        assert_eq!(passed, [(1, false), (0, false), (0, false), (0, false)]);
+        // The update after a question. Then two calls' ends.
+        assert_eq!(
+            passed,
+            [(1, false), (0, false), (0, false), (0, false), (2, false)]
+        );
     }
 
     #[test]
@@ -11549,14 +11578,6 @@ mod tests {
         assert_eq!(
             codex,
             [(5, true), (3, true), (3, true), (0, false), (0, false)]
-        );
-        let passed: Vec<_> = (corpus("pass-through-long").iter())
-            .map(|input| pass_through_input(input))
-            .collect();
-        // The update after a question. Then two calls' ends.
-        assert_eq!(
-            passed,
-            [(1, false), (0, false), (0, false), (0, false), (2, false)]
         );
     }
 

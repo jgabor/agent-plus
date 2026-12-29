@@ -5,7 +5,10 @@
 //! Its tests read the whole tree, because they build guest programs with
 //! cargo.
 
-use acp::{Content, Error, Id, Message, Notification, Request, VERSION};
+use acp::{
+    Content, Error, Id, Message, Notification, Request, SessionUpdate, ToolCallUpdate, ToolStatus,
+    VERSION,
+};
 use extensions::json;
 use guest::protocol::{ConfigKey, ConfigSetting, PassThroughConfig, Servers};
 use guest::session::{self, Drive, Out, PassThrough};
@@ -332,6 +335,8 @@ fn a_request_too_long_to_pass_on_is_answered_without_the_host() {
         data: None,
     });
     let ask = r#""method":"session/request_permission""#;
+    let (open, close) = ("[".repeat(63), "]".repeat(63));
+    let zeros = ",0".repeat(acp::MAX_MESSAGE);
     let nested = r#"{"id":1,"method":"no","text":"\\\"}],\"id\":2,[{"}"#;
     let mut driver = opened();
     for (request, id, result) in [
@@ -371,6 +376,25 @@ fn a_request_too_long_to_pass_on_is_answered_without_the_host() {
             Id::Number(7),
             &refused,
         ),
+        // Params as deep as a message may nest, and ones that would be too
+        // long by themselves, are left out like any others.
+        (
+            format!(r#"{{"jsonrpc":"2.0","id":8,{ask},"params":{open}"{long}"{close}}}"#),
+            Id::Number(8),
+            &cancelled,
+        ),
+        (
+            format!(r#"{{"jsonrpc":"2.0","id":9,{ask},"params":[0{zeros}]}}"#),
+            Id::Number(9),
+            &cancelled,
+        ),
+        (
+            format!(
+                r#"{{"jsonrpc":"2.0","id":10,{ask},"params":{{"id":"{long}","update":{{"id":"{long}"}}}}}}"#
+            ),
+            Id::Number(10),
+            &cancelled,
+        ),
     ] {
         // It comes in parts, as a pipe gives it, and what follows it is
         // read as ever.
@@ -399,6 +423,77 @@ fn a_request_too_long_to_pass_on_is_answered_without_the_host() {
     ] {
         assert_eq!(driver.harness_output(format!("{quiet}\n").as_bytes()), []);
     }
+}
+
+// spec(Messages): Where a `tool_call_update` of Antigravity's or OpenCode's is longer than 4 MiB, `ap` sends one with only the call's ID and status in its place, if it has a status and no ID in it is longer than 4 KiB.
+#[test]
+fn a_tool_call_ends_when_the_update_that_ends_it_is_too_long() {
+    let long = "a".repeat(acp::MAX_MESSAGE);
+    let update = |update: &str| {
+        format!(
+            r#"{{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":"harness","update":{update}}}}}"#
+        )
+    };
+    let diff = format!(r#"[{{"type":"diff","path":"/w/a","oldText":"{long}","newText":"b"}}]"#);
+    // As OpenCode 2.5.1 and Antigravity 1.5.30 order an edit's members, and
+    // with what only looks like the call's own status and ID around them.
+    let opencode = update(&format!(
+        r#"{{"sessionUpdate":"tool_call_update","toolCallId":"c","status":"completed","locations":[{{"path":"/w/a"}}],"content":{diff},"rawOutput":{{"status":"failed"}}}}"#
+    ));
+    let antigravity = update(&format!(
+        r#"{{"sessionUpdate":"tool_call_update","toolCallId":"c","name":"edit_file","args":{{"toolCallId":"d"}},"status":"failed","kind":"edit","rawInput":{{"status":"pending"}},"content":{diff}}}"#
+    ));
+    let running = opencode.replacen("completed", "in_progress", 1);
+    let mut driver = opened();
+    for (line, status) in [
+        (&running, ToolStatus::InProgress),
+        (&opencode, ToolStatus::Completed),
+        (&antigravity, ToolStatus::Failed),
+    ] {
+        // It comes in parts, as a pipe gives it.
+        let line = format!("{line}\n");
+        let sent: Vec<_> = (line.as_bytes().chunks(65_536))
+            .flat_map(|part| driver.harness_output(part))
+            .collect();
+        let [Out::Host(sent)] = &sent[..] else {
+            panic!("{} for {status:?}", sent.len());
+        };
+        let ended = Notification::Update {
+            session_id: "harness".to_owned(),
+            update: SessionUpdate::ToolCallUpdate(ToolCallUpdate {
+                id: "c".to_owned(),
+                status: Some(status),
+                ..ToolCallUpdate::default()
+            }),
+        };
+        assert_eq!(acp::read(sent), Ok(Message::Notification(ended)));
+    }
+    // One with no status, one that names it twice, and one whose ID is too
+    // long are dropped, and so is any other update.
+    for dropped in [
+        format!(r#"{{"sessionUpdate":"tool_call_update","toolCallId":"c","content":{diff}}}"#),
+        format!(
+            r#"{{"sessionUpdate":"tool_call_update","toolCallId":"c","status":"failed","content":{diff},"status":"completed"}}"#
+        ),
+        format!(
+            r#"{{"sessionUpdate":"tool_call_update","toolCallId":"{long}","status":"failed"}}"#
+        ),
+        format!(
+            r#"{{"sessionUpdate":"tool_call","toolCallId":"c","title":"{long}","status":"pending"}}"#
+        ),
+        format!(
+            r#"{{"sessionUpdate":"agent_message_chunk","content":{{"type":"text","text":"{long}"}}}}"#
+        ),
+    ] {
+        let line = format!("{}\n", update(&dropped));
+        assert_eq!(driver.harness_output(line.as_bytes()), []);
+    }
+    // Until the harness has named its session, no call is there to end.
+    let (mut driver, _) = PassThrough::new("/work", PassThroughConfig::default());
+    assert_eq!(
+        driver.harness_output(format!("{opencode}\n").as_bytes()),
+        []
+    );
 }
 
 #[test]

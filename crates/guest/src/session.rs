@@ -41,9 +41,10 @@
 //! the answer to one of the host's prompts, each as the harness wrote it.
 //! It answers every other request from the harness with an error, and drops
 //! everything else that either side sends. A line from the harness that is
-//! longer than an ACP message never reaches the host: a permission request
-//! is answered as no, any other request with an error, and the rest is
-//! dropped.
+//! longer than an ACP message never reaches the host as it is: of a tool
+//! call's update with a status, only the call's ID and status do, a
+//! permission request is answered as no, any other request with an error, and
+//! the rest is dropped.
 //!
 //! [`ToGuest::Acp`]: crate::protocol::ToGuest::Acp
 //! [`ToHost::Acp`]: crate::protocol::ToHost::Acp
@@ -481,7 +482,7 @@ impl Drive for PassThrough {
         lines
             .flat_map(|line| match line {
                 Ok(line) => self.message(&line),
-                Err(outline) => refuse_too_long(&outline).into_iter().collect(),
+                Err(outline) => self.long_message(&outline).into_iter().collect(),
             })
             .collect()
     }
@@ -519,13 +520,10 @@ impl Drive for PassThrough {
 }
 
 impl PassThrough {
-    /// What one message from the harness sends.
-    fn message(&mut self, bytes: &[u8]) -> Vec<Out> {
-        let open = matches!(self.stage, Stage::Open(_));
-        // Whether the harness has named the session that an update is about,
-        // in its answer to `session/new`, and the session can still open or
-        // has.
-        let named = match self.stage {
+    /// Whether the harness has named the session that an update is about, in
+    /// its answer to `session/new`, and the session can still open or has.
+    fn named(&self) -> bool {
+        match self.stage {
             Stage::SettingMode { .. }
             | Stage::SettingOption { .. }
             | Stage::Starting { .. }
@@ -535,10 +533,33 @@ impl PassThrough {
             | Stage::Opening { .. }
             | Stage::SignedOut { .. }
             | Stage::Failed => false,
-        };
+        }
+    }
+
+    /// What a message from the harness that is too long to read sends, whose
+    /// [`Outline`] is `outline`: the status of the tool call that it updates,
+    /// or what [`refuse_too_long`] answers.
+    fn long_message(&self, outline: &[u8]) -> Option<Out> {
+        match acp::read(outline) {
+            Ok(
+                ref message @ Message::Notification(Notification::Update {
+                    update:
+                        SessionUpdate::ToolCallUpdate(ToolCallUpdate {
+                            status: Some(_), ..
+                        }),
+                    ..
+                }),
+            ) if self.named() => to_host(message),
+            _ => refuse_too_long(outline),
+        }
+    }
+
+    /// What one message from the harness sends.
+    fn message(&mut self, bytes: &[u8]) -> Vec<Out> {
+        let open = matches!(self.stage, Stage::Open(_));
         let sent = match acp::read(bytes) {
             Ok(Message::Response { id, result }) => return self.answered(bytes, id, result),
-            Ok(Message::Notification(Notification::Update { .. })) if named => {
+            Ok(Message::Notification(Notification::Update { .. })) if self.named() => {
                 Some(Out::Host(bytes.to_vec()))
             }
             Ok(Message::Request {
@@ -1053,8 +1074,8 @@ fn matches_setting(option: &ConfigOption, key: &ConfigKey) -> bool {
 /// it keeps only the [`Outline`], so what a driver holds of a line has a
 /// limit.
 pub(crate) struct Lines {
-    /// The members that a long line's outline holds.
-    outlined: &'static [&'static str],
+    /// What a long line's outline holds.
+    outlined: Outlined,
     /// The output since its last line feed, unless `long` has it.
     line: Vec<u8>,
     /// What is kept of the line since that line feed, once it is too long.
@@ -1063,13 +1084,22 @@ pub(crate) struct Lines {
 
 impl Lines {
     /// The lines of a harness that speaks ACP itself. The outline of one says
-    /// whether it is a request, and which one.
+    /// whether it is a request, and which one, and that of a tool call's
+    /// update is one with only the call's ID and status.
     pub(crate) fn new() -> Lines {
-        Lines::outlining(&["jsonrpc", "id", "method"])
+        Lines::holding(Outlined::Levels(&[
+            &["jsonrpc", "id", "method", "params"],
+            &["sessionId", "update"],
+            &["sessionUpdate", "toolCallId", "status"],
+        ]))
     }
 
-    /// Lines whose outlines hold the members named in `outlined`.
-    pub(crate) fn outlining(outlined: &'static [&'static str]) -> Lines {
+    /// Lines whose outlines hold the members that `names` has, at any depth.
+    pub(crate) fn outlining(names: &'static [&'static str]) -> Lines {
+        Lines::holding(Outlined::Anywhere(names))
+    }
+
+    fn holding(outlined: Outlined) -> Lines {
         Lines {
             outlined,
             line: Vec::new(),
@@ -1115,11 +1145,24 @@ const MAX_OUTLINED: usize = (4 << 10) + 2;
 /// How long an outline may be: an ID as long as a message, and as much again.
 const MAX_OUTLINE: usize = 2 * MAX_MESSAGE;
 
+/// Which members an [`Outline`] holds, in the line's own object and in what
+/// those members hold.
+#[derive(Clone, Copy)]
+enum Outlined {
+    /// Those with these names, at any depth.
+    Anywhere(&'static [&'static str]),
+    /// Those with these names in the line's own object, then in the objects
+    /// that those hold, and so on. It holds no array and nothing deeper, so
+    /// whatever else a line has, its outline stays short, and its own members
+    /// can be read.
+    Levels(&'static [&'static [&'static str]]),
+}
+
 /// A line longer than [`MAX_MESSAGE`], read as it comes: its JSON with only
-/// the members that a driver names, in the line's own object and in what those
-/// members hold. It doesn't check that the rest of the line is JSON.
+/// the members that a driver names. It doesn't check that the rest of the
+/// line is JSON.
 struct Outline {
-    names: &'static [&'static str],
+    outlined: Outlined,
     kept: Vec<u8>,
     /// Whether each object or array that the next byte is in is an object,
     /// from the line's own, up to the first that the outline leaves out.
@@ -1129,7 +1172,8 @@ struct Outline {
     /// Whether the next byte is in a string, and whether a `\` escapes it.
     quoted: bool,
     escaped: bool,
-    /// Which of `names` the next byte is in, once its name has ended.
+    /// Which member that `outlined` names the next byte is in, once its name
+    /// has ended.
     member: Option<&'static str>,
     /// What has come of the name or the value that the next byte is in, unless
     /// that is an object or an array, or `None` once it is too long to keep.
@@ -1140,9 +1184,9 @@ struct Outline {
 }
 
 impl Outline {
-    fn new(names: &'static [&'static str]) -> Outline {
+    fn new(outlined: Outlined) -> Outline {
         Outline {
-            names,
+            outlined,
             kept: Vec::new(),
             open: Vec::new(),
             left_out: 0,
@@ -1167,7 +1211,7 @@ impl Outline {
                     self.quoted = true;
                     self.hold(byte);
                 }
-                b'{' | b'[' if self.left_out == 0 && self.wanted() => {
+                b'{' | b'[' if self.left_out == 0 && self.wanted() && self.enters(byte) => {
                     self.keep(&[byte]);
                     self.open.push(byte == b'{');
                     self.member = None;
@@ -1188,7 +1232,17 @@ impl Outline {
                     let name = self.token.replace(Vec::new());
                     let name = name.and_then(|name| json::parse(str::from_utf8(&name).ok()?));
                     let name = name.as_ref().and_then(Value::as_str);
-                    self.member = (self.names.iter().copied()).find(|member| name == Some(*member));
+                    let names = match self.outlined {
+                        Outlined::Anywhere(names) => names,
+                        Outlined::Levels(levels) => {
+                            let level = self.open.len().checked_sub(1);
+                            level
+                                .and_then(|at| levels.get(at))
+                                .copied()
+                                .unwrap_or_default()
+                        }
+                    };
+                    self.member = (names.iter().copied()).find(|member| name == Some(*member));
                 }
                 b' ' | b'\t' | b'\r' => {}
                 _ => self.hold(byte),
@@ -1200,6 +1254,15 @@ impl Outline {
     /// array's, or a named member's.
     fn wanted(&self) -> bool {
         self.member.is_some() || self.open.last() != Some(&true)
+    }
+
+    /// Whether the outline holds what is in the object or array that `byte`
+    /// starts.
+    fn enters(&self, byte: u8) -> bool {
+        match self.outlined {
+            Outlined::Anywhere(_) => true,
+            Outlined::Levels(levels) => byte == b'{' && self.open.len() < levels.len(),
+        }
     }
 
     /// Adds `byte` to the token, unless the outline leaves out what it is in.
@@ -1302,7 +1365,7 @@ pub(crate) fn refusal(id: Id, code: i32, why: &str) -> Message {
 /// request, as SPEC.md's `Messages` says, and an error to any other. Nothing,
 /// if its ID leaves an answer no room.
 fn refuse_too_long(outline: &[u8]) -> Option<Out> {
-    let message = outlined(outline)?;
+    let message = json::object(outline, usize::MAX).ok()?;
     let Envelope::Request { id, method, .. } = Envelope::read(message).ok()? else {
         return None;
     };
@@ -1564,7 +1627,7 @@ mod tests {
             ("[", "[],"),
             ("{\"id\":[", "1,"),
         ] {
-            let mut outline = Outline::new(&["id"]);
+            let mut outline = Outline::new(Outlined::Anywhere(&["id"]));
             outline.read(start.as_bytes());
             let part = repeated.repeat(4096 / repeated.len());
             for _ in 0..=2 * MAX_OUTLINE / part.len() {

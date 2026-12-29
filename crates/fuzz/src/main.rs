@@ -3746,6 +3746,26 @@ const TARGETS: [Target; 57] = [
             r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"%"}}}}"#,
             // A request whose ID leaves an answer no room.
             r#"{"jsonrpc":"2.0","id":"%","method":"terminal/create"}"#,
+            // In an open session, an edit's end as OpenCode writes it and a
+            // failed one as Antigravity does, then an update with no status,
+            // one whose ID is too long, and one with a name that is.
+            concat!(
+                r#"{"jsonrpc":"2.0","id":0,"result":{"protocolVersion":1}}"#,
+                "\n",
+                r#"{"jsonrpc":"2.0","id":1,"result":{"sessionId":"s"}}"#,
+                "\n",
+                r#">{"jsonrpc":"2.0","id":7,"method":"session/prompt","params":{"sessionId":"run","prompt":[{"type":"text","text":"hi"}]}}"#,
+                "\n",
+                r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"tool_call_update","toolCallId":"c","status":"completed","content":[{"type":"diff","path":"/w/a","oldText":"%","newText":"b"}],"rawOutput":{"status":"failed"}}}}"#,
+                "\n",
+                r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"tool_call_update","toolCallId":"d","name":"edit_file","args":{"toolCallId":"e"},"status":"failed","rawInput":"%"}}}"#,
+                "\n",
+                r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"tool_call_update","toolCallId":"c","title":"%"}}}"#,
+                "\n",
+                r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"tool_call_update","toolCallId":"%","status":"completed"}}}"#,
+                "\n",
+                r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"tool_call_update","toolCallId":"c","status":"completed","%":1,"  ":2}}}"#,
+            ),
         ],
         words: &[
             "%",
@@ -3765,6 +3785,11 @@ const TARGETS: [Target; 57] = [
             "\"method\":\"session/request_permission\",",
             "\"method\":\"terminal/create\",",
             "\"result\":{}",
+            "\"sessionId\":\"s\",",
+            "\"sessionUpdate\":\"tool_call_update\",",
+            "\"toolCallId\":\"c\",",
+            "\"status\":\"completed\",",
+            "\"rawOutput\":\"%\",",
         ],
     },
     // The driver of `claude` with lines too long for a message, as
@@ -5329,8 +5354,7 @@ fn pass_through_input(input: &str) -> (usize, bool) {
                 driver.host_message(message.as_bytes())
             }
             None if line.contains('%') => {
-                pass_through_long(&mut driver, line);
-                continue;
+                pass_through_long(&mut driver, line, passed.named && !passed.failed)
             }
             None => {
                 passed.harness_says(line);
@@ -5395,18 +5419,63 @@ fn statuses(sent: &[guest::session::Out]) -> Vec<(String, acp::ToolStatus)> {
     sent.iter().filter_map(status).collect()
 }
 
-/// Gives the pass-through driver `line` from the harness, [`lengthened`].
-/// Only the harness gets anything for it: the one answer to a request, a no
-/// to a permission request and an error to any other, unless its ID leaves an
-/// answer no room, and nothing for any other message. The driver doesn't
-/// check that all of a line this long is JSON, so one that isn't may get an
-/// answer too.
-fn pass_through_long(driver: &mut guest::session::PassThrough, line: &str) {
+/// Gives the pass-through driver `line` from the harness, [`lengthened`], and
+/// returns what it sends the host: only the ID and status of the call that a
+/// `tool_call_update` gives a status, if the harness has `named` its session,
+/// and nothing for any other message. The harness gets the one answer to a
+/// request, a no to a permission request and an error to any other, unless
+/// its ID leaves an answer no room. The driver doesn't check that all of a
+/// line this long is JSON, so one that isn't may get an answer or give a
+/// status too.
+fn pass_through_long(
+    driver: &mut guest::session::PassThrough,
+    line: &str,
+    named: bool,
+) -> Vec<guest::session::Out> {
     let long = lengthened(line);
     let (first, second) = long.as_bytes().split_at(long.len() / 2);
     let mut sent = driver.harness_output(first);
     sent.extend(driver.harness_output(&[second, b"\n"].concat()));
-    let answers: Vec<_> = (sent.iter())
+    let (host, harness): (Vec<_>, Vec<_>) =
+        (sent.into_iter()).partition(|out| matches!(out, guest::session::Out::Host(_)));
+    let updates: Vec<_> = (host.iter())
+        .map(|out| match out {
+            guest::session::Out::Host(message) => acp::read(message),
+            other => panic!("{other:?} for {line:?}"),
+        })
+        .collect();
+    // The line with a gap that leaves it short enough to read. An ID that
+    // changes with the gap has the gap in it, so it is too long to keep.
+    let short = |gap: &str| acp::read(line.replacen('%', gap, 1).as_bytes());
+    let status = |message: &_| match message {
+        Ok(acp::Message::Notification(acp::Notification::Update {
+            session_id,
+            update: acp::SessionUpdate::ToolCallUpdate(call),
+        })) if call.status.is_some() => {
+            let only = acp::ToolCallUpdate {
+                id: call.id.clone(),
+                status: call.status,
+                ..acp::ToolCallUpdate::default()
+            };
+            let update = acp::Notification::Update {
+                session_id: session_id.clone(),
+                update: acp::SessionUpdate::ToolCallUpdate(only),
+            };
+            Some(Ok(acp::Message::Notification(update)))
+        }
+        _ => None,
+    };
+    let (read, wider) = (short(" "), short("  "));
+    let expected = status(&read).filter(|only| named && status(&wider).as_ref() == Some(only));
+    // In a line this short, no ID is too long without the gap. A name with
+    // the gap in it can be another's in only one of the two.
+    if read.is_ok() && wider.is_ok() && line.len() <= 4 << 10 {
+        assert_eq!(updates, Vec::from_iter(expected), "{line:?}");
+    } else {
+        let only = |sent| status(sent).as_ref() == Some(sent);
+        assert!(updates.len() <= 1 && updates.iter().all(only), "{line:?}");
+    }
+    let answers: Vec<_> = (harness.iter())
         .map(|out| match out {
             guest::session::Out::Harness(answer) => match acp::read(answer.trim_ascii_end()) {
                 Ok(acp::Message::Response { id, result }) => (id, result.is_ok()),
@@ -5429,6 +5498,7 @@ fn pass_through_long(driver: &mut guest::session::PassThrough, line: &str) {
         Some(_) => assert_eq!(answers, [], "{line:?}"),
         None => assert!(answers.len() <= 1, "{line:?}"),
     }
+    host
 }
 
 /// What each side sent the pass-through driver, and what it passed on.
@@ -5451,6 +5521,9 @@ struct PassedThrough {
     /// whether that answer named a session.
     new_session: Option<acp::Id>,
     named: bool,
+    /// The ID of the last `session/set_mode` or `session/set_config_option`,
+    /// until the harness answers it. A refusal ends the session.
+    setting: Option<acp::Id>,
     mode_set: bool,
     /// Whether the harness's session has opened (a prompt, question, model, or
     /// end has crossed after setup). An update can cross before that.
@@ -5499,6 +5572,10 @@ impl PassedThrough {
                 self.named = result.is_ok_and(|result| {
                     acp::Answer::read(acp::Method::NewSession, &result).is_ok()
                 });
+            }
+            Ok(acp::Message::Response { id, result }) if self.setting.as_ref() == Some(&id) => {
+                self.setting = None;
+                self.named &= result.is_ok();
             }
             _ => {}
         }
@@ -5572,15 +5649,16 @@ impl PassedThrough {
                             self.new_session = Some(id);
                         }
                         Ok(acp::Message::Request {
+                            id,
                             request: acp::Request::SetMode { .. },
-                            ..
                         }) if !self.failed && self.new_sessions > 0 && !self.mode_set => {
                             self.mode_set = true;
+                            self.setting = Some(id);
                         }
                         Ok(acp::Message::Request {
+                            id,
                             request: acp::Request::SetConfigOption { .. },
-                            ..
-                        }) if !self.failed && self.new_sessions > 0 => {}
+                        }) if !self.failed && self.new_sessions > 0 => self.setting = Some(id),
                         Ok(acp::Message::Request {
                             request: acp::Request::Prompt { .. },
                             ..
@@ -11434,14 +11512,18 @@ mod tests {
     }
 
     #[test]
-    fn the_long_pass_through_corpus_reaches_the_host_only_with_the_short_update() {
+    fn the_long_pass_through_corpus_reaches_the_host_only_with_a_short_update_or_a_status() {
         let target = (TARGETS.iter())
             .find(|t| t.name == "pass-through-long")
             .unwrap();
         let passed: Vec<_> = (target.corpus.iter())
             .map(|input| pass_through_input(input))
             .collect();
-        assert_eq!(passed, [(1, false), (0, false), (0, false), (0, false)]);
+        // The update after a question. Then three calls' ends.
+        assert_eq!(
+            passed,
+            [(1, false), (0, false), (0, false), (0, false), (3, false)]
+        );
     }
 
     #[test]

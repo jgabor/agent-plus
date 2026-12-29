@@ -3909,6 +3909,32 @@ mod tests {
         assert_eq!(for_exec(&mut run), (id, HUNG_UP, Vec::new()));
     }
 
+    // spec(PORT): When the harness exits, the run's end waits for what the server sent on each forwarded connection to reach your client, for 5 seconds at most.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_relay_hangs_up_on_the_guest_only_once_the_client_has_the_last_answer() {
+        let (execs, mut run) = execs();
+        let (listener, port, _) = callback();
+        execs.forward_one(listener, port, CALLBACK_WAIT);
+        let mut browser = TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port)).unwrap();
+        let (id, tag, _) = for_exec(&mut run);
+        assert_eq!(tag, EXEC);
+        // More than the sockets hold, so the writer waits for the browser,
+        // which reads nothing yet.
+        let answer = vec![b'a'; 32 << 20];
+        execs.deliver(id, STDOUT, answer.clone());
+        execs.deliver(id, EXITED, vec![0]);
+        // The relay finds the guest's end when the browser ends its request,
+        // so it has nothing left to pass on.
+        browser.shutdown(Shutdown::Write).unwrap();
+        let hearing = thread::spawn(move || [for_exec(&mut run), for_exec(&mut run)]);
+        let mut received = Vec::new();
+        browser.read_to_end(&mut received).unwrap();
+        assert!(received == answer, "{} bytes came", received.len());
+        let heard = hearing.join().unwrap();
+        assert_eq!(heard, [TAKEN, HUNG_UP].map(|tag| (id, tag, Vec::new())));
+    }
+
     /// This thread, as [`waits_for_a_child`] names it.
     #[cfg(target_os = "linux")]
     fn this_thread() -> libc::pid_t {

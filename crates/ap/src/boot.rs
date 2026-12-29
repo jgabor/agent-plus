@@ -3982,6 +3982,37 @@ mod tests {
         assert_eq!(driver.seen(), []);
     }
 
+    // spec(PORT): When the harness exits, the run's end waits for what the server sent on each forwarded connection to reach your client, for 5 seconds at most.
+    #[test]
+    fn a_forwarded_connection_is_hung_up_on_only_once_the_client_has_its_answer() {
+        let memory = memory();
+        let input = Input::new([-1, -1]);
+        let mut driver = started(&memory, &input);
+        driver.connect(COMMAND, EXEC_PORT);
+        input.send_exec(7, &ToGuest::Connect(80)).unwrap();
+        driver.woken();
+        driver.seen();
+
+        let answer = [ToHost::Stdout(b"a".to_vec()), ToHost::Stdout(b"b".to_vec())];
+        driver.say(COMMAND, EXEC_PORT, &answer);
+        driver.say(COMMAND, EXEC_PORT, &[ToHost::Exited(0)]);
+        driver.woken();
+        let [a, b] = answer.map(|message| Seen::Exec(7, message));
+        assert_eq!(driver.seen(), [a, b, Seen::Exec(7, ToHost::Exited(0))]);
+
+        // The guest holds the harness's status until the host hangs up.
+        for _ in 0..2 {
+            assert!(!driver.shut_down(COMMAND));
+            input.exec_taken(7);
+            driver.woken();
+        }
+        assert!(driver.shut_down(COMMAND));
+        assert!(!driver.was_reset(COMMAND));
+        assert!(input.execs().is_empty());
+        // The end was reported once.
+        assert_eq!(driver.seen(), []);
+    }
+
     #[test]
     fn a_command_whose_ap_exec_is_gone_is_reset() {
         let memory = memory();

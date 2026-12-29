@@ -412,7 +412,10 @@ mod tests {
             .open(&path)
             .unwrap();
         std::fs::remove_file(&path).unwrap();
-        let keeper = Keeper::new(&args, log.try_clone().unwrap());
+        let keeper = Keeper::new(
+            &args,
+            crate::runs::Log::new(log.try_clone().unwrap()).unwrap(),
+        );
         let lookups = answer_lookups(theirs, true, Some(keeper));
         let loopback = net::Connection {
             name: Some("host.ap.internal"),

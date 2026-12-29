@@ -524,7 +524,7 @@ struct Client<'a> {
 /// as [`Transcript`] and [`SessionTranscript`] write them. Each `ap attach`
 /// gets what is added to the log, as it gets a headless run's output.
 struct SessionLog {
-    written: Mutex<(File, Transcript, Option<SessionTranscript<File>>)>,
+    written: Mutex<(runs::Log, Transcript, Option<SessionTranscript<File>>)>,
     execs: Arc<runs::Execs>,
 }
 
@@ -977,6 +977,7 @@ fn run_agent(
     // lists a run that couldn't start.
     let mut log = runs
         .create_log(&run.name)
+        .and_then(runs::Log::new)
         .map_err(fail("can't create the run's log"))?;
     let mut recorded = RecordedExit {
         record: &adding,
@@ -984,10 +985,7 @@ fn run_agent(
     };
     // The guest starts only once the request is sent, so the network
     // process decides nothing before its decisions have a log to go to.
-    let keeper = log
-        .try_clone()
-        .map_err(fail("can't create the run's log"))?;
-    let keeper = ap::network::Keeper::new(network, keeper);
+    let keeper = ap::network::Keeper::new(network, log.clone());
     let lookups = ap::network::answer_lookups(lookups, ap::network::asks(network), Some(keeper));
 
     let terminal = start.terminal;
@@ -1044,11 +1042,8 @@ fn run_agent(
             if held.is_none() {
                 let _ = ToClient::Started(&run.name, &policy, &workspace).send(output);
             }
-            let log = log
-                .try_clone()
-                .map_err(fail("can't create the run's log"))?;
             let log = Arc::new(SessionLog {
-                written: Mutex::new((log, Transcript::default(), Some(transcript))),
+                written: Mutex::new((log.clone(), Transcript::default(), Some(transcript))),
                 execs: Arc::clone(&execs),
             });
             // From here, each thread writes to the client through this.
@@ -2095,7 +2090,7 @@ fn session_model_recorder(args: &Args, run: &str, model_lock: ModelLock) -> Opti
 fn relay<W: Write>(
     stream: &mut UnixStream,
     execs: &runs::Execs,
-    log: &mut File,
+    log: &mut runs::Log,
     asking: Option<&Asking>,
     turns: &mut Turns<W>,
     calls: &mut Calls,
@@ -6637,7 +6632,11 @@ mod tests {
         fs::create_dir_all(&root).unwrap();
         let create = |name| File::create(root.join(name)).unwrap();
         let log = SessionLog {
-            written: Mutex::new((create("log"), Transcript::default(), None)),
+            written: Mutex::new((
+                runs::Log::new(create("log")).unwrap(),
+                Transcript::default(),
+                None,
+            )),
             execs: serve_execs(&root),
         };
         let client = Arc::new(AskingClient::new("helper-1", None, create("output")));
@@ -6750,12 +6749,13 @@ mod tests {
                 }
                 drop(run_end);
                 let execs = serve_execs(&root);
-                let mut log_file = File::options()
+                let log_file = File::options()
                     .create(true)
                     .truncate(true)
                     .write(true)
                     .open(root.join("run.log"))
                     .unwrap();
+                let mut run_log = runs::Log::new(log_file).unwrap();
                 let sent = Sent::default();
                 let client = AskingClient::new("helper-1", None, sent.clone());
                 let recorder = session_model_recorder(
@@ -6771,11 +6771,7 @@ mod tests {
                 let mut turns = match recorder {
                     Some(models) => {
                         let log = SessionLog {
-                            written: Mutex::new((
-                                log_file.try_clone().unwrap(),
-                                Transcript::default(),
-                                None,
-                            )),
+                            written: Mutex::new((run_log.clone(), Transcript::default(), None)),
                             execs: Arc::clone(&execs),
                         };
                         Turns::Session(Arc::new(log), Arc::new(client), models)
@@ -6799,7 +6795,7 @@ mod tests {
                 let end = relay(
                     &mut host_end,
                     &execs,
-                    &mut log_file,
+                    &mut run_log,
                     None,
                     &mut turns,
                     &mut calls,

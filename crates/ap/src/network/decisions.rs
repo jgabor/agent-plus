@@ -16,7 +16,6 @@
 //! functions of [`net`] that the network process decides with.
 
 use std::ffi::OsString;
-use std::fs::File;
 use std::net::{IpAddr, SocketAddr};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -26,6 +25,7 @@ use net::{Blocked, By, Connection, Proxied, Request};
 use super::blocked::{self, TAG};
 use super::proxy::{self, NoUdp};
 use super::secrets::Injection;
+use crate::runs::{self, Log};
 
 /// What decided.
 #[derive(Debug, PartialEq, Eq)]
@@ -465,14 +465,14 @@ pub(super) fn read(message: &[u8]) -> Option<(bool, Rule, Blocked)> {
 pub struct Keeper {
     /// The run's rules, as the Agentfile wrote them, in their order.
     rules: Vec<String>,
-    log: File,
+    log: Log,
 }
 
 impl Keeper {
     /// Keeps the decisions of a network process with the `args` that
     /// [`super::arguments`] made in `log`, which `ap run` writes its output
     /// to too.
-    pub fn new(args: &[OsString], log: File) -> Keeper {
+    pub fn new(args: &[OsString], log: Log) -> Keeper {
         Keeper {
             rules: written(args),
             log,
@@ -489,7 +489,7 @@ impl Keeper {
             .duration_since(UNIX_EPOCH)
             .map_or(0, |since| since.as_nanos() as u64);
         // As with the run's output, a failed write doesn't change the run.
-        let _ = crate::runs::write_decision(&mut self.log, at, &line);
+        let _ = runs::write_decision(&mut self.log, at, &line);
         true
     }
 
@@ -519,6 +519,7 @@ impl Keeper {
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
+    use std::fs::File;
 
     /// A keeper for a run with the `NETWORK` rules of `rules`, and its log,
     /// to read back.
@@ -540,7 +541,7 @@ pub(super) mod tests {
             .unwrap();
         std::fs::remove_file(&path).unwrap();
         let reader = log.try_clone().unwrap();
-        (Keeper::new(&args, log), reader)
+        (Keeper::new(&args, Log::new(log).unwrap()), reader)
     }
 
     /// The lines of the decisions in `log`, which holds nothing else.

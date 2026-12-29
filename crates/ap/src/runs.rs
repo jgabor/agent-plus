@@ -367,9 +367,89 @@ pub enum Logged {
     Decision(u64, String),
 }
 
+/// What a [`Log`] appends to: a file, or in a test, one whose disk fills.
+pub trait Append: Write {
+    /// Cuts off everything after the first `len` bytes.
+    fn cut(&mut self, len: u64) -> io::Result<()>;
+}
+
+impl Append for File {
+    fn cut(&mut self, len: u64) -> io::Result<()> {
+        self.set_len(len)
+    }
+}
+
+/// A run's log, which `ap run` writes from several threads, each through a
+/// clone of its own. The log holds all of a write or none of it.
+pub struct Log<F = File>(Arc<Mutex<Appended<F>>>);
+
+struct Appended<F> {
+    file: F,
+    /// How long the file is up to the end of the last write it took whole.
+    whole: u64,
+    /// Whether a write since may have left a part of itself.
+    cut_short: bool,
+}
+
+impl<F: Append> Appended<F> {
+    /// Cuts off what a write that failed left.
+    fn mend(&mut self) -> io::Result<()> {
+        if self.cut_short {
+            self.file.cut(self.whole)?;
+            self.cut_short = false;
+        }
+        Ok(())
+    }
+}
+
+impl Log {
+    /// The log in `file`, which appends, and which nothing else writes to.
+    pub fn new(file: File) -> io::Result<Log> {
+        let whole = file.metadata()?.len();
+        Ok(Log::after(file, whole))
+    }
+}
+
+impl<F> Log<F> {
+    fn after(file: F, whole: u64) -> Log<F> {
+        Log(Arc::new(Mutex::new(Appended {
+            file,
+            whole,
+            cut_short: false,
+        })))
+    }
+}
+
+impl<F> Clone for Log<F> {
+    fn clone(&self) -> Log<F> {
+        Log(Arc::clone(&self.0))
+    }
+}
+
+impl<F: Append> Write for Log<F> {
+    /// Takes all of `bytes`, or fails. If what a failed write left can't be
+    /// cut off, nothing may follow it, so each later write tries again first.
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        let mut log = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        log.mend()?;
+        log.cut_short = true;
+        if let Err(error) = log.file.write_all(bytes) {
+            let _ = log.mend();
+            return Err(error);
+        }
+        log.cut_short = false;
+        log.whole += bytes.len() as u64;
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
 /// Adds output that `ap run` showed, on standard error if `stderr`, to the
 /// run's log, in messages no longer than [`read_log`] reads. It is one
-/// write, so no other write lands between them.
+/// write, so a [`Log`] holds all of it or none, with nothing between them.
 pub fn write_log(log: &mut impl Write, stderr: bool, bytes: &[u8]) -> io::Result<()> {
     let mut message = Vec::new();
     push_output(&mut message, stderr, bytes);
@@ -3411,6 +3491,94 @@ mod tests {
         let mut other = Vec::new();
         push_frame(&mut other, EXITED, &[0]);
         assert!(read_log(&mut &other[..]).is_err());
+    }
+
+    /// A file on a disk that has `room` for so many bytes more, and that
+    /// fails to cut the file while `stuck`.
+    struct Disk {
+        file: File,
+        room: usize,
+        stuck: bool,
+    }
+
+    impl Write for Disk {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            let room = bytes.len().min(self.room);
+            if room == 0 {
+                return Err(io::ErrorKind::StorageFull.into());
+            }
+            let taken = self.file.write(&bytes[..room])?;
+            self.room -= taken;
+            Ok(taken)
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl Append for Disk {
+        fn cut(&mut self, len: u64) -> io::Result<()> {
+            match self.stuck {
+                true => Err(io::ErrorKind::StorageFull.into()),
+                false => self.file.cut(len),
+            }
+        }
+    }
+
+    // spec(ap logs): Where a write to the log fails, as when the disk is full, the log leaves out what that write held, and keeps what comes before and after it.
+    #[test]
+    fn a_write_that_fails_part_way_leaves_the_rest_of_the_log_readable() {
+        let path = std::env::temp_dir().join(format!("ap-runs-cut-log-{}", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        // As the store makes a log.
+        let file = File::options().append(true).create_new(true).open(&path);
+        let disk = Disk {
+            file: file.unwrap(),
+            room: usize::MAX,
+            stuck: false,
+        };
+        let mut output = Log::after(disk, 0);
+        let mut keeper = output.clone();
+        let disk = Arc::clone(&output.0);
+        let set = |room, stuck| {
+            let disk = &mut disk.lock().unwrap().file;
+            (disk.room, disk.stuck) = (room, stuck);
+        };
+        let read = || {
+            let file = std::fs::read(&path).unwrap();
+            let mut reader = &file[..];
+            let mut parts = Vec::new();
+            while let Some(part) = read_log(&mut reader).unwrap() {
+                parts.push(part);
+            }
+            parts
+        };
+        let mut whole = vec![
+            Logged::Stdout(b"before".to_vec()),
+            Logged::Decision(1, "allow  before.example".to_owned()),
+        ];
+        write_log(&mut output, false, b"before").unwrap();
+        write_decision(&mut keeper, 1, "allow  before.example").unwrap();
+
+        // The disk takes the first message of the write, and part of the next.
+        set(MAX_BODY + 100, false);
+        assert!(write_log(&mut output, false, &[b'x'; 2 * MAX_BODY]).is_err());
+        assert_eq!(read(), whole);
+        // While a part of a message can't be cut off, nothing may follow it.
+        set(100, true);
+        assert!(write_log(&mut output, false, &[b'x'; MAX_BODY]).is_err());
+        set(usize::MAX, true);
+        assert!(write_decision(&mut keeper, 2, "deny   lost.example").is_err());
+        assert_eq!(read(), whole);
+
+        set(usize::MAX, false);
+        write_log(&mut output, true, b"after").unwrap();
+        write_decision(&mut keeper, 3, "deny   after.example").unwrap();
+        whole.push(Logged::Stderr(b"after".to_vec()));
+        whole.push(Logged::Decision(3, "deny   after.example".to_owned()));
+        assert_eq!(read(), whole);
+        std::fs::remove_file(&path).unwrap();
     }
 
     #[test]

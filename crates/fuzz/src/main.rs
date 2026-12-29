@@ -3748,7 +3748,7 @@ const TARGETS: [Target; 57] = [
             r#"{"jsonrpc":"2.0","id":"%","method":"terminal/create"}"#,
             // In an open session, an edit's end as OpenCode writes it and a
             // failed one as Antigravity does, then an update with no status,
-            // and one whose ID is too long.
+            // one whose ID is too long, and one with a name that is.
             concat!(
                 r#"{"jsonrpc":"2.0","id":0,"result":{"protocolVersion":1}}"#,
                 "\n",
@@ -3763,6 +3763,8 @@ const TARGETS: [Target; 57] = [
                 r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"tool_call_update","toolCallId":"c","title":"%"}}}"#,
                 "\n",
                 r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"tool_call_update","toolCallId":"%","status":"completed"}}}"#,
+                "\n",
+                r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"tool_call_update","toolCallId":"c","status":"completed","%":1,"  ":2}}}"#,
             ),
         ],
         words: &[
@@ -5463,11 +5465,11 @@ fn pass_through_long(
         }
         _ => None,
     };
-    let read = short(" ");
-    let expected =
-        status(&read).filter(|only| named && status(&short("  ")).as_ref() == Some(only));
-    // In a line this short, no ID is too long without the gap.
-    if read.is_ok() && line.len() <= 4 << 10 {
+    let (read, wider) = (short(" "), short("  "));
+    let expected = status(&read).filter(|only| named && status(&wider).as_ref() == Some(only));
+    // In a line this short, no ID is too long without the gap. A name with
+    // the gap in it can be another's in only one of the two.
+    if read.is_ok() && wider.is_ok() && line.len() <= 4 << 10 {
         assert_eq!(updates, Vec::from_iter(expected), "{line:?}");
     } else {
         let only = |sent| status(sent).as_ref() == Some(sent);
@@ -11517,10 +11519,10 @@ mod tests {
         let passed: Vec<_> = (target.corpus.iter())
             .map(|input| pass_through_input(input))
             .collect();
-        // The update after a question. Then two calls' ends.
+        // The update after a question. Then three calls' ends.
         assert_eq!(
             passed,
-            [(1, false), (0, false), (0, false), (0, false), (2, false)]
+            [(1, false), (0, false), (0, false), (0, false), (3, false)]
         );
     }
 

@@ -112,7 +112,7 @@ impl Components {
             .filter(|(_, value)| !matches!(value, Value::Null))
             .collect();
         let adds = |(key, _): &(String, Value)| key != "name" && key != "version";
-        members.iter().any(adds).then(|| Components {
+        members.iter().any(adds).then_some(Components {
             entry: Value::Object(members),
             combined,
         })

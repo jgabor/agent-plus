@@ -13,7 +13,7 @@
 //! run is active, `ap run` adds a `PORT` line for each port it forwards: the
 //! port in the guest, then the one on your host, as the Agentfile's `PORT`
 //! has them. When the run ends, `ap run` adds `EXITED <status>`, the status
-//! it exits with, once its run process has exited.
+//! it exits with, once its run process has exited or it gives up on the run.
 //!
 //! The lines after `STARTED` aren't synced, so a power loss can leave zeros
 //! in their place. Such a record still says whose run it is, and

@@ -30,7 +30,7 @@ use t1::client::runs_of;
 use t1::remote::Remote;
 use t1::report::{array, seen, sessions, shown, string};
 use t1::scratch::{Run, Scratch, opened_once};
-use t1::started::{Started, descendants, stopped};
+use t1::started::{Started, descendants, stopped, wait_until};
 use t1::{guest_binary, os, reserve, running, server, sha256, upstream};
 
 #[expect(dead_code, reason = "a push needs only some of this module")]
@@ -3619,6 +3619,59 @@ fn a_run_whose_run_process_ended_is_not_listed_while_ap_run_is_stopped() {
     assert_eq!(run.0.wait().unwrap().code(), Some(STATUS));
     let exited = format!("exited {STATUS}");
     assert_eq!(scratch.status_of(&name).as_deref(), Some(&*exited));
+}
+
+/// The kernel gives an error, and doesn't suspend, a process that sets the
+/// modes of its terminal from the background once nothing in its session is
+/// left to resume it. So `ap run` gives up on a run that has its log.
+// spec(ap ps): It adds each run's status: `running`, or `exited` and the run's exit status.
+#[test]
+fn a_run_that_can_t_set_up_your_terminal_records_its_exit_status() {
+    let scratch = scratch("orphaned");
+    scratch.build("open", &fake(""));
+    let (_controller, terminal) = open_terminal(size(24, 80)).unwrap();
+    // `ap run` starts once the shell that started the job has ended.
+    // `--foreground` leaves it in the job's process group.
+    let timeout = TIMEOUT.as_secs();
+    let job = format!(
+        "while kill -0 $2 2>/dev/null; do sleep 0.01; done
+        timeout --foreground -k 10 {timeout} \"$1\" run open 2>said
+        echo $? >status"
+    );
+    fs::write(scratch.root.join("job"), job).unwrap();
+    let mut command = Command::new("sh");
+    command
+        .arg("-c")
+        .arg(format!(
+            "sh -c 'set -m; sh job \"$0\" $$ &' \"$0\"
+            exec sleep {timeout}"
+        ))
+        .arg(guest_binary::ap())
+        .current_dir(&scratch.root)
+        .env_clear()
+        .env("PATH", std::env::var_os("PATH").unwrap())
+        .env("HOME", &scratch.home)
+        .env("XDG_RUNTIME_DIR", &scratch.runtime)
+        .stdin(terminal.try_clone().unwrap())
+        .stdout(terminal.try_clone().unwrap())
+        .stderr(terminal.try_clone().unwrap());
+    // SAFETY: `take_terminal` only makes system calls.
+    unsafe { command.pre_exec(take_terminal) };
+    // The terminal's session lasts as long as this shell.
+    let _shell = Started(command.spawn().unwrap());
+    let read = |name| fs::read_to_string(scratch.root.join(name)).unwrap_or_default();
+    wait_until(|| read("status").ends_with('\n'), "`ap run` didn't end");
+    let said = read("said");
+    assert_eq!(read("status"), format!("{FAILED}\n"), "{said}");
+    assert!(said.contains("can't set up your terminal"), "{said}");
+
+    // The run is active until its run process has ended too.
+    let statuses = || -> Vec<String> {
+        let runs = scratch.ps_all();
+        runs.iter().map(|run| run[3..].join(" ")).collect()
+    };
+    wait_until(|| statuses() != ["running"], "the run process didn't end");
+    assert_eq!(statuses(), ["exited 125"]);
 }
 
 /// Fails unless `output` is a success that printed `stdout` and nothing on

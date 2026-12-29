@@ -722,7 +722,11 @@ directory) and writes an image into the local store.
   7777 is removed too, except the queries `7770;?` and `7777;?` that BEL or
   `ESC \` ends, because the font size it sets on mintty could make that question
   unreadable. Any OSC 720 or 721 is removed too, because the scrolling it does
-  on rxvt-unicode could move that question out of view. `CSI ? 1010 h` and
+  on rxvt-unicode could move that question out of view. Any OSC from 5379 to
+  5383 is removed too, because mlterm takes its own commands from them, such as
+  one that scrolls that question out of view. DECDMAC is removed too, because
+  the macro it defines can hold any sequence in hexadecimal, such as one of
+  those commands, for your terminal to read later. `CSI ? 1010 h` and
   `CSI ? 1010 l`, which set whether output takes your terminal back to the
   bottom, pass, because neither scrolls it, so that question can be out of view
   after you scroll up. ENQ (0x05),

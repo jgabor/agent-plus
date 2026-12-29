@@ -16,10 +16,12 @@
 //! a query too, because xterm and rxvt-unicode take a font from the first two,
 //! and mintty a font size from the others, which could hide a question of
 //! `ap`'s. So could the scrolling that OSC 720 and 721 do on rxvt-unicode, so it
-//! removes both. It removes ENQ, CSI 1337 n, and DCS 1000 p and 2000 p, which
-//! some terminals reply to with text that no sequence frames, so that it looks
-//! typed, and `ESC SP G` and DECSCL, which can make a terminal reply with 8-bit
-//! controls, which look like the coordinates in a mouse report.
+//! removes both, and OSC 5379 to 5383, which mlterm takes its own commands from.
+//! It removes DECDMAC, because a macro can hold any of these in hexadecimal.
+//! It removes ENQ, CSI 1337 n, and DCS 1000 p and 2000 p, which some terminals
+//! reply to with text that no sequence frames, so that it looks typed, and
+//! `ESC SP G` and DECSCL, which can make a terminal reply with 8-bit controls,
+//! which look like the coordinates in a mouse report.
 //! It removes an image for kitty (`ESC _ G`) that names a file or shared memory,
 //! which the terminal would look up on the host. It removes every other APC,
 //! SOS, and PM string, because Ghostty reads all three as an APC, and in one it
@@ -446,7 +448,9 @@ impl Filter {
                     && intermediates(&self.held).is_empty()
                     && (parameters(&self.held).iter())
                         .any(|parameter| matches!(&parameter[..], b"1000" | b"2000"));
-                if kitty || decrqss || control {
+                // DECDMAC. The macro can hold any sequence in hexadecimal.
+                let defines_macro = byte == b'z' && intermediates(&self.held) == b"!";
+                if kitty || decrqss || control || defines_macro {
                     self.remove(out);
                 } else {
                     self.held.push(byte);
@@ -563,7 +567,7 @@ const ITERM2_CLIPBOARD_KEYS: [&[u8]; 2] = [b"Copy", b"EndCopy"];
 fn is_removed(held: &[u8]) -> bool {
     let mut digits = held.iter().filter(|byte| byte.is_ascii_digit());
     let padded = digits.next() == Some(&b'0') && digits.next().is_some();
-    padded || matches!(code(held), 21 | 52 | 720 | 721 | 5522)
+    padded || matches!(code(held), 21 | 52 | 720 | 721 | 5379..=5383 | 5522)
 }
 
 /// Whether `byte` goes on with the code. st reads the code with `atoi`, which

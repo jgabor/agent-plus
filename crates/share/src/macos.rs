@@ -76,6 +76,10 @@ pub mod server {
             match self.0 {}
         }
 
+        pub(crate) fn sync_records(&mut self) -> io::Result<()> {
+            match self.0 {}
+        }
+
         pub fn answer(&mut self, _share: u32, _request: &[u8]) -> Vec<u8> {
             match self.0 {}
         }

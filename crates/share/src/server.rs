@@ -1813,6 +1813,23 @@ impl Server {
         cow.collect()
     }
 
+    /// Syncs the records of each copy-on-write share, and what they rely on,
+    /// once the run has ended, so that a power loss takes none of them. What
+    /// the copies hold is `ap run`'s to sync. Nothing syncs that in a share
+    /// of kept state, so its records aren't synced here either.
+    pub(crate) fn sync_records(&mut self) -> io::Result<()> {
+        let synced = self.shares.iter_mut().map(|share| match share {
+            Served::CopyOnWrite(share) if !share.kept() => share.sync_records(),
+            _ => Ok(()),
+        });
+        // One that fails doesn't keep the next from its sync.
+        synced.fold(Ok(()), Result::and).map_err(|error| {
+            let error = io::Error::from_raw_os_error(error);
+            let why = format!("can't sync the records of the agent's changes: {error}");
+            io::Error::new(error.kind(), why)
+        })
+    }
+
     /// The answer to one request for share `share`, or nothing for a request
     /// that gets no answer.
     ///

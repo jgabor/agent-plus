@@ -882,6 +882,8 @@ fn mlterms_commands_are_removed() {
         "5379;search_prev a",
         "5379;fontsize=1",
         "5379;close_pty",
+        // mlterm needs no `;` after the code.
+        "5379close_pty",
         // A wrong challenge replies `#forbidden`, which looks typed.
         "5380;1;pwd",
         "5381;fontsize",
@@ -896,6 +898,23 @@ fn mlterms_commands_are_removed() {
     // 2^32 + 5379, which wraps at 32 bits.
     assert_filters(b"a\x1b]4294972675;close_pty\x07b", b"ab");
     assert_passes(b"\x1b]5378;a\x07\x1b]5384;a\x07\x1b]537;a\x07\x1b]53790;a\x07");
+}
+
+// spec(Run): DECDMAC is removed too, because the macro it defines can hold any sequence in hexadecimal, such as one of those commands, for your terminal to read later.
+#[test]
+fn a_macro_that_could_hide_a_sequence_is_removed() {
+    // `OSC 5379 ; close_pty`, in hexadecimal and with escapes.
+    for macro_ in [
+        "0;0;1!z1b5d353337393b636c6f73655f70747907",
+        r"0;0;2!z\x1b]5379;close_pty\x07",
+        "!z",
+    ] {
+        for (start, end) in [("\x1bP", "\x1b\\"), ("\u{90}", "\x1b\\")] {
+            assert_filters(format!("a{start}{macro_}{end}b").as_bytes(), b"ab");
+        }
+    }
+    // Other sequences that end with the same bytes, or start the same way.
+    assert_passes(b"\x1b[0*z\x1b[!p\x1bP0;1z\x1b\\\x1bP1!|\x1b\\");
 }
 
 // spec(Run): `CSI ? 1010 h` and `CSI ? 1010 l`, which set whether output takes your terminal back to the bottom, pass, because neither scrolls it, so that question can be out of view after you scroll up.
@@ -1296,7 +1315,7 @@ fn sixel_graphics_and_other_lookalikes_pass() {
 }
 
 /// What the filter removes after an 8-bit introducer. A CSI ends by itself.
-const REMOVED: [(u8, &str); 26] = [
+const REMOVED: [(u8, &str); 27] = [
     (0x9b, "20t"),
     (0x9b, "21t"),
     (0x9b, "1337n"),
@@ -1321,6 +1340,7 @@ const REMOVED: [(u8, &str); 26] = [
     (0x90, "@kitty-cmd{}"),
     (0x90, "1000p"),
     (0x90, "2000p"),
+    (0x90, "0;0;1!z1b63"),
     (0x9f, "Gt=s;L25hbWU="),
     (0x9f, "x"),
 ];

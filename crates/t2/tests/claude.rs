@@ -1024,7 +1024,7 @@ fn claude_code_waits_longer_with_a_server_from_mcp() {
 #[test]
 fn claude_code_takes_turns_in_a_session_and_asks_before_it_runs_a_tool() {
     let scratch = Scratch::new("claude-session");
-    let (upstream, _upstream, mut client, session) = start_session(&scratch);
+    let (_, _upstream, mut client, session) = start_session(&scratch);
 
     // The commands come with no prompt sent. The first turn starts with
     // Claude Code's word on which of them only work in a terminal, and brings

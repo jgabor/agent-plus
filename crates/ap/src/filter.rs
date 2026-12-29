@@ -17,7 +17,8 @@
 //! Contour a font and its size from 60, and mintty a font size from the others,
 //! which could hide a question of `ap`'s. So could the scrolling that OSC 720
 //! and 721 do on rxvt-unicode, so it removes both, and OSC 5379 to 5383, which
-//! mlterm takes its own commands from.
+//! mlterm takes its own commands from. It removes any OSC that starts with a
+//! character past ASCII, which Contour can read as one of these codes.
 //! It removes DECDMAC, because a macro can hold any of these in hexadecimal.
 //! It removes ENQ, CSI 1337 n, and DCS 1000 p and 2000 p, which some terminals
 //! reply to with text that no sequence frames, so that it looks typed, and
@@ -339,7 +340,10 @@ impl Filter {
             }
             return;
         }
-        if byte.is_ascii_digit() && is_interrupted(&self.held) {
+        // Contour takes the code of an OSC with no digits from its first byte, as
+        // a signed number that it negates, so 0xC4 is 60 and 0xCC is 52.
+        let starts_past_ascii = !byte.is_ascii() && is_empty_osc(&self.held);
+        if starts_past_ascii || (byte.is_ascii_digit() && is_interrupted(&self.held)) {
             self.remove(out);
             return;
         }

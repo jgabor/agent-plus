@@ -887,6 +887,26 @@ fn a_font_size_that_could_hide_a_question_on_contour_is_removed() {
     assert_passes(b"\x1b]6;100\x07\x1b]61;allowFontOps\x07\x1b]600;100\x07");
 }
 
+// spec(Run): An OSC that starts with a character past ASCII is removed too, because Contour can read that character as the OSC's number, such as 60.
+#[test]
+fn an_osc_whose_number_is_a_character_past_ascii_is_removed() {
+    // The first byte of every character but the 8-bit controls. Contour reads
+    // 0xC4 as 60, 0xCC as 52, and 0xCE as 50.
+    let two_bytes = '\u{a0}'..='\u{7ff}';
+    for character in two_bytes.chain(['\u{800}', '\u{fffd}', '\u{1f600}', '\u{10ffff}']) {
+        for (start, end) in [
+            ("\x1b]", "\x07"),
+            ("\x1b]\n", "\x1b\\"),
+            ("\u{9d}", "\u{9c}"),
+        ] {
+            let input = format!("a{start}{character};Symbols{end}b");
+            assert_filters(input.as_bytes(), b"ab");
+        }
+    }
+    assert_filters(b"a\x1b]\xc4;Symbols\x07b", b"ab");
+    assert_passes("\x1b]0;\u{120}\x07".as_bytes());
+}
+
 // spec(Run): Any OSC 720 or 721 is removed too, because the scrolling it does on rxvt-unicode could move that question out of view.
 #[test]
 fn scrolling_that_could_hide_a_question_on_rxvt_unicode_is_removed() {

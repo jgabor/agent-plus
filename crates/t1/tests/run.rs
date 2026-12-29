@@ -7,6 +7,7 @@
 
 #![cfg(target_os = "linux")]
 
+use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::ffi::{OsStr, c_int, c_void};
 use std::fs::{self, File};
@@ -24,7 +25,7 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use extensions::json;
-use guest::linux::{open_terminal, program_has_ended, resize, take_terminal};
+use guest::linux::{Watch, open_terminal, program_has_ended, resize, take_terminal};
 use guest::protocol::Size;
 use t1::client::runs_of;
 use t1::remote::Remote;
@@ -6309,10 +6310,9 @@ fn auth_login_trusts_the_working_directory_in_a_kept_claude_json() {
 
 // The first run takes the lock as Claude Code does, by making a directory,
 // with a time of change far in the future, so it never counts as one that a
-// killed run left. The second run tries to place a `.claude.json` of its own
-// before it adds to the one it finds, which changes the time of the directory
-// that keeps them. So the first run saves only once the second has come that
-// far.
+// killed run left. It saves only once the second run has read the file, so a
+// second run that adds to what it read then would lose that save, or the save
+// would lose what it added.
 // spec(PERSIST under Claude Code): With `AUTH login`, a run that has something to add to a kept `.claude.json` takes Claude Code's lock for saving it first, so it never undoes what another run just saved.
 #[test]
 fn a_run_that_starts_keeps_what_another_run_saves_in_claude_json() {
@@ -6336,12 +6336,15 @@ fn a_run_that_starts_keeps_what_another_run_saves_in_claude_json() {
     );
 
     let tree = sign_in(&scratch, "kept", "claude");
-    let changed = || fs::metadata(&tree).unwrap().modified().unwrap();
-    let before = changed();
+    let reads = RefCell::new(Watch::new().unwrap());
+    reads.borrow().add(&tree, libc::IN_ACCESS).unwrap();
     let mut second = Interactive::start(&scratch, &["kept"], size(24, 80));
     wait_until(
-        || changed() != before,
-        "the second run never came to the kept `.claude.json`",
+        || {
+            let changes = reads.borrow_mut().changes().unwrap();
+            (changes.names.keys()).any(|(_, name)| name == ".claude.json")
+        },
+        "the second run never read the kept `.claude.json`",
     );
     let saved = |state: &str| state.replace("\"numStartups\": 3", "\"numStartups\": 4");
     in_first(

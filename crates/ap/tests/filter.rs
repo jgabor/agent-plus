@@ -890,10 +890,11 @@ fn a_font_size_that_could_hide_a_question_on_contour_is_removed() {
 // spec(Run): An OSC that starts with a character past ASCII is removed too, because Contour can read that character as the OSC's number, such as 60.
 #[test]
 fn an_osc_whose_number_is_a_character_past_ascii_is_removed() {
-    // The first byte of every character but the 8-bit controls. Contour reads
-    // 0xC4 as 60, 0xCC as 52, and 0xCE as 50.
-    let two_bytes = '\u{a0}'..='\u{7ff}';
-    for character in two_bytes.chain(['\u{800}', '\u{fffd}', '\u{1f600}', '\u{10ffff}']) {
+    // A character for every first byte there is. Contour reads 0xC4 as 60, 0xCC
+    // as 52, and 0xCE as 50.
+    let two_bytes = ('\u{a0}'..='\u{7ff}').step_by(0x20);
+    let more_bytes = ('\u{800}'..='\u{10ffff}').step_by(0x800);
+    for character in two_bytes.chain(more_bytes) {
         for (start, end) in [
             ("\x1b]", "\x07"),
             ("\x1b]\n", "\x1b\\"),

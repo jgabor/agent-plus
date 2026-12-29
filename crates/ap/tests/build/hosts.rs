@@ -120,6 +120,47 @@ fn build_suggests_a_rule_for_each_host_the_policy_would_deny() {
     );
 }
 
+// spec(Build): **Network hints.** `ap build` lists the hosts that plugins and MCP servers declare, such as a remote MCP server's URL.
+// spec(Build): For each one that the network policy would deny, the line suggests a host rule for that exact host, such as `host mcp.context7.com, which NETWORK denies. Allow it with NETWORK +mcp.context7.com`.
+#[test]
+fn build_lists_the_host_of_a_url_with_a_user_a_final_dot_or_a_variable_port() {
+    let scratch = Scratch::new("hosts-authority");
+    let agentfile = "AGENT claude\nOS minimal\nNETWORK -\nENV PORT 8443\n\
+                     MCP user https://me@User.example.com/mcp\n\
+                     MCP dot https://Dot.example.com./mcp\n\
+                     MCP port https://Port.example.com:${PORT}/mcp\n\
+                     MCP lan https://me@10.0.0.5:${PORT}/mcp\n\
+                     MCP six https://[2001:db8::1]:${PORT}/mcp\n\
+                     PLUGIN ./tools\n";
+    let dir = scratch.project("notes", agentfile);
+    // A host that a variable stands for is still one that only a run knows.
+    plugin_with_servers(
+        &dir.join("tools"),
+        r#"{"all": {"type": "http", "url": "https://me:pw@All.example.com.:${PORT:-8443}/mcp"},
+            "hosted": {"type": "http", "url": "https://me@${MCP_HOST}:${PORT}/mcp"}}"#,
+    );
+    let out = scratch.build(&dir, &[]);
+    let hosts = [
+        ("10.0.0.5", "10.0.0.5"),
+        ("2001:db8::1", "[2001:db8::1]"),
+        ("all.example.com", "all.example.com"),
+        ("dot.example.com", "dot.example.com"),
+        ("port.example.com", "port.example.com"),
+        ("user.example.com", "user.example.com"),
+    ];
+    let denied = hosts.map(|(host, rule)| {
+        format!("host {host}, which NETWORK denies. Allow it with NETWORK +{rule}")
+    });
+    assert_eq!(host_lines(&out), denied, "{out}");
+
+    // With the rules it suggests, the policy denies none of the hosts.
+    let rules = hosts.map(|(_, rule)| format!("NETWORK +{rule}\n")).concat();
+    scratch.write_agentfile(&dir, &format!("{agentfile}{rules}"));
+    let out = scratch.build(&dir, &[]);
+    let allowed = hosts.map(|(host, _)| format!("host {host}"));
+    assert_eq!(host_lines(&out), allowed, "{out}");
+}
+
 // spec(Build): `ap build` never adds rules itself.
 #[test]
 fn build_adds_no_rule_that_it_suggests() {
@@ -360,6 +401,66 @@ fn remote_mcp_denied_by_network_gets_a_build_warning() {
     let strict = scratch.ap(&dir, &["build", "--strict"]);
     assert_eq!(strict.status.code(), Some(0), "{}", stderr(&strict));
     assert_eq!(stderr(&strict), "");
+}
+
+// spec(MCP): The network policy denies a URL whose port a variable stands for only where it denies that URL on every port, because only a run knows its port.
+#[test]
+fn a_url_with_a_variable_port_is_denied_only_where_every_port_is() {
+    let scratch = Scratch::new("mcp-variable-port");
+    let servers = "MCP ported https://ported.example.com:${PORT}/mcp\n\
+                   MCP scoped https://scoped.example.com:${PORT}/mcp\n\
+                   MCP lan https://10.0.0.5:${PORT}/mcp\n";
+    let dir = scratch.project(
+        "some",
+        &format!(
+            "AGENT claude\nOS minimal\nENV PORT 8443\n\
+             NETWORK -\n\
+             NETWORK +ported.example.com:8443\n\
+             NETWORK +https://scoped.example.com/mcp\n\
+             NETWORK +10.0.0.5:8443\n\
+             {servers}"
+        ),
+    );
+    let strict = scratch.ap(&dir, &["build", "--strict"]);
+    assert_eq!(strict.status.code(), Some(0), "{}", stderr(&strict));
+    assert_eq!(stderr(&strict), "");
+    let out = stdout(&strict);
+    assert_eq!(
+        host_lines(&out),
+        [
+            "host 10.0.0.5",
+            "host ported.example.com",
+            "host scoped.example.com"
+        ],
+        "{out}"
+    );
+
+    // Each rule here allows some request to a host, but none to its URL.
+    let dir = scratch.project(
+        "none",
+        &format!(
+            "AGENT claude\nOS minimal\nENV PORT 8443\n\
+             NETWORK -\n\
+             NETWORK -ported.example.com\n\
+             NETWORK +https://scoped.example.com/other\n\
+             NETWORK +10.0.0.6:8443\n\
+             {servers}"
+        ),
+    );
+    let output = scratch.ap(&dir, &["build"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let warnings = stderr(&output);
+    let lines: Vec<&str> = warnings.lines().collect();
+    let expected = [
+        ("ported", "NETWORK -ported.example.com"),
+        ("scoped", "the default"),
+        ("lan", "the default"),
+    ];
+    assert_eq!(lines.len(), expected.len(), "{warnings}");
+    for (line, (server, rule)) in lines.iter().zip(expected) {
+        assert!(line.contains(&format!("`{server}`")), "{line}");
+        assert!(line.ends_with(&format!("({rule})")), "{line}");
+    }
 }
 
 // spec(MCP): A server whose host a variable stands for gets no such warning, because only a run knows its host.

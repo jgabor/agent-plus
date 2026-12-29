@@ -2793,6 +2793,8 @@ Rules:
 - A server whose host a variable stands for gets no such warning, because
   only a run knows its host. Neither does a server on the guest's own
   loopback.
+- The network policy denies a URL whose port a variable stands for only where
+  it denies that URL on every port, because only a run knows its port.
 - The adapter writes the servers from `MCP`, and `ap`'s own (see
   [Agents calling agents](#agents-calling-agents)), into a file it manages,
   and points the harness at it (`--mcp-config` for Claude Code) or writes it

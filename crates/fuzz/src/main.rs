@@ -6843,6 +6843,7 @@ fn model_report_input(input: &str) -> bool {
     let mut recorder = ap::session::ModelRecorder::new(
         "fuzz-1".to_owned(),
         Path::new(""),
+        None,
         agentfile::Harness::Claude,
         Some("opus".to_owned()),
     );

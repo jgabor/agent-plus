@@ -1623,7 +1623,7 @@ fn named_symlink(entries: &BTreeMap<Vec<u8>, Entry>, plugin: &Plugin) -> Option<
             let is_named = || str::from_utf8(path).is_ok_and(|path| folders.contains(path));
             (path != folder.as_bytes() && is_named())
                 || (inside.iter()).any(|(name, entry)| {
-                    !matches!(entry, Entry::Dir(..))
+                    matches!(entry, Entry::File(..))
                         && str::from_utf8(name).is_ok_and(extensions::plugin::is_skill_md)
                 })
         })

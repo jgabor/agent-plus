@@ -152,8 +152,9 @@ pub struct Plugin {
     pub servers: Vec<Server>,
     /// The parts the reader leaves out of the model, in the order read.
     pub left_out: Vec<LeftOut>,
-    /// The folders that a manifest's `skills` names, except each that is a
-    /// skill itself. The harness looks for a skill in each folder in them.
+    /// The folders that a Claude Code or Antigravity manifest's `skills` names,
+    /// except each that is a skill itself or is inside one read before. The
+    /// harness looks for a skill in each folder in them.
     pub skill_folders: Vec<String>,
     /// The folders of commands that a Claude Code manifest names, or else
     /// `commands`. Claude Code looks for commands at any depth in them, but

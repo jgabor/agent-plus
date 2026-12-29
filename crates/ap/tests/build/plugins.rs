@@ -558,7 +558,7 @@ fn a_symlink_in_a_folder_that_a_plugin_s_manifest_names_fails() {
     }
     // A name that isn't UTF-8 hides no symlink. A Mac's disk takes none.
     #[cfg(target_os = "linux")]
-    for name in [&b"more-\xff"[..], b"sub-\xff/more"] {
+    for name in [&b"more-\xff"[..], b"sub-\xff/more", b"sub-\xff/SKILL.md"] {
         use std::os::unix::ffi::OsStrExt;
         let keys = r#""commands": "./cmds""#;
         manifest(keys);

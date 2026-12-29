@@ -48,6 +48,8 @@ pub struct Injection {
     pub parameters: Vec<String>,
     /// The paths that no request to a key's host may have.
     pub paths: Vec<String>,
+    /// What no header's value may hold in a request to a key's host.
+    pub values: Vec<String>,
     pub secrets: Vec<Hidden>,
 }
 
@@ -70,6 +72,7 @@ impl Injection {
             headers: owned(adapter::headers(harness)),
             parameters: owned(adapter::parameters(harness)),
             paths: owned(adapter::paths(harness)),
+            values: owned(adapter::values(harness)),
             secrets,
         }
     }
@@ -120,9 +123,14 @@ impl Injection {
         self.paths.iter().map(String::as_str).collect()
     }
 
+    /// The headers' values, as [`net::has_value`] takes them.
+    pub fn value_texts(&self) -> Vec<&str> {
+        self.values.iter().map(String::as_str).collect()
+    }
+
     fn encode(&self) -> Vec<u8> {
         let mut out = Vec::new();
-        for names in [&self.headers, &self.parameters, &self.paths] {
+        for names in [&self.headers, &self.parameters, &self.paths, &self.values] {
             count(&mut out, names.len());
             for name in names {
                 field(&mut out, name.as_bytes());
@@ -150,7 +158,8 @@ impl Injection {
                 .map(|_| text(bytes))
                 .collect::<Option<Vec<_>>>()
         };
-        let (headers, parameters, paths) = (texts(bytes)?, texts(bytes)?, texts(bytes)?);
+        let (headers, parameters) = (texts(bytes)?, texts(bytes)?);
+        let (paths, values) = (texts(bytes)?, texts(bytes)?);
         let secrets = (0..number(bytes)?)
             .map(|_| {
                 Some(Hidden {
@@ -166,6 +175,7 @@ impl Injection {
             headers,
             parameters,
             paths,
+            values,
             secrets,
         })
     }
@@ -285,6 +295,7 @@ mod tests {
             headers: vec!["Authorization".into(), "x-api-key".into()],
             parameters: vec!["access_token".into()],
             paths: vec!["/batch".into()],
+            values: vec!["application/x-www-form-urlencoded".into()],
             secrets: vec![
                 Hidden {
                     name: "STRIPE_API_KEY".into(),
@@ -346,6 +357,7 @@ mod tests {
             headers: vec!["Authorization".into()],
             parameters: Vec::new(),
             paths: Vec::new(),
+            values: Vec::new(),
             secrets: vec![hidden.clone()],
         };
         let value_bytes = format!("{:?}", hidden.value);

@@ -2974,6 +2974,65 @@ fn antigravity_s_key_host_refuses_a_batch() {
     assert_eq!(seen.len(), others.len(), "{seen:?}");
 }
 
+// spec(NETWORK under Antigravity): With `AUTH key`, the proxy also refuses a request to the key's host when a header's value contains `application/x-www-form-urlencoded`, in any case, because Google reads a key from a form in the body.
+#[test]
+fn antigravity_s_key_host_refuses_a_form() {
+    let (root, config) = server();
+    let (port, seen) = recording(Some(config));
+    let rules = format!("NETWORK -\nNETWORK +{NAME}\n");
+    let injection = key_under(agentfile::Harness::Antigravity, NAME);
+    let mut guest = Guest::injecting(&rules, vec![root], port, injection);
+    let mut sent = |target: &str, headers: &str| {
+        let headers = format!("X-Goog-Api-Key: {PLACEHOLDER}\r\n{headers}\r\n");
+        sent_to(&mut guest, target, &headers)
+    };
+
+    // Other types pass, as does the form's name anywhere else.
+    let others = [
+        ("/v1beta/models", "Content-Type: application/json"),
+        ("/v1beta/models", "Content-Type: x-www-form-urlencoded"),
+        ("/v1beta/models", "X-WWW-Form-Urlencoded: application/json"),
+        (
+            "/v1beta/models?pageToken=application/x-www-form-urlencoded",
+            "Content-Type: text/plain",
+        ),
+    ];
+    for (target, headers) in others {
+        let answer = sent(target, headers);
+        assert!(answer.is_ok(), "{target} {headers}: {answer:?}");
+    }
+
+    // Google reads each as a form, with three exceptions. It ignores a second
+    // `Content-Type` and an `Accept`, and it reads the upload headers only in
+    // an upload. The check can't read the last one's folded line.
+    let passed: Vec<_> = [
+        "Content-Type: application/x-www-form-urlencoded",
+        "content-type:APPLICATION/X-WWW-Form-Urlencoded",
+        "Content-Type: application/x-www-form-urlencoded; charset=utf-8",
+        "Content-Type: application/x-www-form-urlencoded+json",
+        "Content-Type: \"application/x-www-form-urlencoded\"",
+        "Content-Type: application/json, application/x-www-form-urlencoded",
+        "Content-Type: application/json;application/x-www-form-urlencoded",
+        "Content-Type: \u{feff}application/x-www-form-urlencoded\u{a0}",
+        "Content-Type: application/x-www-form-urlencoded\r\nContent-Type: application/json",
+        "Content-Type: application/json\r\nContent-Type: application/x-www-form-urlencoded",
+        "X-HTTP-Method-Override: GET\r\nContent-Type: application/x-www-form-urlencoded",
+        "X-Goog-Upload-Header-Content-Type: application/x-www-form-urlencoded",
+        "X-Goog-Upload-Content-Type: application/x-www-form-urlencoded",
+        "Accept: application/x-www-form-urlencoded",
+        "Content-Type:\r\n application/x-www-form-urlencoded",
+    ]
+    .into_iter()
+    .filter(|headers| sent("/v1beta/models", headers).is_ok())
+    .collect();
+    assert!(passed.is_empty(), "{passed:?}");
+
+    // Only the first requests reached the destination.
+    drop(guest);
+    let seen = settled(seen);
+    assert_eq!(seen.len(), others.len(), "{seen:?}");
+}
+
 // spec(NETWORK): The proxy also refuses a chunked request with trailers there, because they can hold a key of their own.
 #[test]
 fn a_key_s_host_refuses_a_chunked_request_with_trailers() {

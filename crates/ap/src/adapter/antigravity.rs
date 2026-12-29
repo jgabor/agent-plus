@@ -143,6 +143,13 @@ pub const PARAMETERS: &[&str] = &[
 /// it.
 pub const PATHS: &[&str] = &["/batch", "/upload/batch", "/resumable/upload/batch"];
 
+/// The type of a form, whose `key` or `$key` wins over the key in
+/// `X-Goog-Api-Key` on [`KEY_HOSTS`], as Google answered on 2026-12-29. It
+/// reads a body as a form when this is anywhere in the first `Content-Type`,
+/// in any case, or in the `X-Goog-Upload-Header-Content-Type` or
+/// `X-Goog-Upload-Content-Type` of an upload with no `Content-Type`.
+pub const VALUES: &[&str] = &["application/x-www-form-urlencoded"];
+
 /// The hosts Antigravity connects to for its model API and Google sign-in.
 /// `generativelanguage.googleapis.com` serves the Gemini API key path;
 /// `oauth2.googleapis.com` and `www.googleapis.com` handle Google OAuth token

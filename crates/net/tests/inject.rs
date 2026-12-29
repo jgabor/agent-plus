@@ -2,7 +2,7 @@
 //! SPEC.md. The proxy's own tests drive it over TLS. These check each
 //! header on its own.
 
-use net::{NameCheck, Swap, has_parameter, has_path, inject};
+use net::{NameCheck, Swap, has_parameter, has_path, has_value, inject};
 
 const NAME: &str = "api.example.com";
 const PLACEHOLDER: &[u8] = b"0123456789abcdef0123456789abcdef";
@@ -303,6 +303,39 @@ fn it_says_whether_the_path_is_one_of_a_list() {
     // An empty line before the request line is read as the server reads it.
     let late = format!("\r\nPOST /batch HTTP/1.1\r\nHost: {NAME}\r\n\r\n");
     assert!(has_path(late.as_bytes(), &["/batch"]));
+}
+
+#[test]
+fn it_says_whether_a_header_s_value_holds_one_of_a_list() {
+    let has = |fields: &str| {
+        let head = format!("POST /?a/form HTTP/1.1\r\nHost: {NAME}\r\n{fields}\r\n\r\n");
+        has_value(head.as_bytes(), &["a/form", "b/form"])
+    };
+    for fields in [
+        "Content-Type: a/form",
+        "Content-Type:B/Form",
+        "X-Other: a/form",
+        "X-Other: xa/formx",
+        "X-Other: \u{feff}a/form\u{a0}",
+        "X-Other: a/json, a/form",
+        "Content-Type: a/json\r\nContent-Type: a/form",
+        "Content-Type: a/form\r\nContent-Type: a/json",
+    ] {
+        assert!(has(fields), "{fields}");
+    }
+    for fields in [
+        "Content-Type: a/json",
+        "Content-Type:",
+        "Content-Type: form",
+        "Content-Type: a /form",
+        "Content-Type: a%2Fform",
+        "Content-Type: a/for\r\nContent-Type: m",
+    ] {
+        assert!(!has(fields), "{fields}");
+    }
+    // An empty line before the request line is read as the server reads it.
+    let late = format!("\r\nPOST / HTTP/1.1\r\nHost: {NAME}\r\nX: a/form\r\n\r\n");
+    assert!(has_value(late.as_bytes(), &["a/form"]));
 }
 
 #[test]

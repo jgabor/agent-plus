@@ -123,6 +123,20 @@ pub fn has_path(head: &[u8], paths: &[&str]) -> bool {
         .is_some_and(|path| paths.iter().any(|named| parts(&path).eq(parts(named))))
 }
 
+/// Whether a header of `head`, whatever its name, has a value that contains
+/// one of `texts`, in any case.
+pub fn has_value(head: &[u8], texts: &[&str]) -> bool {
+    let mut fields = [httparse::EMPTY_HEADER; crate::check::HEADERS];
+    let holds = |value: &[u8], text: &str| {
+        let mut windows = value.windows(text.len());
+        windows.any(|window| window.eq_ignore_ascii_case(text.as_bytes()))
+    };
+    parsed(head, &mut fields).is_some_and(|request| {
+        let mut values = request.headers.iter().map(|header| header.value);
+        values.any(|value| texts.iter().any(|text| holds(value, text)))
+    })
+}
+
 /// The parts of `path` between its slashes, without the empty ones.
 fn parts(path: &str) -> impl Iterator<Item = &str> {
     path.split(['/', '\\']).filter(|part| !part.is_empty())

@@ -81,8 +81,9 @@ Pro, or to your account, through the harness's own flow.
   there. The placeholder goes in a header alone, or after `Bearer` in
   `Authorization`. The proxy refuses it in `Basic` credentials, and refuses
   a chunked request with trailers. With Antigravity, it also refuses a
-  request with a credential in its URL, such as `?key=`, and a batch request,
-  because each part of its body can hold a credential of its own.
+  request with a credential in its URL, such as `?key=`, a batch request,
+  because each part of its body can hold a credential of its own, and a
+  request with a form body, because the form can hold a key.
 - With Claude Code, the run's `~/.claude.json` approves the placeholder,
   so an interactive run doesn't ask whether to use the key.
 

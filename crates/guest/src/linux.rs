@@ -769,6 +769,12 @@ pub fn mount_file_share(tag: &str, name: &OsStr, target: &Path) -> io::Result<()
 /// root is mounted only on the way, as [`staged`] says, because the overlay
 /// keeps a mount of its own. Returns the share's [`share::MADE`], which it
 /// makes if it is missing, to read and to add to.
+///
+/// With `xino=on`, a directory that only the share has shows the inode number
+/// the share gives it. Without it, overlayfs counts up a new one each time the
+/// kernel's cache drops the directory. What is below gets the top bit set in
+/// its number, so the root's own overlay, which every program is in, goes
+/// without.
 pub fn mount_overlay_share(tag: &str, target: &Path) -> io::Result<File> {
     let target = text(target)?;
     staged(tag, |stage| {
@@ -786,7 +792,7 @@ pub fn mount_overlay_share(tag: &str, target: &Path) -> io::Result<File> {
             &target,
             "overlay",
             MS_NOSUID | MS_NODEV,
-            &options,
+            &format!("{options},xino=on"),
         )?;
         (File::options().read(true).append(true).create(true)).open(stage.join(share::MADE))
     })

@@ -3641,6 +3641,15 @@ PERSIST sessions
   refresh.
 - Without `PERSIST home`, a file or a directory in persisted state keeps its
   inode number while a run lasts, even once the agent changes or renames it.
+- With `PERSIST home`, a file or a directory that the agent makes in the home
+  keeps its inode number while a run lasts, even once the agent changes or
+  renames it, if its inode number on your host is below 2^62.
+- With `PERSIST home`, a file of the image in the home can get a new inode
+  number once the agent changes it, and a directory of the image can get one at
+  any time.
+- With `PERSIST home`, a file or a directory of the image that the agent hasn't
+  changed has an inode number above 2^63 in the home, so a program that reads
+  the number as a double can take two of them for one.
 - While job control suspends one run of an agent, the agent's other runs
   still reach the persisted state.
 - With `PERSIST home`, a second run of the agent fails while one is active, and

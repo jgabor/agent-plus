@@ -1873,7 +1873,8 @@ fn claude_code_saves_its_files_with_auth_login() {
 // One run takes each lock as Claude Code does, by making a directory. It sets
 // the lock's time of change far in the future, so the lock never counts as one
 // that a dead process left. Each run's own Claude Code is stopped by then, so
-// it holds neither lock and saves nothing.
+// it saves nothing. It holds neither lock, because the stop waits for the
+// state's, and there is no sign-in to refresh yet.
 // spec(PERSIST under Claude Code): With `AUTH login`, Claude Code's locks for saving `.claude.json` and for refreshing the sign-in are kept beside those files, so while one run of an agent holds either, no other run of the agent does what it guards.
 // spec(PERSIST across harnesses): | Locks between runs | `AUTH login` | `~/.claude/.claude.json.lock` and `~/.claude/.oauth_refresh.lock` | `~/.codex/auth.lock` and `~/.codex/auth.json.lock` | None | None |
 #[cfg(target_os = "linux")]

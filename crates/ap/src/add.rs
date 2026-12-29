@@ -956,6 +956,17 @@ fn place_plugin(
         bytes(path, is_skill).map(Cursor::new)
     })
     .map_err(|error| plugin_error(error, |path| shown_at(path, merged_file), &shown))?;
+    for skill in &plugin.skills {
+        if let Some(fault) = &skill.fault {
+            plugins.warnings.push(format!(
+                "{}: {fault}. `ap` installs the skill `{}` of the plugin `{}`, because {} loads it",
+                at(&inside(&extensions::skill::skill_md(&skill.directory))),
+                skill.name,
+                plugin.name,
+                crate::adapter::name(harness)
+            ));
+        }
+    }
     let as_written = |path: &str| bytes(path, true);
     let within = |one: &extensions::skill::Skill| {
         !reader.past_size(&inside(&extensions::skill::skill_md(&one.directory)))

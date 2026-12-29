@@ -1079,24 +1079,59 @@ fn a_claude_code_manifest_refuses_what_claude_code_refuses() {
 /// Each kind of skill that breaks the Agent Skills specification: its folder,
 /// its `SKILL.md`, and how the error or the warning names what is wrong.
 const BROKEN_SKILLS: [(&str, &str, &str); 12] = [
-    ("list", "---\nname: list\ndescription: d\nallowed-tools: [Read, \"Bash(git:*)\"]\n---\n", "`allowed-tools` isn't text"),
-    ("nested", "---\nname: nested\ndescription: d\nmetadata: {a: {b: c}}\n---\n", "`metadata` isn't a mapping"),
-    ("other", "---\nname: elsewhere\ndescription: d\n---\n", "the skill's directory is `other`"),
-    ("My.Skill", "---\nname: My Skill\ndescription: d\n---\n", "`name` is `My Skill`"),
+    (
+        "list",
+        "---\nname: list\ndescription: d\nallowed-tools: [Read, \"Bash(git:*)\"]\n---\n",
+        "`allowed-tools` isn't text",
+    ),
+    (
+        "nested",
+        "---\nname: nested\ndescription: d\nmetadata: {a: {b: c}}\n---\n",
+        "`metadata` isn't a mapping",
+    ),
+    (
+        "other",
+        "---\nname: elsewhere\ndescription: d\n---\n",
+        "the skill's directory is `other`",
+    ),
+    (
+        "My.Skill",
+        "---\nname: My Skill\ndescription: d\n---\n",
+        "`name` is `My Skill`",
+    ),
     ("unnamed", "---\ndescription: d\n---\n", "no `name`"),
     ("silent", "---\nname: silent\n---\n", "no `description`"),
-    ("blank", "---\nname: blank\ndescription: \"\"\n---\n", "`description` must be"),
+    (
+        "blank",
+        "---\nname: blank\ndescription: \"\"\n---\n",
+        "`description` must be",
+    ),
     ("bare", "# bare\n", "no front matter"),
-    ("open", "---\nname: open\ndescription: d\n", "no closing `---`"),
-    ("yaml", "---\nname: yaml\ndescription: Use this: now\n---\n", "isn't valid YAML"),
-    ("twice", "---\nname: twice\ndescription: c\ndescription: d\n---\n", "`description` appears twice"),
+    (
+        "open",
+        "---\nname: open\ndescription: d\n",
+        "no closing `---`",
+    ),
+    (
+        "yaml",
+        "---\nname: yaml\ndescription: Use this: now\n---\n",
+        "isn't valid YAML",
+    ),
+    (
+        "twice",
+        "---\nname: twice\ndescription: c\ndescription: d\n---\n",
+        "`description` appears twice",
+    ),
     ("items", "---\n- name\n---\n", "isn't one YAML mapping"),
 ];
 
 // spec(PLUGIN): Under `AGENT claude`, a skill that breaks that specification gets a build warning instead, which names the plugin, the skill, and what is wrong, and `ap` installs the skill, because Claude Code loads it.
 #[test]
 fn claude_code_takes_each_skill_that_breaks_the_specification() {
-    let long = format!("---\nname: long\ndescription: d\nx: {}\n---\n", "y".repeat(MAX_FRONT_MATTER));
+    let long = format!(
+        "---\nname: long\ndescription: d\nx: {}\n---\n",
+        "y".repeat(MAX_FRONT_MATTER)
+    );
     let kinds = BROKEN_SKILLS.into_iter();
     for (folder, text, what) in kinds.chain([("long", &*long, "is longer than")]) {
         let file = format!("skills/{folder}/SKILL.md");
@@ -1124,14 +1159,20 @@ fn claude_code_takes_each_skill_that_breaks_the_specification() {
             }
         }
     }
-    let good = Source::new(&[(CLAUDE_CODE, &named("p")), ("skills/a/SKILL.md", &skill("a"))]);
+    let good = Source::new(&[
+        (CLAUDE_CODE, &named("p")),
+        ("skills/a/SKILL.md", &skill("a")),
+    ]);
     assert_eq!(good.plugin(Harness::Claude).skills[0].fault, None);
 }
 
 #[test]
 fn a_skill_that_breaks_the_specification_keeps_what_claude_code_reads() {
     let one = |folder: &str| {
-        let (_, text, _) = BROKEN_SKILLS.into_iter().find(|one| one.0 == folder).unwrap();
+        let (_, text, _) = BROKEN_SKILLS
+            .into_iter()
+            .find(|one| one.0 == folder)
+            .unwrap();
         let file = format!("skills/{folder}/SKILL.md");
         let source = Source::new(&[(CLAUDE_CODE, &named("p")), (&file, text)]);
         source.plugin(Harness::Claude).skills.remove(0)
@@ -1170,7 +1211,10 @@ fn a_skill_that_breaks_the_specification_has_the_name_that_claude_code_shows() {
     for (name, expected) in own {
         // The skill's own folder, and the plugin's root.
         let manifest = r#"{"name": "p", "skills": "./extra/b.c"}"#;
-        assert_eq!(shown(manifest, "extra/b.c/SKILL.md", &front(name)), expected);
+        assert_eq!(
+            shown(manifest, "extra/b.c/SKILL.md", &front(name)),
+            expected
+        );
         let expected = expected.replace("b-c", "source");
         assert_eq!(shown(&named("p"), "SKILL.md", &front(name)), expected);
     }

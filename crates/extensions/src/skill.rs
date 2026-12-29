@@ -34,6 +34,10 @@ const MAX_NAME: usize = 64;
 const MAX_DESCRIPTION: usize = 1024;
 const MAX_COMPATIBILITY: usize = 500;
 
+/// The most characters a name may have for Claude Code 2.1.323 to load what
+/// has it, with the plugin's name and the colon before a skill's own.
+const MAX_CLAUDE_NAME: usize = 256;
+
 /// One skill, with the front matter keys that the specification defines.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Skill {
@@ -50,6 +54,10 @@ pub struct Skill {
     /// The name of each field that its front matter gives a value, a harness's
     /// own included.
     pub fields: Vec<String>,
+    /// How it breaks the specification, when it is a plugin's for Claude Code,
+    /// which loads it all the same. Then the rest is what Claude Code reads,
+    /// with an empty `description` when it has none, and no `metadata`.
+    pub fault: Option<Problem>,
 }
 
 impl Skill {
@@ -217,7 +225,34 @@ pub fn find<'a, R: io::Read>(
     root: &str,
     paths: impl IntoIterator<Item = &'a str>,
     names: &[&str],
+    open: impl FnMut(&str) -> io::Result<R>,
+) -> Result<Vec<Skill>, Error> {
+    find_with(root, paths, names, open, parse)
+}
+
+/// As [`find`] without names, for skills of `plugin`, the name of a plugin for
+/// Claude Code: one that breaks the specification is read as [`as_claude`]
+/// says.
+pub(crate) fn claude_find<'a, R: io::Read>(
+    plugin: &str,
+    root: &str,
+    paths: impl IntoIterator<Item = &'a str>,
+    open: impl FnMut(&str) -> io::Result<R>,
+) -> Result<Vec<Skill>, Error> {
+    find_with(root, paths, &[], open, |directory, name, bytes| {
+        parse(directory, name, bytes)
+            .or_else(|fault| as_claude(plugin, directory, name, bytes, fault))
+    })
+}
+
+/// As [`find`], with each skill read by `parse`, from its directory, the name
+/// of that directory, and the first bytes of its `SKILL.md`.
+fn find_with<'a, R: io::Read>(
+    root: &str,
+    paths: impl IntoIterator<Item = &'a str>,
+    names: &[&str],
     mut open: impl FnMut(&str) -> io::Result<R>,
+    parse: impl Fn(&str, &str, &[u8]) -> Result<Skill, Problem>,
 ) -> Result<Vec<Skill>, Error> {
     let directories: BTreeSet<&str> = paths.into_iter().filter_map(holder).collect();
     let skills: Vec<&str> = match directories.contains("") {
@@ -274,10 +309,20 @@ pub fn codex_find<'a, R: io::Read>(
     level: usize,
     mut open: impl FnMut(&str) -> io::Result<R>,
 ) -> Result<Vec<Skill>, Error> {
+    codex_each(paths, dir, level, |path| find(root, [path], &[], &mut open))
+}
+
+/// What `find` gives for each path that [`codex_find`] reads.
+pub(crate) fn codex_each<'a>(
+    paths: impl IntoIterator<Item = &'a str>,
+    dir: &str,
+    level: usize,
+    mut find: impl FnMut(&'a str) -> Result<Vec<Skill>, Error>,
+) -> Result<Vec<Skill>, Error> {
     let mut skills = Vec::new();
     for path in paths {
         if holder(path).is_some_and(|directory| codex_lists(directory, dir, level)) {
-            skills.extend(find(root, [path], &[], &mut open)?);
+            skills.extend(find(path)?);
         }
     }
     Ok(skills)
@@ -340,6 +385,7 @@ fn parse(directory: &str, name: &str, bytes: &[u8]) -> Result<Skill, Problem> {
         metadata: keys.metadata,
         allowed_tools: keys.allowed_tools,
         fields: given(&fields(bytes).0),
+        fault: None,
     };
     if !valid_name(&skill.name) {
         return Err(Problem::Name(skill.name));
@@ -359,24 +405,64 @@ fn parse(directory: &str, name: &str, bytes: &[u8]) -> Result<Skill, Problem> {
     Ok(skill)
 }
 
-/// The keys in the front matter at the start of `bytes`, if it has front
-/// matter that this reader takes.
-fn keys(bytes: &[u8]) -> Option<Keys> {
-    let yaml = std::str::from_utf8(front_matter(bytes).ok()?.0).ok()?;
-    Keys::read(yaml).ok()
+/// Reads the `SKILL.md` of a skill of `plugin` that has `fault` as Claude Code
+/// 2.1.323 does, from the skill's `directory`, whose last part is `folder`, and
+/// the file's first bytes. It loads one whatever its front matter holds, and
+/// names it after `folder`, or, when it looks for skills in the skill's own
+/// folder, after its `name`, without the plugin's name before it. It loads none
+/// whose shown name is longer than [`MAX_CLAUDE_NAME`].
+fn as_claude(
+    plugin: &str,
+    directory: &str,
+    folder: &str,
+    bytes: &[u8],
+    fault: Problem,
+) -> Result<Skill, Problem> {
+    let (fields, _) = fields(bytes);
+    let text = |key| filled(&fields, key).map(str::to_string);
+    let prefix = format!("{plugin}:");
+    let own = (filled(&fields, "name").filter(|_| directory.is_empty()))
+        .map(str::trim)
+        .map(|name| name.strip_prefix(&prefix).unwrap_or(name))
+        .filter(|name| !name.is_empty());
+    // JavaScript counts and replaces UTF-16 code units.
+    let name: String = (own.unwrap_or(folder).encode_utf16())
+        .map(|unit| match u8::try_from(unit) {
+            Ok(byte) if byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-') => byte.into(),
+            _ => '-',
+        })
+        .collect();
+    if prefix.encode_utf16().count() + name.len() > MAX_CLAUDE_NAME {
+        return Err(fault);
+    }
+    Ok(Skill {
+        directory: directory.to_string(),
+        name,
+        description: text("description").unwrap_or_default(),
+        license: text("license"),
+        compatibility: text("compatibility"),
+        metadata: BTreeMap::new(),
+        allowed_tools: match fields.get("allowed-tools") {
+            Some(Field::List(tools)) => Some(tools.join(",")),
+            _ => text("allowed-tools"),
+        },
+        fields: given(&fields),
+        fault: Some(fault),
+    })
 }
 
 /// The `name` in the front matter at the start of `bytes`, if it has front
 /// matter that this reader takes, and a `name` in it. An Antigravity
 /// subagent's file starts with front matter of the same form.
 pub(crate) fn front_matter_name(bytes: &[u8]) -> Option<String> {
-    keys(bytes)?.name
+    let yaml = std::str::from_utf8(front_matter(bytes).ok()?.0).ok()?;
+    Keys::read(yaml).ok()?.name
 }
 
 /// The `description` in the front matter at the start of `bytes`, if it has
-/// front matter that this reader takes, and a `description` in it.
+/// one that isn't blank, as [`fields`] reads it.
 pub fn description(bytes: &[u8]) -> Option<String> {
-    keys(bytes)?.description
+    filled(&fields(bytes).0, "description").map(str::to_string)
 }
 
 /// What a key in the front matter of a Claude Code component's file holds.
@@ -398,8 +484,16 @@ pub(crate) fn given(fields: &BTreeMap<String, Field>) -> Vec<String> {
         .collect()
 }
 
+/// The text that front matter gives `key`, if it isn't blank.
+pub(crate) fn filled<'f>(fields: &'f BTreeMap<String, Field>, key: &str) -> Option<&'f str> {
+    match fields.get(key) {
+        Some(Field::Text(text)) if !text.trim().is_empty() => Some(text),
+        _ => None,
+    }
+}
+
 /// Each key in the front matter at the start of `bytes`, the file of a Claude
-/// Code subagent or command, and where the file's body starts. It reads what
+/// Code skill, subagent, or command, and where the file's body starts. It reads what
 /// Claude Code 2.1.323 does: a byte order mark before the front matter is
 /// skipped, the last of two values of one key counts, and front matter that
 /// isn't YAML is read again as [`quoted`] writes it, and has no keys if that
@@ -482,10 +576,10 @@ fn quoted(yaml: &str) -> String {
 }
 
 /// Where the body of the `SKILL.md` whose first bytes are `bytes` starts:
-/// the byte after the `---` line that ends its front matter, or 0 when it
-/// has no front matter that this reader takes.
+/// the byte after the `---` line that ends its front matter, or after a byte
+/// order mark when it has no front matter, as [`fields`] reads it.
 pub fn body(bytes: &[u8]) -> usize {
-    front_matter(bytes).map_or(0, |(_, body)| body)
+    fields(bytes).1
 }
 
 /// The YAML between a first line of `---` and the next line of `---`, and

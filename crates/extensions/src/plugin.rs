@@ -43,7 +43,7 @@ use agentfile::Harness;
 
 use crate::json::{self, Value};
 use crate::mcp::{self, Server};
-use crate::skill::{self, Field, Skill};
+use crate::skill::{self, Field, Skill, filled};
 
 mod entry;
 pub use entry::{Components, Merged};
@@ -311,14 +311,6 @@ impl Agent {
             fields: skill::given(&fields),
             body,
         }
-    }
-}
-
-/// The text that front matter gives `key`, if it isn't blank.
-fn filled<'f>(fields: &'f BTreeMap<String, Field>, key: &str) -> Option<&'f str> {
-    match fields.get(key) {
-        Some(Field::Text(text)) if !text.trim().is_empty() => Some(text),
-        _ => None,
     }
 }
 
@@ -654,21 +646,21 @@ impl<'a, R: io::Read, O: FnMut(&str) -> io::Result<R>> Source<'a, O> {
                 }
                 name.to_string()
             }
-            None => String::new(),
+            None => self.directory.to_string(),
         };
         let key = |key| manifest.and_then(|manifest| manifest.get(key));
 
-        self.skills("skills", Scan::Children)?;
+        self.skills(&name, "skills", Scan::Children)?;
         match key("skills") {
             Some(value) => {
                 for raw in paths(value, "skills", "a path or a list of paths").map_err(at)? {
                     if let Some(dir) = self.dir(raw, true).map_err(at)? {
-                        self.skills(&dir, Scan::Itself)?;
+                        self.skills(&name, &dir, Scan::Itself)?;
                     }
                 }
             }
             None if !self.is_dir("skills") && self.files.contains("SKILL.md") => {
-                self.skills("", Scan::Itself)?;
+                self.skills(&name, "", Scan::Itself)?;
             }
             None => {}
         }
@@ -809,7 +801,7 @@ impl<'a, R: io::Read, O: FnMut(&str) -> io::Result<R>> Source<'a, O> {
             return Err(at(Problem::Name(name.to_string())));
         }
 
-        self.skills("skills", Scan::Portable)?;
+        self.skills(name, "skills", Scan::Portable)?;
         let mcp = mcp::Format::AgentPlugins;
         if self.files.contains(mcp.file()) {
             self.servers_file(mcp.file(), mcp)?;
@@ -877,11 +869,11 @@ impl<'a, R: io::Read, O: FnMut(&str) -> io::Result<R>> Source<'a, O> {
             Some(value) => {
                 for raw in paths(value, "skills", "a path or a list of paths").map_err(at)? {
                     if let Some(dir) = self.dir(raw, false).map_err(at)? {
-                        self.skills(&dir, Scan::Deep)?;
+                        self.skills(&name, &dir, Scan::Deep)?;
                     }
                 }
             }
-            None => self.skills("skills", Scan::Deep)?,
+            None => self.skills(&name, "skills", Scan::Deep)?,
         }
         let mcp = Format::Codex.mcp();
         match manifest.get("mcpServers") {
@@ -911,11 +903,11 @@ impl<'a, R: io::Read, O: FnMut(&str) -> io::Result<R>> Source<'a, O> {
             Some(name) => return Err(at(Problem::Name(name.to_string()))),
             None => self.directory_name(antigravity_name)?,
         };
-        self.skills("skills", Scan::Children)?;
+        self.skills(&name, "skills", Scan::Children)?;
         if let Some(value) = manifest.get("skills") {
             for raw in paths(value, "skills", "a path or a list of paths").map_err(at)? {
                 if let Some(dir) = self.dir(raw, false).map_err(at)? {
-                    self.skills(&dir, Scan::Itself)?;
+                    self.skills(&name, &dir, Scan::Itself)?;
                 }
             }
         }
@@ -985,8 +977,9 @@ impl<'a, R: io::Read, O: FnMut(&str) -> io::Result<R>> Source<'a, O> {
 
     /// The skills in `dir`, found as `scan` says. A `SKILL.md` read before
     /// adds nothing. Outside [`Scan::Deep`], a skill inside another belongs to
-    /// it, so nor does one inside a skill read before.
-    fn skills(&mut self, dir: &str, scan: Scan) -> Result<(), Error> {
+    /// it, so nor does one inside a skill read before. The plugin is named
+    /// `plugin`.
+    fn skills(&mut self, plugin: &str, dir: &str, scan: Scan) -> Result<(), Error> {
         let taken = |file: &str| self.taken.contains(file);
         let deep = matches!(scan, Scan::Deep);
         if !deep && (skill::ancestors(dir).chain(["", dir])).any(|dir| taken(&skill::skill_md(dir)))
@@ -1009,7 +1002,7 @@ impl<'a, R: io::Read, O: FnMut(&str) -> io::Result<R>> Source<'a, O> {
             .collect();
         match inside.is_empty() {
             true => Ok(()),
-            false => self.find(dir, inside, scan),
+            false => self.find(plugin, dir, inside, scan),
         }
     }
 
@@ -1039,18 +1032,32 @@ impl<'a, R: io::Read, O: FnMut(&str) -> io::Result<R>> Source<'a, O> {
     }
 
     /// The skills found as `scan` says in `inside`, the paths of `SKILL.md`
-    /// files relative to `dir`: by `skill::codex_find` for [`Scan::Deep`],
-    /// and by `skill::find` for the others.
-    fn find(&mut self, dir: &str, inside: Vec<&str>, scan: Scan) -> Result<(), Error> {
+    /// files relative to `dir`: each as `skill::codex_find` reads one for
+    /// [`Scan::Deep`], and by `skill::find` for the others. For Claude Code,
+    /// `skill::claude_find` reads them, as skills of `plugin`.
+    fn find(
+        &mut self,
+        plugin: &str,
+        dir: &str,
+        inside: Vec<&str>,
+        scan: Scan,
+    ) -> Result<(), Error> {
         let name = match dir {
             "" => self.directory,
             dir => last(dir),
         };
         let open = &mut self.open;
-        let open = |path: &str| open(&join(dir, path));
+        let mut open = |path: &str| open(&join(dir, path));
+        let mut read = |paths: &[&str]| {
+            let paths = paths.iter().copied();
+            match self.target {
+                Harness::Claude => skill::claude_find(plugin, name, paths, &mut open),
+                _ => skill::find(name, paths, &[], &mut open),
+            }
+        };
         let found = match scan {
-            Scan::Deep => skill::codex_find(name, inside, "", 0, open),
-            _ => skill::find(name, inside, &[], open),
+            Scan::Deep => skill::codex_each(inside, "", 0, |path| read(&[path])),
+            _ => read(&inside),
         };
         let within = |path: String| join(dir, &path);
         let skills = found.map_err(|error| {

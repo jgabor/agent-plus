@@ -579,9 +579,19 @@ fn a_skill_that_claude_code_loads_gets_a_warning_and_is_installed() {
     }
     // The tools that such a skill allows are read too.
     assert!(message.contains("`mcp__gone__find`"), "{message}");
-    let own = plugin_files(&scratch, "notes", "PLUGIN ./tools", &format!("{CLAUDE_PLUGINS}/1"));
+    let own = plugin_files(
+        &scratch,
+        "notes",
+        "PLUGIN ./tools",
+        &format!("{CLAUDE_PLUGINS}/1"),
+    );
     assert_eq!(file_text(&own, "skills/list/SKILL.md"), list);
-    let rendered = plugin_files(&scratch, "notes", "PLUGIN ./other", &format!("{CLAUDE_PLUGINS}/2"));
+    let rendered = plugin_files(
+        &scratch,
+        "notes",
+        "PLUGIN ./other",
+        &format!("{CLAUDE_PLUGINS}/2"),
+    );
     assert_eq!(file_text(&rendered, "skills/a-b/SKILL.md"), moved);
     assert!(!rendered.contains_key("skills/a.b/SKILL.md"));
 }

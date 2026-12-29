@@ -11,7 +11,6 @@ const RUN: u8 = 1;
 const COMPUTER: u8 = 17;
 const PNG: u8 = 18;
 const DONE: u8 = 19;
-const REFUSED: u8 = 20;
 const UNSETTLED: u8 = 22;
 const WINDOWS: u8 = 23;
 const CAPTURE: u8 = 24;

@@ -7,6 +7,7 @@
 
 #![cfg(target_os = "linux")]
 
+use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::ffi::{OsStr, c_int, c_void};
 use std::fs::{self, File};
@@ -24,7 +25,7 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use extensions::json;
-use guest::linux::{open_terminal, program_has_ended, resize, take_terminal};
+use guest::linux::{Watch, open_terminal, program_has_ended, resize, take_terminal};
 use guest::protocol::Size;
 use t1::client::runs_of;
 use t1::remote::Remote;
@@ -6305,6 +6306,93 @@ fn auth_login_trusts_the_working_directory_in_a_kept_claude_json() {
         };
         printed(&made, shown);
     }
+}
+
+// The first run takes the lock as Claude Code does, by making a directory,
+// with a time of change far in the future, so it never counts as one that a
+// killed run left. It saves only once the second run has read the file, so a
+// second run that adds to what it read then would lose that save, or the save
+// would lose what it added.
+// spec(PERSIST under Claude Code): With `AUTH login`, a run that has something to add to a kept `.claude.json` takes Claude Code's lock for saving it first, so it never undoes what another run just saved.
+#[test]
+fn a_run_that_starts_keeps_what_another_run_saves_in_claude_json() {
+    let scratch = scratch("login-save");
+    let workdir = format!("AUTH login\n{}", linked_work(&scratch, "kept"));
+    scratch.build("kept", &fake(&workdir));
+    let mut first = Interactive::start(&scratch, &["kept"], size(24, 80));
+    first.wait_for_report();
+    let name = only_run(&scratch);
+    let in_first = |script: &str, input: &str| {
+        let script = format!("cd /home/agent/.claude && {script}");
+        printed(
+            &scratch.exec(&name, &["sh", "-c", &script], input.as_bytes()),
+            "",
+        );
+    };
+    in_first(
+        "mkdir .claude.json.lock && touch -d '2099-01-01 00:00' .claude.json.lock && \
+         cat > .claude.json",
+        KEPT_STATE,
+    );
+
+    let tree = sign_in(&scratch, "kept", "claude");
+    let reads = RefCell::new(Watch::new().unwrap());
+    reads.borrow().add(&tree, libc::IN_ACCESS).unwrap();
+    let mut second = Interactive::start(&scratch, &["kept"], size(24, 80));
+    wait_until(
+        || {
+            let changes = reads.borrow_mut().changes().unwrap();
+            (changes.names.keys()).any(|(_, name)| name == ".claude.json")
+        },
+        "the second run never read the kept `.claude.json`",
+    );
+    let saved = |state: &str| state.replace("\"numStartups\": 3", "\"numStartups\": 4");
+    in_first(
+        "cat > saved && mv saved .claude.json && rmdir .claude.json.lock",
+        &saved(KEPT_STATE),
+    );
+    second.wait_for_report();
+    assert_eq!(
+        fs::read_to_string(tree.join(".claude.json")).unwrap(),
+        saved(&trusted_state())
+    );
+    assert_eq!(names_in(&tree), [".claude.json"]);
+
+    for run in [&mut first, &mut second] {
+        run.type_line("exit");
+        assert_eq!(run.exit_status().code(), Some(STATUS));
+    }
+}
+
+// spec(PERSIST under Claude Code): It breaks a lock that hasn't been renewed for 10 seconds, as Claude Code does, because a killed run can leave one.
+#[test]
+fn a_claude_json_lock_that_a_killed_run_left_doesnt_stop_a_run_from_starting() {
+    let scratch = scratch("login-left-lock");
+    let workdir = format!("AUTH login\n{}", linked_work(&scratch, "kept"));
+    scratch.build("kept", &fake(&workdir));
+    // This run ends with the lock still there, as a killed one does. It makes
+    // the lock itself, because the share server removes what no run made.
+    let mut killed = Interactive::start(&scratch, &["kept"], size(24, 80));
+    killed.wait_for_report();
+    let script = "cd /home/agent/.claude && mkdir .claude.json.lock && \
+                  touch -d '2000-01-01 00:00' .claude.json.lock && cat > .claude.json";
+    let left = scratch.exec(
+        &only_run(&scratch),
+        &["sh", "-c", script],
+        KEPT_STATE.as_bytes(),
+    );
+    printed(&left, "");
+    killed.type_line("exit");
+    assert_eq!(killed.exit_status().code(), Some(STATUS));
+    let tree = sign_in(&scratch, "kept", "claude");
+    assert_eq!(names_in(&tree), [".claude.json", ".claude.json.lock"]);
+
+    not_signed_in(&scratch, "kept");
+    assert_eq!(
+        fs::read_to_string(tree.join(".claude.json")).unwrap(),
+        trusted_state()
+    );
+    assert_eq!(names_in(&tree), [".claude.json"]);
 }
 
 // The kept home is the upper layer of an overlay on the image's home, so

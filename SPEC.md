@@ -4668,6 +4668,12 @@ subscription sign-in, and it needs the host `bridge.claudeusercontent.com`.
   if it has one, or a record there, isn't an object. With `AUTH key`, it also
   leaves alone one whose `customApiKeyResponses`, if it has one, isn't an
   object, or whose `approved` there, if it has one, isn't an array.
+- With `AUTH login`, a run that has something to add to a kept `.claude.json`
+  takes Claude Code's lock for saving it first, so it never undoes what
+  another run just saved. It breaks a lock that hasn't been renewed for 10
+  seconds, as Claude Code does, because a killed run can leave one. When
+  another run holds the lock for 30 seconds, the run starts, and leaves the
+  file as it is.
 
 #### Guest environment under Claude Code
 

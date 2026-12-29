@@ -1710,6 +1710,16 @@ fn a_runs_state_also_trusts_the_directory_its_working_directory_resolves_to() {
     );
 }
 
+// `AUTH login` keeps the lock beside the state, so the runs share both.
+// `PERSIST home` keeps the other state, which one run at a time has.
+#[test]
+fn only_the_state_that_runs_share_has_a_lock_for_saving_it() {
+    let lock = format!("{}.lock", claude::LOGIN_STATE);
+    let of = |path: &str| claude::save_lock(path.as_bytes());
+    assert_eq!(of(claude::LOGIN_STATE), Some(lock.as_str()));
+    assert_eq!(of(claude::STATE), None);
+}
+
 // Claude Code keeps a record for each directory it ran in, which trusts it
 // only once you accept the trust dialog, and writes its state as
 // `JSON.stringify(state, null, 2)` does.

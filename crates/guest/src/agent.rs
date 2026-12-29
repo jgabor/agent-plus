@@ -46,7 +46,7 @@
 //! the agent's own file in its place once the agent keeps one. Where the
 //! agent keeps a regular file at its path, what a [`Resolved`] gives for
 //! the working directory, and then for the path that resolves to, replaces
-//! it by rename.
+//! it by rename, under the lock that a [`SaveLock`] names.
 //!
 //! A start with a terminal runs the harness in a new one, which it gets as
 //! its controlling terminal, and owns. What the terminal shows goes to the
@@ -153,7 +153,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender, sync_channel};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 const NOT_EXECUTABLE: u8 = 126;
 const NOT_FOUND: u8 = 127;
@@ -312,11 +312,16 @@ pub type Connect = fn(u32) -> io::Result<File>;
 /// place of it.
 pub type Resolved = fn(&GuestFile, &[u8], &[u8]) -> Option<Vec<u8>>;
 
+/// The guest path of the directory that the harness makes as its lock while
+/// it saves this file, or `None` when no other run can save the file.
+pub type SaveLock = fn(&GuestFile) -> Option<&'static str>;
+
 /// Serves requests until the host hangs up, or until a harness has ended.
 /// With `connect`, a harness that starts can have commands run beside it,
 /// and a harness in a terminal can take keys. Without it, a harness in a
 /// terminal fails to start. `resolved` gives what the host's files hold
-/// when the working directory resolves to another path.
+/// when the working directory resolves to another path, and `save_lock` the
+/// lock for a file that the agent keeps.
 ///
 /// A refused frame ends the service. The caller powers off, and a program
 /// still running goes with the machine.
@@ -324,6 +329,7 @@ pub fn serve(
     channel: &mut impl Split,
     connect: Option<Connect>,
     resolved: Resolved,
+    save_lock: SaveLock,
 ) -> Result<(), ProtocolError> {
     while let Some(request) = ToGuest::read(channel)? {
         let (mut start, driver) = match request {
@@ -387,7 +393,8 @@ pub fn serve(
                 if desktop || calls {
                     serve_mcp(offered, Arc::clone(&context))?;
                 }
-                Ok((harness(&start, driver.is_some(), resolved)?, context))
+                let command = harness(&start, driver.is_some(), resolved, save_lock)?;
+                Ok((command, context))
             });
         // Before anything of the agent's starts, and once what it writes in is mounted.
         // The run goes on without a transcript of its turns.
@@ -867,34 +874,106 @@ pub(crate) fn place_by_rename(
 /// by rename, as Claude Code replaces it, and keeps its mode. A path that
 /// isn't a regular file stays as it is, even a symlink to one. Returns
 /// whether anything was at `path`.
+///
+/// With `lock`, another run can save the file at any time, so a file that
+/// needs an addition is read again under the lock at that path. It stays as
+/// it is when the lock isn't free within that time.
 fn add_to_kept(
     path: &Path,
     file: &GuestFile,
     directories: &[&[u8]],
     resolved: Resolved,
+    lock: Option<(&str, Duration)>,
 ) -> io::Result<bool> {
-    let kept = match open_unfollowed(path) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
-        Err(error) if error.raw_os_error() == Some(linux::ELOOP) => return Ok(true),
-        kept => kept?,
-    };
-    let metadata = kept.metadata()?;
-    if !metadata.is_file() {
-        return Ok(true);
-    }
-    let mut contents = Vec::new();
-    (&kept).read_to_end(&mut contents)?;
-    let mut changed = false;
-    for directory in directories {
-        if let Some(added) = resolved(file, &contents, directory) {
-            contents = added;
-            changed = true;
+    let mut held = None;
+    loop {
+        let kept = match open_unfollowed(path) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+            Err(error) if error.raw_os_error() == Some(linux::ELOOP) => return Ok(true),
+            kept => kept?,
+        };
+        let metadata = kept.metadata()?;
+        if !metadata.is_file() {
+            return Ok(true);
+        }
+        let mut contents = Vec::new();
+        (&kept).read_to_end(&mut contents)?;
+        let mut changed = false;
+        for directory in directories {
+            if let Some(added) = resolved(file, &contents, directory) {
+                contents = added;
+                changed = true;
+            }
+        }
+        if !changed {
+            return Ok(true);
+        }
+        let Some((lock, within)) = lock.filter(|_| held.is_none()) else {
+            place_by_rename(path, &contents, metadata.mode() & 0o777, true)?;
+            return Ok(true);
+        };
+        held = LockDirectory::take(Path::new(lock), within)?;
+        if held.is_none() {
+            return Ok(true);
         }
     }
-    if changed {
-        place_by_rename(path, &contents, metadata.mode() & 0o777, true)?;
+}
+
+/// How long a [`LockDirectory`] goes without a new time of change before it
+/// counts as one that a killed run left. Claude Code 2.1.323 waits as long,
+/// and gives a lock it holds a new time every 5 seconds.
+const LOCK_LEFT_AFTER: Duration = Duration::from_secs(10);
+
+/// How long a run that starts waits for a [`LockDirectory`]. It is well past
+/// [`LOCK_LEFT_AFTER`], so only a lock that another run goes on holding, or
+/// one with a time to come, outlasts it.
+const LOCK_FREE_WITHIN: Duration = Duration::from_secs(30);
+
+/// Whether a [`LockDirectory`] whose time of change is `changed` is, at
+/// `now`, one that a killed run left. One with a time to come isn't.
+fn lock_is_left(changed: SystemTime, now: SystemTime) -> bool {
+    (now.duration_since(changed)).is_ok_and(|age| age > LOCK_LEFT_AFTER)
+}
+
+/// How often [`LockDirectory::take`] tries again.
+const LOCK_EVERY: Duration = Duration::from_millis(10);
+
+/// A lock that a harness's processes take by making a directory, as Claude
+/// Code does. It is removed when this is dropped.
+struct LockDirectory<'a>(&'a Path);
+
+impl LockDirectory<'_> {
+    /// Makes the lock at `path`, once no other process holds it, or returns
+    /// `None` once `within` has passed. It is held for a moment, so nothing
+    /// gives it a new time.
+    fn take(path: &Path, within: Duration) -> io::Result<Option<LockDirectory<'_>>> {
+        let until = Instant::now() + within;
+        loop {
+            match fs::create_dir(path) {
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+                made => return made.map(|()| Some(LockDirectory(path))),
+            }
+            let changed = fs::symlink_metadata(path).and_then(|lock| lock.modified());
+            if changed.is_ok_and(|changed| lock_is_left(changed, SystemTime::now())) {
+                let _ = fs::remove_dir(path);
+            }
+            let left = until.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Ok(None);
+            }
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "another guest can hold the lock, and a share passes on no watch, so only another try says that it is free"
+            )]
+            thread::sleep(left.min(LOCK_EVERY));
+        }
     }
-    Ok(true)
+}
+
+impl Drop for LockDirectory<'_> {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir(self.0);
+    }
 }
 
 /// Opens `path` to read, without following a symlink at its end, so an
@@ -1373,8 +1452,13 @@ fn start_on_connection(socket: &UnixListener, mut x11: Option<UnixListener>, com
 
 /// The harness's command, as `agent`, or why it can't start. `resolved`
 /// gives what the host's files hold when the working directory resolves to
-/// another path.
-fn harness(start: &Start, session: bool, resolved: Resolved) -> Result<Command, String> {
+/// another path, and `save_lock` the lock for a file that the agent keeps.
+fn harness(
+    start: &Start,
+    session: bool,
+    resolved: Resolved,
+    save_lock: SaveLock,
+) -> Result<Command, String> {
     add_account(Path::new("/")).map_err(|error| format!("can't add the user agent: {error}"))?;
     // Before the shares, so the program is in the run's own root.
     place_opener().map_err(|error| format!("can't put {OPENER} in place: {error}"))?;
@@ -1479,9 +1563,10 @@ fn harness(start: &Start, session: bool, resolved: Resolved) -> Result<Command, 
         let contents = resolve(file);
         let contents = contents.as_deref().unwrap_or(&file.contents);
         let path = Path::new(OsStr::from_bytes(&file.path));
+        let lock = save_lock(file).map(|lock| (lock, LOCK_FREE_WITHIN));
         let write = || -> io::Result<()> {
             if place_by_rename(path, contents, 0o644, false)?
-                || add_to_kept(path, file, &directories, resolved)?
+                || add_to_kept(path, file, &directories, resolved, lock)?
             {
                 return Ok(());
             }
@@ -2784,6 +2869,116 @@ mod tests {
             );
         }
         fs::remove_dir_all(&home).unwrap();
+    }
+
+    /// A file that the agent keeps in a fresh directory, as `state`, and its
+    /// lock there, as `state.lock`.
+    struct KeptFile {
+        root: PathBuf,
+        path: PathBuf,
+        lock: PathBuf,
+    }
+
+    impl KeptFile {
+        fn new(name: &str) -> KeptFile {
+            let root = std::env::temp_dir().join(format!("ap-{name}-{}", std::process::id()));
+            let _ = fs::remove_dir_all(&root);
+            fs::create_dir_all(&root).unwrap();
+            let (path, lock) = (root.join("state"), root.join("state.lock"));
+            fs::write(&path, "kept").unwrap();
+            KeptFile { root, path, lock }
+        }
+
+        /// What [`add_to_kept`] does with the file, as `resolved` says, when
+        /// it takes `lock` within `within`.
+        fn add(&self, resolved: Resolved, lock: &Path, within: Duration) -> io::Result<bool> {
+            let file = GuestFile {
+                path: self.path.as_os_str().as_bytes().to_vec(),
+                contents: Vec::new(),
+            };
+            let lock = Some((lock.to_str().unwrap(), within));
+            add_to_kept(&self.path, &file, &[b""], resolved, lock)
+        }
+
+        /// The lock, held since `held`, as another run would hold it.
+        fn hold(&self, held: SystemTime) {
+            fs::create_dir(&self.lock).unwrap();
+            File::open(&self.lock).unwrap().set_modified(held).unwrap();
+        }
+    }
+
+    impl Drop for KeptFile {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.root);
+        }
+    }
+
+    // spec(PERSIST under Claude Code): When another run holds the lock for 30 seconds, the run starts, and leaves the file as it is.
+    #[test]
+    fn a_lock_that_stays_held_is_waited_for_and_left() {
+        assert_eq!(LOCK_FREE_WITHIN, Duration::from_secs(30));
+        let kept = KeptFile::new("held-lock");
+        // A time to come, so it never counts as left.
+        kept.hold(SystemTime::now() + Duration::from_secs(3600));
+        let started = Instant::now();
+        let within = Duration::from_millis(100);
+        let added = kept.add(|_, _, _| Some(b"added".to_vec()), &kept.lock, within);
+        assert!(added.unwrap() && started.elapsed() >= within);
+        assert_eq!(fs::read(&kept.path).unwrap(), b"kept");
+        assert!(kept.lock.is_dir());
+    }
+
+    // spec(PERSIST under Claude Code): It breaks a lock that hasn't been renewed for 10 seconds, as Claude Code does, because a killed run can leave one.
+    #[test]
+    fn a_lock_counts_as_left_only_once_it_goes_10_seconds_without_a_new_time() {
+        let now = SystemTime::now();
+        let ten = Duration::from_secs(10);
+        let instant = Duration::from_nanos(1);
+        assert!(!lock_is_left(now + ten, now));
+        assert!(!lock_is_left(now - ten, now));
+        assert!(lock_is_left(now - ten - instant, now));
+
+        let kept = KeptFile::new("left-lock");
+        kept.hold(now - ten - Duration::from_secs(1));
+        let taken = LockDirectory::take(&kept.lock, LOCK_FREE_WITHIN).unwrap();
+        assert!(taken.is_some() && kept.lock.is_dir());
+        // It is free once it is dropped.
+        drop(taken);
+        assert!(!kept.lock.exists());
+    }
+
+    #[test]
+    fn a_kept_file_is_read_again_and_replaced_under_its_lock() {
+        let kept = KeptFile::new("kept-lock");
+        kept.hold(SystemTime::now() + Duration::from_secs(3600));
+        // Another run holds the lock while the file is first read. It saves
+        // the file and lets go before this run comes to the lock.
+        let added: Resolved = |file, contents, _| {
+            let path = Path::new(OsStr::from_bytes(&file.path));
+            let lock = path.with_extension("lock");
+            if contents == b"kept" {
+                fs::write(path, "saved").unwrap();
+                fs::remove_dir(&lock).unwrap();
+            } else {
+                assert!(lock.is_dir());
+            }
+            Some([contents, b", added"].concat())
+        };
+        assert!(kept.add(added, &kept.lock, LOCK_FREE_WITHIN).unwrap());
+        assert_eq!(fs::read(&kept.path).unwrap(), b"saved, added");
+        // It gives the lock back.
+        assert!(!kept.lock.exists());
+    }
+
+    #[test]
+    fn a_kept_file_that_needs_no_addition_needs_no_lock() {
+        let kept = KeptFile::new("no-lock");
+        // Nothing can take this one.
+        let lock = kept.root.join("missing/lock");
+        assert!(kept.add(|_, _, _| None, &lock, LOCK_FREE_WITHIN).unwrap());
+        let added = kept.add(|_, _, _| Some(Vec::new()), &lock, LOCK_FREE_WITHIN);
+        assert_eq!(added.unwrap_err().kind(), io::ErrorKind::NotFound);
+        assert_eq!(fs::read(&kept.path).unwrap(), b"kept");
     }
 
     #[test]

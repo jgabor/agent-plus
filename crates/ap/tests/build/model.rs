@@ -382,9 +382,14 @@ fn a_session_adds_no_model_to_a_directory_that_replaced_the_agents() {
     // What a session of `notes` says when its harness reports `model`.
     let session = |model: &str| {
         let agent = scratch.agent("notes");
-        let directory = Path::new(&agent.directory);
-        ModelRecorder::new("notes-1".to_owned(), directory, Harness::Claude, None)
-            .report(model.as_bytes())
+        ModelRecorder::new(
+            "notes-1".to_owned(),
+            Path::new(&agent.directory),
+            agent.directory_id,
+            Harness::Claude,
+            None,
+        )
+        .report(model.as_bytes())
     };
     let refused = |said: Option<String>| {
         let said = said.expect("the session said nothing");

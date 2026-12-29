@@ -33,6 +33,10 @@ impl Scratch {
         self.root.join("agent")
     }
 
+    fn agent_id(&self) -> Option<String> {
+        Some(store::directory_id(&fs::metadata(self.agent()).unwrap()))
+    }
+
     fn write(&self, name: &str, text: &str) {
         fs::write(self.agent().join(name), text).unwrap();
     }
@@ -264,6 +268,7 @@ fn lockfile_compatibility_errors_name_ap_version_across_commands_and_sessions() 
         let mut recorder = ModelRecorder::new(
             "run-compat".to_string(),
             &scratch.agent(),
+            scratch.agent_id(),
             Harness::Claude,
             Some("opus".to_string()),
         );
@@ -313,6 +318,7 @@ fn malformed_lockfile_errors_omit_upgrade_hint() {
     let mut recorder = ModelRecorder::new(
         "run-malformed".to_string(),
         &scratch.agent(),
+        scratch.agent_id(),
         Harness::Claude,
         Some("opus".to_string()),
     );
@@ -346,6 +352,7 @@ fn session_lockfile_writes_emit_lock_1_and_refuse_invalid_or_unsupported_headers
     let mut recorder = ModelRecorder::new(
         "run-v1".to_string(),
         &scratch.agent(),
+        scratch.agent_id(),
         Harness::Claude,
         Some("opus".to_string()),
     );
@@ -364,6 +371,7 @@ fn session_lockfile_writes_emit_lock_1_and_refuse_invalid_or_unsupported_headers
     let mut legacy = ModelRecorder::new(
         "run-legacy".to_string(),
         &scratch.agent(),
+        scratch.agent_id(),
         Harness::Claude,
         Some("opus".to_string()),
     );
@@ -417,6 +425,7 @@ fn session_lockfile_writes_emit_lock_1_and_refuse_invalid_or_unsupported_headers
         let mut rec = ModelRecorder::new(
             format!("run-{label}"),
             &scratch.agent(),
+            scratch.agent_id(),
             Harness::Claude,
             Some("opus".to_string()),
         );

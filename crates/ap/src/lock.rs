@@ -1004,9 +1004,12 @@ pub fn settle(
 /// name that is empty or `-`. Opens the directory that holds `path`, which is
 /// canonical, and fails if a symlink is on the way there. Reads the lockfile
 /// in it non-blockingly as a regular file, and writes any new `MODEL` line
-/// there atomically without following a symlink at `path`.
+/// there atomically without following a symlink at `path`. Fails instead of
+/// writing one unless [`store::directory_id`](::store::directory_id) gives
+/// `directory_id` for that directory.
 pub fn record_model(
     path: &Path,
+    directory_id: Option<&str>,
     harness: Harness,
     configured: Option<&str>,
     reported: &str,
@@ -1045,6 +1048,12 @@ pub fn record_model(
     }
     match &lock.model {
         None => {
+            let found = ::store::directory_id(&dir.metadata().map_err(failed)?);
+            if directory_id != Some(found.as_str()) {
+                return Err(failed(io::Error::other(
+                    "can't tell that this directory is the one the agent was built from. If it is, build the agent again",
+                )));
+            }
             lock.model = Some(Model {
                 name: configured.map(str::to_string),
                 resolved: reported.to_string(),
@@ -1665,6 +1674,17 @@ pub(crate) mod tests {
             assert!(lock.model.is_none(), "{version}");
             assert_eq!(lock.harness.is_some(), version == "2.1.3", "{version}");
         }
+    }
+
+    /// Records a model as an agent that was built from `path`'s directory.
+    fn record_model(
+        path: &Path,
+        harness: Harness,
+        configured: Option<&str>,
+        reported: &str,
+    ) -> io::Result<ModelRecord> {
+        let id = ::store::directory_id(&fs::metadata(path.parent().unwrap()).unwrap());
+        super::record_model(path, Some(&id), harness, configured, reported)
     }
 
     #[test]

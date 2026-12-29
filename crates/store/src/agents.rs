@@ -7,7 +7,7 @@
 //!
 //! ```text
 //! EDITION 1
-//! DIRECTORY /home/me/notes
+//! DIRECTORY /home/me/notes 1835021:1798572471000000000
 //! AGENTFILE /home/me/notes/Agentfile
 //! LAYER 0b1f63c4… 9829b1f2… "ADD ./src /work"
 //! KIND ./out directory
@@ -17,9 +17,9 @@
 //!
 //! `EDITION` is the Agentfile edition the agent was built with; records from
 //! before editions were recorded have no `EDITION` line and default to edition
-//! `1`. `DIRECTORY` is the directory the agent was built from, and `AGENTFILE` is
-//! the canonical path of the Agentfile that the build read, which keys its
-//! approval. Each `KIND` holds a `SHARE` source, as written, and whether it
+//! `1`. `DIRECTORY` is the directory the agent was built from, and what
+//! [`directory_id`] gave for it, which older records lack. `AGENTFILE` is the
+//! canonical path of the Agentfile that the build read, which keys its approval. Each `KIND` holds a `SHARE` source, as written, and whether it
 //! was a `file` or a `directory` at build time. Each `LAYER` holds
 //! a layer's key and its digest, shortened here, and the instruction that
 //! made it, in the agent's order. Every other line is an instruction the Agentfile declared,
@@ -48,7 +48,9 @@
 use std::collections::HashSet;
 use std::fs::{self, File};
 use std::io::{self, Write};
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
+use std::time::UNIX_EPOCH;
 
 use agentfile::{INSTRUCTIONS, print_argument, read_arguments};
 
@@ -70,6 +72,9 @@ pub struct Agent {
     pub edition: u32,
     /// The canonical directory the agent was built from.
     pub directory: String,
+    /// What [`directory_id`] gave for that directory, or `None` in a record
+    /// from before builds recorded it.
+    pub directory_id: Option<String>,
     /// The canonical path of the Agentfile the build read. Its approval is
     /// kept with this path.
     pub agentfile: String,
@@ -131,6 +136,20 @@ pub struct Declared {
     /// The instruction's name, in uppercase.
     pub name: String,
     pub arguments: Vec<String>,
+}
+
+/// What tells the directory that `metadata` describes from another one that
+/// takes its path: its inode number, and its creation time where the
+/// filesystem keeps one, because every btrfs subvolume has the same number.
+/// The device number is left out, because it can change when the host starts
+/// again.
+pub fn directory_id(metadata: &fs::Metadata) -> String {
+    let inode = metadata.ino();
+    let created = metadata.created().ok();
+    match created.and_then(|time| time.duration_since(UNIX_EPOCH).ok()) {
+        Some(created) => format!("{inode}:{}", created.as_nanos()),
+        None => inode.to_string(),
+    }
 }
 
 /// Whether `name` can name an agent: 1 to 63 lowercase letters, digits, and
@@ -643,7 +662,10 @@ fn record_text(agent: &Agent) -> io::Result<String> {
     }
     let mut text = Text::default();
     text.line("EDITION", &[&agent.edition.to_string()]);
-    text.line("DIRECTORY", &[&agent.directory]);
+    let directory: Vec<&str> = std::iter::once(agent.directory.as_str())
+        .chain(agent.directory_id.as_deref())
+        .collect();
+    text.line("DIRECTORY", &directory);
     text.line("AGENTFILE", &[&agent.agentfile]);
     for layer in &agent.layers {
         if layer.key.is_empty() || layer.instruction.is_empty() {
@@ -696,6 +718,7 @@ impl Text {
 fn read_record(name: &str, text: &str) -> Result<Agent, String> {
     let mut edition = None;
     let mut directory = None;
+    let mut directory_id = None;
     let mut agentfile = None;
     let mut layers = Vec::new();
     let mut kinds = Vec::new();
@@ -726,6 +749,10 @@ fn read_record(name: &str, text: &str) -> Result<Agent, String> {
             "DIRECTORY" => match arguments.as_slice() {
                 _ if directory.is_some() => return Err(fail("a second `DIRECTORY`".to_string())),
                 [path] if path.starts_with('/') => directory = arguments.pop(),
+                [path, _] if path.starts_with('/') => {
+                    directory_id = arguments.pop();
+                    directory = arguments.pop();
+                }
                 _ => return Err(fail("`DIRECTORY` takes a canonical path".to_string())),
             },
             "AGENTFILE" => match arguments.as_slice() {
@@ -791,6 +818,7 @@ fn read_record(name: &str, text: &str) -> Result<Agent, String> {
         name: name.to_string(),
         edition,
         directory,
+        directory_id,
         agentfile,
         layers,
         kinds,

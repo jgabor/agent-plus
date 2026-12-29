@@ -2637,10 +2637,10 @@ is one. The same holds for a server that breaks the format of the file that an
   `ap` installs the skill, because Claude Code loads it.
 - Such a skill stays an error when its plugin's name and its own take more than
   255 characters together, because Claude Code doesn't load it then.
-- `ap` names such a skill as Claude Code does: after its folder when that is in
-  a folder of skills, and otherwise after its `name`, if it has one, with a `-`
-  for each character but a letter from A to Z in either case, a digit, `_`, and
-  `-`.
+- `ap` names such a skill as Claude Code does, with a `-` for each character but
+  a letter from A to Z in either case, a digit, `_`, and `-`: after its folder
+  when that is in a folder of skills, and otherwise after its `name` without a
+  leading `<plugin>:`, or after its folder when that leaves nothing.
 - A key twice in any one object of a plugin's manifest, hooks file, or MCP
   file, or of the file that an `MCP` source is read from, is an error that names
   the file and the key, even in an object that `ap` doesn't read.

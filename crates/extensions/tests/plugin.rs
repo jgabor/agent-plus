@@ -1185,7 +1185,7 @@ fn a_skill_that_breaks_the_specification_keeps_what_claude_code_reads() {
     assert_eq!(one("bare").description, "");
 }
 
-// spec(PLUGIN): `ap` names such a skill as Claude Code does: after its folder when that is in a folder of skills, and otherwise after its `name`, if it has one, with a `-` for each character but a letter from A to Z in either case, a digit, `_`, and `-`.
+// spec(PLUGIN): `ap` names such a skill as Claude Code does, with a `-` for each character but a letter from A to Z in either case, a digit, `_`, and `-`: after its folder when that is in a folder of skills, and otherwise after its `name` without a leading `<plugin>:`, or after its folder when that leaves nothing.
 #[test]
 fn a_skill_that_breaks_the_specification_has_the_name_that_claude_code_shows() {
     let front = |name: &str| format!("---\nname: {name}\ndescription: d\n---\n");

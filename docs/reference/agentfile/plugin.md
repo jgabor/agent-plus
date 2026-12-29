@@ -222,7 +222,8 @@ read as a Claude Code plugin.
   specification, a hooks file that isn't one, or an MCP server that breaks
   its file's format. The error names the component's file. With
   `AGENT claude`, such a skill gets a warning instead, and is installed,
-  because Claude Code loads it.
+  because Claude Code loads it. It stays an error when its name and the
+  plugin's take more than 255 characters together.
 - a manifest, hooks file, or MCP file with a key twice in one object. The
   error names the key.
 - a manifest's `name`, or a key that `ap` reads components from, that is

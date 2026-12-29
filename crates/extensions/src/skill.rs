@@ -455,14 +455,23 @@ fn as_claude(
 /// matter that this reader takes, and a `name` in it. An Antigravity
 /// subagent's file starts with front matter of the same form.
 pub(crate) fn front_matter_name(bytes: &[u8]) -> Option<String> {
+    keys(bytes)?.name
+}
+
+/// The keys in the front matter at the start of `bytes`, if it has front
+/// matter that this reader takes.
+fn keys(bytes: &[u8]) -> Option<Keys> {
     let yaml = std::str::from_utf8(front_matter(bytes).ok()?.0).ok()?;
-    Keys::read(yaml).ok()?.name
+    Keys::read(yaml).ok()
 }
 
 /// The `description` in the front matter at the start of `bytes`, if it has
-/// one that isn't blank, as [`fields`] reads it.
+/// one. Front matter that breaks the specification is read as [`fields`] says.
 pub fn description(bytes: &[u8]) -> Option<String> {
-    filled(&fields(bytes).0, "description").map(str::to_string)
+    match keys(bytes) {
+        Some(keys) => keys.description,
+        None => filled(&fields(bytes).0, "description").map(str::to_string),
+    }
 }
 
 /// What a key in the front matter of a Claude Code component's file holds.
@@ -500,17 +509,24 @@ pub(crate) fn filled<'f>(fields: &'f BTreeMap<String, Field>, key: &str) -> Opti
 /// isn't YAML either. YAML takes a tab between a key and its value, and the
 /// parser here doesn't, so a space replaces it.
 pub(crate) fn fields(bytes: &[u8]) -> (BTreeMap<String, Field>, usize) {
+    let (yaml, body) = parts(bytes);
+    let yaml = String::from_utf8_lossy(yaml).replace(":\t", ": ");
+    let fields = read_fields(&yaml).or_else(|_| read_fields(&quoted(&yaml)));
+    (fields.unwrap_or_default(), body)
+}
+
+/// The front matter at the start of `bytes`, after a byte order mark, or
+/// nothing when it has none, and where the body starts.
+fn parts(bytes: &[u8]) -> (&[u8], usize) {
     let mark = "\u{feff}".as_bytes();
     let start = match bytes.starts_with(mark) {
         true => mark.len(),
         false => 0,
     };
-    let Ok((yaml, body)) = front_matter(&bytes[start..]) else {
-        return (BTreeMap::new(), start);
-    };
-    let yaml = String::from_utf8_lossy(yaml).replace(":\t", ": ");
-    let fields = read_fields(&yaml).or_else(|_| read_fields(&quoted(&yaml)));
-    (fields.unwrap_or_default(), start + body)
+    match front_matter(&bytes[start..]) {
+        Ok((yaml, body)) => (yaml, start + body),
+        Err(_) => (&[], start),
+    }
 }
 
 fn read_fields(yaml: &str) -> Result<BTreeMap<String, Field>, Problem> {
@@ -579,7 +595,7 @@ fn quoted(yaml: &str) -> String {
 /// the byte after the `---` line that ends its front matter, or after a byte
 /// order mark when it has no front matter, as [`fields`] reads it.
 pub fn body(bytes: &[u8]) -> usize {
-    fields(bytes).1
+    parts(bytes).1
 }
 
 /// The YAML between a first line of `---` and the next line of `---`, and

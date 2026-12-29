@@ -521,7 +521,7 @@ fn a_plugin_the_reader_rejects_fails_and_names_its_line_and_file() {
     let output = scratch.ap(&dir, &["build"]);
     assert_eq!(output.status.code(), Some(1));
     let message = stderr(&output);
-    let message = message.lines().last().unwrap();
+    assert_eq!(message.lines().count(), 1, "{message}");
     assert!(message.starts_with("Agentfile:4: "), "{message}");
     assert!(message.contains(&skill.display().to_string()), "{message}");
 
@@ -538,7 +538,7 @@ fn a_plugin_the_reader_rejects_fails_and_names_its_line_and_file() {
 }
 
 // spec(PLUGIN): Under `AGENT claude`, a skill that breaks that specification gets a build warning instead, which names the plugin, the skill, and what is wrong, and `ap` installs the skill, because Claude Code loads it.
-// spec(PLUGIN): `ap` names such a skill as Claude Code does: after its folder when that is in a folder of skills, and otherwise after its `name`, if it has one, with a `-` for each character but a letter from A to Z in either case, a digit, `_`, and `-`.
+// spec(PLUGIN): `ap` names such a skill as Claude Code does, with a `-` for each character but a letter from A to Z in either case, a digit, `_`, and `-`: after its folder when that is in a folder of skills, and otherwise after its `name` without a leading `<plugin>:`, or after its folder when that leaves nothing.
 #[test]
 fn a_skill_that_claude_code_loads_gets_a_warning_and_is_installed() {
     let scratch = Scratch::new("plugin-loose-skill");

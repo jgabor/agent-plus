@@ -3452,8 +3452,10 @@ fn an_import_waits_while_a_partial_copy_can_t_be_removed() {
 
     fs::set_permissions(&partial, fs::Permissions::from_mode(0o755)).unwrap();
     assert_eq!(refused.status.code(), Some(1));
-    let why = "can't remove the copy a killed `ap apply` left: partial/.ap-1: Permission denied (os error 13), so everything stays pending";
-    let said = format!("ap: run {run}: {}: {why}\n", share.display());
+    let said = format!(
+        "ap: run {run}: {}: {STUCK}, so everything stays pending\n",
+        share.display()
+    );
     assert_eq!(stderr(&refused), said);
     assert_eq!(repo::run(share, &["for-each-ref"]), "");
     assert!(scratch.runs().has_pending(&run).unwrap());
@@ -3462,6 +3464,141 @@ fn an_import_waits_while_a_partial_copy_can_t_be_removed() {
 
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
     assert!(scratch.names("partial").is_empty());
+    assert!(!pending.exists());
+}
+
+/// From #3470: a directory you made read-only keeps the copy that a killed
+/// `ap apply` left there. The next one lands the rest, and the one after,
+/// once you can write in the directory again, removes the copy.
+// spec(SHARE): An `ap apply` killed while it writes a file can leave a copy of it in the same directory, until the next `ap apply` of the run, or an `ap discard`, `ap rm --force`, or `ap reset --force` that throws the run's changes away, removes it, if it is still there.
+#[test]
+fn a_partial_copy_that_can_t_be_removed_goes_with_a_later_apply() {
+    let scratch = Scratch::new("stuck-copy-apply");
+    let share = &scratch.share;
+    let (run, pending) = scratch.run("notes", 1);
+    partial_copy(share, &pending);
+    write(&pending, "other", 0o644, b"other\n");
+    let partial = share.join("partial");
+    fs::set_permissions(&partial, fs::Permissions::from_mode(0o555)).unwrap();
+
+    // The second finds what the first left, and leaves the same.
+    for _ in 0..2 {
+        let stuck = scratch.ap(&["apply", &run]);
+
+        assert_eq!(stuck.status.code(), Some(1), "{}", stderr(&stuck));
+        let printed = stdout(&stuck);
+        assert!(printed.starts_with("failed partial/file: "), "{printed}");
+        assert_eq!(scratch.read("other"), "other\n");
+        assert_eq!(scratch.names("partial"), [".ap-1"]);
+    }
+    fs::set_permissions(&partial, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let output = scratch.ap(&["apply", &run]);
+
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(stdout(&output), "");
+    assert_eq!(scratch.names("partial"), ["file"]);
+    assert_eq!(scratch.read("partial/file"), "the agent's\n");
+    assert!(!pending.exists());
+}
+
+/// A file that wouldn't stay pending by itself does while its copy is
+/// stuck, or nothing would name the copy. The copy is never taken for a
+/// file of yours, even in a directory the agent made in place of yours.
+// spec(SHARE): When any other `ap apply` can't remove the copy, the write of the file it is a copy of fails, so that file stays pending, even if it was applied already or is skipped.
+#[test]
+fn a_file_stays_pending_while_its_partial_copy_can_t_be_removed() {
+    let failed = format!("failed partial/file: {STUCK}\n");
+    let changed =
+        "skipped partial/file: it changed on your side after the agent first changed it\n";
+    let ignored = "skipped 1 git-ignored file\n";
+    let (yours, agents) = (Some("yours\n"), Some("the agent's\n"));
+    // What is at `partial/file` until the copy is gone, and after, and what
+    // each `ap apply` prints.
+    let cases = [
+        ("landed", [agents, agents], [failed.as_str(), ""]),
+        ("changed", [yours, yours], [&failed, changed]),
+        ("ignored", [None, None], [&failed, ignored]),
+        ("made-again", [None, agents], [&failed, ""]),
+    ];
+    for (case, [before, after], [first, second]) in cases {
+        let scratch = Scratch::new(&format!("stuck-copy-{case}"));
+        let share = &scratch.share;
+        let (run, pending) = scratch.run("notes", 1);
+        record(&pending, &base(share, "partial/file"));
+        partial_copy(share, &pending);
+        if case == "made-again" {
+            record(&pending, &base(share, "partial"));
+            record(&pending, "DIR \"partial\" 755 opaque");
+        }
+        let partial = share.join("partial");
+        let file = partial.join("file");
+        if let Some(before) = before {
+            fs::write(&file, before).unwrap();
+            fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
+        }
+        if case == "ignored" {
+            fs::write(share.join(".gitignore"), "file\n").unwrap();
+        }
+        fs::set_permissions(&partial, fs::Permissions::from_mode(0o555)).unwrap();
+
+        let stuck = scratch.ap(&["apply", &run]);
+
+        fs::set_permissions(&partial, fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(stdout(&stuck), first, "{case}");
+        assert_eq!(stuck.status.code(), Some(1), "{case}: {}", stderr(&stuck));
+        assert_eq!(fs::read_to_string(&file).ok().as_deref(), before, "{case}");
+        assert!(scratch.exists("partial/.ap-1"), "{case}");
+        assert!(scratch.runs().has_pending(&run).unwrap(), "{case}");
+
+        let output = scratch.ap(&["apply", &run]);
+
+        assert_eq!(stdout(&output), second, "{case}");
+        assert!(!scratch.exists("partial/.ap-1"), "{case}");
+        let conflict = second == changed;
+        assert_eq!(output.status.code(), Some(i32::from(conflict)), "{case}");
+        assert_eq!(pending.exists(), conflict, "{case}");
+        assert_eq!(fs::read_to_string(&file).ok().as_deref(), after, "{case}");
+    }
+}
+
+/// An `ap apply` that can't write a file, and then can't remove the copy it
+/// made of it either, as when the filesystem turns read-only, leaves the
+/// copy for a later one to remove.
+#[test]
+fn a_copy_that_a_failed_write_leaves_goes_with_a_later_apply() {
+    let scratch = Scratch::new("stuck-copy-new");
+    let share = &scratch.share;
+    let (run, pending) = scratch.run("notes", 1);
+    change(share, &pending, "partial/file", 0o644, b"the agent's\n");
+    let partial = share.join("partial");
+    fs::create_dir(&partial).unwrap();
+
+    let calls = "?renameat,renameat2,unlinkat";
+    let options = [
+        "-e",
+        &format!("trace={calls}"),
+        "-e",
+        &format!("inject={calls}:error=EROFS"),
+        "-P",
+        partial.to_str().unwrap(),
+    ];
+    let failed = scratch.strace(&options, &["apply", &run]);
+
+    let why = "Read-only file system (os error 30)";
+    assert_eq!(stdout(&failed), format!("failed partial/file: {why}\n"));
+    assert_eq!(failed.status.code(), Some(1), "{}", stderr(&failed));
+    let names = scratch.names("partial");
+    assert!(
+        matches!(&names[..], [name] if name.starts_with(".ap-")),
+        "{names:?}"
+    );
+
+    let output = scratch.ap(&["apply", &run]);
+
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(stdout(&output), "");
+    assert_eq!(scratch.names("partial"), ["file"]);
     assert!(!pending.exists());
 }
 
@@ -3655,6 +3792,9 @@ fn killed_apply(scratch: &Scratch) -> (String, PathBuf) {
     (run, pending)
 }
 
+/// Why the copy that [`partial_copy`] leaves stays in a read-only directory.
+const STUCK: &str = "can't remove the copy a killed `ap apply` left: partial/.ap-1: Permission denied (os error 13)";
+
 /// Leaves what an `ap apply` killed while it wrote `partial/file` does: an
 /// empty copy beside it, which the share's journal names after a record
 /// that a crash garbled.
@@ -3710,10 +3850,7 @@ fn the_changes_stay_while_a_partial_copy_can_t_be_removed() {
 
         fs::set_permissions(&partial, fs::Permissions::from_mode(0o755)).unwrap();
         assert_eq!(refused.status.code(), Some(1), "{args:?}");
-        let why = format!(
-            "{}: can't remove the copy a killed `ap apply` left: partial/.ap-1: Permission denied (os error 13)\n",
-            share.display()
-        );
+        let why = format!("{}: {STUCK}\n", share.display());
         assert!(stderr(&refused).ends_with(&why), "{}", stderr(&refused));
         assert!(scratch.runs().has_pending(&run).unwrap(), "{args:?}");
 

@@ -945,7 +945,7 @@ impl Share<'_> {
         // and where that hides your files, as `changed` reads them. A
         // directory it made or deleted is no file, unless a git-ignored
         // file its `HEAD` holds stays there, as `ap diff` counts it.
-        let mut paths = changed(&records, &host)?.paths;
+        let mut paths = changed(&records, &landed, &host)?.paths;
         paths.extend(agent.replacing.stays(&records));
         for path in paths {
             match verdict(
@@ -1095,7 +1095,7 @@ pub fn land(imports: Vec<Import<'_>>) -> Result<Vec<Applied>, (usize, io::Error)
         let share = import.share;
         import.sync_ref().map_err(|error| (at, error))?;
         let landed = share.landed().map_err(|error| (at, error))?;
-        (share.keep(&import.records, &landed.bases, &BTreeMap::new()))
+        (share.keep(&import.records, &landed.bases, &BTreeMap::new(), &[]))
             .map_err(|error| (at, error))?;
         applied.push(import.applied);
     }

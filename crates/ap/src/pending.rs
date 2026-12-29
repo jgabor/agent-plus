@@ -834,6 +834,21 @@ impl Host {
         }
     }
 
+    /// Removes the copy at `temp` that a stopped `ap apply` left, and says
+    /// whether there was one. A journal names one for each file that landed
+    /// too, where nothing is left.
+    fn remove_temp(&self, temp: &[u8]) -> io::Result<bool> {
+        let removed = match self.stat(temp) {
+            Ok(None) => return Ok(false),
+            Ok(Some(_)) => self.remove(temp),
+            Err(error) => Err(error),
+        };
+        removed.map(|()| true).map_err(|error| {
+            let copy = chosen(bytes_path(temp).display());
+            copy_left(io::Error::new(error.kind(), format!("{copy}: {error}")))
+        })
+    }
+
     /// Removes each of your directories in `going` that is empty, deepest
     /// first. One that isn't stays, holding files that weren't applied, such
     /// as git-ignored ones, or a directory that isn't in `going`.
@@ -1125,10 +1140,7 @@ impl Journal {
             let mut temp = split(path).0.to_vec();
             let name = format!(".ap-{}", store::random_name()?);
             join(&mut temp, name.as_bytes());
-            out.extend(b"TEMP");
-            records::quote(&mut out, path);
-            records::quote(&mut out, &temp);
-            out.push(b'\n');
+            temp_record(&mut out, path, &temp);
             temps.insert(path.as_slice(), temp);
         }
         if !temps.is_empty() {
@@ -1152,6 +1164,12 @@ impl Journal {
             }
         }
     }
+}
+
+/// Says that `error` keeps a copy that a stopped `ap apply` left.
+fn copy_left(error: io::Error) -> io::Error {
+    let why = format!("can't remove the copy a killed `ap apply` left: {error}");
+    io::Error::new(error.kind(), why)
 }
 
 /// Removes `name` from the directory `dir`, as `unlinkat` does with `flags`.
@@ -1530,14 +1548,9 @@ impl Share<'_> {
         };
         // A git-ignored file its `HEAD` holds stays where the agent changed
         // it, so it is counted, whether you have it or not.
-        let mut paths = changed(&records, &host)?.paths;
+        let mut paths = changed(&records, &landed, &host)?.paths;
         if let Some(replacing) = &replacing {
             paths.extend(replacing.stays(&records));
-        }
-        // What a stopped `ap apply` left beside your files, which the next
-        // one removes.
-        for temp in landed.temps.values().flatten() {
-            paths.remove(temp);
         }
         for path in paths {
             if shown.paths.contains(&path) {
@@ -1624,10 +1637,18 @@ impl Share<'_> {
             return Err(io::Error::other("the share's directory is gone"));
         }
         // What one stopped before it renamed the agent's file into place
-        // left beside yours, which goes before anything looks at yours.
+        // left beside yours, which goes before anything looks at yours. The
+        // journal goes on naming one that can't be removed.
         let stopped = self.dir.join(LANDED).try_exists()?;
-        for temp in landed.temps.values().flatten() {
-            let _ = host.remove(temp);
+        let mut left = Vec::new();
+        let mut stuck = BTreeMap::new();
+        for (path, temps) in &landed.temps {
+            for temp in temps {
+                if let Err(error) = host.remove_temp(temp) {
+                    left.push((path.as_slice(), temp.as_slice()));
+                    stuck.insert(path, error);
+                }
+            }
         }
         let ignore = match one_file {
             true => Gitignore::default(),
@@ -1644,7 +1665,7 @@ impl Share<'_> {
         let mut kept = BTreeMap::new();
         let mut changes = Vec::new();
         let bare = Bare::new(directory, &records);
-        let Changed { paths, dirs } = changed(&records, &host)?;
+        let Changed { paths, dirs } = changed(&records, &landed, &host)?;
         // Each directory of yours that goes once it is empty. These are
         // chosen before anything changes, because removing a file in one
         // changes it. Nothing is ever applied under `.git` or in a bare
@@ -1660,7 +1681,15 @@ impl Share<'_> {
                 )
         };
         let going: BTreeSet<_> = dirs.into_iter().filter(goes).collect();
+        // Why each file that can't be applied stays pending. One whose copy
+        // couldn't be removed does, whatever becomes of it, because nothing
+        // would name the copy otherwise.
+        let mut failed = BTreeMap::new();
         for path in paths {
+            if let Some(error) = stuck.remove(&path) {
+                failed.insert(path, error);
+                continue;
+            }
             let landing = Landing::Files(&bare);
             match verdict(&records, &landed, &host, &ignore, landing, self.dir, &path)? {
                 Verdict::History | Verdict::Landed => {}
@@ -1697,7 +1726,6 @@ impl Share<'_> {
         host.journal = Some(journal.into());
         // From here on, a failure keeps its one file pending, and nothing
         // stops the rest, so the records always say what stays.
-        let mut failed = BTreeMap::new();
         // Your files the agent's go in place of, deepest first. What stays
         // pending so far changed on your side too.
         for path in changes.iter().rev() {
@@ -1714,7 +1742,7 @@ impl Share<'_> {
         host.prune(&going);
         // Nothing else is written here. A directory of the agent's is made
         // only to hold what lands in it, as that lands.
-        for (path, temp) in temps {
+        for (&path, temp) in &temps {
             let landed = match bare.holds_now(&host, path) {
                 Ok(true) => {
                     let mut out = Vec::new();
@@ -1722,13 +1750,17 @@ impl Share<'_> {
                     report.insert(path.to_vec(), out);
                     continue;
                 }
-                Ok(false) => host.write(&records, path, &temp, self.dir),
+                Ok(false) => host.write(&records, path, temp, self.dir),
                 Err(error) => Err(error),
             };
             match landed {
                 Ok(true) => host.note(path),
                 Ok(false) => {}
                 Err(error) => {
+                    // What stopped the write can keep its copy there too.
+                    if host.remove_temp(temp).is_err() {
+                        left.push((path, temp));
+                    }
                     failed.insert(path.to_vec(), error);
                 }
             }
@@ -1763,50 +1795,40 @@ impl Share<'_> {
         host.seal(&records, &landed.bases, &kept);
         applied.text = report.into_values().flatten().collect();
         applied.pending = kept.len();
-        self.keep(&records, &landed.bases, &kept)?;
+        self.keep(&records, &landed.bases, &kept, &left)?;
         Ok(applied)
     }
 
     /// Removes what an `ap apply` stopped before it renamed the agent's file
     /// into place left beside yours, and syncs that, because nothing names
-    /// it once the journal is gone. The journal names one for each file that
-    /// landed too, where nothing is left. It looks at your files only if a
-    /// record names such a copy, and says so if it can't remove one.
+    /// it once the journal is gone. It looks at your files only if a record
+    /// names such a copy, and says so if it can't remove one.
     fn remove_temps(&self) -> io::Result<()> {
         let temps = self.landed()?.temps;
         if temps.is_empty() {
             return Ok(());
         }
-        let left = |error: io::Error| {
-            let why = format!("can't remove the copy a killed `ap apply` left: {error}");
-            io::Error::new(error.kind(), why)
-        };
-        let host = Host::new(self.directory()?.0).map_err(left)?;
-        let remove = |temp: &[u8]| {
-            if host.stat(temp)?.is_some() {
-                host.remove(temp)?;
-                host.sync(&BTreeSet::from([split(temp).0.to_vec()]))?;
-            }
-            Ok(())
-        };
+        let host = Host::new(self.directory()?.0).map_err(copy_left)?;
+        let mut dirs = BTreeSet::new();
         for temp in temps.values().flatten() {
-            remove(temp).map_err(|error: io::Error| {
-                let copy = chosen(bytes_path(temp).display());
-                left(io::Error::new(error.kind(), format!("{copy}: {error}")))
-            })?;
+            if host.remove_temp(temp)? {
+                dirs.insert(split(temp).0.to_vec());
+            }
         }
-        Ok(())
+        host.sync(&dirs).map_err(copy_left)
     }
 
     /// Rewrites the share's records to hold only the paths in `kept`, each
-    /// with the `BASE` record given, and removes the rest of the tree. What
-    /// landed must be on disk first, renames and all, because the records
-    /// can reach the disk without it.
+    /// with the `BASE` record given, and removes the rest of the tree. Its
+    /// journal goes on naming each copy in `left`, beside the path it is
+    /// of. What landed must be on disk first, renames and all, because the
+    /// records can reach the disk without it.
     fn keep(
         &self,
         records: &Records,
         landed: &BTreeMap<Vec<u8>, Option<Base>>,
         kept: &BTreeMap<Vec<u8>, Option<Base>>,
+        left: &[(&[u8], &[u8])],
     ) -> io::Result<()> {
         let mut out = Vec::new();
         let mut files = BTreeSet::new();
@@ -1851,12 +1873,16 @@ impl Share<'_> {
         }
         self.replace(RECORDS, &out)?;
         // The journal keeps only the directories it made above what stays,
-        // so a later `ap apply` gives them the agent's mode.
+        // so a later `ap apply` gives them the agent's mode, and the copies
+        // it couldn't remove, so a later one does.
         let mut journal = Vec::new();
         for dir in dirs {
             if let Some(Some(base)) = landed.get(dir) {
                 base_record(&mut journal, dir, Some(base));
             }
+        }
+        for (path, temp) in left.iter().filter(|(path, _)| kept.contains_key(*path)) {
+            temp_record(&mut journal, path, temp);
         }
         match journal.is_empty() {
             true => match fs::remove_file(self.dir.join(LANDED)) {
@@ -2272,6 +2298,15 @@ fn base_record(out: &mut Vec<u8>, path: &[u8], base: Option<&Base>) {
     out.push(b'\n');
 }
 
+/// The journal's record that `path` is about to be written, by way of a
+/// copy at `temp`.
+fn temp_record(out: &mut Vec<u8>, path: &[u8], temp: &[u8]) {
+    out.extend(b"TEMP");
+    records::quote(out, path);
+    records::quote(out, temp);
+    out.push(b'\n');
+}
+
 /// The record that sets `path` to `entry`. A special file keeps its kind,
 /// and nothing else, because it is never applied.
 fn entry_record(out: &mut Vec<u8>, path: &[u8], entry: &Entry) {
@@ -2312,7 +2347,9 @@ struct Changed {
 }
 
 /// Finds what differs between your files and the agent's view.
-fn changed(records: &Records, host: &Host) -> io::Result<Changed> {
+/// What a stopped `ap apply` left beside your files, by its journal,
+/// `landed`, is neither, and a later one removes it.
+fn changed(records: &Records, landed: &Records, host: &Host) -> io::Result<Changed> {
     let mut changed = Changed::default();
     for (path, entry) in &records.entries {
         if let Entry::Dir { opaque: false, .. } = entry {
@@ -2339,6 +2376,9 @@ fn changed(records: &Records, host: &Host) -> io::Result<Changed> {
                 changed.paths.insert(yours);
             }
         })?;
+    }
+    for temp in landed.temps.values().flatten() {
+        changed.paths.remove(temp);
     }
     Ok(changed)
 }

@@ -12,13 +12,14 @@
 //! It keeps the terminal in UTF-8, by removing every `ESC %` sequence except
 //! `ESC % G`, because some of them select another coding system, and every OSC
 //! 701 except a query that BEL or `ESC \` ends, because mintty and rxvt-unicode
-//! take a locale from it. It removes every OSC 50 and 710 but such a query too,
-//! because xterm and rxvt-unicode take a font from them, which could hide a
-//! question of `ap`'s. So could the scrolling that OSC 720 and 721 do on
-//! rxvt-unicode, so it removes both. It removes ENQ, CSI 1337 n, and DCS 1000 p
-//! and 2000 p, which some terminals reply to with text that no sequence frames,
-//! so that it looks typed, and `ESC SP G` and DECSCL, which can make a terminal
-//! reply with 8-bit controls, which look like the coordinates in a mouse report.
+//! take a locale from it. It removes every OSC 50, 710, 7770, and 7777 but such
+//! a query too, because xterm and rxvt-unicode take a font from the first two,
+//! and mintty a font size from the others, which could hide a question of
+//! `ap`'s. So could the scrolling that OSC 720 and 721 do on rxvt-unicode, so it
+//! removes both. It removes ENQ, CSI 1337 n, and DCS 1000 p and 2000 p, which
+//! some terminals reply to with text that no sequence frames, so that it looks
+//! typed, and `ESC SP G` and DECSCL, which can make a terminal reply with 8-bit
+//! controls, which look like the coordinates in a mouse report.
 //! It removes an image for kitty (`ESC _ G`) that names a file or shared memory,
 //! which the terminal would look up on the host. It removes every other APC,
 //! SOS, and PM string, because Ghostty reads all three as an APC, and in one it
@@ -73,7 +74,7 @@ enum State {
     Osc,
     /// In an OSC 1337, reading the key that says what it does.
     OscKey,
-    /// In an OSC 50, 701, or 710, until it is a whole query or anything else.
+    /// In an OSC that passes only as a query, until it is whole or anything else.
     Query,
     /// After `ESC _`, until the byte that says whether it is an image.
     Apc,
@@ -347,7 +348,7 @@ impl Filter {
         }
         if is_removed(&self.held) {
             self.remove_from(byte, out);
-        } else if matches!(code(&self.held), 50 | 701 | 710) {
+        } else if matches!(code(&self.held), 50 | 701 | 710 | 7770 | 7777) {
             self.state = State::Query;
             self.query(byte, out);
         } else if byte == b';' && code(&self.held) == 1337 {

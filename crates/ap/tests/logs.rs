@@ -3,10 +3,16 @@
 //! logs`.
 
 use std::fs::{self, File};
+#[cfg(target_os = "linux")]
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
 use ap::runs;
+#[cfg(target_os = "linux")]
+use guest::linux::open_terminal;
+#[cfg(target_os = "linux")]
+use guest::protocol::Size;
 use store::Runs;
 
 #[path = "common/outputs.rs"]
@@ -185,4 +191,41 @@ fn logs_is_done_when_its_reader_goes_away() {
     let output = scratch.ap_writing_to(&["logs", &run], Stdio::piped(), unread());
     assert_eq!(output.status.code(), Some(0), "{output:?}");
     assert_eq!(String::from_utf8(output.stdout).unwrap(), "out\n");
+}
+
+// spec(ap logs): On a terminal, it first ends and resets what the output left, as `ap run` does before it lists the hosts it blocked (see [Run](#run)).
+#[cfg(target_os = "linux")]
+#[test]
+fn what_the_output_left_open_hides_no_decision_on_a_terminal() {
+    let scratch = Scratch::new("left-open");
+    let decided = "1970-01-01T00:00:00Z  deny   denied.example  the default";
+    // Strings that nothing ended, and a style that conceals text.
+    for output in ["out\x1b_", "out\x1b]0;half a title", "out\x1b[8m"] {
+        let run = scratch.logged_run(|log| {
+            runs::write_log(log, false, output.as_bytes()).unwrap();
+            decision(log);
+        });
+        let size = Size {
+            rows: 24,
+            columns: 80,
+        };
+        let (mut controller, terminal) = open_terminal(size).unwrap();
+        let stdout = terminal.try_clone().unwrap();
+        let status = scratch.ap_writing_to(&["logs", &run], stdout.into(), terminal.into());
+        assert_eq!(status.status.code(), Some(0), "{status:?}");
+        // With nothing left that holds the terminal, a read fails once it has
+        // returned all that was written.
+        let mut shown = Vec::new();
+        let _ = controller.read_to_end(&mut shown);
+        assert_eq!(
+            String::from_utf8(shown).unwrap(),
+            format!("{output}\x1b\\\x1b[?2026l\x1b[0;10m\x1b(B\x0f\r\n{decided}\r\n")
+        );
+
+        // A pipe gets nothing more than the output and the decision.
+        let piped = scratch.ap(&["logs", &run]);
+        assert_eq!(String::from_utf8(piped.stdout).unwrap(), output);
+        let stderr = String::from_utf8(piped.stderr).unwrap();
+        assert_eq!(stderr, format!("\n{decided}\n"));
+    }
 }

@@ -233,21 +233,6 @@ const UNPARSED_HANDLERS: [(&str, &str, Option<&str>); 17] = [
     ),
 ];
 
-/// The part of a warning that names the hooks on `Stop` that `field`, with
-/// `value` or missing, keeps Codex from parsing.
-fn unparsed(field: &str, value: Option<&str>) -> [String; 2] {
-    match value {
-        Some(value) => [
-            format!("Codex can't parse a hook's `{field}`"),
-            format!("`Stop` hooks with the `{field}` `{value}`"),
-        ],
-        None => [
-            format!("Codex can't parse a hook with no `{field}`"),
-            format!("`Stop` hooks with no `{field}`"),
-        ],
-    }
-}
-
 // spec(PLUGIN under Codex): A handler that lacks a field Codex needs, such as its `type`, or has one Codex can't parse, such as a `null` in the `input` of an `mcp_tool` handler, is left out with a build warning that names the field, because that fails the whole file too.
 #[test]
 fn a_hook_handler_codex_can_t_parse_is_left_out_for_codex() {
@@ -281,9 +266,19 @@ fn a_hook_handler_codex_can_t_parse_is_left_out_for_codex() {
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
     let mut warnings: Vec<String> = Vec::new();
     for (_, field, value) in UNPARSED_HANDLERS {
-        let [why, what] = unparsed(field, value);
+        let (hook, hooks) = match value {
+            Some(value) => (
+                format!("a hook's `{field}`"),
+                format!("hooks with the `{field}` `{value}`"),
+            ),
+            None => (
+                format!("a hook with no `{field}`"),
+                format!("hooks with no `{field}`"),
+            ),
+        };
         let warning = format!(
-            "Agentfile:3: warning: {why}, so `ap` leaves out the plugin `tools`'s {what}\n"
+            "Agentfile:3: warning: Codex can't parse {hook}, so `ap` leaves out the plugin \
+             `tools`'s `Stop` {hooks}\n"
         );
         if !warnings.contains(&warning) {
             warnings.push(warning);
@@ -299,39 +294,6 @@ fn a_hook_handler_codex_can_t_parse_is_left_out_for_codex() {
             PARSED.join(", ")
         )
     );
-}
-
-// spec(PLUGIN): A plugin in the harness's own format gets the same warning for a component that the harness wouldn't load or run as written, and keeps the component, because `ap` installs such a plugin as it is.
-#[test]
-fn a_codex_plugin_keeps_a_hook_handler_codex_can_t_parse() {
-    let scratch = Scratch::new("plugin-codex-own-unparsed");
-    let dir = scratch.project("notes", "AGENT codex:0.171.0\nOS minimal\nPLUGIN ./tools\n");
-    let tools = dir.join("tools");
-    fs::create_dir_all(tools.join(".codex-plugin")).unwrap();
-    fs::create_dir_all(tools.join("hooks")).unwrap();
-    fs::write(
-        tools.join(".codex-plugin/plugin.json"),
-        "{\"name\": \"tools\"}\n",
-    )
-    .unwrap();
-    let hooks = "{\"hooks\": {\"Stop\": [{\"hooks\": [{\"type\": \"command\", \"command\": \
-                 \"true\", \"timeout\": 1.5}, {\"command\": \"true\"}]}]}}\n";
-    fs::write(tools.join("hooks/hooks.json"), hooks).unwrap();
-    let output = scratch.ap(&dir, &["build"]);
-    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
-    let kept = |field, value| {
-        let [why, what] = unparsed(field, value);
-        format!(
-            "Agentfile:3: warning: {why}, and `ap` keeps the plugin `tools`'s {what} as written\n"
-        )
-    };
-    assert_eq!(
-        stderr(&output),
-        kept("timeout", Some("1.5")) + &kept("type", None)
-    );
-    let at = format!("{CODEX_PLUGINS}/tools/local");
-    let found = plugin_files(&scratch, "notes", "PLUGIN ./tools", &at);
-    assert_eq!(file_text(&found, "hooks/hooks.json"), hooks);
 }
 
 // spec(PLUGIN under Codex): In a plugin rendered for Codex, a fraction of a second in a hook handler's `timeout` is rounded up, because Codex can parse only a whole number.

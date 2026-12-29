@@ -615,6 +615,11 @@ fn a_rename_through_the_other_server_gives_a_new_inode_number() {
         body.resize(88, 0);
         let (error, attr) = one.call(SETATTR, node, &body);
         assert_eq!((error, &attr[16..24]), (0, &inode.to_le_bytes()[..]));
+        // Its mode and times are those of the new name, which this run can
+        // still change there.
+        for change in [FATTR_MODE, FATTR_MTIME] {
+            assert_eq!(one.setattr(node, change, 0, 0o600), ENOENT);
+        }
         one.release(handle);
     }
 

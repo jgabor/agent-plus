@@ -18,10 +18,10 @@ use t1::client::{Client, at};
 
 mod common;
 use common::{
-    Interactive, LATER, MCP_SERVER, NEVER, Scratch, TracedTurn, UPSTREAM_LINES, event_kinds,
-    forget_requests, listed, next_run, padded_system, peak_kib, peak_kib_script, pin, plain_text,
-    prompt_end_turn, rendered, requests, start_recording_session, start_upstream, wait_for_exit,
-    whole_replay,
+    Interactive, LATER, MCP_SERVER, NEVER, Scratch, TracedTurn, UPSTREAM_LINES,
+    assert_lists_commands, event_kinds, forget_requests, listed, next_run, padded_system, peak_kib,
+    peak_kib_script, pin, plain_text, prompt_end_turn, rendered, requests, start_recording_session,
+    start_upstream, wait_for_exit, whole_replay,
 };
 
 /// A key in the shape of Google's Gemini API key, which isn't a real one.
@@ -625,6 +625,7 @@ fn acp_command(scratch: &Scratch, upstream: &Path, name: &str) -> Command {
 // spec(Sessions): Its harness starts in its own structured mode, takes one prompt after another, and stays open between turns.
 // spec(ap acp under Antigravity): For Antigravity, `ap acp` runs `agy acp`, which speaks ACP itself.
 // spec(ap acp): Each harness reports the agent's text, a tool call's start, and its result.
+// spec(ap acp across harnesses): Once Antigravity or OpenCode has started its session, the commands that it lists reach the client at once, as `available_commands_update`, whether or not the client has sent a prompt.
 #[test]
 fn antigravity_session_takes_turn_with_tool_call_and_approval() {
     let scratch = Scratch::new("antigravity-session");
@@ -639,6 +640,7 @@ fn antigravity_session_takes_turn_with_tool_call_and_approval() {
     let mut acp = acp_command(&scratch, &upstream, "agy");
     let mut client = Client::start(&mut acp);
     let session = client.new_session("agy", &project);
+    assert_lists_commands(&mut client, &session, &["plan", "compact"]);
 
     // First turn: tool call asks for approval, runs once allowed, then reports text.
     let (first, answer) = client.prompt_answering(&session, "Run the tool.", "allow");

@@ -915,10 +915,7 @@ fn pass_through_opens_the_session_once_the_harness_s_servers_start() {
     let session = r#"{"sessionId":"harness","configOptions":[{"id":"model","name":"Model","category":"model","type":"select","currentValue":"m","options":[{"value":"m","name":"M"}]}]}"#;
     let sent = driver.harness_output(&result(1, session));
     assert_eq!(sent, [Out::Await(servers)]);
-    // What the harness says meanwhile goes nowhere, and what the host sends
-    // still waits.
-    let update = r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"harness","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"early"}}}}"#;
-    assert_eq!(driver.harness_output(format!("{update}\n").as_bytes()), []);
+    // What the host sends meanwhile still waits.
     assert_eq!(driver.host_message(&prompt(8, "run", "next")), []);
     // The model comes before the prompts, in their order, and then the end
     // of the harness's input.
@@ -938,6 +935,54 @@ fn pass_through_opens_the_session_once_the_harness_s_servers_start() {
         assert_eq!((got, session_id.as_str()), (Id::Number(id), "harness"));
     }
     assert_eq!(driver.servers_started(), []);
+}
+
+// spec(ap acp across harnesses): Once Antigravity or OpenCode has started its session, the commands that it lists reach the client at once, as `available_commands_update`, whether or not the client has sent a prompt.
+#[test]
+fn the_host_gets_an_update_at_once_from_when_the_harness_answers_session_new() {
+    let config = PassThroughConfig {
+        mode: Some("auto".to_owned()),
+        config_options: vec![ConfigSetting {
+            key: ConfigKey::Id("effort".to_owned()),
+            value: "high".to_owned(),
+        }],
+        servers: Some(Servers {
+            config: "/config".to_owned(),
+            started: "/started".to_owned(),
+        }),
+        ..PassThroughConfig::default()
+    };
+    let (mut driver, _) = PassThrough::new("/work", config);
+    let updates = [
+        r#"{"sessionUpdate":"available_commands_update","availableCommands":[{"name":"plan","description":"Plan first","input":{"hint":"what to plan"}}]}"#,
+        r#"{"sessionUpdate":"usage_update","used":0,"size":200000}"#,
+    ]
+    .map(|update| format!(r#"{{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":"harness","update":{update}}}}}"#));
+    let says = |driver: &mut PassThrough| {
+        driver.harness_output(format!("{}\n", updates.join("\n")).as_bytes())
+    };
+    let passed = updates
+        .each_ref()
+        .map(|update| Out::Host(update.as_bytes().to_vec()));
+
+    // Until then, no session is there for an update to be about.
+    assert_eq!(says(&mut driver), []);
+    driver.harness_output(&result(0, r#"{"protocolVersion":1}"#));
+    assert_eq!(says(&mut driver), []);
+    // From then on, one comes through while the driver sets the mode, sets an
+    // option, and waits for the servers, and once the session is open.
+    driver.harness_output(&result(
+        1,
+        r#"{"sessionId":"harness","modes":{"currentModeId":"ask","availableModes":[{"id":"ask","name":"Ask"},{"id":"auto","name":"Auto"}]},"configOptions":[{"id":"effort","name":"Effort","type":"select","currentValue":"low","options":[{"value":"low","name":"Low"},{"value":"high","name":"High"}]}]}"#,
+    ));
+    assert_eq!(says(&mut driver), passed);
+    driver.harness_output(&result(2, "{}"));
+    assert_eq!(says(&mut driver), passed);
+    let sent = driver.harness_output(&result(3, r#"{"configOptions":[]}"#));
+    assert!(matches!(sent[..], [Out::Await(_)]), "{sent:?}");
+    assert_eq!(says(&mut driver), passed);
+    assert_eq!(driver.servers_started(), []);
+    assert_eq!(says(&mut driver), passed);
 }
 
 #[test]

@@ -96,8 +96,7 @@ impl Client {
         .unwrap();
         let mut before = Vec::new();
         loop {
-            let line = self.lines.recv_timeout(LINE_WAIT).expect("the next line");
-            let message = message(&line);
+            let message = self.read();
             let id = Value::Number(self.sent.to_string());
             if message.get("id") == Some(&id) && message.get("method").is_none() {
                 return (before, message);
@@ -108,6 +107,12 @@ impl Client {
             }
             before.push(message);
         }
+    }
+
+    /// The next message that the client gets, which it can get with no
+    /// request of its own.
+    pub fn read(&mut self) -> Value {
+        message(&self.lines.recv_timeout(LINE_WAIT).expect("the next line"))
     }
 
     /// Has the client answer `question`, a request that it got, with the

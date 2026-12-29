@@ -60,6 +60,9 @@ result. The rest differs:
 | A turn's stop reason | `end_turn`, `max_tokens`, `refusal`, or `cancelled` | `end_turn` or `cancelled` | `end_turn` or `cancelled` | `end_turn`, `refusal`, or `cancelled` |
 | The options of a question | `allow_once` and `reject_once`, and `allow_always` when Claude Code suggests a rule, unless it says not to offer one | `allow_once` and `reject_once`, and `allow_always` when Codex offers to remember the answer for the session, or suggests a rule | `allow_once` and `reject_once` | `allow_once` and `reject_once`, and `allow_always` when OpenCode offers to save a rule |
 
+- With Antigravity and OpenCode, you also get the harness's commands, such as
+  Antigravity's `/plan`, as `available_commands_update`, as soon as the
+  harness lists them. Claude Code and Codex list no commands.
 - The adapter turns on no harness's plan tool. Each entry of a plan has the
   priority `medium`, because no harness gives one.
 - A file that a shell command changes, such as with `sed -i`, is in no

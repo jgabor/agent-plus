@@ -22,10 +22,10 @@ use t1::started::Started;
 mod common;
 use common::{
     Interactive, LATE, MAX_VMS, NEVER, SERVER_SCRIPT, Scratch, Slots, TracedTurn, UPSTREAM_LINES,
-    event_kinds, extensions, forget_requests, late, late_servers, listed, next_run, padded_system,
-    peak_kib, pin, plain_text, plugin, proc_stat_in_group, prompt_end_turn, prompt_params,
-    reaching, rendered, requests, start_recording_session, start_upstream, wait_for_exit,
-    whole_replay,
+    assert_lists_commands, event_kinds, extensions, forget_requests, late, late_servers, listed,
+    next_run, padded_system, peak_kib, pin, plain_text, plugin, proc_stat_in_group,
+    prompt_end_turn, prompt_params, reaching, rendered, requests, start_recording_session,
+    start_upstream, wait_for_exit, whole_replay,
 };
 
 /// How long OpenCode may take to start or answer in a guest.
@@ -2704,6 +2704,7 @@ fn option_id(permission: &Value, wanted: &str) -> Option<String> {
 // spec(ap acp across harnesses): | A tool call's output while it runs | Nothing, until the call ends | A command's output, and an MCP server's progress messages | Nothing, until the call ends | Nothing, until the call ends |
 // spec(ap acp across harnesses): | A turn's stop reason | `end_turn`, `max_tokens`, `refusal`, or `cancelled` | `end_turn` or `cancelled` | `end_turn` or `cancelled` | `end_turn`, `refusal`, or `cancelled` |
 // spec(ap acp across harnesses): | The options of a question it asks | `allow_once` and `reject_once`, and `allow_always` when Claude Code suggests a rule, unless it says not to offer one | `allow_once` and `reject_once`, and `allow_always` when Codex offers to remember the answer for the session, or suggests a rule | `allow_once` and `reject_once` | `allow_once` and `reject_once`, and `allow_always` when OpenCode offers to save a rule |
+// spec(ap acp across harnesses): Once Antigravity or OpenCode has started its session, the commands that it lists reach the client at once, as `available_commands_update`, whether or not the client has sent a prompt.
 #[test]
 fn opencode_session_takes_turn_with_tool_call_approval_diff_and_stop_reasons() {
     let scratch = Scratch::new("opencode-session");
@@ -2723,6 +2724,7 @@ fn opencode_session_takes_turn_with_tool_call_approval_diff_and_stop_reasons() {
     let mut acp = acp_command(&scratch, &upstream);
     let mut client = Client::start(&mut acp);
     let session = client.new_session("opencode", &project);
+    assert_lists_commands(&mut client, &session, &["init", "compact"]);
 
     // Turn 1: `shell` asks for permission (with allow_once, allow_always,
     // reject_once), runs once allowed, reports output only once completed (no

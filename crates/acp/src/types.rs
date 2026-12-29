@@ -462,8 +462,41 @@ impl UsageUpdate {
     }
 }
 
-/// What a turn reports as it happens, plus `user_message_chunk` for
-/// `session/load` replay. Any other kind is refused.
+/// A command that the harness offers, which a prompt's text runs as `/` and
+/// its `name`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AvailableCommand {
+    pub name: String,
+    pub description: String,
+    /// The `hint` of the command's `input`, which shows what to type after the
+    /// name.
+    pub hint: Option<String>,
+}
+
+impl AvailableCommand {
+    fn read(value: &Value, path: &str) -> Result<AvailableCommand, Invalid> {
+        let command = Object::new(value, path)?;
+        Ok(AvailableCommand {
+            name: command.string("name")?,
+            description: command.string("description")?,
+            hint: (command.optional_object("input")?)
+                .map(|input| input.string("hint"))
+                .transpose()?,
+        })
+    }
+
+    fn value(&self) -> Value {
+        let input = |hint: &String| Members::new().with("hint", string(hint));
+        Members::new()
+            .with("name", string(&self.name))
+            .with("description", string(&self.description))
+            .maybe("input", self.hint.as_ref().map(input))
+            .into()
+    }
+}
+
+/// What a turn reports as it happens, the harness's commands, and
+/// `user_message_chunk` for `session/load` replay. Any other kind is refused.
 #[derive(Clone, Debug, PartialEq)]
 pub enum SessionUpdate {
     UserMessage(Content),
@@ -473,6 +506,7 @@ pub enum SessionUpdate {
     ToolCall(ToolCall),
     ToolCallUpdate(ToolCallUpdate),
     UsageUpdate(UsageUpdate),
+    AvailableCommands(Vec<AvailableCommand>),
 }
 
 impl SessionUpdate {
@@ -493,6 +527,9 @@ impl SessionUpdate {
             "tool_call" => Ok(SessionUpdate::ToolCall(ToolCall::read(update)?)),
             "tool_call_update" => Ok(SessionUpdate::ToolCallUpdate(ToolCallUpdate::read(update)?)),
             "usage_update" => Ok(SessionUpdate::UsageUpdate(UsageUpdate::read(update)?)),
+            "available_commands_update" => Ok(SessionUpdate::AvailableCommands(
+                update.each("availableCommands", AvailableCommand::read)?,
+            )),
             kind => Err(Invalid(format!(
                 "{} can't be {kind:?}",
                 update.path("sessionUpdate")
@@ -519,6 +556,10 @@ impl SessionUpdate {
             SessionUpdate::ToolCall(call) => kind("tool_call").extend(call.members()),
             SessionUpdate::ToolCallUpdate(call) => kind("tool_call_update").extend(call.members()),
             SessionUpdate::UsageUpdate(usage) => kind("usage_update").extend(usage.members()?),
+            SessionUpdate::AvailableCommands(commands) => kind("available_commands_update").with(
+                "availableCommands",
+                Value::Array(commands.iter().map(AvailableCommand::value).collect()),
+            ),
         };
         Some(members.into())
     }

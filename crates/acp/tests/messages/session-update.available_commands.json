@@ -1,0 +1,1 @@
+{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"quietotter","update":{"sessionUpdate":"available_commands_update","availableCommands":[{"name":"plan","description":"Plan before you write code","input":{"hint":"what to plan"}},{"name":"compact","description":"Summarize the conversation"}]}}}

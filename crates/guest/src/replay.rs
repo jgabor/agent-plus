@@ -794,6 +794,12 @@ impl Replayer {
         let parsed = acp::read(line);
         match parsed {
             Ok(Message::Response { id, result }) => self.answered(id, result, emit),
+            // One that `acp::read` takes is no part of a turn either, as
+            // [`IGNORED_UPDATES`] says.
+            Ok(Message::Notification(Notification::Update {
+                update: SessionUpdate::AvailableCommands(_),
+                ..
+            })) => Vec::new(),
             Ok(Message::Notification(Notification::Update { session_id, update })) => {
                 if let Stage::Loading { target, .. } = &self.stage
                     && session_id == target.id

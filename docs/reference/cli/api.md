@@ -133,7 +133,9 @@ the one the client sends.
 ## Turns
 
 - A turn's updates are ACP's `agent_message_chunk`, `agent_thought_chunk`,
-  `plan`, `tool_call`, and `tool_call_update`, and no other kind.
+  `plan`, `tool_call`, `tool_call_update`, and `usage_update`, and `ap` sends
+  no other kind but `available_commands_update`, which lists the harness's
+  commands.
 - The answer to `session/prompt` ends the turn, and holds its stop
   reason.
 - `session/cancel` ends the turn with the stop reason `cancelled`.

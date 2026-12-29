@@ -461,6 +461,30 @@ fn a_url_with_a_variable_port_is_denied_only_where_every_port_is() {
         assert!(line.contains(&format!("`{server}`")), "{line}");
         assert!(line.ends_with(&format!("({rule})")), "{line}");
     }
+
+    // A suggested rule is for the host on every port, because no port is
+    // known to suggest one for.
+    let dir = scratch.project(
+        "suggested",
+        "AGENT claude\nOS minimal\nENV PORT 8443\n\
+         NETWORK -\n\
+         NETWORK -10.0.0.5\n\
+         NETWORK -10.0.0.6:443\n\
+         NETWORK -[2001:db8::1]\n\
+         MCP all https://10.0.0.5:${PORT}/mcp\n\
+         MCP one https://10.0.0.6:${PORT}/mcp\n\
+         MCP six https://[2001:db8::1]:${PORT}/mcp\n",
+    );
+    let out = scratch.build(&dir, &[]);
+    assert_eq!(
+        host_lines(&out),
+        [
+            "host 10.0.0.5, which NETWORK denies. No rule for this host alone allows it",
+            "host 10.0.0.6, which NETWORK denies. Allow it with NETWORK +10.0.0.6",
+            "host 2001:db8::1, which NETWORK denies. No rule for this host alone allows it",
+        ],
+        "{out}"
+    );
 }
 
 // spec(MCP): A server whose host a variable stands for gets no such warning, because only a run knows its host.

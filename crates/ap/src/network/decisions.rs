@@ -772,6 +772,7 @@ pub(super) mod tests {
         ));
         assert_eq!(Asked::url("https://me@${MCP_HOST}:${PORT}/mcp"), None);
         assert_eq!(Asked::url("https://api.example.com:port/mcp"), None);
+        assert_eq!(Asked::url("https://[2001:db8::1]${PORT}/mcp"), None);
 
         let ip = Asked::url("https://10.0.0.5/mcp").unwrap();
         assert_eq!(ip.host(), "10.0.0.5");

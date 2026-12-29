@@ -125,7 +125,7 @@ impl Server<'_> {
                     Ok(line) => line,
                     Err(refusal) => {
                         let why = format!("a line is longer than {} bytes", acp::MAX_MESSAGE);
-                        say(&error(Id::Null, refusal.code(), why));
+                        say(&mcp::error(&Id::Null, refusal.code(), &why));
                         continue;
                     }
                 };
@@ -137,7 +137,7 @@ impl Server<'_> {
                             }
                             None => {
                                 let why = format!("{MAX_CALLS} calls are under way already");
-                                say(&error(request.id, Error::INTERNAL, why));
+                                say(&mcp::error(&request.id, Error::INTERNAL, &why));
                             }
                         }
                     }
@@ -224,18 +224,6 @@ fn say_on(mut stdout: io::StdoutLock, message: &str) {
     if let Err(error) = written {
         fail(&format!("can't write to standard output: {error}"));
     }
-}
-
-/// The JSON-RPC error `code` that answers the request `id`.
-fn error(id: Id, code: i32, message: String) -> String {
-    let result = Err(Error {
-        code,
-        message,
-        data: None,
-    });
-    acp::Message::Response { id, result }
-        .write()
-        .unwrap_or_default()
 }
 
 /// What the run answers a tool with, which comes as a command's output.

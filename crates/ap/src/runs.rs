@@ -348,8 +348,8 @@ pub enum FromRun {
     ForExec(u32, u8, Vec<u8>),
     /// A program in the guest asks to open this URL, which `ap run` checks.
     Open(Vec<u8>),
-    /// `ap run` has taken an `ap attach`, and says whether the run is
-    /// interactive. Only `ap attach` reads it, first.
+    /// `ap run` has taken an `ap attach` or an `ap mcp`, and says whether the
+    /// run is interactive. It is the first thing that either reads.
     Attached(bool),
     /// One of the harness's ACP messages: of its session, or in any other
     /// run, one that the guest read in the harness's session file.

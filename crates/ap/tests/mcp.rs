@@ -563,6 +563,12 @@ fn a_call_past_the_most_at_once_gets_an_error() {
     let refused = app.ask(&call(16, "windows", json!({})));
     assert_eq!(refused["id"], 16, "{refused}");
     assert_eq!(refused["error"]["code"], -32603, "{refused}");
+    // The id is the app's, and leaves the answer longer than a line may be.
+    let id = "i".repeat((4 << 20) - 60);
+    let long = json!({"jsonrpc": "2.0", "id": id, "method": "tools/call"});
+    let refused = app.ask(&long.to_string());
+    assert!(refused["id"] == id, "the answer has another id");
+    assert_eq!(refused["error"]["code"], -32603);
     answer(under_way.remove(0), Ok(Carried::Windows(Vec::new())));
     assert_eq!(app.read()["id"], 0);
     app.send(&call(17, "windows", json!({})));

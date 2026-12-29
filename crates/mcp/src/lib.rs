@@ -818,7 +818,7 @@ fn ok(id: &Id, result: &str) -> String {
 }
 
 /// A JSON-RPC error, for the request `id`, as JSON.
-fn error(id: &Id, code: i32, message: &str) -> String {
+pub fn error(id: &Id, code: i32, message: &str) -> String {
     let message = json::string(message);
     format!(r#"{{"jsonrpc":"2.0","id":{id},"error":{{"code":{code},"message":{message}}}}}"#)
 }

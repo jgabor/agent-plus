@@ -603,10 +603,17 @@ impl<'a, R: io::Read, O: FnMut(&str) -> io::Result<R>> Source<'a, O> {
             Some(Ok(manifest)) => schema(manifest),
             _ => None,
         };
-        // One that can't be opened could have Antigravity's `$schema` too, and
-        // fails the same way as either.
-        let agent_plugins =
-            root_schema == Some(SCHEMA) || matches!(root, Some(Err(Error::Read { .. })));
+        // One that can't be opened, or is too long to read, could have
+        // Antigravity's `$schema` too, and fails the same way as either.
+        let is_unread = matches!(
+            root,
+            Some(Err(Error::Read { .. }
+                | Error::Invalid {
+                    problem: Problem::TooLong,
+                    ..
+                }))
+        );
+        let agent_plugins = root_schema == Some(SCHEMA) || is_unread;
         let antigravity = ([ANTIGRAVITY, GEMINI].into_iter())
             .find(|file| self.files.contains(file))
             .or((root_schema == Some(ANTIGRAVITY_SCHEMA)).then_some(ROOT));

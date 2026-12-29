@@ -661,7 +661,9 @@ const READS_DATA: &str = "#[test]\nfn reads() {\n    let manifest = std::env::va
 /// A proof records each test program with its digests. A gate whose base
 /// holds that record runs only the programs whose bytes, or the files that
 /// they declare, changed, and names the others with the proof's commit. A
-/// program that reads a file it doesn't declare fails.
+/// program that reads a file it doesn't declare fails. The guest programs that
+/// a package's manifest names are built before its tests start, and are among
+/// the bytes of each.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_test_program_keeps_its_proofs_result_until_what_it_declares_changes() {
@@ -686,11 +688,25 @@ fn a_test_program_keeps_its_proofs_result_until_what_it_declares_changes() {
     // As the real workspace does, so no debug info holds the tree's path.
     let manifest =
         "[workspace]\nmembers = [\"crates/*\"]\nresolver = \"3\"\n\n[profile.dev]\ndebug = false\n";
+    let demo = format!(
+        "{}\n[package.metadata.guest-programs]\ntool = \"musl\"\n",
+        common::manifest("demo")
+    );
+    let tool = common::manifest("tool");
+    // Names no package in a string, so only the manifest says what it runs.
+    let runs = "#[test]\nfn runs() {\n    let built = std::env::var_os(\"XTASK_GUEST_PROGRAMS\").unwrap();\n    let built: Vec<_> = std::env::split_paths(&built).collect();\n    assert_eq!(built.len(), 1, \"{built:?}\");\n    let output = std::process::Command::new(&built[0]).output().unwrap();\n    assert!(output.stdout.starts_with(b\"hello\"), \"{output:?}\");\n}\n";
     let on_main = [
         ("Cargo.toml", manifest),
         ("harness/ledger/3.toml", base.as_str()),
         ("data.txt", "one\n"),
+        ("crates/demo/Cargo.toml", demo.as_str()),
         ("crates/demo/tests/reads.rs", reads.as_str()),
+        ("crates/demo/tests/runs.rs", runs),
+        ("crates/tool/Cargo.toml", tool.as_str()),
+        (
+            "crates/tool/src/main.rs",
+            "fn main() {\n    println!(\"hello\");\n}\n",
+        ),
     ];
     let plain = "#[test]\nfn plain() {\n    let file = std::env::temp_dir().join(format!(\"kept-result-{}\", std::process::id()));\n    std::fs::write(&file, \"ok\").unwrap();\n    assert_eq!(std::fs::read_to_string(&file).unwrap(), \"ok\");\n    let _ = std::fs::remove_file(&file);\n}\n";
     let repo = Repo::with(
@@ -702,7 +718,12 @@ fn a_test_program_keeps_its_proofs_result_until_what_it_declares_changes() {
     assert_merged(&repo, &output);
     let proven = repo.head();
     let record = repo.origin(&["show", &format!("{proven}:harness/ledger/7.toml")]);
-    for name in ["src/lib.rs", "tests/plain.rs", "tests/reads.rs"] {
+    for name in [
+        "src/lib.rs",
+        "tests/plain.rs",
+        "tests/reads.rs",
+        "tests/runs.rs",
+    ] {
         let entry = format!("{{ package = \"demo\", name = \"{name}\", bytes = \"");
         assert!(record.contains(&entry), "{name}: {record}");
     }
@@ -719,7 +740,12 @@ fn a_test_program_keeps_its_proofs_result_until_what_it_declares_changes() {
     };
     let (code, out, err) = gate("crates/demo/notes.txt", "notes\n");
     assert_eq!(code, Some(0), "{out}{err}");
-    for name in ["src/lib.rs", "tests/plain.rs", "tests/reads.rs"] {
+    for name in [
+        "src/lib.rs",
+        "tests/plain.rs",
+        "tests/reads.rs",
+        "tests/runs.rs",
+    ] {
         assert!(
             out.contains(&format!("reuse tests demo {name}\n")),
             "{out}{err}"
@@ -742,6 +768,15 @@ fn a_test_program_keeps_its_proofs_result_until_what_it_declares_changes() {
     assert!(out.contains("reuse tests demo tests/plain.rs\n"), "{out}");
     assert!(!out.contains("reuse tests demo tests/reads.rs"), "{out}");
     assert!(err.contains("Running tests/reads.rs"), "{err}");
+
+    repo.git(&["checkout", "-q", "-B", "8-y", "origin/main"]);
+    let (code, out, err) = gate(
+        "crates/tool/src/main.rs",
+        "fn main() {\n    println!(\"hello again\");\n}\n",
+    );
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert!(!out.contains("reuse tests demo tests/runs.rs"), "{out}");
+    assert!(err.contains("Running tests/runs.rs"), "{err}");
 
     let (code, out, err) = gate("crates/demo/tests/sneaky.rs", READS_DATA);
     assert_eq!(code, Some(1), "{out}{err}");

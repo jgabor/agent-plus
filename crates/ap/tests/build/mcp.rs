@@ -826,11 +826,13 @@ fn an_mcp_server_gets_a_plugin_data_directory() {
             );
             assert!(more.get("args").is_none(), "{file}");
             let env = more.get("env").unwrap().as_object().unwrap();
-            assert_eq!(env.len(), 1, "{file}");
-            assert_eq!(
-                text(more.get("env").unwrap().get("PLUGIN_DATA").unwrap()),
-                MORE_DATA
-            );
+            assert_eq!(env.len(), 2, "{file}");
+            for (key, value) in [
+                ("PLUGIN_DATA", MORE_DATA),
+                ("PLUGIN_ROOT", mcp_dir(1).as_str()),
+            ] {
+                assert_eq!(text(more.get("env").unwrap().get(key).unwrap()), value);
+            }
 
             assert_eq!(text(served.get("command").unwrap()), "/bin/sh", "{file}");
             let args: Vec<String> = (served.get("args").unwrap().as_array().unwrap().iter())
@@ -887,13 +889,18 @@ fn an_mcp_server_gets_a_plugin_data_directory() {
             };
             let more = format!("[\"{}/server.sh\"]", mcp_dir(1));
             assert_eq!(member("more", "command"), more);
-            let more = format!("{{\"PLUGIN_DATA\": \"{MORE_DATA}\"}}");
+            let more = format!(
+                "{{\"PLUGIN_DATA\": \"{MORE_DATA}\", \"PLUGIN_ROOT\": \"{}\"}}",
+                mcp_dir(1)
+            );
             assert_eq!(member("more", "environment"), more);
             let command = format!("[\"{}/server.sh\", \"--data\", \"{notes}\"]", mcp_dir(2));
             assert_eq!(member("notes", "command"), command);
             assert_eq!(member("notes", "cwd"), format!("\"{index}\""));
             let env = format!(
-                "{{\"NOTES_DIR\": \"{SERVERS_DATA}\", \"PLUGIN_DATA\": \"{SERVERS_DATA}\"}}"
+                "{{\"NOTES_DIR\": \"{SERVERS_DATA}\", \"PLUGIN_DATA\": \"{SERVERS_DATA}\", \
+                 \"PLUGIN_ROOT\": \"{}\"}}",
+                mcp_dir(2)
             );
             assert_eq!(member("notes", "environment"), env);
             continue;
@@ -906,7 +913,8 @@ fn an_mcp_server_gets_a_plugin_data_directory() {
             rest[..rest.find("\n[").unwrap_or(rest.len())].to_string()
         };
         let more = format!(
-            "command = \"{}/server.sh\"\nenv = {{ \"PLUGIN_DATA\" = \"{MORE_DATA}\" }}\n",
+            "command = \"{0}/server.sh\"\n\
+             env = {{ \"PLUGIN_DATA\" = \"{MORE_DATA}\", \"PLUGIN_ROOT\" = \"{0}\" }}\n",
             mcp_dir(1)
         );
         assert_eq!(table("more"), more, "{file}");
@@ -914,12 +922,78 @@ fn an_mcp_server_gets_a_plugin_data_directory() {
             format!("args = [\"--data\", \"{notes}\"]\n"),
             format!("cwd = \"{index}\"\n"),
             format!(
-                "env = {{ \"NOTES_DIR\" = \"{SERVERS_DATA}\", \"PLUGIN_DATA\" = \"{SERVERS_DATA}\" }}\n"
+                "env = {{ \"NOTES_DIR\" = \"{SERVERS_DATA}\", \"PLUGIN_DATA\" = \"{SERVERS_DATA}\", \
+                 \"PLUGIN_ROOT\" = \"{}\" }}\n",
+                mcp_dir(2)
             ),
         ];
         let served = table("notes");
         for line in notes {
             assert!(served.contains(&line), "{line}: {file}");
+        }
+    }
+}
+
+/// A `.mcp.json` whose server names its plugin data directory in its
+/// `command`, an argument, and its `env`, as Claude Code lets a plugin's.
+const CLAUDE_VARIABLES_MCP: &str = r#"{"mcpServers": {
+  "claude": {"command": "${CLAUDE_PLUGIN_DATA}/bin/serve",
+    "args": ["--data=${CLAUDE_PLUGIN_DATA}/notes"],
+    "env": {"NOTES_DIR": "${CLAUDE_PLUGIN_DATA}"}}
+}}"#;
+
+/// An Agent Plugins `mcp.json` whose server names its plugin root in an
+/// argument and its `env`.
+const ROOT_MCP: &str = r#"{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
+  "mcpServers": {
+    "agent": {"type": "stdio", "command": "./server.sh",
+      "args": ["--config=${PLUGIN_ROOT}/config.json"], "env": {"SOURCE": "${PLUGIN_ROOT}"}}
+  }
+}"#;
+
+// spec(MCP): `${PLUGIN_ROOT}` in a stdio server's `args` or `env` names the source's directory on every harness, and the adapter sets `PLUGIN_ROOT` to that directory in the server's environment.
+// spec(MCP): `${CLAUDE_PLUGIN_DATA}` in a stdio server's `command`, `args`, or `env` names the plugin data directory on every harness, as it names a plugin's data directory in Claude Code.
+#[test]
+fn an_mcp_server_gets_every_plugin_variable_its_format_defines() {
+    for (harness, path) in [
+        ("claude", CLAUDE_MCP),
+        ("codex:0.171.0", CODEX_MCP),
+        ("antigravity:1.5.30", ANTIGRAVITY_MCP),
+        ("opencode:2.5.1", OPENCODE_MCP),
+    ] {
+        let scratch = Scratch::new(&format!("mcp-variables-{}", &harness[..5]));
+        let dir = scratch.project(
+            "notes",
+            &format!("AGENT {harness}\nOS minimal\nMCP ./servers\nMCP ./more\n"),
+        );
+        mcp_source(&dir.join("servers"), ".mcp.json", CLAUDE_VARIABLES_MCP);
+        mcp_source(&dir.join("more"), "mcp.json", ROOT_MCP);
+        let output = scratch.ap(&dir, &["build"]);
+        assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+        // No harness gets a `${VAR}` to warn about.
+        assert_eq!(stderr(&output), "", "{harness}");
+
+        let file = configured(&scratch, "notes", path).expect("no MCP file");
+        assert!(!file.contains("${"), "{harness}: {file}");
+        let (servers, more) = (mcp_dir(1), mcp_dir(2));
+        for value in [
+            format!("\"{SERVERS_DATA}/bin/serve\""),
+            format!("\"--data={SERVERS_DATA}/notes\""),
+            format!("\"--config={more}/config.json\""),
+        ] {
+            assert!(file.contains(&value), "{harness}: {value}: {file}");
+        }
+        // Codex's file is TOML, and the others are JSON.
+        let equals = if path == CODEX_MCP { " = " } else { ": " };
+        for (key, value) in [
+            ("NOTES_DIR", SERVERS_DATA),
+            ("SOURCE", more.as_str()),
+            ("PLUGIN_ROOT", servers.as_str()),
+            ("PLUGIN_ROOT", more.as_str()),
+        ] {
+            let entry = format!("\"{key}\"{equals}\"{value}\"");
+            assert!(file.contains(&entry), "{harness}: {entry}: {file}");
         }
     }
 }

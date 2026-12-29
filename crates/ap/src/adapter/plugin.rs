@@ -338,7 +338,7 @@ const CLAUDE_EVENTS: [&str; 34] = [
 /// The variables each harness sets for a plugin's servers and hooks: its
 /// directory, and its data directory. Codex sets Agent Plugins' for a root
 /// `plugin.json`'s servers.
-const CLAUDE_VARIABLES: [&str; 2] = ["${CLAUDE_PLUGIN_ROOT}", "${CLAUDE_PLUGIN_DATA}"];
+pub const CLAUDE_VARIABLES: [&str; 2] = ["${CLAUDE_PLUGIN_ROOT}", "${CLAUDE_PLUGIN_DATA}"];
 pub const AGENT_PLUGINS_VARIABLES: [&str; 2] = ["${PLUGIN_ROOT}", "${PLUGIN_DATA}"];
 
 /// Whether a plugin read in `format` is in `harness`'s own format, so it is
@@ -1833,7 +1833,7 @@ fn codex_places(name: &str) -> [String; 2] {
 }
 
 /// `text`, with each variable in `from` as the one at its place in `to`.
-fn replaced(text: &str, from: &[&str; 2], to: &[&str; 2]) -> String {
+pub fn replaced(text: &str, from: &[&str; 2], to: &[&str; 2]) -> String {
     (from.iter().zip(to)).fold(text.to_string(), |text, (from, to)| text.replace(from, to))
 }
 

@@ -217,6 +217,8 @@ fn no_error_in_the_agentfile_hides_another() {
     ] {
         let dir = scratch.project("notes", agentfile);
         fs::write(dir.join("data"), "one").unwrap();
+        // The harness that `project` pins isn't one when `AGENT` has an error.
+        fs::remove_file(dir.join("Agentfile.lock")).unwrap();
         let output = scratch.ap(&dir, &["build"]);
         assert_eq!(output.status.code(), Some(1), "{agentfile}");
         let message = stderr(&output);

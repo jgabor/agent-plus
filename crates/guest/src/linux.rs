@@ -41,6 +41,7 @@ const FIONBIO: c_ulong = 0x5421;
 /// What a [`Watch`] asks the kernel for, and what it can say besides.
 const IN_MODIFY: u32 = 0x2;
 const IN_CLOSE_NOWRITE: u32 = 0x10;
+const IN_MOVED_FROM: u32 = 0x40;
 const IN_MOVED_TO: u32 = 0x80;
 const IN_CREATE: u32 = 0x100;
 const IN_Q_OVERFLOW: u32 = 0x4000;
@@ -618,9 +619,10 @@ pub fn never_block(fd: BorrowedFd) -> io::Result<()> {
 pub struct Watch(File);
 
 /// What a [`Watch`] tells of in a directory: what is made or moved there, what
-/// is written to, or what a program closes that it opened only to read, which
-/// this one does too.
+/// is moved away, what is written to, or what a program closes that it opened
+/// only to read, which this one does too.
 pub const MADE: u32 = IN_CREATE | IN_MOVED_TO;
+pub const MOVED_AWAY: u32 = IN_MOVED_FROM;
 pub const WRITTEN: u32 = IN_MODIFY;
 pub const READ: u32 = IN_CLOSE_NOWRITE;
 /// What a [`Watch`] says besides of a directory.
@@ -649,8 +651,9 @@ impl Watch {
     }
 
     /// Watches `directory` too, for `events`, which is [`WRITTEN_ONCE`], or
-    /// any of [`MADE`], [`WRITTEN`], and [`READ`]. Returns the number that its
-    /// changes have, which is the one it had if it is watched already.
+    /// any of [`MADE`], [`MOVED_AWAY`], [`WRITTEN`], and [`READ`]. Returns the
+    /// number that its changes have, which is the one it had if it is watched
+    /// already.
     pub fn add(&self, directory: &Path, events: u32) -> io::Result<i32> {
         let directory = CString::new(directory.as_os_str().as_bytes()).map_err(io::Error::other)?;
         let (fd, events) = (self.0.as_raw_fd(), events | IN_ONLYDIR);
@@ -1595,7 +1598,8 @@ mod oracle {
         AF_VSOCK AF_INET AF_INET6 AF_NETLINK NETLINK_KOBJECT_UEVENT
         SOCK_STREAM SOCK_DGRAM SOCK_CLOEXEC SOCK_NONBLOCK
         POLLIN POLLOUT POLLRDHUP F_SETFD FIONREAD FIONBIO
-        IN_MODIFY IN_CLOSE_NOWRITE IN_MOVED_TO IN_CREATE IN_Q_OVERFLOW IN_ONLYDIR IN_ISDIR IN_ONESHOT
+        IN_MODIFY IN_CLOSE_NOWRITE IN_MOVED_FROM IN_MOVED_TO IN_CREATE
+        IN_Q_OVERFLOW IN_ONLYDIR IN_ISDIR IN_ONESHOT
         MS_RDONLY MS_MOVE MS_NOSUID MS_NODEV MS_REMOUNT MS_BIND MNT_DETACH
         O_RDWR O_NOCTTY O_CLOEXEC O_NOFOLLOW O_NONBLOCK O_PATH
         TIOCSCTTY TIOCSWINSZ TIOCSPTLCK TIOCGPTPEER

@@ -909,6 +909,7 @@ fn start_session(scratch: &Scratch) -> (PathBuf, t1::started::Started, Client, S
 
 // Claude Code 2.1.323 takes the worktree it made only if two `stat`s of its
 // directory give one inode number.
+// spec(ap trace under Claude Code): When Claude Code moves its session file to another directory's folder, as it does when it enters or leaves a worktree and on `/cd`, the transcript goes on with the turns that come after.
 #[cfg(target_os = "linux")]
 #[test]
 fn claude_code_enters_a_worktree_in_a_shared_repository() {
@@ -947,6 +948,11 @@ fn claude_code_enters_a_worktree_in_a_shared_repository() {
         .1;
     let entered = "The session is now working in the worktree.";
     assert!(result.contains(entered), "{result}");
+    // It moved its session file then, and what came after is there too.
+    let run = next_run(&scratch, "claude", &mut Vec::new());
+    let turn = TracedTurn::read(&scratch, &run);
+    let done = SessionUpdate::AgentMessage(Content::Text("done".to_owned()));
+    assert!(turn.updates.contains(&done), "{}", turn.json);
 }
 
 /// Builds a Claude Code agent whose plugin has the servers `notes`, which

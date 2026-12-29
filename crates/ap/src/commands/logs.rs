@@ -164,7 +164,7 @@ mod tests {
         runs::write_log(&mut log, false, b"more").unwrap();
         for log in [&log[..finished], &log[..log.len() - 1]] {
             let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
-            show(log, &mut stdout, &mut stderr).unwrap();
+            show(log, &mut stdout, &mut stderr, "").unwrap();
             assert_eq!(String::from_utf8(stdout).unwrap(), "out\n");
             assert_eq!(
                 String::from_utf8(stderr).unwrap(),

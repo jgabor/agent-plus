@@ -1906,7 +1906,7 @@ fn the_compositor_drops_a_connection_it_has_no_thread_for_and_serves_the_rest() 
     }
     let compositor = Compositor::start("compositor-no-thread");
     let directory = &compositor.directory.link;
-    let limit = no_thread();
+    let limit = no_thread(&compositor);
     dropped(&directory.join(guest::agent::ACCESSIBILITY_BUS));
     setrlimit(Resource::Nproc, limit).unwrap();
     let mut window = Opened::new(&compositor, "after", None);
@@ -1923,7 +1923,7 @@ fn the_compositor_serves_on_when_its_first_pool_goes_away_and_no_thread_can_star
     }
     let compositor = Compositor::start("compositor-no-pool-thread");
     let mut first = Opened::new(&compositor, "first", None);
-    let limit = no_thread();
+    let limit = no_thread(&compositor);
     let memory = memfd_create("pool", MemfdFlags::CLOEXEC).unwrap();
     let pool = (first.shm).create_pool(memory.as_fd(), 4, &first.handle, ());
     pool.destroy();
@@ -1935,9 +1935,11 @@ fn the_compositor_serves_on_when_its_first_pool_goes_away_and_no_thread_can_star
     compositor.stop();
 }
 
-/// Keeps this process from starting a thread, and returns its limit on them
-/// as it was.
-fn no_thread() -> Rlimit {
+/// Keeps this process from starting a thread, once `compositor` has started
+/// the one that it can't start without, and returns the limit as it was.
+fn no_thread(compositor: &Compositor) -> Rlimit {
+    // It answers only once it has started.
+    compositor.windows();
     let limit = getrlimit(Resource::Nproc);
     let none = Rlimit {
         current: Some(0),

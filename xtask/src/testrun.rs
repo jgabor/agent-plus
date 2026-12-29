@@ -46,7 +46,7 @@ const THREADS: &str = "RUST_TEST_THREADS";
 const T2_VM_ALLOWANCE: u64 = 768 << 20;
 /// What a job selects to build a package's tests and run none.
 const BUILD: &str = "--no-run";
-/// Has cargo say what a build made, for `made`.
+/// Has cargo say what a build made, as `Artifacts::hear` reads it.
 const MESSAGES: &str = "--message-format=json-render-diagnostics";
 /// Gives a package's tests the path of each guest program that was built for
 /// them, joined as `PATH` is. `crates/t1/src/guest_binary.rs` reads it.
@@ -1247,7 +1247,7 @@ pub fn confine(root: &Path, packages: &[Package]) -> Result<Option<Confine>, Pro
     }
     let output = Command::new("cargo")
         .args(["build", "--locked", "--package", package, "--bin", binary])
-        .arg("--message-format=json-render-diagnostics")
+        .arg(MESSAGES)
         .current_dir(root)
         .env("CC", "false")
         .env("CXX", "false")

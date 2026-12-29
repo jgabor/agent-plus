@@ -135,13 +135,11 @@ pub fn packages(root: &Path) -> Result<Vec<Package>, Problem> {
             built_from: Vec::new(),
             tested_with: Vec::new(),
             programs: programs(package).ok_or_else(unexpected)?,
-            guest_programs: guest_programs(&metadata, name).ok_or_else(|| {
-                Problem(format!(
-                    "each program of `{name}` in `workspace.metadata.guest-programs` has to be `musl` or `gnu`"
-                ))
-            })?,
+            guest_programs: Vec::new(),
         });
     }
+    let mut guest_programs = guest_programs(&metadata, |name| dependencies.contains_key(name))
+        .map_err(|named| Problem(format!("`workspace.metadata.guest-programs`: {named}")))?;
     let own = |names: BTreeSet<&str>| -> Vec<String> {
         (names.into_iter())
             .filter(|name| dependencies.contains_key(*name))
@@ -149,6 +147,7 @@ pub fn packages(root: &Path) -> Result<Vec<Package>, Problem> {
             .collect()
     };
     for package in &mut packages {
+        package.guest_programs = guest_programs.remove(&package.name).unwrap_or_default();
         let tested_with = linked(&package.name, &dependencies, true);
         package.fake = tested_with.iter().any(|name| name.starts_with("fake-"));
         package.tested_with = own(tested_with);
@@ -210,26 +209,40 @@ fn programs(package: &Json) -> Option<Vec<Part>> {
     Some(programs)
 }
 
-/// The guest programs of `package` in the output of `cargo metadata`, as
-/// `GuestPrograms` says, or nothing if one links neither C library.
-fn guest_programs(metadata: &Json, package: &str) -> Option<Vec<GuestPrograms>> {
-    let named = (metadata.get("metadata"))
-        .and_then(|own| own.get("guest-programs"))
-        .and_then(|packages| packages.get(package));
-    let programs = match named {
-        None => return Some(Vec::new()),
-        Some(Json::Obj(programs)) => programs,
-        Some(_) => return None,
+/// The guest programs of each package that has any, from the output of `cargo
+/// metadata`, as `GuestPrograms` says, or what is wrong with them. Cargo checks
+/// no name there, so each has to be one that `is_ours` takes.
+fn guest_programs(
+    metadata: &Json,
+    is_ours: impl Fn(&str) -> bool,
+) -> Result<HashMap<String, Vec<GuestPrograms>>, String> {
+    let named = (metadata.get("metadata")).and_then(|own| own.get("guest-programs"));
+    let Some(named) = named else {
+        return Ok(HashMap::new());
     };
-    (programs.iter())
-        .map(|(package, links)| {
-            let links = links.as_str()?;
-            ["musl", "gnu"].contains(&links).then(|| GuestPrograms {
-                package: package.clone(),
+    let table = |json: &Json| match json {
+        Json::Obj(fields) => Ok(fields.clone()),
+        _ => Err("it has to be a table of tables".to_string()),
+    };
+    let ours = |name: String| match is_ours(&name) {
+        true => Ok(name),
+        false => Err(format!("the workspace has no package `{name}`")),
+    };
+    let mut found = HashMap::new();
+    for (tests, programs) in table(named)? {
+        let mut run = Vec::new();
+        for (package, links) in table(&programs)? {
+            let links = (links.as_str())
+                .filter(|links| ["musl", "gnu"].contains(links))
+                .ok_or_else(|| format!("`{package}` has to be `musl` or `gnu`"))?;
+            run.push(GuestPrograms {
+                package: ours(package)?,
                 links: links.to_string(),
-            })
-        })
-        .collect()
+            });
+        }
+        found.insert(ours(tests)?, run);
+    }
+    Ok(found)
 }
 
 /// The packages linked into a package, itself included. With `own_dev`,
@@ -313,26 +326,31 @@ mod tests {
     fn the_workspace_names_the_guest_programs_and_what_each_links() {
         let found = |metadata: &str| {
             let metadata = format!("{{\"metadata\":{metadata}}}");
-            guest_programs(&json::parse(&metadata).unwrap(), "t1")
+            guest_programs(&json::parse(&metadata).unwrap(), |name| {
+                ["ap", "compositor", "t1"].contains(&name)
+            })
         };
-        assert_eq!(found("null"), Some(Vec::new()));
-        assert_eq!(
-            found("{\"guest-programs\":{\"t2\":{\"ap\":\"musl\"}}}"),
-            Some(Vec::new())
-        );
+        assert!(found("null").unwrap().is_empty());
+        assert!(found("{\"other\":1}").unwrap().is_empty());
         let named = |package: &str, links: &str| GuestPrograms {
             package: package.to_string(),
             links: links.to_string(),
         };
+        let programs = "{\"guest-programs\":{\"t1\":{\"ap\":\"musl\",\"compositor\":\"gnu\"}}}";
         assert_eq!(
-            found("{\"guest-programs\":{\"t1\":{\"ap\":\"musl\",\"compositor\":\"gnu\"}}}"),
-            Some(vec![named("ap", "musl"), named("compositor", "gnu")])
+            found(programs).unwrap()["t1"],
+            [named("ap", "musl"), named("compositor", "gnu")]
         );
-        for wrong in ["[\"ap\"]", "{\"ap\":\"glibc\"}", "{\"ap\":true}"] {
-            assert_eq!(
-                found(&format!("{{\"guest-programs\":{{\"t1\":{wrong}}}}}")),
-                None
-            );
+        for (wrong, says) in [
+            ("[\"t1\"]", "a table of tables"),
+            ("{\"t1\":[\"ap\"]}", "a table of tables"),
+            ("{\"t1\":{\"ap\":\"glibc\"}}", "`ap` has to be"),
+            ("{\"t1\":{\"ap\":true}}", "`ap` has to be"),
+            ("{\"t1\":{\"app\":\"musl\"}}", "no package `app`"),
+            ("{\"t11\":{\"ap\":\"musl\"}}", "no package `t11`"),
+        ] {
+            let said = found(&format!("{{\"guest-programs\":{wrong}}}")).unwrap_err();
+            assert!(said.contains(says), "{wrong}: {said}");
         }
     }
 

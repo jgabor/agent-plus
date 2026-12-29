@@ -13,6 +13,10 @@ use super::*;
 use std::net::{TcpListener, TcpStream};
 use std::os::unix::process::CommandExt;
 use std::process::Stdio;
+#[cfg(target_os = "macos")]
+use std::sync::Arc;
+#[cfg(target_os = "macos")]
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Checks the repository at `repo` with the host's `git` as the oracle: it
 /// is clean at `commit`, `git fsck --strict` finds nothing, and its index
@@ -366,10 +370,10 @@ fn stream_refs(
 
 /// Binds a loopback TCP listener and handles each connection on its own thread.
 #[cfg(target_os = "macos")]
-fn serve_tcp(handle: impl Fn(std::net::TcpStream) + Send + Sync + 'static) -> u16 {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+fn serve_tcp(handle: impl Fn(TcpStream) + Send + Sync + 'static) -> u16 {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
-    let handle = std::sync::Arc::new(handle);
+    let handle = Arc::new(handle);
     std::thread::spawn(move || {
         for stream in listener.incoming() {
             let Ok(stream) = stream else { continue };
@@ -384,13 +388,8 @@ fn serve_tcp(handle: impl Fn(std::net::TcpStream) + Send + Sync + 'static) -> u1
 /// synthetic refs on `ls-refs` and answering `fetch` from `remote.bare`.
 /// Sets the returned flag once `ls-refs` finishes streaming every ref.
 #[cfg(target_os = "macos")]
-fn many_refs_https(
-    remote: &Remote,
-    refs: u32,
-) -> (String, std::sync::Arc<std::sync::atomic::AtomicBool>) {
+fn many_refs_https(remote: &Remote, refs: u32) -> (String, Arc<AtomicBool>) {
     use rustls::{ServerConnection, StreamOwned};
-    use std::sync::Arc;
-    use std::sync::atomic::AtomicBool;
 
     let bare = remote.bare.clone();
     let head = remote.head().to_string();
@@ -411,10 +410,9 @@ fn serve_many_refs_https(
     bare: &Path,
     head: &str,
     refs: u32,
-    finished: &std::sync::atomic::AtomicBool,
+    finished: &AtomicBool,
 ) -> std::io::Result<()> {
     use std::io::{BufRead, BufReader, Read, Write};
-    use std::process::Stdio;
     use std::thread;
 
     let mut reader = BufReader::new(stream);
@@ -535,10 +533,8 @@ fn serve_many_refs_https(
 /// for `git fetch` via a fake `ssh`. Sets the returned flag once every ref
 /// has been written.
 #[cfg(target_os = "macos")]
-fn many_refs_ssh_v0(head: &str, refs: u32) -> (u16, std::sync::Arc<std::sync::atomic::AtomicBool>) {
+fn many_refs_ssh_v0(head: &str, refs: u32) -> (u16, Arc<AtomicBool>) {
     use std::io::Write;
-    use std::sync::Arc;
-    use std::sync::atomic::AtomicBool;
 
     let head = head.to_string();
     let finished = Arc::new(AtomicBool::new(false));
@@ -677,7 +673,7 @@ fn the_refs_a_source_lists_can_t_use_up_the_memory() {
         fs::write(
             &ssh,
             format!(
-                "#!/bin/sh\nAP_HOLD_MEMORY={} AP_HOLD_SURVIVED='{}' '{}' --exact the_refs_a_source_lists_can_t_use_up_the_memory --nocapture >/dev/null\n",
+                "#!/bin/sh\nAP_HOLD_MEMORY={} AP_HOLD_SURVIVED='{}' '{}' --exact repo::the_refs_a_source_lists_can_t_use_up_the_memory --nocapture >/dev/null\n",
                 (3usize << 30) + (128 << 20),
                 survived.display(),
                 exe.display()

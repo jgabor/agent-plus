@@ -3484,8 +3484,16 @@ mod tests {
             // signal.
             let mut command = Command::new("sleep");
             command.arg("600");
-            // SAFETY: `take_terminal` only makes system calls.
-            unsafe { command.pre_exec(linux::take_terminal) };
+            // A child inherits an ignored signal, and what started this test
+            // may ignore `SIGHUP`. In the guest, nothing does.
+            // SAFETY: both only make system calls, and `SIG_DFL` installs no
+            // handler.
+            unsafe {
+                command.pre_exec(|| {
+                    libc::signal(libc::SIGHUP, libc::SIG_DFL);
+                    linux::take_terminal()
+                });
+            }
             let (mut host, keys) = UnixStream::pair().unwrap();
             let (finished, returned) = mpsc::channel();
             thread::spawn(move || {

@@ -696,7 +696,7 @@ fn files_past_the_size_get_lint_findings_and_no_contract_finding() {
         )]
     );
 
-    // 4. Oversized `SKILL.md` files that would trigger contract findings
+    // 5. Oversized `SKILL.md` files that would trigger contract findings
     // (`name: synced` under Claude Code, and duplicate skill names across
     // `SKILL` lines) get only what `ap lint` gives them, and no contract
     // finding, while `ap build` still reports those contract findings.

@@ -466,10 +466,11 @@ fn keys(bytes: &[u8]) -> Option<Keys> {
 }
 
 /// The `description` in the front matter at the start of `bytes`, if it has
-/// one. Front matter that breaks the specification is read as [`fields`] says.
+/// one that isn't blank. Front matter that breaks the specification is read as
+/// [`fields`] says.
 pub fn description(bytes: &[u8]) -> Option<String> {
     match keys(bytes) {
-        Some(keys) => keys.description,
+        Some(keys) => keys.description.filter(|text| !text.trim().is_empty()),
         None => filled(&fields(bytes).0, "description").map(str::to_string),
     }
 }

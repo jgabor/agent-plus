@@ -2,7 +2,8 @@
 //! into a layer, by its `### REPO`.
 //!
 //! The `git` on your host does what touches the network. [`resolve`] asks
-//! the remote which commit a ref names with `git ls-remote`, and [`fetch`]
+//! the remote which commit a ref names with `git ls-remote`, and with a `git
+//! fetch` that fetches nothing where that would list every ref, and [`fetch`]
 //! runs `git fetch` for that commit into an empty bare repository in the
 //! download cache, under `git/<commit>`, or `git/<commit>.history` for the
 //! whole history. A fetch with your credentials adds `.<digest>`, the
@@ -200,6 +201,10 @@ const REDIRECTED: &str = "The requested URL returned error: 3";
 /// says doesn't count, as for [`ASKED`].
 const NO_MEMORY: &str = "out of memory";
 
+/// What `git fetch` says, in English, when the remote doesn't have the ref it
+/// asks for. What the remote itself says doesn't count, as for [`ASKED`].
+const NO_REF: &str = "couldn't find remote ref ";
+
 /// How macOS's `sandbox-exec` says that there is no `git`.
 const NO_GIT: &str = "sandbox-exec: execvp() of 'git' failed: No such file";
 
@@ -224,6 +229,10 @@ pub struct Resolved {
 /// `refs/heads/<ref>` that the remote has, or `<ref>` alone when it starts
 /// with `refs/`, as `git fetch` picks. A tag resolves to the commit it
 /// names. `cache` is the download cache, which holds what `git` works in.
+///
+/// A remote can have millions of refs that are neither branches nor tags, so
+/// it lists every ref only for [`DEFAULT`], which `git ls-remote` can't
+/// narrow, and for a ref that is, or could be, of another kind.
 pub fn resolve(
     url: &str,
     reference: &str,
@@ -233,30 +242,19 @@ pub fn resolve(
     if let Some(commit) = Id::from_hex(reference) {
         return Ok(Resolved { name: None, commit });
     }
-    let work = Work::new(cache)?;
-    let mut command = work.remote(credentials, url)?;
-    // An annotated tag is listed again, peeled, as `<tag>^{}`, which only
-    // its own pattern matches.
-    let peeled = format!("{reference}^{{}}");
-    command.args(["ls-remote", "--symref", "--", url, reference, &peeled]);
-    let printed = run(command, "ls-remote")?;
-    let listed = String::from_utf8_lossy(&printed);
-    let mut symbolic = None;
-    let mut refs = BTreeMap::new();
-    for line in listed.lines() {
-        let Some((value, name)) = line.split_once('\t') else {
-            continue;
-        };
-        match value.strip_prefix("ref: ") {
-            Some(target) if name == DEFAULT => symbolic = Some(target.to_string()),
-            Some(_) => {}
-            None => {
-                if let Some(id) = Id::from_hex(value) {
-                    refs.insert(name.to_string(), id);
-                }
-            }
+    let list = |kinds: &[&str]| list(url, reference, kinds, cache, credentials);
+    let below = reference.strip_prefix("refs/").unwrap_or(reference);
+    let (symbolic, refs) = if below.starts_with("heads/") || below.starts_with("tags/") {
+        list(&BRANCHES_AND_TAGS)?
+    } else if reference == DEFAULT || reference.starts_with("refs/") {
+        list(&[])?
+    } else {
+        let listed = list(&BRANCHES_AND_TAGS)?;
+        match lacks(url, &format!("refs/{reference}"), cache, credentials)? {
+            true => listed,
+            false => list(&[])?,
         }
-    }
+    };
     let candidates = match reference {
         DEFAULT => vec![DEFAULT.to_string()],
         _ if reference.starts_with("refs/") => vec![reference.to_string()],
@@ -282,6 +280,62 @@ pub fn resolve(
     ))
 }
 
+/// Makes `git ls-remote` ask for no ref but the branches and the tags. A git
+/// older than 2.46 doesn't know `--branches`, the newer name of `--heads`.
+const BRANCHES_AND_TAGS: [&str; 2] = ["--heads", "--tags"];
+
+/// What `HEAD` names in the repository at `url`, if it is listed, and each
+/// ref there that ends in `reference`, of the `kinds` that these options of
+/// `git ls-remote` name, or of every kind without any.
+fn list(
+    url: &str,
+    reference: &str,
+    kinds: &[&str],
+    cache: &Path,
+    credentials: Credentials,
+) -> io::Result<(Option<String>, BTreeMap<String, Id>)> {
+    let work = Work::new(cache)?;
+    let mut command = work.remote(credentials, url)?;
+    // An annotated tag is listed again, peeled, as `<tag>^{}`, which only
+    // its own pattern matches.
+    let peeled = format!("{reference}^{{}}");
+    command.args(["ls-remote", "--symref"]).args(kinds);
+    command.args(["--", url, reference, &peeled]);
+    let printed = run(command, "ls-remote")?;
+    let mut symbolic = None;
+    let mut refs = BTreeMap::new();
+    for line in String::from_utf8_lossy(&printed).lines() {
+        let Some((value, name)) = line.split_once('\t') else {
+            continue;
+        };
+        match value.strip_prefix("ref: ") {
+            Some(target) if name == DEFAULT => symbolic = Some(target.to_string()),
+            Some(_) => {}
+            None => {
+                if let Some(id) = Id::from_hex(value) {
+                    refs.insert(name.to_string(), id);
+                }
+            }
+        }
+    }
+    Ok((symbolic, refs))
+}
+
+/// Whether `git` says that the repository at `url` has no ref with the full
+/// name `name`. It doesn't when it fails in any other way.
+///
+/// `git ls-remote` can't ask for one ref, and `git fetch` does. This fetch
+/// always fails, before it asks for an object: `git` first looks for the ref,
+/// and then refuses to fetch it into the branch that a repository is on.
+fn lacks(url: &str, name: &str, cache: &Path, credentials: Credentials) -> io::Result<bool> {
+    let work = Work::new(cache)?;
+    let repository = work.init(&[])?;
+    let mut command = work.fetch(credentials, url, &repository.join(".git"))?;
+    let into = format!("{name}:refs/heads/main");
+    command.args(["--depth=1", "--", url, &into]);
+    Ok(run(command, "fetch").is_err_and(|error| error.kind() == io::ErrorKind::NotFound))
+}
+
 /// The bare repository in the download cache `cache` that holds `commit`
 /// from the repository at `url`, with its whole history if `history`, as
 /// `credentials` fetched it. One that the cache doesn't hold whole is
@@ -299,19 +353,8 @@ pub fn fetch(
         return Ok(fetched);
     }
     let work = Work::new(cache)?;
-    let repository = work.dir.join("repository");
-    let mut init = work.git(Credentials::Off);
-    init.args(["init", "--quiet", "--bare", "--template="])
-        .arg(&repository);
-    run(init, "init")?;
-    let mut command = work.remote(credentials, url)?;
-    command
-        .arg("--git-dir")
-        .arg(&repository)
-        // Everything stays in packs, so a clone can copy them as they are.
-        .args(["-c", "fetch.unpackLimit=1", "-c", "transfer.unpackLimit=1"])
-        .args(["fetch", "--quiet", "--no-tags", "--no-write-fetch-head"])
-        .arg("--no-recurse-submodules");
+    let repository = work.init(&["--bare"])?;
+    let mut command = work.fetch(credentials, url, &repository)?;
     if !history {
         command.arg("--depth=1");
     }
@@ -647,6 +690,32 @@ impl Work {
             .current_dir(&self.dir)
             .stdin(Stdio::null());
         command
+    }
+
+    /// A new repository, which `git init` makes with `options`.
+    fn init(&self, options: &[&str]) -> io::Result<PathBuf> {
+        let repository = self.dir.join("repository");
+        let mut init = self.git(Credentials::Off);
+        init.args(["init", "--quiet", "--template="])
+            .args(options)
+            .arg(&repository);
+        run(init, "init")?;
+        Ok(repository)
+    }
+
+    /// A `git fetch` from the remote at `url`, with `credentials`, into the
+    /// repository whose git directory is `git_dir`, for the caller to say
+    /// what it fetches.
+    fn fetch(&self, credentials: Credentials, url: &str, git_dir: &Path) -> io::Result<Command> {
+        let mut command = self.remote(credentials, url)?;
+        command
+            .arg("--git-dir")
+            .arg(git_dir)
+            // Everything stays in packs, so a clone can copy them as they are.
+            .args(["-c", "fetch.unpackLimit=1", "-c", "transfer.unpackLimit=1"])
+            .args(["fetch", "--quiet", "--no-tags", "--no-write-fetch-head"])
+            .arg("--no-recurse-submodules");
+        Ok(command)
     }
 
     /// `git`, with `credentials`, for the remote at `url`. Without yours, it
@@ -986,7 +1055,8 @@ fn watch(
 }
 
 /// What `git <what>` printed, once it succeeded. More than [`MAX_PRINTED`]
-/// is an error, and an error holds the last [`MAX_SAID`] of its messages.
+/// is an error, and an error holds the last [`MAX_SAID`] of its messages. A
+/// ref that the remote doesn't have is a `NotFound` error.
 fn run(command: Command, what: &str) -> io::Result<Vec<u8>> {
     run_with_limit(command, what, MAX_DATA)
 }
@@ -1106,7 +1176,11 @@ fn run_watched(
                 Asked(message),
             ));
         }
-        return Err(io::Error::other(message));
+        let kind = match own().any(|line| line.contains(NO_REF)) {
+            true => io::ErrorKind::NotFound,
+            false => io::ErrorKind::Other,
+        };
+        return Err(io::Error::new(kind, message));
     }
     Ok(printed)
 }
@@ -2747,8 +2821,10 @@ mod tests {
         let asks = ASKED[0];
         assert!(needs_credentials(&fail("", asks)));
         assert!(!needs_credentials(&fail("remote: ", asks)));
-        assert_eq!(fail("", NO_GIT).kind(), io::ErrorKind::NotFound);
-        assert_eq!(fail("remote: ", NO_GIT).kind(), io::ErrorKind::Other);
+        for missing in [NO_GIT, NO_REF] {
+            assert_eq!(fail("", missing).kind(), io::ErrorKind::NotFound);
+            assert_eq!(fail("remote: ", missing).kind(), io::ErrorKind::Other);
+        }
     }
 
     fn blob_of(data: Vec<u8>) -> Object {

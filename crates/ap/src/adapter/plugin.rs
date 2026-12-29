@@ -1416,11 +1416,28 @@ fn hook_command(command: &str, harness: Harness, format: Format) -> String {
         (Harness::Claude, Format::Antigravity) => {
             format!("cd \"$CLAUDE_PLUGIN_ROOT\" || exit 1; {EXPORT}{command}")
         }
-        (Harness::Claude, Format::Codex) => format!("{EXPORT}{command}"),
+        (Harness::Claude, Format::Codex) => format!("{EXPORT}{}", substituted(command)),
         (Harness::Codex, Format::Antigravity) => {
             format!("cd \"$PLUGIN_ROOT\" || exit 1; {command}")
         }
         _ => command.to_string(),
+    }
+}
+
+/// `command`, from a hook, as a shell command that puts the value of each of
+/// both harnesses' variables in braces in its text before a shell reads that,
+/// as Codex does. Claude Code 2.1.323 puts them only in a handler with `args`,
+/// which an older version runs without its arguments. The paths themselves
+/// can't be here, because the data directory is in `CLAUDE_CONFIG_DIR`.
+fn substituted(command: &str) -> String {
+    let quoted = command.replace('\'', r"'\''");
+    let named = (AGENT_PLUGINS_VARIABLES.iter().chain(&CLAUDE_VARIABLES))
+        .fold(quoted.clone(), |text, variable| {
+            text.replace(variable, &format!("'\"{variable}\"'"))
+        });
+    match named == quoted {
+        true => command.to_string(),
+        false => format!("eval '{named}'"),
     }
 }
 

@@ -555,7 +555,7 @@ fn a_turn_s_updates_reach_the_client_and_no_other_kind_does() {
         json!({"sessionUpdate": "config_option_update", "configOptions": []}),
         json!({"sessionUpdate": "session_info_update", "title": "t"}),
         json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "image", "data": "AA==", "mimeType": "image/png"}}),
-        json!({"sessionUpdate": "tool_call_update", "toolCallId": "c1", "content": [{"type": "terminal", "terminalId": "t1"}]}),
+        json!({"sessionUpdate": "tool_call_update", "toolCallId": "c1", "content": [{"type": "content"}]}),
     ];
     // The guest names its session as the harness does, and the client gets
     // the session's own ID.
@@ -576,6 +576,49 @@ fn a_turn_s_updates_reach_the_client_and_no_other_kind_does() {
     // The run's messages are read in order, so each one before this is read.
     run.guest(update(guest_id, said("done")));
     assert_eq!(client.read(), update(&session_id, said("done")));
+}
+
+// spec(Turns): `ap` leaves an image, and any other content that isn't text, a link, a file, or a diff, out of a tool call, and sends the client the rest of the update, such as the call's status.
+#[test]
+fn a_tool_call_with_an_image_reaches_the_client_without_it() {
+    let fake = Fake::shared();
+    let mut client = Client::initialized(&fake);
+    let session_id = client.new_session(1, "coder", "/work");
+    let (_, run) = fake.run(0);
+    let block = |content: Json| json!({"type": "content", "content": content});
+    let text = block(json!({"type": "text", "text": "a.png"}));
+    let link =
+        block(json!({"type": "resource_link", "uri": "https://a.example/a.png", "name": "a.png"}));
+    let file = block(json!({"type": "resource", "resource": {"uri": "a:b", "blob": "AA=="}}));
+    let image = block(json!({"type": "image", "data": "AA==", "mimeType": "image/png"}));
+    let audio = block(json!({"type": "audio", "data": "AA==", "mimeType": "audio/wav"}));
+    let terminal = json!({"type": "terminal", "terminalId": "t1"});
+    let started = |content: Json| {
+        json!({
+            "sessionUpdate": "tool_call", "toolCallId": "c1", "title": "Read a.png",
+            "kind": "read", "status": "in_progress", "content": content, "locations": [],
+        })
+    };
+    let ended = |status: &str, content: Json| {
+        json!({
+            "sessionUpdate": "tool_call_update", "toolCallId": "c1",
+            "status": status, "content": content,
+        })
+    };
+    for (sent, expected) in [
+        (started(json!([image])), started(json!([]))),
+        (
+            ended(
+                "completed",
+                json!([image, text, audio, link, terminal, file]),
+            ),
+            ended("completed", json!([text, link, file])),
+        ),
+        (ended("failed", json!([image])), ended("failed", json!([]))),
+    ] {
+        run.guest(update(&session_id, sent));
+        assert_eq!(client.read(), update(&session_id, expected));
+    }
 }
 
 // spec(What `ap` leaves out of ACP): `ap` never sends ACP's requests to read a file, write a file, start a terminal, or ask you for input, whatever the client offers.

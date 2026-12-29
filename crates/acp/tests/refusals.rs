@@ -156,6 +156,49 @@ fn a_member_of_the_wrong_type_or_out_of_range_is_refused() {
     }
 }
 
+/// A tool call that has content of a kind that `ap` doesn't pass on is read
+/// without it, and one whose content is malformed is refused.
+#[test]
+fn a_tool_call_is_read_without_the_kinds_of_content_ap_does_not_pass_on() {
+    let ask = |content: &str| {
+        let message = format!(
+            r#"{{"jsonrpc":"2.0","id":1,"method":"session/request_permission","params":{{"sessionId":"s","toolCall":{{"toolCallId":"c","content":{content}}},"options":[]}}}}"#
+        );
+        match read(message.as_bytes()) {
+            Ok(Message::Request {
+                request: Request::RequestPermission(asked),
+                ..
+            }) => Ok(asked.tool_call.content),
+            Err(Refusal::Invalid { why, .. }) => Err(why.0),
+            other => panic!("{message} read as {other:?}"),
+        }
+    };
+    let image =
+        r#"{"type":"content","content":{"type":"image","data":"AA==","mimeType":"image/png"}}"#;
+    let text = r#"{"type":"content","content":{"type":"text","text":"t"}}"#;
+    let terminal = r#"{"type":"terminal","terminalId":"t1"}"#;
+    assert_eq!(
+        ask(&format!("[{image},{text},{terminal}]")),
+        Ok(Some(vec![ToolContent::Content(Content::Text(
+            "t".to_string()
+        ))]))
+    );
+    assert_eq!(ask(&format!("[{image}]")), Ok(Some(Vec::new())));
+    for (content, why) in [
+        (
+            r#"[{"type":"content"}]"#,
+            "params.toolCall.content[0].content is missing",
+        ),
+        (
+            r#"[{"type":"content","content":{}}]"#,
+            "params.toolCall.content[0].content.type is missing",
+        ),
+        (r#"[{}]"#, "params.toolCall.content[0].type is missing"),
+    ] {
+        assert_eq!(ask(content), Err(why.to_string()));
+    }
+}
+
 #[test]
 fn what_is_not_a_json_rpc_message_is_refused() {
     for message in [

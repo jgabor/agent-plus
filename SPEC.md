@@ -1775,6 +1775,9 @@ it, and stay commands.
   outside every share is never given as either, because a client would open
   your host's file of that name.
 - Such a path that ends with `/`, as a directory's can, keeps that `/`.
+- `ap` leaves an image, and any other content that isn't text, a link, a
+  file, or a diff, out of a tool call, and sends the client the rest of the
+  update, such as the call's status.
 
 #### Questions
 

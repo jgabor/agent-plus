@@ -1160,9 +1160,9 @@ fn run_agent(
     let deadline = Instant::now() + SERVER_WAIT;
     for server in &mut servers {
         if !wait_or_kill(server, deadline) {
-            output::eprintln(format_args!(
-                "ap: a share server didn't end within a minute, so a power loss can still take what the agent changed last"
-            ));
+            output::eprintln(
+                "ap: a share server didn't end within a minute, so a power loss can still take what the agent changed last",
+            );
         }
     }
     // No server writes the agent's files now. An `ap apply` that starts

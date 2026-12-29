@@ -197,8 +197,8 @@ pub type Reply = (i32, Vec<u8>);
 /// makes a server in a process of its own, with one thread.
 static STARTING: RwLock<()> = RwLock::new(());
 
-/// Held by a test that checks a lock is gone once it lets it go, so that no
-/// server is made meanwhile.
+/// Held by a test that checks a lock is gone once it lets it go, or that a
+/// socket is closed, so that no server is made meanwhile.
 pub fn no_server_starts() -> RwLockReadGuard<'static, ()> {
     STARTING.read().unwrap_or_else(PoisonError::into_inner)
 }

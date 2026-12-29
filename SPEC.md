@@ -4234,9 +4234,10 @@ goes on. A computer-use tool that has begun finishes.
   modes are put back. So does what `ap` warns of as it answers a call.
   All of it then shows on standard error, escaped as approval prompts are,
   after the hosts that the first run's `NETWORK` blocked and a line that says
-  it was held back. Past 1 MiB of it, the oldest lines are left out, and that
-  line says how many bytes they held. When a signal ends the first run, none
-  of it shows.
+  it was held back. On a terminal, what the first run's guest left open is
+  ended and reset before it, as before those hosts. Past 1 MiB of it, the
+  oldest lines are left out, and that line says how many bytes they held.
+  When a signal ends the first run, none of it shows.
 - Any code in the agent, including plugin code, can use this server, and
   whatever `POLICY` allows, it allows to all of that code.
 

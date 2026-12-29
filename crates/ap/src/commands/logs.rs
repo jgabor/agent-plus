@@ -84,8 +84,8 @@ impl Failed {
 }
 
 /// Writes the output in `log` to `stdout` and `stderr`, each part where it
-/// was shown, then `after`, from [`output::after_guest`], and the network
-/// decisions to `stderr`, each on a line of its own with its time.
+/// was shown, then any network decisions to `stderr`, each on a line of its
+/// own with its time. `after`, from [`output::after_guest`], comes before them.
 fn show(
     mut log: impl Read,
     stdout: &mut impl Write,

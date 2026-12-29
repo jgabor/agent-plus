@@ -1183,20 +1183,31 @@ fn run_agent(
     let reports = lookups.reports(REPORTS_WAIT);
     // What the network process said comes before its report.
     drop(said);
-    let mut said_last = ap::network::report(network, &reports)
-        .unwrap_or_default()
-        .into_bytes();
+    let blocked = ap::network::report(network, &reports);
+    let after = output::after_guest();
+    say_last(blocked, held_back, &after, &mut output::stderr());
+    ended
+}
+
+/// Writes the hosts that a run `blocked`, then what its called runs wrote,
+/// to `terminal`, after `after`, from [`output::after_guest`]. It writes
+/// nothing if there is neither. As with the run's own output, a failed write
+/// doesn't change how the run ends.
+fn say_last(
+    blocked: Option<String>,
+    held_back: Option<HeldBack>,
+    after: &str,
+    terminal: &mut impl Write,
+) {
+    let mut last = blocked.unwrap_or_default().into_bytes();
     // Last, so that nothing of this run's own reads as a called run's.
     if let Some(held_back) = held_back {
-        held_back.show(&mut said_last);
+        held_back.show(&mut last);
     }
-    if !said_last.is_empty() {
-        // As with the run's own output, a failed write doesn't change how
-        // the run ends.
-        let said_last = [output::after_guest().into_bytes(), said_last].concat();
-        let _ = output::stderr().write_all(&said_last);
+    if !last.is_empty() {
+        let _ = terminal.write_all(after.as_bytes());
+        let _ = terminal.write_all(&last);
     }
-    ended
 }
 
 /// The status that `ap run` exits with, which goes in the run's record when
@@ -5260,6 +5271,26 @@ mod tests {
                 format!("{says}, less the first {left_out} bytes:\n{kept}")
             );
         }
+    }
+
+    // spec(Agents calling agents): On a terminal, what the first run's guest left open is ended and reset before it, as before those hosts.
+    #[test]
+    fn what_a_run_says_last_comes_after_what_ends_its_guest_s_output() {
+        let said = |blocked: Option<&str>, written: &[u8]| {
+            let (held_back, mut saying) = HeldBack::start().unwrap();
+            saying.write_all(written).unwrap();
+            drop(saying);
+            let mut terminal = Vec::new();
+            let blocked = blocked.map(str::to_owned);
+            say_last(blocked, Some(held_back), "<after>", &mut terminal);
+            String::from_utf8(terminal).unwrap()
+        };
+        let held = "ap: held back while the agent had your terminal:\none\n";
+        assert_eq!(said(None, b""), "");
+        assert_eq!(said(None, b"one\n"), format!("<after>{held}"));
+        assert_eq!(said(Some("hosts\n"), b""), "<after>hosts\n");
+        let both = said(Some("hosts\n"), b"one\n");
+        assert_eq!(both, format!("<after>hosts\n{held}"));
     }
 
     // spec(Run): The question shows the URL escaped as approval prompts are (see [Grants](#grants)), on one line at the bottom of your terminal, and no is the default.

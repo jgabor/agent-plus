@@ -845,14 +845,33 @@ fn records_added_while_no_server_serves_all_count_or_none_do() {
     }
 }
 
-/// The directory of the state that [`add_records_to_a_state`] adds to.
-const ADD_TO: &str = "STATE_TEST_ADD_TO";
+/// The directory of the state that a test which [`traced`] runs changes.
+const CHANGED: &str = "STATE_TEST_CHANGED";
+
+/// Runs the ignored test `name` under `strace`, for the state in `dir`, with
+/// an error from each of the calls that `fails` lists. Returns whether it
+/// passed, and its calls that sync something, each with the path it syncs.
+fn traced(name: &str, dir: &Path, fails: &str) -> (bool, String) {
+    let trace = dir.join("trace");
+    let mut strace = Command::new("strace");
+    strace.args(["-f", "-qq", "-y", "-e", "trace=syncfs,fsync,fdatasync"]);
+    if !fails.is_empty() {
+        strace.args(["-e", &format!("inject={fails}:error=EIO")]);
+    }
+    let output = (strace.arg("-o").arg(&trace))
+        .arg(std::env::current_exe().unwrap())
+        .args(["--exact", "--ignored", name])
+        .env(CHANGED, dir)
+        .output()
+        .expect("this test runs itself under strace, which must be on PATH");
+    (output.status.success(), fs::read_to_string(trace).unwrap())
+}
 
 /// Not a check of its own: the next test runs it, under `strace`.
 #[test]
 #[ignore = "another test runs this one"]
 fn add_records_to_a_state() {
-    let dir = std::env::var_os(ADD_TO).expect(ADD_TO);
+    let dir = std::env::var_os(CHANGED).expect(CHANGED);
     let lines = [
         &b"DIR \"repo/new\" 755\n"[..],
         b"FILE \"repo/new/c\" 644\n",
@@ -877,21 +896,10 @@ fn records_are_added_only_once_the_disk_has_their_copies() {
     let before = "DIR \"repo\" 755\nDIR \"repo/src\" 755\n";
     for (fails, added) in [("syncfs,fsync", false), ("syncfs", true)] {
         fs::write(dir.join("records"), before).unwrap();
-        let trace = dir.join("trace");
-        let output = Command::new("strace")
-            .args(["-f", "-qq", "-y", "-e", "trace=syncfs,fsync", "-e"])
-            .arg(format!("inject={fails}:error=EIO"))
-            .arg("-o")
-            .arg(&trace)
-            .arg(std::env::current_exe().unwrap())
-            .args(["--exact", "--ignored", "add_records_to_a_state"])
-            .env(ADD_TO, &dir)
-            .output()
-            .expect("this test runs itself under strace, which must be on PATH");
-        assert_eq!(output.status.success(), added, "{fails}: {output:?}");
+        let (passed, trace) = traced("add_records_to_a_state", &dir, fails);
+        assert_eq!(passed, added, "{fails}: {trace}");
         let records = fs::read_to_string(dir.join("records")).unwrap();
         assert_eq!(records != before, added, "{fails}: {records}");
-        let trace = fs::read_to_string(trace).unwrap();
         for copy in ["", "/new", "/new/c", "/src", "/src/d"] {
             let copy = format!("<{}{copy}>)", repo.display());
             let synced = (trace.lines()).any(|line| {
@@ -1633,4 +1641,81 @@ fn a_later_move_to_the_same_path_leaves_the_earlier_one_to_sync() {
     sync_root(&mut guest);
     let log = log.take();
     assert!(log.starts_with(&["sync tree/d".to_owned()]), "{log:?}");
+}
+
+/// Not checks of their own: the next test runs them, under `strace`.
+#[test]
+#[ignore = "another test runs this one"]
+fn forget_other() {
+    let dir = std::env::var_os(CHANGED).expect(CHANGED);
+    share::records::forget(Path::new(&dir), &[b"other"]).unwrap();
+}
+
+#[test]
+#[ignore = "another test runs this one"]
+fn add_other() {
+    let dir = std::env::var_os(CHANGED).expect(CHANGED);
+    let line = b"FILE \"other\" 644\n".to_vec();
+    share::records::add(Path::new(&dir), b"other", &[line]).unwrap();
+}
+
+// The records that `ap` adds make a rename before them count, whatever the
+// tree holds. So `ap` first syncs each directory that a server which stopped
+// before `MOVED` may not have synced, as the next server would. Otherwise a
+// power loss can leave the copy at its old name alone, where no record names
+// it.
+#[test]
+fn records_are_added_only_once_the_disk_has_a_rename_a_server_left() {
+    let cases = [
+        ("rename", 0, 2, &["tree/e"][..]),
+        ("whiteout", RENAME_WHITEOUT, 2, &["tree/e"]),
+        ("exchange", RENAME_EXCHANGE, 2, &["tree/d", "tree/e"]),
+        // The third step is `MOVED`, which follows the sync.
+        ("moved", 0, 3, &[]),
+    ];
+    let changes = [
+        ("forget_other", "", &[][..]),
+        ("add_other", "syncfs", &["tree", "tree/other"]),
+    ];
+    for (label, flags, step, named) in cases {
+        for (change, fails, copies) in changes {
+            let label = format!("{change}-{label}");
+            let state = state(&label);
+            let dir = fs::canonicalize(&*state).unwrap();
+            stop_between_directories(&dir, flags, step);
+            let synced = || {
+                fs::write(dir.join("tree/other"), "O").unwrap();
+                let (passed, trace) = traced(change, &dir, fails);
+                assert!(passed, "{label}: {trace}");
+                let within = format!("<{}/", dir.display());
+                (trace.lines().filter(|line| line.ends_with("= 0")))
+                    .filter_map(|line| Some(line.split_once(&within)?.1.split_once('>')?.0.into()))
+                    .collect::<Vec<String>>()
+            };
+            assert_eq!(synced(), [copies, named, &["records"]].concat(), "{label}");
+            // Something on the host can put a symlink where the directory was.
+            // It leads to a directory that isn't the share's to sync.
+            fs::remove_dir_all(dir.join("tree/e")).unwrap();
+            fs::create_dir(dir.join("outside")).unwrap();
+            std::os::unix::fs::symlink("../outside", dir.join("tree/e")).unwrap();
+            let left: Vec<_> = (named.iter().copied())
+                .filter(|&name| name != "tree/e")
+                .collect();
+            assert_eq!(synced(), [copies, &left, &["records"]].concat(), "{label}");
+        }
+    }
+}
+
+// If the disk can't take the name that a rename gave a copy, `forget` fails,
+// and adds no record that makes the rename count.
+#[test]
+fn nothing_is_forgotten_while_the_disk_lacks_a_rename_a_server_left() {
+    let dir = state("forget-unsynced");
+    stop_between_directories(&dir, 0, 2);
+    fs::write(dir.join("tree/other"), "O").unwrap();
+    let before = fs::read(dir.join("records")).unwrap();
+    let (passed, trace) = traced("forget_other", &dir, "fsync");
+    assert!(!passed, "{trace}");
+    assert_eq!(fs::read(dir.join("records")).unwrap(), before);
+    assert!(dir.join("tree/other").exists());
 }

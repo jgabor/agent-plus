@@ -3,7 +3,7 @@
 //! what each record means.
 
 use std::collections::BTreeSet;
-use std::ffi::{CString, OsStr};
+use std::ffi::{CStr, CString, OsStr};
 use std::fs::{self, File};
 use std::io::{self, Read};
 use std::mem::MaybeUninit;
@@ -153,35 +153,16 @@ pub fn counted_in(text: &[u8], tree: &Path) -> usize {
     })
 }
 
-/// The inode of what is at `path` beneath the directory `tree`. Each name is
-/// looked up in the one before it, following no symlink, as the server does,
-/// so the path can be longer than one call takes.
+/// The inode of what is at `path` beneath the directory `tree`.
 fn inode_beneath(tree: &Path, path: &[u8]) -> io::Result<u64> {
-    #[cfg(target_os = "linux")]
-    const SEARCH: libc::c_int = libc::O_PATH | libc::O_DIRECTORY;
-    #[cfg(target_os = "macos")]
-    const SEARCH: libc::c_int = libc::O_SEARCH;
-    let flags = SEARCH | libc::O_NOFOLLOW | libc::O_CLOEXEC;
-    let mut dir = File::open(tree)?;
-    let mut names = path.split(|&byte| byte == b'/');
-    let last = CString::new(names.next_back().unwrap_or_default())?;
-    for name in names {
-        let name = CString::new(name)?;
-        // SAFETY: the descriptor is open, and the name is a C string.
-        let fd = unsafe { libc::openat(dir.as_raw_fd(), name.as_ptr(), flags) };
-        if fd < 0 {
-            return Err(io::Error::last_os_error());
-        }
-        // SAFETY: `openat` returned a new descriptor that nothing else owns.
-        dir = unsafe { File::from_raw_fd(fd) };
-    }
+    let (dir, name) = directory_beneath(tree, path)?;
     let mut stat = MaybeUninit::<libc::stat>::uninit();
     // SAFETY: the descriptor is open, the name is a C string, and `stat` has
     // room for the result.
     let done = unsafe {
         libc::fstatat(
             dir.as_raw_fd(),
-            last.as_ptr(),
+            name.as_ptr(),
             stat.as_mut_ptr(),
             libc::AT_SYMLINK_NOFOLLOW,
         )
@@ -191,6 +172,36 @@ fn inode_beneath(tree: &Path, path: &[u8]) -> io::Result<u64> {
     }
     // SAFETY: the call succeeded, so it wrote the whole struct.
     Ok(unsafe { stat.assume_init() }.st_ino)
+}
+
+/// The directory that `path` is in beneath the directory `tree`, opened to
+/// look names up, and the name of `path` there. Each name is looked up in the
+/// one before it, following no symlink, as the server does, so the path can
+/// be longer than one call takes.
+fn directory_beneath(tree: &Path, path: &[u8]) -> io::Result<(File, CString)> {
+    #[cfg(target_os = "linux")]
+    const SEARCH: libc::c_int = libc::O_PATH | libc::O_DIRECTORY;
+    #[cfg(target_os = "macos")]
+    const SEARCH: libc::c_int = libc::O_SEARCH;
+    let mut dir = File::open(tree)?;
+    let mut names = path.split(|&byte| byte == b'/');
+    let last = CString::new(names.next_back().unwrap_or_default())?;
+    for name in names {
+        dir = open_in(&dir, &CString::new(name)?, SEARCH)?;
+    }
+    Ok((dir, last))
+}
+
+/// Opens `name` in the directory `dir`, following no symlink.
+fn open_in(dir: &File, name: &CStr, flags: libc::c_int) -> io::Result<File> {
+    let flags = flags | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+    // SAFETY: the descriptor is open, and the name is a C string.
+    let fd = unsafe { libc::openat(dir.as_raw_fd(), name.as_ptr(), flags) };
+    if fd < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: `openat` returned a new descriptor that nothing else owns.
+    Ok(unsafe { File::from_raw_fd(fd) })
 }
 
 /// The path, the inode, and the count of a `MOVE` record.
@@ -219,8 +230,9 @@ pub fn valid_path(path: &[u8]) -> bool {
 /// Removes each of `paths` that is there, with everything beneath it, from
 /// the share of kept state in the directory `state`, for every server that
 /// starts after this: from its tree, after a `DELETE` record for it. It
-/// holds the records' `flock` meanwhile, as a server does, and first drops
-/// what of the records doesn't count, as the next server would.
+/// holds the records' `flock` meanwhile, as a server does. As the next server
+/// would, it first drops what of the records doesn't count, and syncs what a
+/// server that stopped inside a move may not have.
 pub fn forget(state: &Path, paths: &[&[u8]]) -> io::Result<()> {
     let tree = state.join("tree");
     let at = |path: &[u8]| tree.join(OsStr::from_bytes(path));
@@ -230,14 +242,16 @@ pub fn forget(state: &Path, paths: &[&[u8]]) -> io::Result<()> {
     if there.is_empty() {
         return Ok(());
     }
-    let (records, whole) = hold(state)?;
+    let (records, text) = hold(state)?;
+    // The first `DELETE` makes the last move count, whatever the tree holds.
+    sync_moves(&tree, &text)?;
     let mut lines = Vec::new();
     for path in &there {
         lines.extend(b"DELETE");
         quote(&mut lines, path);
         lines.push(b'\n');
     }
-    records.write_all_at(&lines, whole)?;
+    records.write_all_at(&lines, text.len() as u64)?;
     records.sync_data()?;
     for path in there {
         let path = at(path);
@@ -251,17 +265,16 @@ pub fn forget(state: &Path, paths: &[&[u8]]) -> io::Result<()> {
 
 /// Opens the records of the share of kept state in the directory `state`
 /// with their `flock` held, as a server holds it, and drops what of them
-/// doesn't count, as the next server would. Returns them with how long they
-/// are.
-fn hold(state: &Path) -> io::Result<(File, u64)> {
+/// doesn't count, as the next server would. Returns them with what they hold.
+fn hold(state: &Path) -> io::Result<(File, Vec<u8>)> {
     let records = File::options()
         .read(true)
         .write(true)
         .open(state.join("records"))?;
     records.lock()?;
-    let whole = read_held(&records, state)?.len() as u64;
-    records.set_len(whole)?;
-    Ok((records, whole))
+    let text = read_held(&records, state)?;
+    records.set_len(text.len() as u64)?;
+    Ok((records, text))
 }
 
 /// What counts of the records of the share of kept state in the directory
@@ -302,12 +315,14 @@ fn read_held(mut records: &File, state: &Path) -> io::Result<Vec<u8>> {
 /// the tree first, because a power loss can keep the records and lose a
 /// copy.
 pub fn add(state: &Path, path: &[u8], lines: &[Vec<u8>]) -> io::Result<()> {
-    let ino = fs::symlink_metadata(state.join("tree").join(OsStr::from_bytes(path)))?.ino();
-    let (records, whole) = hold(state)?;
+    let tree = state.join("tree");
+    let ino = fs::symlink_metadata(tree.join(OsStr::from_bytes(path)))?.ino();
+    let (records, text) = hold(state)?;
     if sync_filesystem(&records).is_err() {
         // It also fails when the disk lost what another program wrote, so
         // the copies themselves say whether this may go on.
-        sync_copies(&state.join("tree"), lines)?;
+        sync_copies(&tree, lines)?;
+        sync_moves(&tree, &text)?;
     }
     let mut group = b"MOVE".to_vec();
     quote(&mut group, path);
@@ -316,7 +331,7 @@ pub fn add(state: &Path, path: &[u8], lines: &[Vec<u8>]) -> io::Result<()> {
     group.extend(b"MOVED");
     quote(&mut group, path);
     group.push(b'\n');
-    records.write_all_at(&group, whole)?;
+    records.write_all_at(&group, text.len() as u64)?;
     records.sync_data()
 }
 
@@ -338,6 +353,60 @@ fn sync_copies(tree: &Path, lines: &[Vec<u8>]) -> io::Result<()> {
         File::open(copy)?.sync_all()?;
     }
     Ok(())
+}
+
+/// Syncs each directory in `tree` where a move in `text`, the records that
+/// count, gave a copy a name, if the move has no `MOVED`. The server that made
+/// it may have stopped before it synced the directory.
+fn sync_moves(tree: &Path, text: &[u8]) -> io::Result<()> {
+    for path in unfinished(text) {
+        let dir = directory_beneath(tree, &path)
+            .and_then(|(dir, _)| open_in(&dir, c".", libc::O_RDONLY | libc::O_DIRECTORY));
+        match dir {
+            // The agent has removed the directory since, or put something
+            // else in its place.
+            Err(error)
+                if matches!(
+                    error.raw_os_error(),
+                    Some(libc::ENOENT | libc::ENOTDIR | libc::ELOOP)
+                ) => {}
+            dir => dir?.sync_all()?,
+        }
+    }
+    Ok(())
+}
+
+/// Each path where a move in `text`, whole groups of records, gave a copy a
+/// name, if no `MOVED` follows the move's group: where its `MOVE` says, and
+/// the other path of an exchange, which its group deletes and then names. A
+/// whiteout at an old name is in no need of a sync, because the next server
+/// makes one that the tree lacks.
+fn unfinished(text: &[u8]) -> BTreeSet<Vec<u8>> {
+    let mut paths = BTreeSet::new();
+    let mut lines = text.split(|&byte| byte == b'\n').peekable();
+    while let Some(line) = lines.next() {
+        let Some((to, _, count)) = moved(line) else {
+            continue;
+        };
+        let mut done = b"MOVED".to_vec();
+        quote(&mut done, &to);
+        let mut named = vec![to];
+        let mut deleted = None;
+        for _ in 0..count {
+            let mut words = Words::new(lines.next().unwrap_or_default());
+            let word = words.bare();
+            let path = words.quoted().filter(|path| valid_path(path));
+            if word == Some(b"DELETE") {
+                deleted = path;
+            } else if path == deleted && (word, words.rest) != (Some(b"CHAR"), b"0 0 0") {
+                named.extend(path);
+            }
+        }
+        if lines.peek() != Some(&&done[..]) {
+            paths.extend(named);
+        }
+    }
+    paths
 }
 
 /// Syncs all that the filesystem of `file` holds, which takes one call for

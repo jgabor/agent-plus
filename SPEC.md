@@ -1743,6 +1743,8 @@ it, and stay commands.
   `ap` reads the credential from.
 - With no `AUTH` line, that error names `AUTH login`, which keeps a sign-in
   between runs.
+- When a harness refuses to open a session with a message longer than 64 KiB,
+  the run's error has only the start of that message.
 
 #### Turns
 

@@ -2079,16 +2079,7 @@ fn converse(
                 // A program that has ended takes nothing more.
                 Out::Harness(line) => drop(to_harness.send(Some(line))),
                 Out::Host(message) => ToHost::Acp(message).write(channel)?,
-                Out::Model(model) => {
-                    let mut bytes = model.into_bytes();
-                    // A valid model name is at most 256 bytes; cap what the
-                    // frame carries so an oversized harness value still reaches
-                    // the host for reporting instead of failing the channel.
-                    if bytes.len() >= MAX_BODY {
-                        bytes.truncate(MAX_BODY - 1);
-                    }
-                    ToHost::Model(bytes).write(channel)?;
-                }
+                Out::Model(model) => ToHost::Model(start_of(model)).write(channel)?,
                 Out::Failed(reason) => {
                     failed.get_or_insert(reason);
                     drop(to_harness.send(None));
@@ -2131,9 +2122,17 @@ fn converse(
         relays.end();
     }
     match failed {
-        Some(reason) => ToHost::Failed(reason.into_bytes()).write(channel),
+        Some(reason) => ToHost::Failed(start_of(reason)).write(channel),
         None => ToHost::Exited(status_of_exit(status)).write(channel),
     }
+}
+
+/// As much of the start of `text`, whose length the harness chose, as a frame
+/// holds beside its tag, so that a long one reaches the host instead of
+/// failing the channel. It is cut between two characters.
+fn start_of(mut text: String) -> Vec<u8> {
+    text.truncate(text.floor_char_boundary(MAX_BODY - 1));
+    text.into_bytes()
 }
 
 /// How often [`wait_for_servers`] looks for the servers' directories.

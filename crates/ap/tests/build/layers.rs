@@ -441,7 +441,10 @@ fn a_harness_or_os_layer_is_keyed_by_its_name_and_its_digests() {
     assert_ne!(layers()[0].key, first[0].key);
 
     // Another harness, with that same digest, and then with each other file
-    // that Codex can have.
+    // that Codex can have added, and changed.
+    let file = store::compress(b"another file", 3);
+    let changed = common::digest(&file);
+    fs::write(common::cached(&scratch.home, &changed), file).unwrap();
     scratch.write_agentfile(&dir, "AGENT codex:0.169.0\nOS minimal\n");
     let agent = ("built".to_string(), "AGENT codex:0.169.0".to_string());
     let (lock, alone) = (read(), format!("{digest} - -"));
@@ -449,7 +452,9 @@ fn a_harness_or_os_layer_is_keyed_by_its_name_and_its_digests() {
     for files in [
         alone.clone(),
         format!("{digest} {digest} -"),
-        format!("{digest} {digest} {digest}"),
+        format!("{digest} {changed} -"),
+        format!("{digest} {changed} {digest}"),
+        format!("{digest} {changed} {changed}"),
     ] {
         fs::write(&path, lock.replace(&alone, &files)).unwrap();
         assert_eq!(harness_line(&scratch.build(&dir, &[])), agent, "{files}");

@@ -481,7 +481,7 @@ impl Drive for PassThrough {
         lines
             .flat_map(|line| match line {
                 Ok(line) => self.message(&line),
-                Err(outline) => refuse_too_long(&outline).into_iter().collect(),
+                Err(outline) => self.long_message(&outline).into_iter().collect(),
             })
             .collect()
     }
@@ -519,13 +519,10 @@ impl Drive for PassThrough {
 }
 
 impl PassThrough {
-    /// What one message from the harness sends.
-    fn message(&mut self, bytes: &[u8]) -> Vec<Out> {
-        let open = matches!(self.stage, Stage::Open(_));
-        // Whether the harness has named the session that an update is about,
-        // in its answer to `session/new`, and the session can still open or
-        // has.
-        let named = match self.stage {
+    /// Whether the harness has named the session that an update is about, in
+    /// its answer to `session/new`, and the session can still open or has.
+    fn named(&self) -> bool {
+        match self.stage {
             Stage::SettingMode { .. }
             | Stage::SettingOption { .. }
             | Stage::Starting { .. }
@@ -535,10 +532,33 @@ impl PassThrough {
             | Stage::Opening { .. }
             | Stage::SignedOut { .. }
             | Stage::Failed => false,
-        };
+        }
+    }
+
+    /// What a message from the harness that is too long to read sends, whose
+    /// [`Outline`] is `outline`: the status of the tool call that it updates,
+    /// or what [`refuse_too_long`] answers.
+    fn long_message(&self, outline: &[u8]) -> Option<Out> {
+        match acp::read(outline) {
+            Ok(Message::Notification(Notification::Update {
+                session_id,
+                update: SessionUpdate::ToolCallUpdate(call),
+            })) if self.named() && call.status.is_some() => {
+                to_host(&Message::Notification(Notification::Update {
+                    session_id,
+                    update: SessionUpdate::ToolCallUpdate(call),
+                }))
+            }
+            _ => refuse_too_long(outline),
+        }
+    }
+
+    /// What one message from the harness sends.
+    fn message(&mut self, bytes: &[u8]) -> Vec<Out> {
+        let open = matches!(self.stage, Stage::Open(_));
         let sent = match acp::read(bytes) {
             Ok(Message::Response { id, result }) => return self.answered(bytes, id, result),
-            Ok(Message::Notification(Notification::Update { .. })) if named => {
+            Ok(Message::Notification(Notification::Update { .. })) if self.named() => {
                 Some(Out::Host(bytes.to_vec()))
             }
             Ok(Message::Request {
@@ -1063,9 +1083,20 @@ pub(crate) struct Lines {
 
 impl Lines {
     /// The lines of a harness that speaks ACP itself. The outline of one says
-    /// whether it is a request, and which one.
+    /// whether it is a request, and which one, and that of a tool call's
+    /// update is one with only the call's ID and status.
     pub(crate) fn new() -> Lines {
-        Lines::outlining(&["jsonrpc", "id", "method"])
+        Lines::outlining(&[
+            "jsonrpc",
+            "id",
+            "method",
+            "params",
+            "sessionId",
+            "update",
+            "sessionUpdate",
+            "toolCallId",
+            "status",
+        ])
     }
 
     /// Lines whose outlines hold the members named in `outlined`.
@@ -1302,7 +1333,7 @@ pub(crate) fn refusal(id: Id, code: i32, why: &str) -> Message {
 /// request, as SPEC.md's `Messages` says, and an error to any other. Nothing,
 /// if its ID leaves an answer no room.
 fn refuse_too_long(outline: &[u8]) -> Option<Out> {
-    let message = outlined(outline)?;
+    let message = json::object(outline, usize::MAX).ok()?;
     let Envelope::Request { id, method, .. } = Envelope::read(message).ok()? else {
         return None;
     };

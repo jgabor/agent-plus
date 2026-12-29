@@ -179,29 +179,8 @@ impl NewFile {
             name: c_name(name)?,
         };
         file.create()?;
-        file.remove()?;
+        unlink_at(&file.dir, &file.name)?;
         Ok(file)
-    }
-
-    /// A file to make in `dir` beside `name`, with a name that nothing there
-    /// has, and that file, made.
-    fn beside(dir: &File, name: &CStr) -> io::Result<(NewFile, File)> {
-        let mut id = 0;
-        loop {
-            let mut unused = b".".to_vec();
-            unused.extend(name.to_bytes());
-            unused.extend(format!(".{}.{id}", std::process::id()).bytes());
-            let new = NewFile {
-                path: PathBuf::from(OsStr::from_bytes(&unused)),
-                dir: dir.try_clone()?,
-                name: c_name(&unused)?,
-            };
-            match new.create() {
-                Ok(file) => return Ok((new, file)),
-                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => id += 1,
-                Err(error) => return Err(error),
-            }
-        }
     }
 
     /// The path, as it was given.
@@ -214,42 +193,50 @@ impl NewFile {
         let flags = libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL;
         open_at(&self.dir, &self.name, flags)
     }
-
-    /// Removes the file.
-    fn remove(&self) -> io::Result<()> {
-        // SAFETY: the descriptor is open, and the name is a valid C string
-        // that outlives the call.
-        match unsafe { libc::unlinkat(self.dir.as_raw_fd(), self.name.as_ptr(), 0) } {
-            0 => Ok(()),
-            _ => Err(io::Error::last_os_error()),
-        }
-    }
-
-    /// Renames the file to `name`, in the same directory, in place of any
-    /// file there.
-    fn rename(&self, name: &CStr) -> io::Result<()> {
-        let dir = self.dir.as_raw_fd();
-        // SAFETY: the descriptor is open, and both names are valid C strings
-        // that outlive the call.
-        match unsafe { libc::renameat(dir, self.name.as_ptr(), dir, name.as_ptr()) } {
-            0 => Ok(()),
-            _ => Err(io::Error::last_os_error()),
-        }
-    }
 }
 
 /// Replaces the file `name` in `dir`, a directory that is open, with `text`,
 /// as `store::replace` replaces the file at a path. The file stays in `dir`,
 /// even if the path that led there leads elsewhere by then.
 pub fn replace_in(dir: &File, name: &CStr, text: &[u8]) -> io::Result<()> {
-    let (new, mut file) = NewFile::beside(dir, name)?;
+    let mut id = 0;
+    let (temp, mut file) = loop {
+        let mut temp = b".".to_vec();
+        temp.extend(name.to_bytes());
+        temp.extend(format!(".{}.{id}", std::process::id()).bytes());
+        let temp = c_name(&temp)?;
+        match open_at(dir, &temp, libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL) {
+            Ok(file) => break (temp, file),
+            // Another writer holds the name, or a killed process left it.
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => id += 1,
+            Err(error) => return Err(error),
+        }
+    };
     let replaced = (file.write_all(text))
         .and_then(|()| file.sync_all())
-        .and_then(|()| new.rename(name));
+        .and_then(|()| {
+            let fd = dir.as_raw_fd();
+            // SAFETY: the descriptor is open, and both names are valid C
+            // strings that outlive the call.
+            match unsafe { libc::renameat(fd, temp.as_ptr(), fd, name.as_ptr()) } {
+                0 => Ok(()),
+                _ => Err(io::Error::last_os_error()),
+            }
+        });
     if replaced.is_err() {
-        let _ = new.remove();
+        let _ = unlink_at(dir, &temp);
     }
     replaced
+}
+
+/// Removes the file `name` from `dir`.
+fn unlink_at(dir: &File, name: &CStr) -> io::Result<()> {
+    // SAFETY: the descriptor is open, and the name is a valid C string that
+    // outlives the call.
+    match unsafe { libc::unlinkat(dir.as_raw_fd(), name.as_ptr(), 0) } {
+        0 => Ok(()),
+        _ => Err(io::Error::last_os_error()),
+    }
 }
 
 /// Opens `name` in `dir`, a directory that is open, for reading. A symlink

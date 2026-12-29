@@ -161,8 +161,8 @@ use smithay::reexports::x11rb::rust_connection::{DefaultStream, RustConnection};
 use smithay::utils::{IsAlive, Logical, Point, Rectangle, SERIAL_COUNTER, Serial, Size, Transform};
 use smithay::wayland::buffer::BufferHandler;
 use smithay::wayland::compositor::{
-    self, CompositorClientState, CompositorHandler, CompositorState, Damage, SurfaceAttributes,
-    SurfaceData, TraversalAction,
+    self, BufferAssignment, CompositorClientState, CompositorHandler, CompositorState, Damage,
+    SurfaceAttributes, SurfaceData, TraversalAction,
 };
 use smithay::wayland::output::OutputHandler;
 use smithay::wayland::seat::WaylandFocus;
@@ -229,6 +229,11 @@ struct Id(u32);
 /// Whether a window had a buffer when the compositor last looked, which
 /// its [`Window`]'s user data holds.
 struct Shown(Cell<bool>);
+
+/// How many of the changes that Smithay holds for a surface its client had
+/// reported by its last commit, which the surface's data holds. Smithay
+/// holds each until a commit attaches a buffer.
+struct Reported(Cell<usize>);
 
 /// Where a window was last asked to have its top left corner, which its
 /// [`Window`]'s user data holds. It is there whenever it fits.
@@ -3017,12 +3022,19 @@ fn buffer_size(surface: &WlSurface) -> Option<(i32, i32)> {
 
 /// The rectangles of `surface` that its client said this commit changed,
 /// without those that have no area, whose sides a client can make 0 or less.
+/// A commit that attaches a buffer has all that the client reported since
+/// the last that did, because the new buffer is what shows those changes.
 /// The screen's scale is 1, and buffers aren't transformed, so the
 /// buffer's coordinates are the surface's.
 fn reported_damage(surface: &WlSurface) -> Vec<Rectangle<i32, Logical>> {
     compositor::with_states(surface, |states| {
         let mut attributes = states.cached_state.get::<SurfaceAttributes>();
-        (attributes.current().damage.iter())
+        let SurfaceAttributes { buffer, damage, .. } = attributes.current();
+        let attaches = matches!(buffer, Some(BufferAssignment::NewBuffer(_)));
+        let reported = (states.data_map).get_or_insert(|| Reported(Cell::new(0)));
+        // Smithay lets go of them all once it takes a new buffer.
+        let old = (reported.0).replace(if attaches { 0 } else { damage.len() });
+        (damage.iter().skip(if attaches { 0 } else { old }))
             .map(|damage| match damage {
                 Damage::Surface(area) => *area,
                 Damage::Buffer(Rectangle { loc, size }) => {

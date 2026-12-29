@@ -171,6 +171,17 @@ pub fn real(program: &str) -> String {
     stdout(&output).trim().to_string()
 }
 
+/// The program on `PATH`, not a shell builtin of the same name.
+pub fn external(program: &str) -> String {
+    let path = env::var("PATH").expect("PATH is set");
+    env::split_paths(&path)
+        .map(|dir| dir.join(program))
+        .find(|file| file.is_file())
+        .unwrap_or_else(|| panic!("no `{program}` on PATH"))
+        .display()
+        .to_string()
+}
+
 pub struct Pr<'a> {
     pub state: &'a str,
     pub body: &'a str,

@@ -1,16 +1,5 @@
 use super::*;
 
-/// The program on `PATH`, not a shell builtin of the same name.
-fn external(program: &str) -> String {
-    let path = env::var("PATH").expect("PATH is set");
-    env::split_paths(&path)
-        .map(|dir| dir.join(program))
-        .find(|file| file.is_file())
-        .unwrap_or_else(|| panic!("no `{program}` on PATH"))
-        .display()
-        .to_string()
-}
-
 /// Runs `command` with stdout and stderr going to files in `repo.temp`, so a
 /// test that waits before reading them never fills a pipe buffer.
 struct Running {

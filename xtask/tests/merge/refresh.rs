@@ -443,10 +443,28 @@ fn a_refresh_whose_gate_of_main_hangs_stops_it_at_the_timeout() {
     repo.set_open_prs(&[listed(9, BRANCH, &head, 7, false)]);
     repo.set_land_needed(&[7]);
     repo.git(&["checkout", "-q", "main"]);
+    // The timeout can run out before a gate on a busy machine has done
+    // anything. So once the refresh has made the tree of `main`, a `kill` waits
+    // until the gate hangs, and then runs the real one.
+    let bin = repo.bin.display();
+    common::write_tool(
+        &repo.bin.join("kill"),
+        &format!(
+            r#"#!/bin/sh
+if grep -q 'git worktree add' '{bin}/calls'; then
+  n=0; until [ -f '{bin}/hung' ] || [ $n -ge {tenths} ]; do sleep 0.1; n=$((n+1)); done
+fi
+exec '{kill}' "$@"
+"#,
+            tenths = HUNG.as_secs() * 10,
+            kill = external("kill"),
+        ),
+    );
     // `prepare` refuses the PR before the fetch, so only the gate of `main`
-    // asks for the formatter, which is the first thing it does. That call
-    // starts the stray, and then hangs past `HUNG`, so a refresh that the
-    // timeout didn't stop fails the test however loaded the machine is.
+    // needs a tree, and asks for the formatter, which is the first thing it
+    // does. That call starts the stray, and then hangs past `HUNG`, so a
+    // refresh that the timeout didn't stop fails the test however loaded the
+    // machine is.
     let output = repo.output(
         repo.command(env!("CARGO_BIN_EXE_xtask"))
             .arg("refresh")
@@ -454,7 +472,7 @@ fn a_refresh_whose_gate_of_main_hangs_stops_it_at_the_timeout() {
             .env("RUN_COMMAND", stray(&repo))
             .env("HANG_ON", "cargo fmt --version")
             .env("HANG_FOR", (2 * HUNG.as_secs()).to_string())
-            .env("XTASK_MERGE_TIMEOUT_SECONDS", "10"),
+            .env("XTASK_MERGE_TIMEOUT_SECONDS", "1"),
     );
     assert_eq!(
         output.status.code(),
@@ -465,7 +483,7 @@ fn a_refresh_whose_gate_of_main_hangs_stops_it_at_the_timeout() {
     );
     let said = stderr(&output);
     let why =
-        "refresh: `main` can't be proven on this machine: its gate ran past the 10 second timeout";
+        "refresh: `main` can't be proven on this machine: its gate ran past the 1 second timeout";
     assert!(said.contains(why), "{said}");
     // The timeout stopped the hang, and not a gate that was only slow.
     assert!(repo.bin.join("hung").exists(), "{said}");

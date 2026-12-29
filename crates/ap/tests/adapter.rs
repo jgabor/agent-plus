@@ -2400,7 +2400,7 @@ fn plugin_rules(files: &[(&str, String)], mode: Mode) -> Vec<String> {
     let [(opencode::CONFIG, image)] = image.as_slice() else {
         panic!("{image:?}")
     };
-    let file = opencode::config(None, None, mode, &["/data"], false, Some(image));
+    let file = opencode::config(None, None, mode, &["/data"], false, Some((image, &[])));
     let file = json::parse(std::str::from_utf8(&file).unwrap()).unwrap();
     let agent = file
         .get("agents")
@@ -2529,7 +2529,8 @@ fn as_opencode_reads(text: &[u8]) -> Value {
 }
 
 // spec(PLUGIN under OpenCode): So a tool that the plugin allows still asks, or is refused, as the mode says, and a project's configuration can't loosen either.
-// spec(MCP under OpenCode): On OpenCode, the adapter writes each `${VAR}` as OpenCode's `{env:VAR}`, which OpenCode replaces with the variable's value in the guest when it reads the file, and with nothing when the variable is unset.
+// spec(MCP under OpenCode): OpenCode replaces each `{env:VAR}` and `{file:path}` in the text of that file, and escapes nothing that it puts there, so the adapter escapes each one.
+// spec(MCP under OpenCode): A server under OpenCode gets such text as it is written, as in `"args": ["{file:/etc/hostname}"]`, and gets a variable's value exactly, with its quotes and backslashes.
 #[test]
 fn no_name_or_value_breaks_the_file_that_opencode_gets_its_mode_from() {
     let odd = [
@@ -2541,18 +2542,12 @@ fn no_name_or_value_breaks_the_file_that_opencode_gets_its_mode_from() {
         "\"{file:",
         "{env:{env:UNSET}",
     ];
-    // The one thing that a value may name is a variable.
-    let values = odd.map(|one| match one {
-        "{env:UNSET}x" => "x",
-        "{env:{env:UNSET}" => "{env:",
-        one => one,
-    });
     let server = |name: &str| extensions::mcp::Server {
         name: name.to_owned(),
         transport: extensions::mcp::Transport::Stdio {
             command: "cat".to_owned(),
             args: odd.map(String::from).to_vec(),
-            env: [(name.to_owned(), format!("${{UNSET}}{name}"))].into(),
+            env: [(name.to_owned(), format!("${{UNSET}}{name}${{ODD}}"))].into(),
             cwd: None,
         },
     };
@@ -2563,7 +2558,10 @@ fn no_name_or_value_breaks_the_file_that_opencode_gets_its_mode_from() {
     };
     let subagents = odd.map(|one| (format!("tools/{one}"), limits.clone()));
     let image = opencode::extensions(&servers, &subagents);
-    let file = opencode::config(None, None, Mode::Read, &[], false, Some(&image));
+    let value = r#"C:\temp\new","{file:x}":"${UNSET}"#;
+    let env = [(b"ODD".to_vec(), value.as_bytes().to_vec())];
+    let image = Some((&image[..], &env[..]));
+    let file = opencode::config(None, None, Mode::Read, &[], false, image);
     let file = as_opencode_reads(&file);
     assert_eq!(
         file.get("default_agent").and_then(Value::as_str),
@@ -2571,13 +2569,18 @@ fn no_name_or_value_breaks_the_file_that_opencode_gets_its_mode_from() {
     );
     let found = file.get("mcp").and_then(|mcp| mcp.get("servers")).unwrap();
     let agents = file.get("agents").unwrap();
-    for (one, value) in odd.iter().zip(values) {
+    for one in odd {
         let server = found.get(one).unwrap_or_else(|| panic!("{one}: {found:?}"));
         let command = server.get("command").and_then(Value::as_array).unwrap();
         let command: Vec<&str> = command.iter().filter_map(Value::as_str).collect();
-        assert_eq!(command, [&["cat"][..], &values].concat(), "{one}");
+        assert_eq!(command, [&["cat"][..], &odd].concat(), "{one}");
         let variable = server.get("environment").and_then(|all| all.get(one));
-        assert_eq!(variable.and_then(Value::as_str), Some(value), "{one}");
+        let expected = format!("{one}{value}");
+        assert_eq!(
+            variable.and_then(Value::as_str),
+            Some(&expected[..]),
+            "{one}"
+        );
         let agent = agents.get(&format!("tools/{one}"));
         let rules = agent.and_then(|agent| agent.get("permissions")).unwrap();
         let first = &rules.as_array().unwrap()[0];
@@ -2859,10 +2862,9 @@ fn each_adapter_lets_the_harness_wait_a_day_for_a_call_to_aps_own_server() {
     assert!(!written.contains("\"timeout\""), "{written}");
 }
 
-// spec(MCP under OpenCode): On OpenCode, the adapter writes each `${VAR}` as OpenCode's `{env:VAR}`, which OpenCode replaces with the variable's value in the guest when it reads the file, and with nothing when the variable is unset.
-// spec(MCP under OpenCode): A server with a `${VAR:-default}` produces a build warning that names it, and gets the text as it is, because OpenCode has no default.
+// spec(MCP under OpenCode): Under OpenCode, the adapter expands each `${VAR}` and `${VAR:-default}` in its file at every run's start, as [MCP under Antigravity](#mcp-under-antigravity) says.
 #[test]
-fn opencode_gets_each_variable_in_its_own_form() {
+fn opencode_gets_each_variable_expanded() {
     use extensions::mcp::{Server, Transport};
     let text = |pairs: &[(&str, &str)]| {
         (pairs.iter())
@@ -2885,29 +2887,28 @@ fn opencode_gets_each_variable_in_its_own_form() {
             headers: text(&[("Authorization", &format!("Bearer {value}"))]),
         },
     };
-    for (value, written, warns) in [
-        ("${A}", "{env:A}", false),
-        ("${A}-${_B2}", "{env:A}-{env:_B2}", false),
-        // OpenCode has no default, so the text stays as it is.
-        ("${A:-b}", "${A:-b}", true),
-        ("${A}${B:-c}", "{env:A}${B:-c}", true),
-        ("${A:-${B}}", "${A:-${B}}", true),
+    let env = [("A", "a"), ("_B2", "${A}"), ("EMPTY", "")]
+        .map(|(name, value)| (name.as_bytes().to_vec(), value.as_bytes().to_vec()));
+    for (value, written) in [
+        ("${A}", "a"),
+        ("${A}-${_B2}", "a-${A}"),
+        ("<${UNSET}>", "<>"),
+        ("${UNSET:-b}", "b"),
+        ("${EMPTY:-b}", "b"),
+        ("${A:-b}", "a"),
         // These name no variable.
-        ("$A", "$A", false),
-        ("${A", "${A", false),
-        ("${1A}", "${1A}", false),
+        ("$A", "$A"),
+        ("${A", "${A"),
+        ("${1A}", "${1A}"),
     ] {
-        for (server, places) in [(stdio(value), 4), (http(value), 2)] {
-            let file = String::from_utf8(opencode::extensions(std::slice::from_ref(&server), &[]))
-                .unwrap();
-            assert_eq!(file.matches(written).count(), places, "{value}: {file}");
-            let warning = ap::adapter::unexpanded(agentfile::Harness::OpenCode, &server);
-            let name = &server.name;
-            let expected = format!(
-                "OpenCode has no default for a variable, so the MCP server `{name}` gets its \
-                 `${{VAR:-default}}` as it is"
-            );
-            assert_eq!(warning, warns.then_some(expected), "{value}");
+        for (server, expected) in [(stdio(value), stdio(written)), (http(value), http(written))] {
+            let image = opencode::extensions(&[server], &[]);
+            let image = Some((&image[..], &env[..]));
+            let file = opencode::config(None, None, Mode::Read, &[], false, image);
+            let file = json::parse(std::str::from_utf8(&file).unwrap()).unwrap();
+            let expected = opencode::extensions(&[expected], &[]);
+            let expected = json::parse(std::str::from_utf8(&expected).unwrap()).unwrap();
+            assert_eq!(file.get("mcp"), expected.get("mcp"), "{value}");
         }
     }
 }
@@ -2931,7 +2932,9 @@ fn opencode_gets_the_images_servers_at_every_start() {
             "OPENCODE_DISABLE_FREE_MODELS"
         ]
     );
-    let image = opencode::extensions(&mcp_servers(), &[]);
+    // With no variable left in them, the servers stay as the image has them.
+    let image = String::from_utf8(opencode::extensions(&mcp_servers(), &[])).unwrap();
+    let image = image.replace("${", "$").into_bytes();
     let parse = |file: &[u8]| json::parse(std::str::from_utf8(file).unwrap()).unwrap();
     let servers = parse(&image);
     let servers = servers.get("mcp").and_then(|mcp| mcp.get("servers"));
@@ -2951,7 +2954,7 @@ fn opencode_gets_the_images_servers_at_every_start() {
                 image,
             ))
         };
-        let json::Value::Object(mut members) = started(Some(&image)) else {
+        let json::Value::Object(mut members) = started(Some((&image, &[]))) else {
             panic!("not an object");
         };
         // The servers are all that the image's file adds to the run's own.

@@ -632,84 +632,31 @@ fn first_agent(mode: Mode) -> &'static str {
     }
 }
 
-/// `text` as OpenCode 2.5.1 reads it, which replaces each `{env:VAR}` in
-/// [`CONFIG`] with the variable's value in the guest, or with nothing. It has
-/// no default, so a `${VAR:-default}` stays as it is.
-fn variables(text: &str) -> String {
-    super::with_references(text, |whole, name, default| {
-        Some(match default {
-            Some(_) => whole.to_owned(),
-            None => format!("{{env:{name}}}"),
-        })
-    })
-}
-
-/// Whether a value of `transport` has a `${VAR:-default}`, which [`variables`]
-/// leaves as it is.
-pub fn unexpanded(transport: &Transport) -> bool {
-    let defaults = |text: &String| {
-        let mut found = false;
-        super::with_references(text, |_, _, default| {
-            found |= default.is_some();
-            None
-        });
-        found
-    };
-    match transport {
-        Transport::Stdio {
-            command,
-            args,
-            env,
-            cwd,
-        } => (std::iter::once(command).chain(args))
-            .chain(env.values())
-            .chain(cwd)
-            .any(defaults),
-        Transport::Http { url, headers }
-        | Transport::Sse { url, headers }
-        | Transport::WebSocket { url, headers } => {
-            std::iter::once(url).chain(headers.values()).any(defaults)
-        }
-    }
-}
-
 /// `root` as the text of [`CONFIG`]. Before OpenCode 2.5.1 reads that as JSON, it
 /// replaces each `{env:` and `{file:` in it, with all that follows up to the next
-/// `}`, in a key and past a quote too. A name or a value from a stranger can hold
-/// one, and OpenCode takes nothing from a file that then isn't JSON, not even
-/// the mode. So each `{` of those is written as its escape, except in a whole
-/// `{env:VAR}` in a value, which [`variables`] writes.
+/// `}`, in a key and past a quote too, and escapes nothing that it puts there. A
+/// name or a value can hold one, and OpenCode takes nothing from a file that then
+/// isn't JSON, not even the mode. So each `{` of those is written as its escape.
+/// JSON has them only in a string.
 fn file(root: &Value, layout: Layout) -> Vec<u8> {
-    let text = json::text(root, layout);
-    let mut out = String::with_capacity(text.len() + 1);
-    let mut rest = text.as_str();
-    while let Some(start) = rest.find('"') {
-        let (before, inside) = rest.split_at(start + 1);
-        let mut escaped = false;
-        let end = inside.find(|c| {
-            let ends = c == '"' && !escaped;
-            escaped = c == '\\' && !escaped;
-            ends
-        });
-        let (string, after) = inside.split_at(end.map_or(inside.len(), |end| end + 1));
-        let is_key = after.starts_with(':');
-        let mut parts = string.split('{');
-        out.push_str(before);
-        out.extend(parts.next());
-        for part in parts {
-            let variable = part.strip_prefix("env:").map(|rest| {
-                let name = rest.split_once('}').map(|(name, _)| name);
-                !is_key && name.is_some_and(agentfile::is_variable_name)
-            });
-            let replaced = part.starts_with("file:") || variable == Some(false);
-            out.push_str(if replaced { "\\u007b" } else { "{" });
-            out.push_str(part);
-        }
-        rest = after;
+    let mut text = json::text(root, layout);
+    for replaced in ["env:", "file:"] {
+        text = text.replace(&format!("{{{replaced}"), &format!("\\u007b{replaced}"));
     }
-    out.push_str(rest);
-    out.push('\n');
-    out.into_bytes()
+    text.push('\n');
+    text.into_bytes()
+}
+
+/// Expands the variables in each string in `value`, but in no key, against `env`.
+fn expand(value: &mut Value, env: &[(Vec<u8>, Vec<u8>)]) {
+    match value {
+        Value::String(text) => {
+            super::expand(text, env, &[]);
+        }
+        Value::Array(items) => items.iter_mut().for_each(|item| expand(item, env)),
+        Value::Object(members) => members.iter_mut().for_each(|(_, value)| expand(value, env)),
+        Value::Null | Value::Bool(_) | Value::Number(_) => {}
+    }
 }
 
 /// What the image's [`CONFIG`] holds: `servers`, in their order, under its
@@ -719,9 +666,10 @@ fn file(root: &Value, layout: Layout) -> Vec<u8> {
 /// have OpenCode sign in to a remote server that asks for it, and `codemode`
 /// would offer a server's tools to the model only through OpenCode's `execute`,
 /// so both are off. A server with a [`super::tool_limit`] gets it in milliseconds
-/// as `timeout.execution`, replacing OpenCode's 12 hours.
+/// as `timeout.execution`, replacing OpenCode's 12 hours. Each `${VAR}` stays as
+/// it is, because only a run knows its value, which [`config`] writes in its place.
 pub fn extensions(servers: &[Server], subagents: &[(String, Limits)]) -> Vec<u8> {
-    let text = |text: &str| Value::String(variables(text));
+    let text = |text: &str| Value::String(text.to_owned());
     let table = |pairs: &BTreeMap<String, String>| {
         let pairs = pairs.iter().map(|(key, value)| (key.clone(), text(value)));
         Value::Object(pairs.collect())
@@ -776,7 +724,8 @@ fn object(members: impl IntoIterator<Item = (&'static str, Value)>) -> Value {
 /// What [`CONFIG`] holds for a run whose workspace has `directories` besides
 /// its working directory: no updates, `model` with `effort`, `mode`,
 /// [`PLUGIN`] when `plugin` says that the run has it, and what the `image` has
-/// there, from [`extensions`], if it has any.
+/// there, from [`extensions`], if it has any, with the variables in its servers
+/// expanded against the guest's environment beside it.
 ///
 /// Each of [`agents`], and each subagent of a plugin, is here with all that
 /// decides what it may do, because a project can give it rules, and can turn it
@@ -791,7 +740,7 @@ pub fn config(
     mode: Mode,
     directories: &[&str],
     plugin: bool,
-    image: Option<&[u8]>,
+    image: Option<(&[u8], &[(Vec<u8>, Vec<u8>)])>,
 ) -> Vec<u8> {
     let text = |text: &str| Value::String(text.to_owned());
     let model = reference(model, effort);
@@ -801,7 +750,7 @@ pub fn config(
     let start = first_agent(mode);
     let rules = rules(mode, directories);
     let (mut subagents, mut servers) = (Vec::new(), Vec::new());
-    if let Some(image) = image {
+    if let Some((image, env)) = image {
         let parsed = std::str::from_utf8(image).ok().and_then(json::parse);
         let Some(Value::Object(members)) = parsed else {
             unreachable!("`extensions` writes an object")
@@ -809,7 +758,10 @@ pub fn config(
         for (key, value) in members {
             match (key.as_str(), value) {
                 ("agents", Value::Object(limited)) => subagents = limited,
-                (_, value) => servers.push((key, value)),
+                (_, mut value) => {
+                    expand(&mut value, env);
+                    servers.push((key, value));
+                }
             }
         }
     }
@@ -979,6 +931,7 @@ pub(super) fn prepare_run(
         _ => held_prompt(),
     };
     let image = (context.configured)(CONFIG)?;
+    let guest_env = context.guest_env();
     let files = vec![
         (
             CONFIG.to_owned(),
@@ -988,7 +941,7 @@ pub(super) fn prepare_run(
                 context.settings.mode,
                 context.workspace,
                 true,
-                image.as_deref(),
+                image.as_deref().map(|image| (image, &guest_env[..])),
             ),
         ),
         (PLUGIN.to_owned(), plugin),

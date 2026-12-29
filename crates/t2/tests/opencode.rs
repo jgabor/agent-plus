@@ -1336,7 +1336,7 @@ fn a_rebuild_changes_the_servers_of_the_next_opencode_run() {
 
 // spec(MCP under OpenCode): A stdio server becomes a `local` server, and an HTTP server a `remote` one, with OAuth off.
 // spec(MCP under OpenCode): The OpenCode adapter sets `codemode` to false for each server in its file, a plugin's included, so OpenCode offers the server's tools to the model as tools of their own, as Claude Code does, and not through OpenCode's `execute` tool.
-// spec(MCP under OpenCode): On OpenCode, the adapter writes each `${VAR}` as OpenCode's `{env:VAR}`, which OpenCode replaces with the variable's value in the guest when it reads the file, and with nothing when the variable is unset.
+// spec(MCP under OpenCode): Under OpenCode, the adapter expands each `${VAR}` and `${VAR:-default}` in its file at every run's start, as [MCP under Antigravity](#mcp-under-antigravity) says.
 #[test]
 fn opencode_calls_a_tool_of_an_mcp_server_by_its_own_name() {
     let scratch = Scratch::new("opencode-mcp-call");
@@ -1383,6 +1383,8 @@ fn opencode_calls_a_tool_of_an_mcp_server_by_its_own_name() {
     );
 }
 
+// spec(MCP under OpenCode): Under OpenCode, the adapter expands each `${VAR}` and `${VAR:-default}` in its file at every run's start, as [MCP under Antigravity](#mcp-under-antigravity) says.
+// spec(MCP under OpenCode): A server under OpenCode gets such text as it is written, as in `"args": ["{file:/etc/hostname}"]`, and gets a variable's value exactly, with its quotes and backslashes.
 #[test]
 fn opencode_gives_a_server_each_value_unchanged() {
     // The first stays JSON with no escaping, the second adds a variable, and
@@ -1412,10 +1414,7 @@ fn opencode_gives_a_server_each_value_unchanged() {
     );
     fs::write(scratch.root.join("opencode/mcp/.mcp.json"), servers).unwrap();
     let env = set.map(|(name, value)| format!("ENV {name} {value}\n"));
-    build(
-        &scratch,
-        &format!("NETWORK -\nMCP ./mcp\n{}", env.concat()),
-    );
+    build(&scratch, &format!("NETWORK -\nMCP ./mcp\n{}", env.concat()));
     let mut run = Interactive::start(scratch.run("opencode"));
     let name = listed(&scratch, &mut run);
     run.wait_until("OpenCode's first screen", WITHIN, |shown| {

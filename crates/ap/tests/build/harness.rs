@@ -1539,19 +1539,23 @@ fn antigravity_unpack_handles_dot_slash_prefix_and_rejects_corrupt_archives() {
     // multi-chunk payload across archive formats.
     use std::io::Read as _;
     let large: Vec<u8> = (0..150_000).map(|i| ((i * 37) ^ (i >> 5)) as u8).collect();
-    #[cfg(target_os = "linux")]
-    let formats: &[(&str, &[&str])] = &[
-        ("ustar", &["--format=ustar"]),
-        ("gnu", &["--format=gnu"]),
-        ("posix", &["--format=posix"]),
-    ];
-    #[cfg(not(target_os = "linux"))]
-    let formats: &[(&str, &[&str])] = &[("default", &[])];
-    for (label, extra) in formats {
+    // GNU tar and bsdtar each run on either OS, and name the GNU format
+    // differently.
+    let version = Command::new("tar").arg("--version").output().unwrap();
+    let gnu = if String::from_utf8_lossy(&version.stdout).contains("GNU tar") {
+        "--format=gnu"
+    } else {
+        "--format=gnutar"
+    };
+    for (label, format) in [
+        ("ustar", "--format=ustar"),
+        ("gnu", gnu),
+        ("pax", "--format=pax"),
+    ] {
         let archive = oracle_targz(
             &format!("large-{label}"),
             &[("README", b"sibling"), ("./antigravity", &large)],
-            extra,
+            &[format],
         );
         let (offset, size) = ap::targz::find_tar_member(
             ap::targz::GzipReader::new(&archive[..]).unwrap(),

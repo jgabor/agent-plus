@@ -4423,6 +4423,10 @@ Each component of a `PLUGIN` goes where this table says:
   under Claude Code with `PLUGIN_ROOT` and `PLUGIN_DATA` set too, as Codex
   runs it. `ap` writes only the `export` before it, and no `cd`, because
   Codex doesn't run a hook in the plugin's folder.
+  In such a command, `${PLUGIN_ROOT}`, `${PLUGIN_DATA}`,
+  `${CLAUDE_PLUGIN_ROOT}`, and `${CLAUDE_PLUGIN_DATA}` become the paths
+  before a shell reads it, even inside single quotes, as under Codex. So `ap`
+  writes a command that has one of them as an `eval`, after the `export`.
 - A hook handler from an Antigravity plugin with no `type` gets the type
   `command`, which is Antigravity's default, because Claude Code and Codex
   load no handler without one.

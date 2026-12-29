@@ -1,6 +1,9 @@
 use super::layers::harness_line;
 use super::*;
 
+use std::io::Write;
+use std::process::Stdio;
+
 #[test]
 fn a_codex_older_than_the_adapter_configures_fails() {
     let scratch = Scratch::new("codex-too-old");
@@ -1686,4 +1689,62 @@ fn a_cached_codex_file_that_is_not_zstd_fails_the_build() {
     );
     assert_eq!(scratch.layer_files(), [ap::fetch::os("minimal").sha256]);
     assert!(scratch.agents().list().unwrap().agents.is_empty());
+}
+
+/// Starts a download into the cache of `scratch`, in a process that waits for
+/// the rest of the file once it has written the start.
+pub(super) fn download(scratch: &Scratch) -> common::Started {
+    let child = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "harness::download_the_input", "--ignored"])
+        .args(["--test-threads", "1", "--quiet"])
+        .env("DOWNLOAD_TEST_CACHE", scratch.cache())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.as_ref().unwrap();
+    input.write_all(b"the start").unwrap();
+    let mut started = common::Started(Some(child));
+    common::wait_until("the download", || {
+        assert!(!started.exited(), "the download ended");
+        (unfinished(&scratch.cache()).iter())
+            .any(|name| fs::metadata(scratch.cache().join(name)).is_ok_and(|file| file.len() > 0))
+    });
+    started
+}
+
+#[test]
+#[ignore = "a helper that a kill test runs in a child process"]
+fn download_the_input() {
+    let cache = std::env::var_os("DOWNLOAD_TEST_CACHE").expect("DOWNLOAD_TEST_CACHE");
+    ap::store::Store::flat(cache)
+        .put(&common::digest(b"the start and the rest"), std::io::stdin())
+        .unwrap();
+}
+
+// spec(Build): `ap build` also removes what a killed `ap build` left unfinished in the download cache, and keeps what another build is still fetching.
+#[test]
+fn a_build_frees_what_a_killed_harness_download_left_in_the_cache() {
+    let scratch = Scratch::new("harness-killed-download");
+    drop(download(&scratch));
+    assert_ne!(
+        unfinished(&scratch.cache()),
+        [""; 0],
+        "the kill left nothing"
+    );
+    scratch.build_offline();
+    assert_eq!(unfinished(&scratch.cache()), [""; 0]);
+}
+
+// spec(Build): The build goes on when it can't remove something there, and prints nothing about it.
+#[test]
+fn a_build_goes_on_past_what_it_cant_free_in_the_cache() {
+    let scratch = Scratch::new("harness-stuck-download");
+    // An unfinished file is opened to write before it is removed, which a
+    // directory can't be.
+    let stuck = format!(".{}.1.0", common::digest(b"stuck"));
+    fs::create_dir_all(scratch.cache().join(&stuck)).unwrap();
+    scratch.build_offline();
+    assert_eq!(unfinished(&scratch.cache()), [stuck]);
 }

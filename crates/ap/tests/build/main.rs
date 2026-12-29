@@ -240,6 +240,22 @@ impl Scratch {
         Layers::new(self.store()).get(&last.digest).unwrap()
     }
 
+    /// The download cache.
+    fn cache(&self) -> PathBuf {
+        self.home.join(".cache/ap")
+    }
+
+    /// Builds an agent whose harness the cache holds and that has no remote
+    /// source, so the build fetches nothing. Fails the test unless it exits 0
+    /// and prints nothing on stderr.
+    fn build_offline(&self) {
+        let dir = self.project("offline", SIMPLE);
+        fs::write(dir.join("data"), "one").unwrap();
+        let output = self.ap(&dir, &["build"]);
+        assert_eq!(stderr(&output), "");
+        assert_eq!(output.status.code(), Some(0));
+    }
+
     /// The layer files in the store, by name.
     fn layer_files(&self) -> Vec<String> {
         match fs::read_dir(self.store().join("zstd-layers")) {
@@ -253,6 +269,17 @@ impl Scratch {
             Err(_) => Vec::new(),
         }
     }
+}
+
+/// The name of each entry of the download cache's directory `dir` that starts
+/// with a dot, as one that isn't finished does.
+fn unfinished(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = (fs::read_dir(dir).into_iter().flatten())
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .filter(|name| name.starts_with('.'))
+        .collect();
+    names.sort();
+    names
 }
 
 fn stdout(output: &Output) -> String {

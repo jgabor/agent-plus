@@ -61,7 +61,7 @@ impl Layers {
     /// dropping it first leaves the store as it was.
     pub fn writer(&self, level: i8) -> io::Result<LayerWriter> {
         create_private_dir(&self.dir)?;
-        let partial = Partial::locked(&self.dir.join(UNNAMED))?;
+        let partial = Partial::locked(&self.dir.join(UNNAMED), 0o600)?;
         Ok(LayerWriter {
             dir: self.dir.clone(),
             level,
@@ -150,7 +150,7 @@ impl Layers {
         }
         let frame = BufReader::new(File::open(self.dir.join(digest))?);
         create_private_dir(&self.plain)?;
-        let mut partial = Partial::locked(&path)?;
+        let mut partial = Partial::locked(&path, 0o600)?;
         let mut hash = Sha256Context::new();
         let mut writing_failed = false;
         let decoded = crate::decompress_to(frame, |piece| {
@@ -202,16 +202,8 @@ impl Layers {
     /// between the two removals of a free leaves. The caller holds the lock on
     /// the store's agents.
     pub(crate) fn remove_leftovers(&self) -> io::Result<()> {
-        for dir in [&self.dir, &self.plain] {
-            for name in entries(dir)? {
-                if is_unfinished(&name) {
-                    let path = dir.join(name);
-                    remove_unheld(&path).map_err(|error| {
-                        io::Error::new(error.kind(), format!("{}: {error}", path.display()))
-                    })?;
-                }
-            }
-        }
+        remove_unfinished(&self.dir)?;
+        remove_unfinished(&self.plain)?;
         for name in entries(&self.plain)? {
             if is_digest(&name) && !self.path(&name).try_exists()? {
                 self.remove_copy(&name)?;
@@ -362,6 +354,16 @@ impl FileLock {
         let _file = lock_named(&path, lock)?;
         Ok(FileLock { path, _file })
     }
+
+    /// Takes the lock on the file at `path`, made if it is missing, or returns
+    /// `None` if another holds it.
+    pub fn try_take(path: PathBuf) -> io::Result<Option<FileLock>> {
+        match FileLock::take(path, |file| Ok(file.try_lock()?)) {
+            Ok(lock) => Ok(Some(lock)),
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
 }
 
 /// Opens the file at `path`, made if it is missing, and locks it with `lock`.
@@ -418,10 +420,18 @@ pub fn replace(
     mode: u32,
     write: impl FnOnce(&mut File) -> io::Result<()>,
 ) -> io::Result<()> {
-    let mut partial = Partial::beside(path, mode)?;
-    write(&mut partial.file)?;
-    partial.file.sync_all()?;
-    partial.rename(path)
+    Partial::beside(path, mode)?.replace(path, write)
+}
+
+/// Replaces the file at `path`, whose name is a digest, as [`replace`] does,
+/// with a lock on the new file until it is renamed, so that
+/// [`remove_unfinished`] removes it only if this is killed.
+pub fn replace_locked(
+    path: &Path,
+    mode: u32,
+    write: impl FnOnce(&mut File) -> io::Result<()>,
+) -> io::Result<()> {
+    Partial::locked(path, mode)?.replace(path, write)
 }
 
 /// An unfinished file, whose name starts with a dot. Dropping it removes the
@@ -468,11 +478,11 @@ impl Partial {
         }
     }
 
-    /// Creates a file beside `path`, yours alone, with a lock that lasts until
-    /// it closes, so that [`Layers::remove_leftovers`] keeps it that long.
-    fn locked(path: &Path) -> io::Result<Partial> {
+    /// Creates a file as [`Partial::beside`] does, with a lock that lasts
+    /// until it closes, so that [`remove_unfinished`] keeps it that long.
+    fn locked(path: &Path, mode: u32) -> io::Result<Partial> {
         loop {
-            let mut partial = Partial::beside(path, 0o600)?;
+            let mut partial = Partial::beside(path, mode)?;
             partial.file.lock()?;
             // It may have been taken for a killed writer's before it was
             // locked.
@@ -481,6 +491,17 @@ impl Partial {
                 return Ok(partial);
             }
         }
+    }
+
+    /// Fills the file with `write`, syncs it, and renames it to `path`.
+    fn replace(
+        mut self,
+        path: &Path,
+        write: impl FnOnce(&mut File) -> io::Result<()>,
+    ) -> io::Result<()> {
+        write(&mut self.file)?;
+        self.file.sync_all()?;
+        self.rename(path)
     }
 
     /// Renames the file to `path`, in place of any file there.
@@ -517,6 +538,23 @@ fn is_unfinished(name: &str) -> bool {
     (name.strip_prefix('.'))
         .and_then(|name| name.split_once('.'))
         .is_some_and(|(stem, _)| stem == UNNAMED || is_digest(stem))
+}
+
+/// Removes each file that a killed [`LayerWriter`], [`Layers::open`], or
+/// [`replace_locked`] left unfinished in `dir`, which may not exist, and each
+/// lock that a killed [`Layers::lock`] left. One that a live writer holds
+/// stays. The error is the first one, and what comes after it is removed too.
+pub fn remove_unfinished(dir: &Path) -> io::Result<()> {
+    let mut removed = Ok(());
+    for name in entries(dir)? {
+        if is_unfinished(&name) {
+            let path = dir.join(name);
+            removed = removed.and(remove_unheld(&path).map_err(|error| {
+                io::Error::new(error.kind(), format!("{}: {error}", path.display()))
+            }));
+        }
+    }
+    removed
 }
 
 /// Removes the file at `path` unless its writer still holds its lock.

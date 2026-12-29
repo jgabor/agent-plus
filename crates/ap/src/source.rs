@@ -57,7 +57,7 @@
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::fs;
 use std::io::{self, Cursor, Read};
@@ -70,6 +70,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
 
+use ::store::FileLock;
 use agentfile::printable;
 use git::{Id, Kind, Repository, Target};
 use graviola::hashing::sha2::Sha256Context;
@@ -419,10 +420,45 @@ fn is_kept_from(pid: u32, service: &std::ffi::CStr) -> bool {
     unsafe { sandbox_check(pid as _, operation, GLOBAL_NAME, service.as_ptr()) == 1 }
 }
 
+/// How the name of each [`Work`]'s directory starts.
+const PARTIAL: &str = ".partial.";
+
+/// The extension that names the lock of a [`Work`]'s directory, beside it.
+const LOCK: &str = "lock";
+
+/// Removes the directory of each [`Work`] that a killed process left in the
+/// download cache `cache`, and its lock. What it can't remove stays.
+pub(crate) fn clean(cache: &Path) {
+    let entries = fs::read_dir(cache.join("git")).into_iter().flatten();
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        if !name.as_bytes().starts_with(PARTIAL.as_bytes()) {
+            continue;
+        }
+        // The lock can be all that a killed process left.
+        let mut dir = entry.path();
+        if dir.extension() == Some(OsStr::new(LOCK)) {
+            dir.set_extension("");
+        }
+        if let Ok(Some(_lock)) = lock(&dir) {
+            let _ = ::store::remove_tree(&dir);
+        }
+    }
+}
+
+/// Takes the lock of the directory `dir` of a [`Work`], unless another holds
+/// it.
+fn lock(dir: &Path) -> io::Result<Option<FileLock>> {
+    FileLock::try_take(dir.with_added_extension(LOCK))
+}
+
 /// A directory of its own in the download cache, which holds what `git`
 /// works in and an empty home for it, and which goes when this does.
 struct Work {
     dir: PathBuf,
+    /// Taken before the directory is made, and let go once it is gone, so that
+    /// [`clean`] removes the directory only if this process was killed.
+    _lock: FileLock,
 }
 
 impl Work {
@@ -435,11 +471,16 @@ impl Work {
         fs::create_dir_all(&parent).map_err(failed)?;
         loop {
             let id = NEXT.fetch_add(1, Ordering::Relaxed);
-            let dir = parent.join(format!(".partial.{}.{id}", std::process::id()));
+            let dir = parent.join(format!("{PARTIAL}{}.{id}", std::process::id()));
+            // A process of another container can have the same id.
+            let Some(lock) = lock(&dir).map_err(failed)? else {
+                continue;
+            };
             match fs::create_dir(&dir) {
                 Ok(()) => {
-                    fs::create_dir(dir.join("home")).map_err(failed)?;
-                    return Ok(Work { dir });
+                    let work = Work { dir, _lock: lock };
+                    fs::create_dir(work.dir.join("home")).map_err(failed)?;
+                    return Ok(work);
                 }
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
                 Err(error) => return Err(failed(error)),

@@ -8,6 +8,7 @@ use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 
 pub use ::store::replace;
+use ::store::replace_locked;
 use graviola::hashing::sha2::Sha256Context;
 
 /// The store's root for these values of `XDG_DATA_HOME` and `HOME`, or `None`
@@ -441,7 +442,7 @@ impl Store {
         let path = self.path(sha256)?;
         ::store::create_private_dir(&self.layers)?;
 
-        replace(&path, 0o666, |file| {
+        replace_locked(&path, 0o666, |file| {
             let mut hash = Sha256Context::new();
             let mut buffer = vec![0; 64 * 1024];
             loop {

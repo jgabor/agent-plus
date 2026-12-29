@@ -1424,6 +1424,14 @@ pub fn cache(xdg_cache_home: Option<&OsStr>, home: Option<&OsStr>) -> Option<Pat
     }
 }
 
+/// Removes what killed builds left unfinished in the download cache `cache`,
+/// and nothing that a live one is fetching. What it can't remove stays, for a
+/// later build.
+pub fn clean(cache: &Path) {
+    let _ = ::store::remove_unfinished(cache);
+    crate::source::clean(cache);
+}
+
 /// Whether `text` is a positive base-10 integer with no leading zero.
 fn is_positive_integer(text: &str) -> bool {
     let mut bytes = text.bytes();

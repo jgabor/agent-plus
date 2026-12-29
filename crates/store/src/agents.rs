@@ -530,28 +530,20 @@ impl Agents {
     /// layers. A run that job control suspends can take forever, so the caller
     /// holds no other lock that another agent's commands wait for.
     pub fn lock(&self, name: &str) -> io::Result<AgentLock> {
-        self.lock_with(name, File::lock)
+        Ok(AgentLock {
+            _file: FileLock::take(self.lock_path(name)?, File::lock)?,
+            name: name.to_owned(),
+        })
     }
 
     /// Takes the lock as [`Agents::lock`] does, or returns `None` if it would
     /// have to wait.
     pub fn try_lock(&self, name: &str) -> io::Result<Option<AgentLock>> {
-        match self.lock_with(name, |file| Ok(file.try_lock()?)) {
-            Ok(lock) => Ok(Some(lock)),
-            Err(error) if error.kind() == io::ErrorKind::WouldBlock => Ok(None),
-            Err(error) => Err(error),
-        }
-    }
-
-    fn lock_with(
-        &self,
-        name: &str,
-        lock: impl Fn(&File) -> io::Result<()>,
-    ) -> io::Result<AgentLock> {
-        Ok(AgentLock {
-            _file: FileLock::take(self.lock_path(name)?, lock)?,
+        let lock = FileLock::try_take(self.lock_path(name)?)?;
+        Ok(lock.map(|_file| AgentLock {
+            _file,
             name: name.to_owned(),
-        })
+        }))
     }
 
     /// The file that holds the lock on the image that `name` names.

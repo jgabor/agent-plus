@@ -211,11 +211,12 @@ fn merge(
     keys: &str,
     files: &[(&str, &str)],
 ) -> Result<Option<plugin::Merged>, plugin::Error> {
-    merge_for(Harness::Claude, source, keys, files)
+    merge_for(Format::ClaudeCode, Harness::Claude, source, keys, files)
 }
 
-/// As [`merge`], for `target`.
+/// As [`merge`], for an entry of a marketplace in `format`, and for `target`.
 fn merge_for(
+    format: Format,
     target: Harness,
     source: &str,
     keys: &str,
@@ -224,7 +225,7 @@ fn merge_for(
     let text = format!(
         r#"{{"plugins": [{{"name": "p", "source": "{source}", "version": "2", {keys}}}]}}"#
     );
-    let mut read = read(Format::ClaudeCode, &text).unwrap_or_else(|error| panic!("{error}"));
+    let mut read = read(format, &text).unwrap_or_else(|error| panic!("{error}"));
     let Some(components) = read.remove(0).components else {
         return Ok(None);
     };
@@ -257,9 +258,10 @@ fn an_entry_with_no_component_changes_nothing() {
     // These count only for a plugin with no manifest.
     let servers = r#""mcpServers": {"s": {"command": "s"}}, "strict": false"#;
     assert_eq!(merge("./p", servers, &[MANIFEST]).unwrap(), None);
-    // Codex reads an entry's other keys only for a plugin with no manifest.
-    let text = r#"{"plugins": [{"name": "p", "source": "./p", "skills": "./s"}]}"#;
-    assert_eq!(read(Format::Codex, text).unwrap()[0].components, None);
+    // A Codex entry adds only components that Codex takes, and `null` is none.
+    let keys = r#""category": "x", "commands": "./c", "agents": "./a", "skills": null"#;
+    let merged = merge_for(Format::Codex, Harness::Codex, "./p", keys, &[]);
+    assert_eq!(merged.unwrap(), None);
 }
 
 #[test]
@@ -425,7 +427,7 @@ fn an_entry_adds_nothing_to_a_plugin_that_is_read_in_another_format() {
     let keys = r#""hooks": {"Stop": [{"hooks": []}]}"#;
     let adds = |files: &[(&str, &str)]| {
         [Harness::Claude, Harness::Codex, Harness::OpenCode].map(|target| {
-            let merged = merge_for(target, "./p", keys, files);
+            let merged = merge_for(Format::ClaudeCode, target, "./p", keys, files);
             merged.unwrap_or_else(|error| panic!("{error}")).is_some()
         })
     };
@@ -434,6 +436,94 @@ fn an_entry_adds_nothing_to_a_plugin_that_is_read_in_another_format() {
     assert_eq!(adds(&codex), [true, false, true]);
     assert_eq!(adds(&both), [true, false, true]);
     assert_eq!(adds(&agent), [true, false, false]);
+}
+
+/// The entry's keys replace the plugin's default locations, as those of
+/// `.codex-plugin/plugin.json` do, and each key that it lacks leaves its own.
+#[test]
+fn a_codex_entry_is_the_manifest_of_a_plugin_with_none() {
+    let skill = |name: &str| format!("---\nname: {name}\ndescription: Does {name}.\n---\n");
+    let (one, two) = (skill("one"), skill("two"));
+    let hooks = r#"{"hooks": {"Stop": [{"hooks": []}]}}"#;
+    let files = [
+        ("skills/one/SKILL.md", one.as_str()),
+        ("extra/group/two/SKILL.md", two.as_str()),
+        (
+            ".mcp.json",
+            r#"{"mcpServers": {"own": {"command": "own"}}}"#,
+        ),
+        ("hooks/hooks.json", hooks),
+        (".app.json", "{}"),
+    ];
+    // Its skills, its servers, its hooks' events, and where its apps are.
+    let components = |target, keys: &str| {
+        let merged = merge_for(Format::Codex, target, "./p", keys, &files);
+        let merged = merged.unwrap_or_else(|error| panic!("{error}"));
+        let merged = merged.unwrap_or_else(|| panic!("{keys} adds nothing"));
+        assert!(merged.removed.is_empty(), "{:?}", merged.removed);
+        let mut files: BTreeMap<&str, &[u8]> = (files.iter())
+            .map(|(path, text)| (*path, text.as_bytes()))
+            .collect();
+        files.insert(merged.file, &merged.manifest);
+        let read = plugin::read("dir", files.keys().copied(), target, |path| Ok(files[path]));
+        let read = read.unwrap_or_else(|error| panic!("{error}"));
+        assert_eq!(read.format, plugin::Format::Codex);
+        assert_eq!((&*read.name, read.version.as_deref()), ("p", Some("2")));
+        let skills = read.skills.iter().map(|it| it.name.as_str());
+        let servers = read.servers.iter().map(|it| it.name.as_str());
+        let events = read.hooks.iter().map(|it| it.event.as_str());
+        let apps = read.left_out.iter().map(|it| it.file.as_str());
+        (skills.chain(servers).chain(events).chain(apps))
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    let servers = r#""mcpServers": {"entry": {"command": "entry"}}"#;
+    let hooks = r#""hooks": {"hooks": {"SessionStart": [{"hooks": []}]}}"#;
+    let all = format!(r#""skills": ["./extra"], {servers}, {hooks}, "apps": "./apps.json""#);
+    for target in [
+        Harness::Claude,
+        Harness::Codex,
+        Harness::Antigravity,
+        Harness::OpenCode,
+    ] {
+        for (keys, expected) in [
+            (r#""skills": "./extra""#, "two own Stop .app.json"),
+            (servers, "one entry Stop .app.json"),
+            (hooks, "one own SessionStart .app.json"),
+            (
+                r#""apps": "./a.json""#,
+                "one own Stop .codex-plugin/plugin.json",
+            ),
+            (&all, "two entry SessionStart .codex-plugin/plugin.json"),
+        ] {
+            assert_eq!(components(target, keys), expected, "{target:?}: {keys}");
+        }
+    }
+}
+
+#[test]
+fn a_codex_entry_adds_nothing_to_a_plugin_with_a_manifest() {
+    let agent = r#"{"$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json"}"#;
+    let merged = |target, files: &[(&str, &str)]| {
+        let merged = merge_for(Format::Codex, target, "./p", r#""skills": "./s""#, files);
+        merged.unwrap_or_else(|error| panic!("{error}"))
+    };
+    for target in [Harness::Claude, Harness::Codex] {
+        for manifest in [
+            MANIFEST,
+            (plugin::ROOT, agent),
+            (plugin::CODEX, r#"{"name": "own"}"#),
+            (plugin::ANTIGRAVITY, "{}"),
+        ] {
+            assert_eq!(
+                merged(target, &[manifest]),
+                None,
+                "{target:?}: {manifest:?}"
+            );
+        }
+        // Codex passes over a root `plugin.json` that is no manifest.
+        assert!(merged(target, &[(plugin::ROOT, "{}")]).is_some());
+    }
 }
 
 #[test]

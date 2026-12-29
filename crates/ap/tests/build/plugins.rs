@@ -1,6 +1,7 @@
 use super::antigravity_plugins::{ANTIGRAVITY_PLUGINS, antigravity_plugin};
 use super::hooks::plugin_hooks;
 use super::mcp::{CLAUDE_MCP, CODEX_MCP, NOTES_MCP, NOTES_PLUGINS_MCP, json_server, mcp_source};
+use super::remote_plugins::listing;
 use super::skills::skill;
 use super::*;
 
@@ -317,6 +318,67 @@ fn names_select_plugins_from_a_marketplace_in_the_harness_s_own_format() {
         message.contains("it lists `tools`, `tidy`, `remote`, `both`"),
         "{message}"
     );
+}
+
+/// A Codex marketplace's entry is the manifest of a plugin that has none, in
+/// every harness's rendering.
+// spec(PLUGIN): The keys `skills`, `mcpServers`, `apps`, and `hooks` of a Codex marketplace's entry count only when its plugin has no manifest, and name its components as those of a `.codex-plugin/plugin.json` do.
+#[test]
+fn a_codex_marketplace_s_entry_names_the_components_of_a_plugin_without_a_manifest() {
+    let entry = |name: &str| {
+        format!(
+            "{{\"name\": \"{name}\", \"source\": \"./plugins/{name}\", \"skills\": \"./extra\", \
+             \"mcpServers\": {{\"entry\": {{\"command\": \"entry\"}}}}, \"apps\": \"./apps.json\", \
+             \"hooks\": {{\"hooks\": {{\"Stop\": [{{\"hooks\": [{{\"type\": \"command\", \
+             \"command\": \"entry\"}}]}}]}}}}}}"
+        )
+    };
+    let label = "PLUGIN ./market tidy tools";
+    for (agent, at) in [
+        ("codex:0.171.0", ["tidy/local", "tools/local"]),
+        ("claude", ["1", "2"]),
+    ] {
+        let is_codex = agent != "claude";
+        let scratch = Scratch::new(if is_codex {
+            "plugin-codex-entry"
+        } else {
+            "plugin-codex-entry-claude"
+        });
+        let dir = scratch.project("notes", &format!("AGENT {agent}\nOS minimal\n{label}\n"));
+        let market = dir.join("market");
+        listing(&market, "codex", &["tidy", "tools"].map(entry));
+        for (name, manifest) in [("tidy", None), ("tools", Some("tools"))] {
+            let plugin = market.join("plugins").join(name);
+            claude_plugin(&plugin, manifest);
+            skill(&plugin.join("extra/polish"));
+        }
+        let output = scratch.ap(&dir, &["build"]);
+        let message = stderr(&output);
+        assert_eq!(output.status.code(), Some(0), "{message}");
+        assert!(message.contains("plugin `tidy`'s apps"), "{message}");
+        assert!(!message.contains("plugin `tools`'s apps"), "{message}");
+        let root = if is_codex {
+            CODEX_PLUGINS
+        } else {
+            CLAUDE_PLUGINS
+        };
+        let [tidy, tools] =
+            at.map(|at| plugin_files(&scratch, "notes", label, &format!("{root}/{at}")));
+        let skills = |found: &BTreeMap<String, common::erofs::Entry>| {
+            let skills = found
+                .keys()
+                .filter_map(|path| path.strip_prefix("skills/")?.strip_suffix("/SKILL.md"));
+            skills.map(str::to_string).collect::<Vec<_>>()
+        };
+        assert_eq!(skills(&tidy), ["polish"]);
+        assert_eq!(skills(&tools), ["lint"]);
+        let servers = file_text(&tidy, ".mcp.json");
+        assert!(servers.contains("\"entry\""), "{servers}");
+        assert!(!servers.contains("\"notes\""), "{servers}");
+        let hooks = file_text(&tidy, "hooks/hooks.json");
+        assert!(hooks.contains("\"Stop\""), "{hooks}");
+        assert!(!tools.contains_key("hooks/hooks.json"), "{tools:?}");
+    }
 }
 
 // spec(PLUGIN): With `<name>` arguments, `<source>` must be a marketplace, and the names select the plugins to install.

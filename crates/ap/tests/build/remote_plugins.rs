@@ -269,7 +269,7 @@ fn names_select_plugins_from_a_remote_marketplace() {
 
 /// Writes a marketplace's manifest in `format`, `claude` or `codex`, at
 /// `dir`, with `entries`, each a JSON object.
-fn listing(dir: &Path, format: &str, entries: &[String]) {
+pub(super) fn listing(dir: &Path, format: &str, entries: &[String]) {
     let file = dir.join(match format {
         "claude" => ".claude-plugin/marketplace.json",
         _ => ".agents/plugins/marketplace.json",

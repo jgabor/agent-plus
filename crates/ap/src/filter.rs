@@ -20,6 +20,8 @@
 //! mlterm takes its own commands from. It removes any OSC that starts with a
 //! character past ASCII, which Contour can read as one of these codes.
 //! It removes DECDMAC, because a macro can hold any of these in hexadecimal.
+//! It removes a `CSI ? h` that sets mode 38, because xterm and mintty then draw
+//! text as a Tektronix terminal does, which could hide a question too.
 //! It removes ENQ, CSI 1337 n, and DCS 1000 p and 2000 p, which some terminals
 //! reply to with text that no sequence frames, so that it looks typed, and
 //! `ESC SP G` and DECSCL, which can make a terminal reply with 8-bit controls,
@@ -645,8 +647,9 @@ fn names_nothing(held: &[u8]) -> bool {
         })
 }
 
-/// Whether a whole CSI is a title report, iTerm2's query for its version, or
-/// DECSCL, which also says whether your terminal sends 8-bit controls.
+/// Whether a whole CSI is a title report, iTerm2's query for its version,
+/// DECSCL, which also says whether your terminal sends 8-bit controls, or a
+/// DECSET that can start Tektronix mode.
 fn is_removed_csi(held: &[u8]) -> bool {
     let (final_byte, body) = held.split_last().expect("a final byte was just held");
     match (final_byte, &intermediates(body)[..]) {
@@ -655,8 +658,24 @@ fn is_removed_csi(held: &[u8]) -> bool {
             .iter()
             .any(|parameter| parameter == b"1337"),
         (b'p', b"\"") => true,
+        (b'h', b"") => body.contains(&b'?') && starts_tektronix(body),
         _ => false,
     }
+}
+
+/// As many modes as every terminal with Tektronix mode reads one by one. Tera
+/// Term keeps 16, xterm 30, and mintty 32, and each reads digits after those as
+/// more of the last one, so `3;8` there is 38.
+const MAX_MODES: usize = 16;
+
+/// Whether a DECSET can set mode 38. mintty takes the `?` anywhere, even between
+/// two digits, and Tera Term skips the other markers after it.
+fn starts_tektronix(body: &[u8]) -> bool {
+    let unmarked: Vec<u8> = (body.iter().copied())
+        .filter(|byte| !(b'<'..=b'?').contains(byte))
+        .collect();
+    let modes = parameters(&unmarked);
+    modes.len() > MAX_MODES || modes.iter().any(|mode| mode == b"38")
 }
 
 /// The parameters of a CSI or a DCS, without the zeros that lead them.

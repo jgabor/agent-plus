@@ -29,9 +29,9 @@ use t1::started::Started;
 
 mod common;
 use common::{
-    Interactive, LATE, MCP_SERVER, NATIVE_HOOKED, NATIVE_SUBAGENT_HOOKED, NATIVE_TOOL_HOOKED,
-    NEVER, SERVER_SCRIPT, Scratch, TracedTurn, UPSTREAM_LINES, extensions, late_servers, listed,
-    native_hook, next_run, padded_system, pin, plugin, prompt_end_turn, rendered, requests,
+    Interactive, LATE, MCP_SERVER, NATIVE_HOOKED, NATIVE_SUBAGENT_HOOKED, NEVER, SERVER_SCRIPT,
+    Scratch, TracedTurn, UPSTREAM_LINES, extensions, late_servers, listed, native_hook,
+    native_tool_call, next_run, padded_system, pin, plugin, prompt_end_turn, rendered, requests,
     run_with_upstream, start_proxy_upstream, start_upstream,
 };
 
@@ -713,6 +713,7 @@ const ANSWERS_WITHIN: Duration = Duration::from_secs(600);
 // spec(PLUGIN across harnesses): A hook's command from an Antigravity plugin runs in the plugin's folder under Claude Code and Codex too, with `PLUGIN_ROOT` and `PLUGIN_DATA` set, as Antigravity runs it.
 // spec(PLUGIN across harnesses): The matcher of a `PreToolUse` or `PostToolUse` hook from an Antigravity plugin gets the harness's names for the tools that it matches in Antigravity, where it is a regular expression for a whole name.
 // spec(MODE): Hooks, MCP servers, and other code that runs outside those tools aren't bound by it.
+// spec(PLUGIN across harnesses): A plugin in Antigravity's format that keeps a hook on `PreToolUse` or `PostToolUse` under Claude Code or Codex gets a build warning that names the event, because a script written only for Antigravity can't read the call, which it gets in `tool_name` and `tool_input` and not in `toolCall`, and can't deny it with a `decision` of `deny`.
 #[test]
 fn codex_runs_a_hook_from_a_share_and_a_plugin_outside_its_sandbox() {
     let scratch = Scratch::new("codex-hooks");
@@ -804,9 +805,9 @@ fn codex_runs_a_hook_from_a_share_and_a_plugin_outside_its_sandbox() {
         format!("{plugin}\n{plugin}\n{data}\n"),
         "{native:?}"
     );
-    // So did its hook on `run_command`, for the model's commands.
-    let hooked = scratch.ap(&["exec", &name, "test", "-e", NATIVE_TOOL_HOOKED]);
-    assert_eq!(hooked.status.code(), Some(0), "{hooked:?}");
+    // Its hook on `run_command` got the model's commands in Codex's form, and
+    // its answer in Antigravity's stopped none of them.
+    native_tool_call(&scratch, &name);
 }
 
 /// Starts `codex app-server` in the run `name`, with the `-c` overrides the

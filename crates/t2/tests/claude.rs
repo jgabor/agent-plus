@@ -33,8 +33,8 @@ mod common;
 use common::{
     Interactive, LATE, LATER, MCP_SERVER, NATIVE_HOOKED, NATIVE_SEARCH_HOOKED, NATIVE_TOOL_HOOKED,
     NEVER, SERVER_SCRIPT, Scratch, TracedTurn, UPSTREAM_LINES, extensions, late_servers, listed,
-    native_hook, next_run, padded_system, pin, plugin, reaching, rendered, requests,
-    run_with_upstream, start_proxy_upstream, start_upstream,
+    native_hook, native_tool_call, next_run, padded_system, pin, plugin, reaching, rendered,
+    requests, run_with_upstream, start_proxy_upstream, start_upstream,
 };
 
 /// How long Claude Code may take to start in a guest. A start took 38 to 132
@@ -487,6 +487,7 @@ fn exists(scratch: &Scratch, name: &str, file: &str) -> bool {
 // Claude Code reads what the fake writes, so this is the fake's oracle.
 // spec(PLUGIN across harnesses): The matcher of a `PreToolUse` or `PostToolUse` hook from an Antigravity plugin gets the harness's names for the tools that it matches in Antigravity, where it is a regular expression for a whole name.
 // spec(PLUGIN across harnesses): Such a hook on `Glob` or `Grep`, which Claude Code has only in an agent or subagent without `Bash`, or on `webrun`, which Codex has only with some models, runs only there, and gets a build warning that says so.
+// spec(PLUGIN across harnesses): A plugin in Antigravity's format that keeps a hook on `PreToolUse` or `PostToolUse` under Claude Code or Codex gets a build warning that names the event, because a script written only for Antigravity can't read the call, which it gets in `tool_name` and `tool_input` and not in `toolCall`, and can't deny it with a `decision` of `deny`.
 #[cfg(target_os = "linux")]
 #[test]
 fn claude_code_runs_a_tool_in_the_guest() {
@@ -539,8 +540,9 @@ fn claude_code_runs_a_tool_in_the_guest() {
     assert!(init.contains(r#""Bash""#), "{shown}");
     assert!(!init.contains(r#""Grep""#), "{shown}");
     assert!(!init.contains(r#""Glob""#), "{shown}");
-    // The Antigravity plugin's hook on `run_command` ran.
-    assert!(hooked(NATIVE_TOOL_HOOKED), "{shown}");
+    // The Antigravity plugin's hook on `run_command` got the call in Claude
+    // Code's form, and its answer in Antigravity's didn't stop the tool.
+    native_tool_call(&scratch, &name);
     // The fake upstream kept the request that gave the model the tool's
     // result.
     let kept = requests(&upstream);

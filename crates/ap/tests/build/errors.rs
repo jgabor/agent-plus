@@ -7,6 +7,9 @@ use super::mcp::mcp_source;
 use super::plugins::claude_plugin;
 use super::*;
 use crate::common::linted::{HIDDEN, lines, unreadable_by_link};
+#[cfg(target_os = "linux")]
+use crate::outputs::full;
+use crate::outputs::unread;
 
 /// Binds a Unix socket at `path`, however long the checkout's path is.
 ///
@@ -642,5 +645,41 @@ fn build_prints_no_lint_findings() {
                 args.join(" ")
             );
         }
+    }
+}
+
+// spec(Commands): `ap build`, `ap update`, and `ap lint --cost` do the same for their standard output, and exit with status 1 if they can't write it.
+// spec(Commands): `ap build` and `ap update` keep the agent that they built, and its `Agentfile.lock`, all the same.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_build_that_can_t_write_its_output_fails_and_keeps_the_agent() {
+    let scratch = Scratch::new("output-full");
+    for command in ["build", "update"] {
+        let dir = scratch.project(command, "AGENT claude:2.1.3\nOS minimal\n");
+        let mut build = scratch.command(&dir, &[command], &[], "");
+        let output = build.stdout(full()).output().unwrap();
+        assert_eq!(
+            stderr(&output),
+            "ap: can't write to standard output: No space left on device (os error 28)\n",
+            "{command}"
+        );
+        assert_eq!(output.status.code(), Some(1), "{command}");
+        assert!(!scratch.agent(command).layers.is_empty(), "{command}");
+        let lock = fs::read_to_string(dir.join("Agentfile.lock")).unwrap();
+        assert!(lock.contains("\nOS minimal "), "{command}: {lock}");
+    }
+}
+
+// spec(Commands): `ap build`, `ap update`, and `ap lint --cost` do the same for their standard output, and exit with status 1 if they can't write it.
+#[test]
+fn a_build_whose_reader_went_away_is_no_error() {
+    let scratch = Scratch::new("output-unread");
+    for command in ["build", "update"] {
+        let dir = scratch.project(command, "AGENT claude:2.1.3\nOS minimal\n");
+        let mut build = scratch.command(&dir, &[command], &[], "");
+        let output = build.stdout(unread()).output().unwrap();
+        assert_eq!(stderr(&output), "", "{command}");
+        assert_eq!(output.status.code(), Some(0), "{command}");
+        assert!(!scratch.agent(command).layers.is_empty(), "{command}");
     }
 }

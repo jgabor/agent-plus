@@ -844,6 +844,11 @@ standard error and exits with status 1, or 125 for `ap inspect --network`. If
 what reads that output goes away, as `head` does once it has its lines, the
 command says nothing about it and exits as if it had written it all.
 
+`ap build`, `ap update`, and `ap lint --cost` do the same for their standard
+output, and exit with status 1 if they can't write it. `ap build` and
+`ap update` keep the agent that they built, and its `Agentfile.lock`, all the
+same.
+
 If what reads the standard output or standard error of `ap attach` or `ap exec`
 goes away, the command exits with status 141 when the run, or the command that
 `ap exec` runs, next writes there.
@@ -1646,6 +1651,9 @@ it, and stay commands.
 - Only you can read and write the socket.
 - It prints the socket's path on standard output, and runs in the foreground
   until you end it.
+- If `ap api` can't write the path, it says so on standard error, removes its
+  socket, and exits with status 125. If what reads the path goes away, it says
+  nothing about it and goes on serving.
 - When a signal ends `ap api`, it removes its socket and ends each session.
   Once each session's run has ended, it ends as that signal would.
 - A client connects to the socket and speaks ACP on it as on the standard

@@ -6,6 +6,8 @@
 //! no VM.
 
 mod common;
+#[path = "common/outputs.rs"]
+mod outputs;
 
 use std::fs;
 use std::io;
@@ -19,6 +21,9 @@ use common::linted::{
     snapshot, unreadable_by_link, unreadable_in_hidden,
 };
 use common::{stderr, stdout};
+#[cfg(target_os = "linux")]
+use outputs::full;
+use outputs::unread;
 
 // spec(ap lint): A finding is an error or a warning, on one line of standard error.
 // spec(ap lint): `<file>` is the Agentfile, as `ap fmt` shows its path.
@@ -2914,4 +2919,45 @@ fn cost_handles_claude_non_strict_command_yaml_and_multi_plugin_marketplace_over
             ("-", "-", "4", "skill beta:big, over 1 MiB"),
         ]
     );
+}
+
+/// An Agentfile whose cost `ap lint` counts, and one too long for it to read,
+/// which has a table of its own.
+fn costed() -> [String; 2] {
+    [
+        "AGENT claude\nSYSTEM Be brief.\n".to_string(),
+        padded("AGENT claude\n".to_string(), MAX_FILE + 1),
+    ]
+}
+
+// spec(Commands): `ap build`, `ap update`, and `ap lint --cost` do the same for their standard output, and exit with status 1 if they can't write it.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_cost_table_that_can_t_be_written_is_an_error() {
+    let scratch = Scratch::new("cost-full");
+    for agentfile in costed() {
+        scratch.write(&[("Agentfile", &agentfile)]);
+        let mut expected = lines(&scratch.ap(&["lint", "--cost"]));
+        expected.push(
+            "ap: can't write to standard output: No space left on device (os error 28)".to_string(),
+        );
+        let mut lint = scratch.command(&scratch.agent(), &["lint", "--cost"]);
+        let output = lint.stdout(full()).output().unwrap();
+        assert_eq!(lines(&output), expected);
+        assert_eq!(output.status.code(), Some(1));
+    }
+}
+
+// spec(Commands): `ap build`, `ap update`, and `ap lint --cost` do the same for their standard output, and exit with status 1 if they can't write it.
+#[test]
+fn a_cost_table_whose_reader_went_away_is_no_error() {
+    let scratch = Scratch::new("cost-unread");
+    for agentfile in costed() {
+        scratch.write(&[("Agentfile", &agentfile)]);
+        let read = scratch.ap(&["lint", "--cost"]);
+        let mut lint = scratch.command(&scratch.agent(), &["lint", "--cost"]);
+        let output = lint.stdout(unread()).output().unwrap();
+        assert_eq!(lines(&output), lines(&read));
+        assert_eq!(output.status.code(), Some(0));
+    }
 }

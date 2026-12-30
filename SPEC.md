@@ -531,8 +531,9 @@ directory) and writes an image into the local store.
   [MODEL](#model)), such as `MODEL opus claude-opus-5-5`, holds the name that
   the Agentfile's `MODEL` gives, or `-` for an Agentfile with none, and then the
   model that the agent's harness reported. A lockfile holds one `MODEL` line at
-  most, and a build records no model. The line is part of no layer's key, so a
-  build after a session adds it builds no layer again. A build keeps the line
+  most, and a build records no model. The line is part of the key only of a
+  layer that captures the lockfile, such as one from `ADD .`, so a build after a
+  session adds it builds that layer again, and no other. A build keeps the line
   while its name is the one that the Agentfile's `MODEL` gives, or `-` for none,
   and while the lockfile's harness is the one that `AGENT` names, at any
   version. Otherwise, the build drops the line. `ap update` drops it too, so the

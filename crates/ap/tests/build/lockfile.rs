@@ -845,7 +845,7 @@ fn the_lockfile_records_the_os_image_and_a_build_reuses_it() {
 /// Checks that the `ADD .` layer of `notes`, in `dir`, holds the lockfile on
 /// disk, and that a build with nothing changed is all hits.
 #[track_caller]
-fn holds_the_lockfile(scratch: &Scratch, dir: &Path) {
+pub(super) fn holds_the_lockfile(scratch: &Scratch, dir: &Path) {
     let image = layer_image(scratch, "notes", "ADD .");
     let copy = unpacked(scratch, &image, "/home/agent/notes").join("Agentfile.lock");
     let lock = fs::read_to_string(dir.join("Agentfile.lock")).unwrap();

@@ -3727,6 +3727,9 @@ PERSIST sessions
   refresh.
 - `fstat` on a file in persisted state that a run has open still describes
   that file, after any run of the agent removes it or renames another over it.
+- In persisted state, the agent can give a file or a directory the owner it
+  already has, which changes nothing, even after it removes it or renames
+  another over it while a process works in the directory or has the file open.
 - Without `PERSIST home`, a file or a directory in persisted state keeps its
   inode number while a run lasts, even once the agent changes or renames it.
 - With `PERSIST home`, a file or a directory that the agent makes in the home

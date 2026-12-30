@@ -1873,8 +1873,9 @@ fn an_interactive_run_shows_all_of_the_grant_that_a_called_run_asks_for() {
     assert_eq!(run.exit_status().code(), Some(STATUS));
     let screen = run.wait_for("or start the agent yourself with `ap run helper`");
     assert!(!screen.contains("[y/N]"), "{screen:?}");
-    let denied = "\nap: denied what agent helper asked in run ";
-    assert!(screen.contains(denied), "{screen:?}");
+    let denied = "ap: denied what agent helper asked in run ";
+    let denied = format!("\n{}{denied}", drawn::EXACT_COLORS);
+    assert!(screen.contains(&denied), "{screen:?}");
 
     // On 24 lines, the screen shows the whole grant, and a yes approves it.
     let mut run = Interactive::start(&scratch, &["boss"], size(24, 80));
@@ -1924,19 +1925,19 @@ fn what_the_guest_left_open_hides_no_blocked_host_on_a_terminal() {
     );
 }
 
-// spec(Run): It also resets the scroll region and turns on autowrap, and the list is white on black, in exact colors that the guest can't change.
+// spec(Run): It also resets the scroll region, turns on autowrap, and clears the screen after the cursor, and the list is white on black, in exact colors that the guest can't change.
 #[test]
 fn the_guest_s_colors_hide_no_blocked_host_on_a_terminal() {
     hides_no_blocked_host("blocked-colors", drawn::ONE_COLOR);
 }
 
-// spec(Run): It also resets the scroll region and turns on autowrap, and the list is white on black, in exact colors that the guest can't change.
+// spec(Run): It also resets the scroll region, turns on autowrap, and clears the screen after the cursor, and the list is white on black, in exact colors that the guest can't change.
 #[test]
 fn the_guest_s_scroll_region_hides_no_blocked_host_on_a_terminal() {
     hides_no_blocked_host("blocked-region", drawn::TWO_ROWS);
 }
 
-// spec(Run): It also resets the scroll region and turns on autowrap, and the list is white on black, in exact colors that the guest can't change.
+// spec(Run): It also resets the scroll region, turns on autowrap, and clears the screen after the cursor, and the list is white on black, in exact colors that the guest can't change.
 #[test]
 fn the_guest_s_autowrap_mode_hides_no_blocked_host_on_a_terminal() {
     hides_no_blocked_host("blocked-autowrap", drawn::NO_WRAP);

@@ -262,6 +262,14 @@ fn the_output_s_autowrap_mode_hides_no_decision_on_a_terminal() {
     hides_no_decision("autowrap", drawn::NO_WRAP);
 }
 
+// spec(ap logs): On a terminal, it first ends and resets what the output left, as `ap run` does before it lists the hosts it blocked (see [Run](#run)).
+#[cfg(target_os = "linux")]
+#[test]
+fn text_that_the_output_drew_doesn_t_follow_a_decision_on_its_row() {
+    let full = "x".repeat(usize::from(SIZE.rows) * usize::from(SIZE.columns));
+    hides_no_decision("text", &format!("{full}\x1b[H"));
+}
+
 /// Fails if output that holds `set` hides any of the decisions after it on a
 /// terminal, or changes them in a pipe.
 #[cfg(target_os = "linux")]

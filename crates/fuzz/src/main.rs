@@ -6429,12 +6429,11 @@ impl Coded {
             (None, Some(_)) => None,
             _ => return,
         };
-        let number = |n: &str| *id.unwrap_or(&acp::Value::Null) == acp::Value::Number(n.into());
-        match (self.initialized, self.opened) {
-            (false, _) if number("0") => {
+        match (self.initialized, self.opened, id.and_then(acp::integer)) {
+            (false, _, Some(0)) => {
                 self.initialized = succeeded.is_some();
             }
-            (true, false) if number("1") => {
+            (true, false, Some(1)) => {
                 let thread = succeeded.and_then(|result| result.get("thread"));
                 self.thread = text(thread.and_then(|thread| thread.get("id"))).map(str::to_owned);
                 self.opened = self.thread.is_some();

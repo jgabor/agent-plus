@@ -32,6 +32,8 @@
 //! It removes an image for kitty (`ESC _ G`) that names a file or shared memory,
 //! which the terminal would look up on the host, and every OSC 20, which names a
 //! file for mlterm and rxvt-unicode to open as a background picture. It removes
+//! an image for iTerm2 (OSC 1337) that has a name, because mlterm writes it over
+//! its own configuration file of that name and then deletes that file. It removes
 //! every other APC, SOS, and PM string, because Ghostty reads all three as an
 //! APC, and in one it drops some characters past ASCII and takes others for 8-bit
 //! controls.
@@ -46,9 +48,10 @@
 //! is written as U+FFFD, as a terminal shows it, and so is any other byte that
 //! isn't UTF-8 or an 8-bit control. A terminal that drops such a byte would
 //! join what is on each side of it.
-//! An image or a DCS is held until it is whole. Once an OSC passes, its body is
-//! read as ordinary output. A terminal ignores that body, and anything that can
-//! end the string can start a new sequence, which is judged here the same way.
+//! An image for kitty or a DCS is held until it is whole. Once an OSC passes, its
+//! body is read as ordinary output. A terminal ignores that body, and anything
+//! that can end the string can start a new sequence, which is judged here the
+//! same way.
 //! Removing that sequence also removes what would have ended the string, so the
 //! filter ends it.
 
@@ -365,17 +368,18 @@ impl Filter {
         } else if matches!(code(&self.held), 50 | 60 | 701 | 710 | 7770 | 7777) {
             self.state = State::Query;
             self.query(byte, out);
-        } else if byte == b';' && code(&self.held) == 1337 {
-            self.held.push(byte);
+        } else if code(&self.held) == 1337 {
             self.state = State::OscKey;
+            self.osc_key(byte, out);
         } else {
             self.held.push(byte);
             self.pass(out);
         }
     }
 
-    /// Passes the sequence as soon as its key can't be a clipboard key, so
-    /// only a few bytes of a long one are ever held.
+    /// Passes the sequence as soon as its key can't be a clipboard key or an
+    /// image's, and an image at the `:` before its data, so only a few bytes of a
+    /// long one are ever held.
     fn osc_key(&mut self, byte: u8, out: &mut Vec<u8>) {
         if !self.hold(byte) {
             self.remove_from(byte, out);
@@ -387,7 +391,16 @@ impl Filter {
         let key = iterm2_key(&self.held);
         if ITERM2_CLIPBOARD_KEYS.contains(&&key[..]) {
             self.remove(out);
-        } else if !ITERM2_CLIPBOARD_KEYS.iter().any(|k| k.starts_with(&key)) {
+        } else if let Some(arguments) = key.strip_prefix(ITERM2_IMAGE_KEY) {
+            // mlterm finds the name anywhere before the first `:`.
+            if byte == BEL || arguments.ends_with(b"name=") {
+                self.remove_from(byte, out);
+            } else if byte == b':' {
+                self.pass(out);
+            }
+        } else if !(ITERM2_CLIPBOARD_KEYS.iter().chain([&ITERM2_IMAGE_KEY]))
+            .any(|k| k.starts_with(&key))
+        {
             self.pass(out);
         }
     }
@@ -575,6 +588,10 @@ fn is_empty_osc(held: &[u8]) -> bool {
 /// and has no other key that starts with these.
 const ITERM2_CLIPBOARD_KEYS: [&[u8]; 2] = [b"Copy", b"EndCopy"];
 
+/// What starts an image, or another file. mlterm writes it to the file that it
+/// names in the user's configuration, and then deletes that file.
+const ITERM2_IMAGE_KEY: &[u8] = b"File=";
+
 /// Real codes have no leading zeros. Terminals disagree on how to read them,
 /// some taking a fixed number of digits, so any such code is removed.
 fn is_removed(held: &[u8]) -> bool {
@@ -626,14 +643,15 @@ fn code(held: &[u8]) -> u16 {
     }
 }
 
-/// What follows the first `;`, without the controls a terminal skips.
+/// What follows the code and its `;`, without the controls a terminal skips.
+/// mlterm needs no `;` there.
 fn iterm2_key(held: &[u8]) -> Vec<u8> {
-    held.iter()
-        .skip_while(|byte| **byte != b';')
-        .skip(1)
-        .copied()
+    let key: Vec<u8> = (held.iter().copied())
+        .skip_while(|byte| !byte.is_ascii_digit())
+        .skip_while(u8::is_ascii_digit)
         .filter(|byte| !is_ignored_inside(*byte) || *byte == BEL)
-        .collect()
+        .collect();
+    key.strip_prefix(b";").unwrap_or(&key).to_vec()
 }
 
 /// Whether an image's keys are all ones that every terminal reads the same way,

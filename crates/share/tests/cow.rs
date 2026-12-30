@@ -1101,12 +1101,13 @@ fn a_directory_in_use_is_still_described_once_the_agent_removes_or_replaces_it()
         fs::create_dir(tree.root.join(name)).unwrap();
     }
     let mut guest = Guest::cow(&tree.root, &pending(&tree));
-    let made = guest.mkdir(1, b"made").unwrap();
+    let [made, over] = [b"made", b"over"].map(|name| guest.mkdir(1, name).unwrap());
     let [yours, changed, replaced] =
         ["yours", "changed", "replaced"].map(|name| guest.walk(name).unwrap());
     assert_eq!(guest.setattr(changed, FATTR_MODE, 0, 0o700), 0);
     assert_eq!(guest.setattr(changed, FATTR_MTIME, 0, 0), 0);
-    let other = guest.mkdir(1, b"other").unwrap();
+    let [other, last] = [&b"other"[..], b"last"].map(|name| guest.mkdir(1, name).unwrap());
+    let handle = guest.opendir(made).unwrap();
     // The type and mode, the inode number, and the time of the last change.
     let seen = |guest: &mut Guest, node| {
         (
@@ -1115,22 +1116,32 @@ fn a_directory_in_use_is_still_described_once_the_agent_removes_or_replaces_it()
             mtime_of(guest, node),
         )
     };
-    let nodes = [made, yours, changed, replaced];
+    let nodes = [made, over, yours, changed, replaced];
     let before = nodes.map(|node| seen(&mut guest, node));
-    assert_eq!((before[2].0, before[2].2), (S_IFDIR | 0o700, 0));
+    assert_eq!((before[3].0, before[3].2), (S_IFDIR | 0o700, 0));
 
     for name in ["made", "yours", "changed"] {
         assert_eq!(guest.remove(RMDIR, 1, name.as_bytes()), 0);
     }
     assert_eq!(guest.rename(1, b"other", 1, b"replaced", 0), 0);
+    assert_eq!(guest.rename(1, b"last", 1, b"over", 0), 0);
     // What is at the name now is another directory, with its own number.
     let again = guest.mkdir(1, b"made").unwrap();
     assert_eq!(guest.setattr(again, FATTR_MODE, 0, 0o711), 0);
     assert_eq!(guest.walk("replaced"), Ok(other));
+    assert_eq!(guest.walk("over"), Ok(last));
+    // Yours is still there, and what becomes of it is no change of the one
+    // that the agent removed.
+    let moved = tree.root.join("moved");
+    fs::rename(tree.root.join("yours"), &moved).unwrap();
+    fs::set_permissions(&moved, fs::Permissions::from_mode(0o750)).unwrap();
+    let moved = guest.walk("moved").unwrap();
+    assert_eq!(guest.setattr(moved, FATTR_MODE, 0, 0o711), 0);
     for (node, before) in nodes.into_iter().zip(before) {
         assert_eq!(seen(&mut guest, node), before);
         assert_eq!(links_of(&mut guest, node), 0);
     }
+    assert!(size_of(&mut guest, made, Some(handle)).is_ok());
     assert_ne!(guest.inode(again), before[0].1);
     assert_ne!(links_of(&mut guest, again), 0);
     // Nothing is in it any more, and nothing can be made there.

@@ -619,6 +619,40 @@ fn the_wait_for_servers_counts_those_of_each_plugin_that_is_on() {
     assert!(start.elapsed() >= short, "{:?}", start.elapsed());
 }
 
+// spec(MCP under Antigravity): In an Antigravity session, a server whose `disabled` is true, as `agy mcp disable` sets it, doesn't hold the first prompt, because Antigravity starts that server but offers the model none of its tools.
+#[test]
+fn the_wait_for_servers_leaves_out_one_that_is_off() {
+    let dir = fresh_root("servers-off");
+    let servers = servers_in(&dir);
+    let config = Path::new(&servers.config);
+    for started in ["notes", "tools_notes"] {
+        fs::create_dir_all(dir.join("mcp").join(started)).unwrap();
+    }
+    let short = Duration::from_millis(300);
+    let long = Duration::from_secs(60);
+    // `spare` never starts. Antigravity 1.5.30 starts no server whose
+    // `disabled` has the wrong type, and takes a `null` as no value.
+    for (disabled, holds) in [
+        ("true", false),
+        (r#""true""#, false),
+        ("1", false),
+        ("false", true),
+        ("null", true),
+    ] {
+        let both =
+            format!(r#"{{"mcpServers": {{"notes": {{}}, "spare": {{"disabled": {disabled}}}}}}}"#);
+        let one = r#"{"mcpServers": {"notes": {}}}"#;
+        for (user, plugin) in [(both.as_str(), one), (one, both.as_str())] {
+            write_at(config.join("mcp_config.json"), user);
+            write_at(config.join("plugins/tools/mcp_config.json"), plugin);
+            let within = if holds { short } else { long };
+            let start = Instant::now();
+            agent::wait_for_servers(&servers, within);
+            assert_eq!(start.elapsed() >= within, holds, "{user} {plugin}");
+        }
+    }
+}
+
 #[test]
 fn a_servers_file_that_cant_be_read_at_once_names_no_server() {
     let within = Duration::from_secs(60);

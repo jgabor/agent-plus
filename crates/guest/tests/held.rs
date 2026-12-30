@@ -135,7 +135,8 @@ fn a_server_that_hasnt_started_is_killed_with_what_it_started_at_the_limit() {
         r#"{"mcpServers": {
             "notes": {"command": "./server.sh", "args": ["notes"]},
             "stuck": {"command": "./server.sh", "args": ["stuck"], "env": {"NAME": "stuck"}},
-            "replaced": {"command": "./replaced.sh"}
+            "replaced": {"command": "./replaced.sh"},
+            "off": {"command": "./server.sh", "args": ["off"], "disabled": true}
         }}"#,
     );
     run.write(
@@ -156,6 +157,8 @@ fn a_server_that_hasnt_started_is_killed_with_what_it_started_at_the_limit() {
                 "NAME=stuck sh ./server.sh stuck",
                 "sh ./server.sh jot",
                 "sh ./server.sh proj",
+                // Antigravity waits for one that is off too.
+                "sh ./server.sh off",
                 REPLACED,
             ],
         );

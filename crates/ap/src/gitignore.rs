@@ -133,25 +133,35 @@ impl Gitignore {
                     })
                     .collect()
             };
+            let mut children = Vec::new();
             for name in names {
                 let mut sub = dir.clone();
                 sub.extend_from_slice(&name);
                 if name != b".git" && !ignore.matches(&sub, true) {
                     sub.push(b'/');
-                    // Reuse `anchor` while `rel/name` plus its NUL still fits
-                    // in `PATH_MAX`; otherwise anchor at `here` so every
-                    // `openat` path fits regardless of name byte length (e.g.
-                    // 255-character multibyte APFS names on macOS).
-                    let next = match &anchor {
-                        Some(anchor) if rel.len() + 1 + name.len() < libc::PATH_MAX as usize => {
-                            let mut child_rel = rel.clone();
-                            crate::pending::join(&mut child_rel, &name);
-                            (Some(Rc::clone(anchor)), child_rel, sub)
-                        }
-                        _ => (Some(Rc::clone(&here)), name, sub),
-                    };
-                    left.push(next);
+                    children.push((name, sub));
                 }
+            }
+            // Reuse `anchor` while every child's `rel/name` plus its NUL still
+            // fits in `PATH_MAX`; otherwise anchor all children at `here` so
+            // every `openat` path fits regardless of name byte length (e.g.
+            // 255-character multibyte APFS names on macOS) and `here` is not
+            // pinned open by a single long sibling.
+            let reuse = anchor.as_ref().filter(|_| {
+                children
+                    .iter()
+                    .all(|(name, _)| rel.len() + 1 + name.len() < libc::PATH_MAX as usize)
+            });
+            for (name, sub) in children {
+                let next = match reuse {
+                    Some(anchor) => {
+                        let mut child_rel = rel.clone();
+                        crate::pending::join(&mut child_rel, &name);
+                        (Some(Rc::clone(anchor)), child_rel, sub)
+                    }
+                    None => (Some(Rc::clone(&here)), name, sub),
+                };
+                left.push(next);
             }
         }
         Ok(ignore)
@@ -659,27 +669,27 @@ mod tests {
 
     #[test]
     fn loads_gitignore_across_exact_path_max_boundary() {
-        let temp = TempDir::new("path-max-boundary");
-        let leaf = temp.root.join("leaf");
-        fs::create_dir(&leaf).unwrap();
-        fs::write(leaf.join(".gitignore"), "*.log\n").unwrap();
+        for target in [libc::PATH_MAX as usize - 1, libc::PATH_MAX as usize] {
+            let temp = TempDir::new(&format!("path-max-{target}"));
+            let leaf = temp.root.join("leaf");
+            fs::create_dir(&leaf).unwrap();
+            fs::write(leaf.join(".gitignore"), "*.log\n").unwrap();
 
-        let target = libc::PATH_MAX as usize - 1;
-        let mut parts = Vec::new();
-        let mut len = 0usize;
-        while target - len > 256 {
-            parts.push("a".repeat(200));
-            len += if parts.len() == 1 { 200 } else { 201 };
+            let mut parts = Vec::new();
+            let mut len = 0usize;
+            while target - len > 256 {
+                parts.push("a".repeat(200));
+                len += if parts.len() == 1 { 200 } else { 201 };
+            }
+            parts.push("b".repeat(target - len - 1));
+            let exact = parts.join("/");
+            assert_eq!(exact.len(), target);
+            move_deep(&leaf, &temp.root, &exact);
+
+            let ignore = Gitignore::load(&temp.root, std::iter::empty()).unwrap();
+            assert!(ignore.is_ignored(Path::new(&format!("{exact}/a.log")), false));
+            assert!(!ignore.is_ignored(Path::new(&format!("{exact}/a.txt")), false));
         }
-        parts.push("b".repeat(target - len - 1));
-        let exact = parts.join("/");
-        assert_eq!(exact.len(), target);
-        let deep = format!("{exact}/leaf");
-        move_deep(&leaf, &temp.root, &deep);
-
-        let ignore = Gitignore::load(&temp.root, std::iter::empty()).unwrap();
-        assert!(ignore.is_ignored(Path::new(&format!("{deep}/a.log")), false));
-        assert!(!ignore.is_ignored(Path::new(&format!("{deep}/a.txt")), false));
     }
 
     /// APFS limits names to 255 characters rather than 255 bytes, so a single

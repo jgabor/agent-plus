@@ -314,6 +314,13 @@ fn base(share: &Path, path: &str) -> String {
     }
 }
 
+/// Sets the modification time of your file or directory at `path`, in seconds
+/// since the epoch.
+fn set_time(path: &Path, seconds: u64) {
+    let time = std::time::UNIX_EPOCH + std::time::Duration::from_secs(seconds);
+    fs::File::open(path).unwrap().set_modified(time).unwrap();
+}
+
 fn stdout(output: &Output) -> String {
     String::from_utf8_lossy(&output.stdout).into_owned()
 }
@@ -623,16 +630,13 @@ fn a_file_in_place_of_your_directory_where_you_changed_a_file_stays_pending() {
 fn your_changed_directory_in_place_of_a_skipped_file_stays_once_it_is_empty() {
     let scratch = Scratch::new("conflict-emptied");
     let share = &scratch.share;
-    let set_time = |path: &str| {
-        let dir = fs::File::open(share.join(path)).unwrap();
-        dir.set_modified(std::time::UNIX_EPOCH).unwrap();
-    };
-    for path in ["d/x", "e/y"] {
-        fs::create_dir(share.join(path).parent().unwrap()).unwrap();
-        fs::write(share.join(path), "yours\n").unwrap();
+    for (dir, file) in [("d", "x"), ("e", "y")] {
+        let dir = share.join(dir);
+        fs::create_dir(&dir).unwrap();
+        fs::write(dir.join(file), "yours\n").unwrap();
+        // So that removing the file moves the time, however soon it is.
+        set_time(&dir, 0);
     }
-    // So that removing `e/y` moves the time of `e`, however soon it is.
-    set_time("e");
     let (run, pending) = scratch.run("notes", 1);
     // The agent empties each directory before it replaces it.
     delete(share, &pending, "d/x");
@@ -640,7 +644,7 @@ fn your_changed_directory_in_place_of_a_skipped_file_stays_once_it_is_empty() {
     delete(share, &pending, "e/y");
     record(&pending, &base(share, "e"));
     link(&pending, "e", "d");
-    set_time("d");
+    set_time(&share.join("d"), 1);
     fs::remove_file(share.join("e/y")).unwrap();
 
     let why = "it changed on your side after the agent first changed it";
@@ -689,8 +693,7 @@ fn your_changed_directory_stays_whatever_becomes_of_the_agent_s_entry() {
     record(&pending, "FIFO \"pipe\" 644");
     delete(share, &pending, "removed");
     for path in changed {
-        let dir = fs::File::open(share.join(path)).unwrap();
-        dir.set_modified(std::time::UNIX_EPOCH).unwrap();
+        set_time(&share.join(path), 0);
     }
 
     let output = scratch.ap(&["apply", &run]);
@@ -894,6 +897,8 @@ fn a_file_you_changed_to_the_agent_s_or_can_t_read_is_still_reported() {
     let share = &scratch.share;
     fs::write(share.join("same"), "one\n").unwrap();
     fs::write(share.join("locked"), "one\n").unwrap();
+    // So that your write, of the same size, moves the time, however soon it is.
+    set_time(&share.join("same"), 0);
     let (run, pending) = scratch.run("notes", 1);
     change(share, &pending, "same", 0o644, b"two\n");
     change(share, &pending, "locked", 0o644, b"two\n");
@@ -4124,6 +4129,8 @@ fn an_interrupted_apply_keeps_what_you_changed_pending() {
     fs::create_dir(share.join("d")).unwrap();
     fs::write(share.join("d/x"), "yours\n").unwrap();
     fs::write(share.join("big"), "yours\n").unwrap();
+    // So that removing `d/x` moves the time of `d`, however soon it is.
+    set_time(&share.join("d"), 0);
     let (run, pending) = scratch.run("notes", 1);
     let large = vec![b'x'; 1 << 20];
     // The agent empties `d` before it replaces it, and `a` lands first.
@@ -4132,8 +4139,7 @@ fn an_interrupted_apply_keeps_what_you_changed_pending() {
     write(&pending, "a", 0o644, b"a\n");
     change(share, &pending, "big", 0o644, &large);
     // You changed `d` itself, and nothing in it.
-    let yours = fs::File::open(share.join("d")).unwrap();
-    yours.set_modified(std::time::UNIX_EPOCH).unwrap();
+    set_time(&share.join("d"), 1);
 
     let mut command = scratch.command(&["apply", &run]);
     limit_file_size(&mut command, libc::SIG_DFL);

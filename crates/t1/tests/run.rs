@@ -5931,12 +5931,48 @@ fn ap_run_resume_starts_codex_with_its_latest_session() {
         "{resumed}"
     );
     assert_eq!(
-        arguments[arguments.len() - 4..],
-        ["resume", &latest, "--", "say again"],
+        arguments[arguments.len() - 6..],
+        ["-C", ".", "resume", &latest, "--", "say again"],
         "{resumed}"
     );
     let again = scratch.run(&["--resume", "kept", "-p", PROMPT]);
     assert_eq!(session_holding(&again, "again"), latest, "{again}");
+}
+
+// spec(PERSIST across harnesses): Under Claude Code and Codex, `ap run --resume` also finds a session that ran in the same host directory when that had another path in the guest, such as before you renamed it and ran `ap build --replace`, and the session goes on at the new path.
+// spec(ap trace): A resumed run's transcript holds only the turns that the run added (see [PERSIST](#persist)).
+#[test]
+fn a_resumed_session_goes_on_after_its_directory_was_renamed() {
+    let scratch = scratch("resume-renamed");
+    let shares = "SHARE .\nPERSIST sessions\n";
+    for (name, agentfile) in [("claude", fake(shares)), ("codex", fake_codex(shares))] {
+        scratch.build(name, &agentfile);
+        let mut seen = Vec::new();
+        let run = |args: &[&str]| {
+            let output = scratch.ap(&[&["run", name], args].concat());
+            assert_eq!(output.status.code(), Some(STATUS), "{output:?}");
+            String::from_utf8(output.stdout).unwrap()
+        };
+        run(&["-p", "say first"]);
+        trace_newest(&scratch, &mut seen);
+
+        let moved = format!("{name}-moved");
+        scratch.rename(name, &moved);
+        for added in ["second", "third"] {
+            let resumed = run(&["--resume", "-p", &format!("say {added}\ntext {added}")]);
+            let session = session_holding(&resumed, "first");
+            let arguments = array(&resumed, &["arguments"]);
+            assert!(arguments.contains(&session), "{resumed}");
+            assert_eq!(
+                string(&resumed, &["directory"]),
+                format!("/home/agent/{moved}"),
+                "{resumed}"
+            );
+            let (traced, _) = trace_newest(&scratch, &mut seen);
+            let shown = format!("> say {added}\n> text {added}\n{added}\n");
+            assert!(traced.starts_with(&shown), "{name}: {traced}");
+        }
+    }
 }
 
 /// Checks that `ap run --resume` finds the session of the directory that the

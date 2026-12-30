@@ -1622,6 +1622,50 @@ fn claude_code_lists_registered_mcp_and_plugin_and_ap_tool_names() {
     }
 }
 
+// spec(PERSIST across harnesses): Under Claude Code and Codex, `ap run --resume` also finds a session that ran in the same host directory when that had another path in the guest, such as before you renamed it and ran `ap build --replace`, and the session goes on at the new path.
+// spec(ap trace): A resumed run's transcript holds only the turns that the run added (see [PERSIST](#persist)).
+#[cfg(target_os = "linux")]
+#[test]
+fn claude_code_resumes_a_session_from_before_its_directory_was_renamed() {
+    let scratch = Scratch::new("claude-renamed");
+    let upstream = scratch.root.join("upstream");
+    let (_upstream, port) = start_upstream(&upstream);
+    let pin = pin("claude");
+    scratch.build(
+        "claude",
+        &format!(
+            "AGENT claude:{}\nOS minimal\nMODE full\nSHARE .\nPERSIST sessions\nAUTH key\n\
+             ENV ANTHROPIC_BASE_URL https://host.ap.internal:{port}\n{UPSTREAM_LINES}",
+            pin.version
+        ),
+        &pin.lock,
+    );
+    let mut seen = Vec::new();
+    let mut run = |arguments: &[&str], prompt: &str| {
+        let command = scratch.ap_command(&[&["run", "claude", "-p", prompt], arguments].concat());
+        let ran = reaching(command, &upstream)
+            .env("ANTHROPIC_API_KEY", FAKE_KEY)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert_eq!(ran.status.code(), Some(0), "{ran:?}");
+        assert_eq!(ran.stdout, b"done\n", "{ran:?}");
+        TracedTurn::read(&scratch, &next_run(&scratch, "claude", &mut seen))
+    };
+    run(&[], "thinking: before");
+    scratch.rename("claude", "renamed");
+    forget_requests(&upstream);
+
+    // Claude Code goes on in the session's file, in the folder of the old name.
+    let turn = run(&["--resume"], "thinking: after");
+    let asked = Content::Text("thinking: after".to_owned());
+    assert_eq!(turn.prompt, [asked], "{}", turn.json);
+    let sent = requests(&upstream).concat();
+    for said in ["thinking: before", "thinking: after", "/home/agent/renamed"] {
+        assert!(sent.contains(said), "{said}: {sent}");
+    }
+}
+
 // spec(ap trace): A resumed run's transcript holds only the turns that the run added (see [PERSIST](#persist)).
 // spec(ap trace under Claude Code): A conversation that Claude Code copies into a new session, as `/branch` does, isn't in the transcript a second time.
 #[cfg(target_os = "linux")]

@@ -1774,6 +1774,49 @@ fn codex_headless_and_resumed_runs_have_transcripts() {
     );
 }
 
+// spec(PERSIST across harnesses): Under Claude Code and Codex, `ap run --resume` also finds a session that ran in the same host directory when that had another path in the guest, such as before you renamed it and ran `ap build --replace`, and the session goes on at the new path.
+#[test]
+fn codex_resumes_a_session_from_before_its_directory_was_renamed() {
+    let scratch = Scratch::new("codex-renamed");
+    let upstream = scratch.root.join("upstream");
+    let (_upstream, _, proxy) = start_proxy_upstream(&upstream);
+    build_with_key(&scratch, &upstream, proxy, "SHARE .\nPERSIST sessions\n");
+    let before = "Say that it's done.";
+    let ran = (scratch.ap_command(&["run", "codex", "-p", before]))
+        .env("CODEX_API_KEY", FAKE_KEY)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert_eq!(ran.status.code(), Some(0), "{ran:?}");
+    scratch.rename("codex", "renamed");
+    forget_requests(&upstream);
+
+    // An interactive Codex doesn't ask which of the two directories to use.
+    let mut command = scratch.run("codex");
+    command.arg("--resume").env("CODEX_API_KEY", FAKE_KEY);
+    let mut run = Interactive::start(command);
+    let name = listed(&scratch, &mut run);
+    run.wait_until("Codex to resume the session", ANSWERS_WITHIN, |shown| {
+        shown.contains(before)
+    });
+    let after = "Say it again.";
+    run.send(after.as_bytes());
+    run.wait_until("Codex to show the line", ANSWERS_WITHIN, |shown| {
+        shown.contains(after)
+    });
+    run.send(b"\r");
+    run.wait_until("the turn's answer", ANSWERS_WITHIN, |_| {
+        let traced = scratch.ap(&["trace", "--json", &name]).stdout;
+        String::from_utf8_lossy(&traced).contains("stopReason")
+    });
+    let turn = TracedTurn::read(&scratch, &name);
+    assert_eq!(turn.prompt, [Content::Text(after.to_owned())]);
+    let sent = requests(&upstream).concat();
+    for said in [before, after, "/home/agent/renamed"] {
+        assert!(sent.contains(said), "{said}: {sent}");
+    }
+}
+
 // Codex answers from its database alone with `useStateDbOnly`, and the
 // `codex` that answers isn't the one that ran the thread. Bytes 18 and 19 of a
 // SQLite database are 2 when it has a write-ahead log, whose index each

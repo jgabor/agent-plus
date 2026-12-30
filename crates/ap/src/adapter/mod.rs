@@ -600,10 +600,12 @@ const SESSION_TRIES: usize = 64;
 /// follows.
 const WAL_HEADER: u64 = 32;
 
-/// The ID of `harness`'s latest session in the guest directory `directory`,
-/// or `None` if it has none, from SPEC.md's `PERSIST`. `directory` has no
-/// symlink in it, because a harness records the path that the guest's kernel
-/// resolves. `history` is the host directory that holds what the guest sees
+/// The ID of `harness`'s latest session in one of the guest directories
+/// `directories`, and that directory, or `None` if it has none, from
+/// SPEC.md's `PERSIST`. The first is the run's working directory, and the
+/// others are paths that the same host directory had in earlier runs. None
+/// has a symlink in it, because a harness records the path that the guest's
+/// kernel resolves. `history` is the host directory that holds what the guest sees
 /// at the path that [`persisted`] gives the sessions, and `keeps` says
 /// whether the guest still sees a file there, by its path in `history`, as
 /// [`crate::pending::keeps`] does. The latest is the one whose file changed
@@ -612,8 +614,8 @@ const WAL_HEADER: u64 = 32;
 /// The agent wrote those files, so the reader is strict and bounded. It
 /// lists at most [`SESSION_ENTRIES`] entries, keeps the [`SESSION_TRIES`]
 /// files that changed last, and reads at most [`SESSION_HEAD`] bytes of
-/// each, newest first. A file that isn't a session in `directory`, as
-/// [`session`] reads it, is passed over. It follows no symlink. The share
+/// each, newest first. A file that isn't a session in one of `directories`,
+/// as [`session`] reads it, is passed over. It follows no symlink. The share
 /// server keeps none in `history` either: it keeps a symlink the agent made
 /// as an empty regular file, which is no session. It finds none of OpenCode's,
 /// whose [`opencode::resume`] asks OpenCode itself.
@@ -621,9 +623,9 @@ pub fn latest_session(
     harness: Harness,
     history: &Path,
     keeps: &dyn Fn(&Path) -> bool,
-    directory: &str,
-) -> io::Result<Option<String>> {
-    latest_within(harness, history, keeps, directory, SESSION_ENTRIES)
+    directories: &[String],
+) -> io::Result<Option<(String, String)>> {
+    latest_within(harness, history, keeps, directories, SESSION_ENTRIES)
 }
 
 /// [`latest_session`], listing at most `entries` entries.
@@ -631,9 +633,9 @@ fn latest_within(
     harness: Harness,
     history: &Path,
     keeps: &dyn Fn(&Path) -> bool,
-    directory: &str,
+    directories: &[String],
     entries: usize,
-) -> io::Result<Option<String>> {
+) -> io::Result<Option<(String, String)>> {
     let mut listing = Listing {
         keeps: &|path| path.strip_prefix(history).is_ok_and(keeps),
         left: entries,
@@ -641,21 +643,23 @@ fn latest_within(
     };
     match harness {
         Harness::Claude => {
-            let name = claude::session_directory(directory);
-            match name.get(..claude::SESSION_DIRECTORY) {
-                // Claude Code shortens a longer name, and ends it with a
-                // hash, so each directory that starts as it does is read,
-                // and the `cwd` in each session picks the right one.
-                Some(start) if name.len() > start.len() => {
-                    let start = format!("{start}-");
-                    listing.list(
-                        history,
-                        1,
-                        &|name: &[u8]| name.starts_with(start.as_bytes()),
-                        false,
-                    )?;
+            for directory in directories {
+                let name = claude::session_directory(directory);
+                match name.get(..claude::SESSION_DIRECTORY) {
+                    // Claude Code shortens a longer name, and ends it with a
+                    // hash, so each directory that starts as it does is read,
+                    // and the `cwd` in each session picks the right one.
+                    Some(start) if name.len() > start.len() => {
+                        let start = format!("{start}-");
+                        listing.list(
+                            history,
+                            1,
+                            &|name: &[u8]| name.starts_with(start.as_bytes()),
+                            false,
+                        )?;
+                    }
+                    _ => listing.list(&history.join(name), 0, &|_| false, false)?,
                 }
-                _ => listing.list(&history.join(name), 0, &|_| false, false)?,
             }
         }
         Harness::Codex => {
@@ -674,8 +678,12 @@ fn latest_within(
         if !read_head(&path, &mut head)? {
             continue;
         }
-        if let Some(id) = session(harness, name.as_encoded_bytes(), &head, directory) {
-            return Ok(Some(id));
+        let found = directories.iter().find_map(|directory| {
+            let id = session(harness, name.as_encoded_bytes(), &head, directory)?;
+            Some((id, directory.clone()))
+        });
+        if found.is_some() {
+            return Ok(found);
         }
     }
     Ok(None)
@@ -796,7 +804,9 @@ pub fn session(harness: Harness, name: &[u8], head: &[u8], directory: &str) -> O
 /// `codex exec resume` takes fewer options than `codex exec`, and refuses
 /// `--add-dir`, so they all come before it. Codex 0.172.0 resumes a session
 /// by its ID, whatever started it, where `--last` passes over a headless
-/// one.
+/// one. Both go on in the working directory when the session names another
+/// one, though an interactive Codex 0.171.0 first asks which to use, unless
+/// `-C` names one.
 pub fn resume(harness: Harness, id: &str) -> Vec<String> {
     match harness {
         Harness::Claude => claude::resume_arguments(id),
@@ -1439,7 +1449,9 @@ pub fn held_servers(harness: Harness, taking: Taking) -> Option<guest::protocol:
 
 /// The guest directory and format that `harness` keeps the session file of a
 /// run in the guest directory `directory` in, when the guest reads the run's
-/// turns from it, as [`guest::transcript`] says.
+/// turns from it, as [`guest::transcript`] says. A run that resumes a session
+/// gives the directory that [`latest_session`] found it in, because Claude
+/// Code goes on writing the session's file where it is.
 pub fn session_files(harness: Harness, directory: &str) -> Option<guest::protocol::SessionFiles> {
     match harness {
         Harness::Claude => Some(claude::session_files(directory)),
@@ -2134,6 +2146,19 @@ mod tests {
         }
     }
 
+    /// The ID of [`latest_within`]'s session in the one directory `directory`.
+    fn latest_in(
+        harness: Harness,
+        history: &Path,
+        keeps: &dyn Fn(&Path) -> bool,
+        directory: &str,
+        entries: usize,
+    ) -> io::Result<Option<String>> {
+        let directories = [directory.to_owned()];
+        let latest = latest_within(harness, history, keeps, &directories, entries)?;
+        Ok(latest.map(|(id, _)| id))
+    }
+
     // spec(PERSIST): `ap run --resume <agent>` resumes the harness's latest session for that directory, by session ID, so a headless session counts too.
     #[test]
     fn the_session_reader_follows_no_symlink_and_lists_a_bounded_history() {
@@ -2150,13 +2175,13 @@ mod tests {
         std::os::unix::fs::symlink(&elsewhere, &file).unwrap();
         let claude = Harness::Claude;
         assert_eq!(
-            latest_within(claude, &root, &|_| true, directory, 10).unwrap(),
+            latest_in(claude, &root, &|_| true, directory, 10).unwrap(),
             None
         );
         fs::remove_file(&file).unwrap();
         fs::write(&file, &line).unwrap();
         assert_eq!(
-            latest_within(claude, &root, &|_| true, directory, 10)
+            latest_in(claude, &root, &|_| true, directory, 10)
                 .unwrap()
                 .unwrap(),
             id
@@ -2181,20 +2206,20 @@ mod tests {
             add_other(at);
         }
         changed(&file, 1_000_000_000);
-        let latest = latest_within(claude, &root, &|_| true, directory, SESSION_TRIES).unwrap();
+        let latest = latest_in(claude, &root, &|_| true, directory, SESSION_TRIES).unwrap();
         assert_eq!(latest.as_deref(), Some(id));
         add_other(SESSION_TRIES - 1);
         let entries = SESSION_TRIES + 1;
         changed(&file, 2_000_000_001);
-        let latest = latest_within(claude, &root, &|_| true, directory, entries).unwrap();
+        let latest = latest_in(claude, &root, &|_| true, directory, entries).unwrap();
         assert_eq!(latest.as_deref(), Some(id));
         changed(&file, 1_000_000_000);
         assert_eq!(
-            latest_within(claude, &root, &|_| true, directory, entries).unwrap(),
+            latest_in(claude, &root, &|_| true, directory, entries).unwrap(),
             None
         );
         // Past its bound, a history fails, and nothing in it is read.
-        let error = latest_within(claude, &root, &|_| true, directory, SESSION_TRIES).unwrap_err();
+        let error = latest_in(claude, &root, &|_| true, directory, SESSION_TRIES).unwrap_err();
         assert!(error.to_string().contains("too many"), "{error}");
         fs::remove_dir_all(&root).unwrap();
     }
@@ -2211,7 +2236,7 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
         fs::write(dir.join(format!("{id}.jsonl")), claude_line(id, &exact)).unwrap();
         assert_eq!(
-            latest_within(Harness::Claude, &root, &|_| true, &exact, 10)
+            latest_in(Harness::Claude, &root, &|_| true, &exact, 10)
                 .unwrap()
                 .as_deref(),
             Some(id)
@@ -2220,7 +2245,7 @@ mod tests {
         let not_a_dir = root.join("file");
         File::create(&not_a_dir).unwrap();
         let error =
-            latest_within(Harness::Codex, &not_a_dir, &|_| true, "/home/agent", 10).unwrap_err();
+            latest_in(Harness::Codex, &not_a_dir, &|_| true, "/home/agent", 10).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::NotADirectory);
         // Codex reads session files only at SESSION_DEPTH, ignoring files
         // higher up and digit-named subdirectories deeper down.
@@ -2244,7 +2269,7 @@ mod tests {
         fs::write(codex.join(&file_name), &codex_line).unwrap();
         fs::write(too_deep.join(&file_name), &codex_line).unwrap();
         assert_eq!(
-            latest_within(Harness::Codex, &codex, &|_| true, "/home/agent", 10).unwrap(),
+            latest_in(Harness::Codex, &codex, &|_| true, "/home/agent", 10).unwrap(),
             None
         );
         fs::remove_dir_all(&root).unwrap();

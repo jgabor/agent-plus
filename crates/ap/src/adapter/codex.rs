@@ -736,9 +736,9 @@ pub(super) fn install(locked: &Locked) -> Vec<InstallFile<'_>> {
     files
 }
 
-/// The arguments that resume the Codex session `id`.
+/// The arguments that resume the Codex session `id` in the working directory.
 pub(super) fn resume_arguments(id: &str) -> Vec<String> {
-    vec!["resume".to_owned(), id.to_owned()]
+    ["-C", ".", "resume", id].map(str::to_owned).into()
 }
 
 /// Has the first prompt of a headless run or a session wait

@@ -71,9 +71,9 @@
 //! resume, and a run that starts while `--resume` reads the history waits
 //! for it. It reads the history on your host for the harness's latest
 //! session in the directory that the run's working directory
-//! [`resolves_to`], as [`ap::adapter::latest_session`] says, and starts the
-//! harness with that session's ID, and with the prompt from `-p` or none,
-//! never `PROMPT`.
+//! [`resolves_to`], or where that was in an earlier run, as
+//! [`ap::adapter::latest_session`] says, and starts the harness with that
+//! session's ID, and with the prompt from `-p` or none, never `PROMPT`.
 //! OpenCode keeps its history in the database that holds its sign-in, so each
 //! run with `AUTH login` holds that lock alone, beside the sign-in, and
 //! `--resume` has OpenCode find the session in the guest, as
@@ -3289,12 +3289,12 @@ fn start_image(
         .to_owned();
     // SPEC.md's PERSIST: one history for each host directory, which is the
     // directory share the harness starts in, or one it starts beneath, or
-    // else one for the agent.
-    let started_in = typed_host.or_else(|| {
+    // else one for the agent. Its guest path comes with it.
+    let started_in = typed_host.zip(typed.clone()).or_else(|| {
         (shares.iter().zip(&checked))
             .filter(|(_, (_, directory))| *directory)
             .find(|(path, _)| Path::new(&directory).starts_with(path))
-            .map(|(_, (host, _))| host.path().to_owned())
+            .map(|(path, (host, _))| (host.path().to_owned(), path.clone()))
     });
     let RunFiles {
         mut written,
@@ -3373,6 +3373,8 @@ fn start_image(
         .filter(|kept| matches!(kept.keeps, Keeps::SignIn(_)))
         .count();
     let mut history = None;
+    // Each guest path at which runs had the directory whose history it is.
+    let mut shown_at = Vec::new();
     let mut kept_home = None;
     for kept in persisted {
         let named = harness.name();
@@ -3400,7 +3402,14 @@ fn start_image(
                 ("sign-in", host, mode.map(share::Mode::Names))
             }
             Keeps::Sessions => {
-                let host = ap::store::sessions(root, name, named, started_in.as_deref());
+                let started_in = started_in.as_ref();
+                let host = started_in.map(|(host, _)| host.as_path());
+                let host = ap::store::sessions(root, name, named, host).and_then(|history| {
+                    if let Some((_, guest)) = started_in {
+                        shown_at = ap::store::shown_at(&history, guest)?;
+                    }
+                    Ok(history)
+                });
                 ("sessions", host, Ok(share::Mode::State))
             }
             Keeps::Home(left_out) => {
@@ -3557,10 +3566,12 @@ fn start_image(
     let resumed = match (args.resume, ap::adapter::session_resume(harness), &history) {
         (false, _, _) | (true, SessionResume::Guest, _) => None,
         (true, SessionResume::Host, Some(history)) => {
+            let guest = started_in.as_ref().map(|(_, guest)| guest.as_str());
+            let directories = at_each(&real_directory, guest, &shown_at);
             let latest = ap::pending::keeps(history)
                 .and_then(|keeps| {
                     let tree = history.join("tree");
-                    ap::adapter::latest_session(harness, &tree, &keeps, &real_directory)
+                    ap::adapter::latest_session(harness, &tree, &keeps, &directories)
                 })
                 .map_err(|error| fail(format!("can't read the agent's sessions: {error}")))?
                 .ok_or_else(|| fail(format!("{agent} has no session in {directory} to resume")))?;
@@ -3586,7 +3597,7 @@ fn start_image(
         shared
             .iter()
             .map(|(path, directory)| (path.as_str(), *directory)),
-        resumed.as_deref(),
+        resumed.as_ref().map(|(id, _)| id.as_str()),
     );
     let argv = ap::adapter::finish_argv(
         argv,
@@ -3598,7 +3609,10 @@ fn start_image(
     );
 
     let session_files = (!args.session)
-        .then(|| ap::adapter::session_files(harness, &directory))
+        .then(|| {
+            let ran_in = resumed.as_ref().map_or(&directory, |(_, ran_in)| ran_in);
+            ap::adapter::session_files(harness, ran_in)
+        })
         .flatten();
     let has_prior_sessions = args.resume || history.is_some() || keeps_home;
     let replay = (!args.session)
@@ -3607,7 +3621,7 @@ fn start_image(
                 harness,
                 args.resume,
                 has_prior_sessions,
-                resumed.clone(),
+                resumed.as_ref().map(|(id, _)| id.clone()),
                 |key| env.contains_key(key.as_bytes()),
             )
         })
@@ -4153,6 +4167,28 @@ fn resolves_to(directory: &str, mounts: &[Mount]) -> String {
             || directory.to_owned(),
             |real| real.to_string_lossy().into_owned(),
         )
+}
+
+/// The guest paths that the working directory `directory`, from
+/// [`resolves_to`], has had, itself first: where it is in or beneath the
+/// share at `guest`, the same place in the share at each path that it was
+/// `shown_at`.
+fn at_each(directory: &str, guest: Option<&str>, shown_at: &[String]) -> Vec<String> {
+    let mut each = vec![directory.to_owned()];
+    let beneath = guest.and_then(|guest| Path::new(directory).strip_prefix(guest).ok());
+    if let Some(beneath) = beneath {
+        for path in shown_at {
+            let path: PathBuf = Path::new(path)
+                .components()
+                .chain(beneath.components())
+                .collect();
+            let path = path.to_string_lossy().into_owned();
+            if path != directory {
+                each.push(path);
+            }
+        }
+    }
+    each
 }
 
 /// The guest paths that the symlinks beneath the guest path `path` lead to,

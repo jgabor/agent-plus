@@ -3338,7 +3338,9 @@ fn traced(line: &str) -> Option<(&str, Vec<PathBuf>)> {
     // With `-f`, each line starts with the id of the process that called.
     let line = line.trim_start_matches(|c: char| c.is_ascii_digit() || c == ' ');
     let (name, rest) = line.split_once('(')?;
-    let (mut rest, _) = rest.rsplit_once(") = ")?;
+    // Spaces come before the `=` of a short call.
+    let (rest, _) = rest.rsplit_once(" = ")?;
+    let mut rest = rest.trim_end().strip_suffix(')')?;
     let mut paths = Vec::new();
     let mut dir: Option<PathBuf> = None;
     while let Some(at) = rest.find(['<', '"']) {

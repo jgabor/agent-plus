@@ -15,7 +15,7 @@ use common::linted::{
     HIDDEN, MAX_FILE, Scratch, cached, lines, numbered, padded, paragraph, printed, skill_md,
     snapshot, unreadable_by_link, unreadable_in_hidden,
 };
-use common::{mkfifo, open_once_read, stderr};
+use common::{mkfifo, open_once_read, repo, stderr};
 
 // spec(ap check): `ap check [--strict] [dir]` checks the agent in `dir` in one pass, without building it, and changes nothing.
 // spec(ap check): **Format.** What `ap fmt --check` finds, printed as `ap fmt --check` prints it.
@@ -809,6 +809,73 @@ fn a_skill_past_the_size_that_claude_code_never_loads_gets_the_build_s_warning()
         let mut build = printed(&scratch.ap(&["build", "--strict"]), 1);
         build.sort();
         assert_eq!(build, shown(""), "{line}");
+    }
+}
+
+/// Claude Code names a skill by its `name`, and not by its folder, when it is
+/// the plugin itself, or in a folder that `plugin.json` names. The skills of
+/// `both` differ only in their names, so the pack holds one as a delta.
+// spec(ap check): **Contract.** Each error and warning that `ap build` gives for the Agentfile, its lockfile, and the files its lines name, in the same words, found without building, for what `ap check` can read.
+// spec(ap check): A file past the size that `ap lint` reads gets what `ap lint` gives it, and no contract finding, except `ap build`'s warning of a skill that the harness never loads because its `SKILL.md` is too long.
+#[test]
+fn a_plugin_s_own_skill_past_the_size_has_the_name_that_the_build_gives_it() {
+    let scratch = Scratch::new("own-name");
+    let of = |name: &str| padded(skill_md(name, ""), MAX_FILE + 1);
+    let (deploy, first, second) = (of("deploy"), of("first"), of("second"));
+    let files = [
+        (
+            "folder/.claude-plugin/plugin.json",
+            "{\"name\":\"tools\"}\n",
+        ),
+        ("folder/SKILL.md", &*deploy),
+        (
+            "both/.claude-plugin/plugin.json",
+            "{\"name\":\"tools\",\"skills\":[\"./one\",\"./two\"]}\n",
+        ),
+        ("both/one/SKILL.md", &first),
+        ("both/two/SKILL.md", &second),
+    ];
+    scratch.write(&files);
+    let url = "https://github.com/skillful/own";
+    let commit = &cached(&scratch, url, &[&files], false)[0];
+    let lock = format!("LOCK 1\nSOURCE {url} main refs/heads/main {commit}\n");
+    scratch.write(&[("Agentfile.lock", &lock)]);
+    let bare = scratch.home().join(".cache/ap/git").join(commit);
+    let deltas = |path: &str| {
+        let object = format!("{commit}:{path}");
+        let format = "--batch-check=%(deltabase)";
+        let base = repo::run_with(&bare, &["cat-file", format], object.as_bytes());
+        base != "0".repeat(40)
+    };
+    assert!(deltas("both/one/SKILL.md") || deltas("both/two/SKILL.md"));
+
+    let here = format!("{}/", scratch.agent().display());
+    for (folder, skills) in [
+        ("folder", &[("SKILL.md", "deploy")][..]),
+        (
+            "both",
+            &[("one/SKILL.md", "first"), ("two/SKILL.md", "second")],
+        ),
+    ] {
+        for (line, at) in [
+            (format!("PLUGIN ./{folder}"), &*here),
+            (format!("PLUGIN skillful/own/{folder}@main"), ""),
+        ] {
+            scratch.write(&[("Agentfile", &format!("AGENT claude\n\n{line}\n"))]);
+            let shown = |level: &str| -> Vec<String> {
+                let shown = |(path, name): &(&str, &str)| {
+                    format!(
+                        "Agentfile:3: {level}{at}{folder}/{path}: it is over {MAX_FILE} bytes, so \
+                         Claude Code never loads the skill `{name}` of the plugin `tools`"
+                    )
+                };
+                skills.iter().map(shown).collect()
+            };
+            let build = printed(&scratch.ap(&["build", "--strict"]), 1);
+            assert_eq!(build, shown(""), "{line}");
+            let check = printed(&scratch.ap(&["check"]), 0);
+            assert_eq!(check, shown("warning: "), "{line}");
+        }
     }
 }
 

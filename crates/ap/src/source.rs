@@ -1760,7 +1760,8 @@ impl Skills {
     /// index larger than `limit` bytes is read. A `SKILL.md` blob past `limit`
     /// is recorded as past the size in [`Skills::texts`] for `ap lint` without
     /// inflating it, and left out of [`Skills::names`] and the duplicate-name
-    /// check; any other object or pack index past `limit` fails with
+    /// check, and its only warning is that it is too long for the harness; any
+    /// other object or pack index past `limit` fails with
     /// [`crate::add::past_size`].
     pub fn read_limited(
         remote: &agentfile::Remote,
@@ -1865,6 +1866,8 @@ impl Skills {
             }
         }
         let mut read_mds = read_mds.into_inner();
+        let size = |path: &str| read_mds[path].1;
+        let warnings = crate::add::skill_warnings(&mut found, None, harness, at, size, limit);
         let mut texts = Vec::with_capacity(found.len());
         let mut kept = Vec::with_capacity(found.len());
         let mut kept_installed = 0;
@@ -1883,8 +1886,6 @@ impl Skills {
             }
         }
         crate::add::one_name_each(&kept, &shown)?;
-        let size = |path: &str| read_mds[path].1;
-        let warnings = crate::add::skill_warnings(&mut kept, None, harness, at, size);
         let allowed_tools = kept
             .iter()
             .filter_map(|one| {

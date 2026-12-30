@@ -1724,8 +1724,8 @@ pub struct Skills {
     warnings: Vec<String>,
     /// The bare repository the fetch wrote.
     fetched: PathBuf,
-    /// The harness's skills directory, where the layer puts them.
-    skills: String,
+    /// The harness, whose skills directory the layer puts them in.
+    harness: Harness,
     /// What the layer is keyed by: the URL, the commit, the subdirectory,
     /// the names, and whether your credentials fetched it.
     key: String,
@@ -1908,8 +1908,13 @@ impl Skills {
         let skills = crate::adapter::skills(harness);
         let credentials = [u8::from(credentials)];
         let count = (names.len() as u64).to_le_bytes();
+        // The layer isn't what the commit has when `ap` changes a skill's text.
+        let kind: &[u8] = match crate::adapter::names_skills(harness) {
+            true => b"SKILL with its folder",
+            false => b"SKILL",
+        };
         let fields: [&[u8]; 7] = [
-            b"SKILL",
+            kind,
             remote.repository.as_bytes(),
             &commit.0,
             subdirectory.as_bytes(),
@@ -1926,7 +1931,7 @@ impl Skills {
             allowed_tools,
             warnings,
             fetched: fetched.to_path_buf(),
-            skills: skills.to_string(),
+            harness,
             key: key(fields),
         })
     }
@@ -1962,21 +1967,34 @@ impl Skills {
     }
 
     /// The layer as an uncompressed EROFS image: each skill's directory, as
-    /// `git checkout` writes it, under its name in the skills directory, all
-    /// owned by `agent`. It reads no object larger than [`MAX_OBJECT`], and
-    /// fails when the layer would take more than [`MAX_BLOCKS`], with an
-    /// error that names the source's repository.
+    /// `git checkout` writes it, but for what [`crate::adapter::name_skill`]
+    /// does, under its name in the skills directory, all owned by `agent`. It
+    /// reads no object larger than [`MAX_OBJECT`], and fails when the layer
+    /// would take more than [`MAX_BLOCKS`], with an error that names the
+    /// source's repository.
     pub fn image(&self) -> io::Result<Vec<u8>> {
         let repository = Repository::at(&self.fetched).with_limit(MAX_OBJECT);
+        let skills = crate::adapter::skills(self.harness);
         let mut placed = BTreeMap::new();
         let mut layer = Layer::new(MAX_BLOCKS, "the skills would take");
         let place = || {
             for (name, tree) in &self.found {
                 layer.take(0)?;
-                let node = erofs::Node::Dir(worktree(&repository, tree, 0, 0, &mut layer)?);
-                placed.insert(name.as_bytes().to_vec(), node);
+                let mut skill = worktree(&repository, tree, 0, 0, &mut layer)?;
+                if crate::adapter::names_skills(self.harness)
+                    && let Some(node) = skill.entries.get_mut(&b"SKILL.md"[..])
+                    && let erofs::Node::File(md) = node
+                {
+                    let mut text = Vec::new();
+                    md.content.read_to_end(&mut text)?;
+                    crate::adapter::name_skill(&format!("{skills}/{name}"), &mut text);
+                    let longer = blocks(text.len() as u64).saturating_sub(blocks(md.size));
+                    layer.take_blocks(longer)?;
+                    *node = file(md.mode, text);
+                }
+                placed.insert(name.as_bytes().to_vec(), erofs::Node::Dir(skill));
             }
-            image_at(&self.skills, dir(placed))
+            image_at(skills, dir(placed))
         };
         place()
             .map_err(|error| io::Error::new(error.kind(), format!("{}: {error}", self.repository)))

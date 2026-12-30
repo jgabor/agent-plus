@@ -551,6 +551,12 @@ pub fn plugin_root(name: &str) -> String {
     format!("{PLUGINS}/{}", plugin_dir(name))
 }
 
+/// The data directory in the guest of the plugin named `name`, which
+/// Antigravity 1.5.30 makes for each plugin when it starts.
+pub fn plugin_data(name: &str) -> String {
+    format!("/home/agent/.gemini/antigravity-cli/plugin_data/{name}")
+}
+
 /// Where Antigravity reads the MCP servers of the plugin named `name`.
 pub fn plugin_mcp_config(name: &str) -> String {
     format!("{}/mcp_config.json", plugin_root(name))

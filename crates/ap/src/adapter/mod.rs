@@ -196,13 +196,39 @@ pub fn driver(settings: &agentfile::Settings, version: &str, auth: Option<Auth>)
 
 /// The directory where `harness` reads skills, from SPEC.md's SKILL
 /// section. Skills are in the Agent Skills format for every harness, so a
-/// `SKILL` layer puts each one there as it is.
+/// `SKILL` layer puts each one there as it is, but for what [`name_skill`]
+/// does.
 pub fn skills(harness: Harness) -> &'static str {
     match harness {
         Harness::Claude => claude::SKILLS,
         Harness::Codex => codex::SKILLS,
         Harness::Antigravity => antigravity::SKILLS,
         Harness::OpenCode => opencode::SKILLS,
+    }
+}
+
+/// Whether `ap` puts a skill's folder in its text for `harness`, with
+/// [`name_skill`]. Claude Code 2.1.323 does that itself, and Antigravity 1.5.30
+/// gives the model the text as written.
+pub fn names_skills(harness: Harness) -> bool {
+    harness == Harness::Antigravity
+}
+
+/// Puts `folder`, a skill's folder in the guest, in place of
+/// `${CLAUDE_SKILL_DIR}` in `text`, its `SKILL.md`.
+pub fn name_skill(folder: &str, text: &mut Vec<u8>) {
+    rewrite(text, |written| {
+        written.replace("${CLAUDE_SKILL_DIR}", folder)
+    });
+}
+
+/// Replaces `text` with what `to` makes of it, and leaves its bytes alone when
+/// that is the same.
+fn rewrite(text: &mut Vec<u8>, to: impl FnOnce(&str) -> String) {
+    let written = String::from_utf8_lossy(text);
+    let new = to(&written);
+    if new != written {
+        *text = new.into_bytes();
     }
 }
 

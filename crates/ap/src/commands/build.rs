@@ -1140,27 +1140,35 @@ fn build(args: &Args) -> Result<(String, Vec<String>), String> {
 const NAME_RULE: &str = "A name is 1 to 63 lowercase letters, digits, and `-`, starting and ending with a letter or digit";
 
 /// Writes the lockfile as a build goes on. Dropping it puts back what the
-/// first write replaced, unless the build is done and took that away.
+/// writes replaced, unless something else changed the file since the last one,
+/// or the build is done and took that away.
 struct Lockfile<'a> {
     path: &'a Path,
-    /// What the file held before the first write.
-    before: Option<String>,
+    /// The text to put back, and the text that the last write left.
+    before: Option<(String, String)>,
 }
 
 impl Lockfile<'_> {
     fn write(&mut self, lock: &Lock) -> Result<(), String> {
-        if self.before.is_none() {
-            let before = fs::read_to_string(self.path)
-                .map_err(|error| failed(format_args!("{}: {error}", self.path.display())))?;
-            self.before = Some(before);
-        }
-        lock.write(self.path).map_err(failed)
+        let now = fs::read_to_string(self.path)
+            .map_err(|error| failed(format_args!("{}: {error}", self.path.display())))?;
+        let text = lock.text();
+        lock::write(self.path, &text).map_err(failed)?;
+        let before = match self.before.take() {
+            Some((before, written)) if written == now => before,
+            // The first write, or something else changed the file since.
+            _ => now,
+        };
+        self.before = Some((before, text));
+        Ok(())
     }
 }
 
 impl Drop for Lockfile<'_> {
     fn drop(&mut self) {
-        if let Some(before) = &self.before {
+        if let Some((before, written)) = &self.before
+            && fs::read_to_string(self.path).is_ok_and(|now| now == *written)
+        {
             // The build already failed, and says why.
             let _ = lock::write(self.path, before);
         }
@@ -3979,6 +3987,36 @@ mod tests {
             level: Level::Warning,
             message: format!("not checked: {why}"),
         }
+    }
+
+    /// A build that fails puts back what was there before it wrote, or what
+    /// something else put there between two of its writes.
+    #[test]
+    fn a_failed_build_puts_back_what_its_last_change_replaced() {
+        let root = scratch("lockfile-back");
+        let path = root.join("Agentfile.lock");
+        for changed in [None, Some("pulled")] {
+            fs::write(&path, "before").unwrap();
+            let mut lockfile = Lockfile {
+                path: &path,
+                before: None,
+            };
+            let mut lock = Lock::default();
+            lockfile.write(&lock).unwrap();
+            if let Some(text) = changed {
+                fs::write(&path, text).unwrap();
+            }
+            lock.model = Some(lock::Model {
+                name: None,
+                resolved: "claude-opus-5-5".to_string(),
+            });
+            lockfile.write(&lock).unwrap();
+            assert_eq!(fs::read_to_string(&path).unwrap(), lock.text());
+            drop(lockfile);
+            let left = fs::read_to_string(&path).unwrap();
+            assert_eq!(left, changed.unwrap_or("before"));
+        }
+        fs::remove_dir_all(&root).unwrap();
     }
 
     const COMMIT: &str = "5f0c6e1b2a3d4c5b6a7f8e9d0c1b2a3f4e5d6c7b";

@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 use std::io;
 
+use agentfile::Harness;
 use extensions::skill::{self, Error, MAX_FRONT_MATTER, Problem, Skill};
 
 /// A tree of files, by path.
@@ -120,6 +121,73 @@ fn names_skip_a_broken_skill_they_leave_out() {
         }
         other => panic!("expected the broken skill, got {other:?}"),
     }
+}
+
+// spec(SKILL under Claude Code): `ap` installs such a skill under its folder's name as written, because Claude Code names it that.
+// spec(SKILL under Claude Code): Such a skill stays an error when Claude Code loads none from a folder with its name, which is one with a character that you can't see but a space, with a space at either end or two in a row, or that Claude Code keeps for skills from claude.ai, such as `Synced` and `anthropic-skills`.
+#[test]
+fn claude_code_loads_a_broken_skill_by_its_folder_name_as_written() {
+    let text = "---\nname: Else Where\ndescription: d\nallowed-tools: [Read]\n---\n";
+    let read = |harness, folder: &str| {
+        let file = format!("{folder}/SKILL.md");
+        skill::find_for(harness, None, "top", [&*file], &[folder], |_| {
+            Ok(text.as_bytes())
+        })
+    };
+    let refused = |harness, folder: &str| match read(harness, folder) {
+        Err(Error::Invalid { path, problem }) => {
+            assert_eq!(path, format!("{folder}/SKILL.md"));
+            assert_eq!(problem, Problem::NotText("allowed-tools"));
+        }
+        other => panic!("{folder:?} for {harness:?}: {other:?}"),
+    };
+    // Claude Code 2.1.323 was run with a skill in a folder of each name.
+    for folder in [
+        "a",
+        "My.Skill",
+        "with one space",
+        "\u{e9}\u{1f600}",
+        "e\u{301}",
+        ".hidden",
+        "a:b",
+        "-",
+        "$(x)",
+        "...",
+        "synced-x",
+        "synced:x",
+        ".synced",
+        "claude.ai:x",
+    ] {
+        let found = read(Harness::Claude, folder).unwrap();
+        assert_eq!(names(&found), [(folder, folder)]);
+        assert_eq!(found[0].fault, Some(Problem::NotText("allowed-tools")));
+        assert_eq!(found[0].allowed_tools(), ["Read"]);
+        refused(Harness::Codex, folder);
+    }
+    for folder in [
+        " a",
+        "a ",
+        "a  b",
+        "a\nb",
+        "a\tb",
+        "a\u{1b}[31m",
+        "a\u{a0}b",
+        "a\u{200b}b",
+        "a\u{202e}b",
+        "a\u{2800}b",
+        "synced",
+        "Synced",
+        "synced.",
+        "anthropic-skills",
+        "Anthropic-Skills:a",
+    ] {
+        refused(Harness::Claude, folder);
+    }
+    // The root of a source at `/` has no name.
+    let nameless = skill::find_for(Harness::Claude, None, "", ["SKILL.md"], &[], |_| {
+        Ok(text.as_bytes())
+    });
+    assert!(matches!(nameless, Err(Error::Invalid { .. })));
 }
 
 #[test]

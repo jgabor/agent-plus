@@ -2229,8 +2229,6 @@ fn plan(
     // Allowed tools of each component that the harness takes, checked against
     // registered MCP servers and `ap`'s own offered tools once all lines are read.
     let mut tool_checks: Vec<ToolCheck> = Vec::new();
-    let skills = ap::adapter::skills(settings.agent.harness);
-    let nested = ap::adapter::nested_skills(settings.agent.harness);
     let mut left_out = None;
     for skill in &sources.skill {
         let (content, found, key) = match &skill.source {
@@ -2244,8 +2242,7 @@ fn plan(
                         path,
                         &skill.names,
                         &host,
-                        skills,
-                        nested,
+                        settings.agent.harness,
                         resolved.limit(),
                     )
                 });
@@ -2302,12 +2299,14 @@ fn plan(
                     &skill.names,
                     locked.credentials,
                     &fetched,
-                    (skills, nested),
+                    settings.agent.harness,
                     resolved.limit(),
                 );
                 match read {
                     Ok(read) => {
                         resolved.skills(skill.line, settings.agent.harness, None, read.texts());
+                        let warned = read.warnings().iter();
+                        warnings.extend(warned.map(|w| fail(skill.line, w.clone())));
                         for (name, file, tools) in read.allowed_tools() {
                             if ap::adapter::unloaded(settings.agent.harness, name).is_none() {
                                 tool_checks.push(ToolCheck {

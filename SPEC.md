@@ -2805,6 +2805,9 @@ SKILL ./skills/my-skill
   more than 256 skills from a remote `SKILL`.
   <!-- waived: pointer -->
 - [Sources](#sources) has the limits on every remote source.
+- A skill that breaks the Agent Skills specification is an error that names its
+  `SKILL.md`, except as [SKILL under Claude Code](#skill-under-claude-code)
+  says.
 - The adapter writes skills to the harness's skills directory.
   <!-- waived: pointer -->
 - [PLUGIN](#plugin) says which tools that a skill allows get a build warning.
@@ -4704,6 +4707,15 @@ subscription sign-in, and it needs the host `bridge.claudeusercontent.com`.
 
 - Under `AGENT claude`, a skill named `synced` produces a build warning that
   names it, because Claude Code skips it, and is still installed.
+- Under `AGENT claude`, a skill that breaks the Agent Skills specification gets
+  a build warning, which names the skill and what is wrong, and `ap` installs
+  the skill, because Claude Code loads it.
+- `ap` installs such a skill under its folder's name as written, because Claude
+  Code names it that.
+- Such a skill stays an error when Claude Code loads none from a folder with its
+  name, which is one with a character that you can't see but a space, with a
+  space at either end or two in a row, or that Claude Code keeps for skills from
+  claude.ai, such as `Synced` and `anthropic-skills`.
 
 #### MCP under Claude Code
 

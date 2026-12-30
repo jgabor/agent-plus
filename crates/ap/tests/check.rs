@@ -226,7 +226,7 @@ fn each_finding_and_not_checked_warning_is_printed_once_in_its_first_part() {
         (
             "Agentfile",
             &format!(
-                "agent claude\n\
+                "agent codex:0.171.0\n\
                  SYSTEM {o}\n\
                  SKILL ./broken\n\
                  SKILL skillful/skills/alpha@main\n\
@@ -363,7 +363,7 @@ fn exit_status_and_strict_mode() {
 
     // Lint error alone (deduplicated out of contract): 1 plain, 1 strict.
     scratch.write(&[
-        ("Agentfile", "AGENT claude\nSKILL ./broken\n"),
+        ("Agentfile", "AGENT codex:0.171.0\nSKILL ./broken\n"),
         ("broken/SKILL.md", "# No front matter\n"),
     ]);
     let plain = scratch.ap(&["check"]);
@@ -654,8 +654,8 @@ fn files_past_the_size_get_lint_findings_and_no_contract_finding() {
         ]
     );
 
-    // 3. So does the oversized `SKILL.md` of a plugin that breaks the Agent
-    // Skills specification.
+    // 3. So does an oversized `SKILL.md` that breaks the Agent Skills
+    // specification, from a plugin or a `SKILL`.
     let scratch = Scratch::new("past-plugin");
     let big_broken = padded(
         "---\nname: big\ndescription: d\nallowed-tools: [Read]\n---\n".to_string(),
@@ -669,10 +669,15 @@ fn files_past_the_size_get_lint_findings_and_no_contract_finding() {
         ),
         ("tools/skills/big/SKILL.md", &big_broken),
     ]);
-    let lint = printed(&scratch.ap(&["lint"]), 0);
-    assert_eq!(lint.len(), 1, "{lint:?}");
-    assert!(lint[0].starts_with("Agentfile:2: warning: skill-size: "));
-    assert_eq!(printed(&scratch.ap(&["check"]), 0), lint);
+    let check_size_only = || {
+        let lint = printed(&scratch.ap(&["lint"]), 0);
+        assert_eq!(lint.len(), 1, "{lint:?}");
+        assert!(lint[0].starts_with("Agentfile:2: warning: skill-size: "));
+        assert_eq!(printed(&scratch.ap(&["check"]), 0), lint);
+    };
+    check_size_only();
+    scratch.write(&[("Agentfile", "AGENT claude\nSKILL ./tools/skills\n")]);
+    check_size_only();
 
     // 4. Under Codex, an oversized `.mcp.json` with an SSE server gets only
     // `not checked`, and no Codex SSE contract warning.

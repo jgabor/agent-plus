@@ -41,6 +41,9 @@ SKILL ./skills/my-skill
   names you give limit the set.
 - With `AGENT claude`, a skill named `synced` gets a build warning,
   because Claude Code skips it. It is installed all the same.
+- With `AGENT claude`, a skill that breaks the Agent Skills specification
+  gets a build warning, and is installed under its folder's name, because
+  Claude Code loads it.
 - With `AGENT codex`, each `SKILL.md` inside a skill, no more than 6
   folders below the skills directory and in no hidden folder, is checked
   as a skill of its own, because Codex lists it as one.
@@ -59,10 +62,15 @@ Without names, `SKILL` installs every skill under `<source>`.
 - two skills, or a skill and another component, that the harness shows by
   the same name, from any `PLUGIN`, `SKILL`, or `MCP` (see
   [`PLUGIN`](plugin.md#names))
+- a skill that breaks the Agent Skills specification. The error names its
+  `SKILL.md`. With `AGENT claude`, it is an error only when Claude Code
+  loads no skill from a folder with that name, such as `Synced`, or one with
+  two spaces in a row.
 - with `AGENT codex`, an invalid `SKILL.md` inside a skill
 - with `AGENT opencode`, a skill with the name of a plugin that has skills,
   because its folder would hide that plugin's skills
-- with `AGENT claude` and `ap build --strict`, a skill named `synced`
+- with `AGENT claude` and `ap build --strict`, a skill named `synced`, or
+  any that gets a warning because it breaks the specification
 
 A remote source fails the build, with an error that names it, when:
 

@@ -147,8 +147,10 @@ ap build ~/agents/helper
   Codex or Antigravity, or a hook under OpenCode, is a build warning that
   names it. `ap build --strict` makes each warning an error.
 - **Errors.** A broken component, such as a skill that breaks the Agent
-  Skills specification, is an error that names its file. So are two
-  components that the harness would show by the same name.
+  Skills specification, is an error that names its file. With
+  `AGENT claude`, a skill that Claude Code loads all the same gets a build
+  warning instead. Two components that the harness would show by the same
+  name are an error too.
 
 A new `PLUGIN`, `SKILL`, or `MCP` line needs no approval of its own,
 unless its source is private, or a local path outside the Agentfile's

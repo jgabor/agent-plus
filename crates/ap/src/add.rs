@@ -232,21 +232,19 @@ impl Layer {
 
     /// Reads the skills that `SKILL <source> <names>` installs, from the
     /// directory `host`, which the caller resolved from the local `source`
-    /// as written, and puts each one in `skills`, the harness's skills
-    /// directory, under its name. The directory is captured as
-    /// [`Layer::read`] captures one for `ADD`, and its skills are found as
-    /// SPEC.md's `SKILL` says. With `nested`, which
-    /// [`crate::adapter::nested_skills`] gives, each `SKILL.md` file that
+    /// as written, and puts each one in the skills directory of `harness`,
+    /// under its name. The directory is captured as [`Layer::read`] captures
+    /// one for `ADD`, and its skills are found as SPEC.md's `SKILL` says. When
+    /// [`crate::adapter::nested_skills`] says so, each `SKILL.md` file that
     /// Codex lists inside one is read as a skill too, after the ones it
     /// installs. Two skills in it with one name are an error.
     pub fn skills(
         source: &str,
         names: &[String],
         host: &HostPath,
-        skills: &str,
-        nested: bool,
+        harness: Harness,
     ) -> io::Result<(Layer, Vec<extensions::skill::Skill>)> {
-        Layer::skills_limited(source, names, host, skills, nested, None)
+        Layer::skills_limited(source, names, host, harness, None)
     }
 
     /// As [`Layer::skills`], except that with `limit` set, only `.gitignore`
@@ -258,11 +256,11 @@ impl Layer {
         source: &str,
         names: &[String],
         host: &HostPath,
-        skills: &str,
-        nested: bool,
+        harness: Harness,
         limit: Option<usize>,
     ) -> io::Result<(Layer, Vec<extensions::skill::Skill>)> {
         let shown = host.path().display().to_string();
+        let at = |path: &str| host.path().join(path).display().to_string();
         let (walk, mode, mut entries) = source_dir(host, limit)?;
         let (found, installed, texts) = {
             let mut files = BTreeMap::new();
@@ -271,14 +269,13 @@ impl Layer {
             let root = (host.path().file_name())
                 .map_or(String::new(), |name| name.to_string_lossy().into_owned());
             let asked: Vec<&str> = names.iter().map(String::as_str).collect();
-            let found =
-                extensions::skill::find(&root, files.keys().map(String::as_str), &asked, |path| {
-                    reader.open(path, true)
-                });
-            let at = |path: &str| host.path().join(path).display().to_string();
+            let paths = files.keys().map(String::as_str);
+            let found = extensions::skill::find_for(harness, None, &root, paths, &asked, |path| {
+                reader.open(path, true)
+            });
             let mut found = read_skills(found, &shown, at)?;
             let installed = found.len();
-            if nested {
+            if crate::adapter::nested_skills(harness) {
                 for index in 0..installed {
                     let directory = found[index].directory.clone();
                     found.extend(nested_skills(
@@ -314,11 +311,14 @@ impl Layer {
             };
             placed.insert(one.name.as_bytes().to_vec(), entry);
         }
+        let skills = crate::adapter::skills(harness);
         let mut layer = Layer::new(walk, skills, Some(Entry::Dir(PARENT, placed)), |hash| {
             field(hash, b"SKILL");
             field(hash, source.as_bytes());
             field_each(hash, names);
         });
+        let broken = broken_skills(&found, None, harness, at);
+        layer.warnings.extend(broken);
         layer.texts = texts;
         Ok((layer, found))
     }
@@ -961,17 +961,9 @@ fn place_plugin(
     let within = |one: &extensions::skill::Skill| {
         !reader.past_size(&inside(&extensions::skill::skill_md(&one.directory)))
     };
-    for skill in plugin.skills.iter().filter(|skill| within(skill)) {
-        if let Some(fault) = &skill.fault {
-            plugins.warnings.push(format!(
-                "{}: {fault}. `ap` installs the skill `{}` of the plugin `{}`, because {} loads it",
-                at(&inside(&extensions::skill::skill_md(&skill.directory))),
-                skill.name,
-                plugin.name,
-                crate::adapter::name(harness)
-            ));
-        }
-    }
+    let sized = plugin.skills.iter().filter(|skill| within(skill));
+    let broken = broken_skills(sized, Some(&plugin.name), harness, |path| at(&inside(path)));
+    plugins.warnings.extend(broken);
     let as_written = |path: &str| bytes(path, true);
     let mut plugin_texts = texts(&plugin.skills, as_written);
     let mut component_files = BTreeMap::new();
@@ -1347,7 +1339,7 @@ fn texts<'a>(
         .collect()
 }
 
-/// The skills that [`extensions::skill::find`] found in the tree shown as
+/// The skills that [`extensions::skill::find_for`] found in the tree shown as
 /// `shown`, or its error, with each path in the tree as `at` shows it.
 pub fn read_skills(
     found: Result<Vec<extensions::skill::Skill>, extensions::skill::Error>,
@@ -1363,6 +1355,28 @@ pub fn read_skills(
         Error::Invalid { path, problem } => io::Error::other(format!("{}: {problem}", at(&path))),
         error => io::Error::other(format!("{shown}: {error}")),
     })
+}
+
+/// The warning for each of `skills`, those of `plugin` if it names one, that
+/// breaks the Agent Skills specification, and that `harness` loads all the
+/// same. `at` shows a path in the tree they were found in.
+pub fn broken_skills<'a>(
+    skills: impl IntoIterator<Item = &'a extensions::skill::Skill>,
+    plugin: Option<&str>,
+    harness: Harness,
+    at: impl Fn(&str) -> String,
+) -> Vec<String> {
+    let of = plugin.map_or(String::new(), |plugin| format!(" of the plugin `{plugin}`"));
+    let warning = |skill: &extensions::skill::Skill| {
+        let fault = skill.fault.as_ref()?;
+        Some(format!(
+            "{}: {fault}. `ap` installs the skill `{}`{of}, because {} loads it",
+            at(&extensions::skill::skill_md(&skill.directory)),
+            skill.name,
+            crate::adapter::name(harness)
+        ))
+    };
+    skills.into_iter().filter_map(warning).collect()
 }
 
 /// An error when two of the skills `found` in the tree shown as `shown`

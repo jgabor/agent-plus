@@ -61,10 +61,7 @@ pub const LOGIN_STATE: &str = "/home/agent/.claude/.claude.json";
 /// The directory Claude Code 2.1.323 makes as its lock while it saves
 /// [`LOGIN_STATE`].
 const LOGIN_STATE_LOCK: &str = "/home/agent/.claude/.claude.json.lock";
-/// The skill name Claude Code keeps for the skills it downloads from
-/// claude.ai, so it skips a skill you author with it, as
-/// <https://code.claude.com/docs/en/skills> says.
-pub const SYNCED: &str = "synced";
+pub use extensions::skill::CLAUDE_SYNCED as SYNCED;
 /// Where Claude Code keeps each session's files, in a directory for the
 /// working directory, appended in place, from SPEC.md's `PERSIST` table.
 pub const SESSIONS: &str = "/home/agent/.claude/projects";

@@ -11,12 +11,12 @@
 //! The two processes speak in messages framed as a run's processes frame
 //! theirs, on the session process's standard input and output. It first
 //! sends that the run started, with the run's name, the `POLICY` approved
-//! for its image, and its shares, or why it started nothing. Then it sends
-//! each of the harness's ACP messages and each call of an agent that its
-//! guest makes, and last, how the run ended. The other way go the client's
-//! ACP messages for the harness, the answer to each call, and a stop. The
-//! end of its input stops the run too, so a client that dies leaves no VM
-//! running.
+//! for its image, where its agent's credential comes from, and its shares, or
+//! why it started nothing. Then it sends each of the harness's ACP messages
+//! and each call of an agent that its guest makes, and last, how the run
+//! ended. The other way go the client's ACP messages for the harness, the
+//! answer to each call, and a stop. The end of its input stops the run too,
+//! so a client that dies leaves no VM running.
 //!
 //! A run that an agent called is a session whose client is the `ap` process
 //! of its chain's first run, which answers its calls, and asks you its

@@ -797,9 +797,28 @@ pub fn translate(harness: Harness, plugin: &Plugin) -> Result<Rendering, String>
         if some_taken && handlers.is_some_and(<[Value]>::is_empty) {
             continue;
         }
-        match events.iter_mut().find(|(seen, _)| *seen == event) {
-            Some((_, groups)) => groups.push(group),
-            None => events.push((event, vec![group])),
+        // Antigravity 1.5.30 runs a `PostToolUse` hook after a tool that failed
+        // too. Claude Code 2.1.323 has `PostToolUseFailure` for that, with the
+        // same matchers. Codex 0.171.0 has no such event, and counts a command
+        // as a tool that worked, whatever its exit code, as
+        // `ExecCommandToolOutput` in `codex-rs/core/src/tools/context.rs` says.
+        let after_tool = plugin.format == Format::Antigravity && event == "PostToolUse";
+        let on: &[&str] = match harness {
+            Harness::Claude if after_tool => &["PostToolUse", "PostToolUseFailure"],
+            _ => &[event],
+        };
+        let matcher = group.get("matcher").and_then(Value::as_str);
+        if harness == Harness::Codex && after_tool && matcher != Some("Bash") {
+            warn(format!(
+                "{shown} runs `{event}` hooks after a command that fails, but not after any other \
+                 tool that fails, so the plugin `{name}`'s don't run then"
+            ));
+        }
+        for &event in on {
+            match events.iter_mut().find(|(seen, _)| *seen == event) {
+                Some((_, groups)) => groups.push(group.clone()),
+                None => events.push((event, vec![group.clone()])),
+            }
         }
     }
     // Claude Code and Codex write a tool's hook `tool_name` and `tool_input`,

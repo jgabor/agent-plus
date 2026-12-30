@@ -283,6 +283,18 @@ struct Node {
     /// another server took its path away. If that server renamed the file,
     /// the new name shows another number.
     number: Option<u64>,
+    /// What a directory was when the agent removed it, or renamed another
+    /// over it, because a process can still work in it or have it open.
+    removed: Option<Box<Removed>>,
+}
+
+/// A directory that the agent removed.
+struct Removed {
+    /// Its attributes, as the guest sees them. Yours can still change on the
+    /// host.
+    stat: libc::stat,
+    /// The directory, held so that the host gives its inode to no other.
+    _held: View,
 }
 
 /// One entry of a directory listing.
@@ -1570,6 +1582,7 @@ impl Cow {
                     path: Some(Vec::new()),
                     lookups: 1,
                     number: None,
+                    removed: None,
                 },
             )]),
             paths: BTreeMap::from([(Vec::new(), ROOT)]),
@@ -2338,6 +2351,7 @@ impl Cow {
                         path: Some(path),
                         lookups: 1,
                         number: None,
+                        removed: None,
                     },
                 );
                 node
@@ -2378,7 +2392,8 @@ impl Cow {
     /// The attributes of `node`. An `fstat` in the guest names no handle, so
     /// a node that has your file open is that file, and a file share's node
     /// is its file even once your host replaced it. A node that is gone is
-    /// the agent's copy that any handle on it holds open.
+    /// the directory that the agent removed, or its copy that any handle on
+    /// it holds open.
     fn getattr(&self, node: u64) -> Answer {
         if let Some(fd) = self.reading(node) {
             let stat = sys::fstat(fd.as_fd()).map_err(errno)?;
@@ -2395,6 +2410,10 @@ impl Cow {
                 Ok(attr_out(&self.numbered(stat)?, self.owner))
             }
             Err(libc::ENOENT) => {
+                let found = self.nodes.get(&node);
+                if let Some(removed) = found.and_then(|found| found.removed.as_ref()) {
+                    return Ok(attr_out(&removed.stat, self.owner));
+                }
                 let open = self.handles_on(node).find_map(|(_, handle)| match handle {
                     Handle::File { fd, mode, .. } => Some((fd, *mode)),
                     Handle::Dir { .. } => None,
@@ -2802,6 +2821,30 @@ impl Cow {
         }
     }
 
+    /// Takes the nodes at `path` and beneath it away from their paths, once
+    /// the agent removed or replaced what was there. If that was a directory,
+    /// which `dir` shows, its node keeps what it was.
+    fn remove_nodes(&mut self, path: &[u8], dir: Option<View>) {
+        let node = self.paths.get(path).copied();
+        self.move_nodes(path, None);
+        let (Some(node), Some(held)) = (node, dir) else {
+            return;
+        };
+        let Ok(host) = held.stat() else { return };
+        let Ok(mut stat) = self.numbered(host) else {
+            return;
+        };
+        stat.st_nlink = 0;
+        if held.entry.is_none() {
+            // Yours is still on the host, and if you rename it, the guest
+            // sees another directory at the new name.
+            (self.inodes.get_mut()).renew((host.st_dev, host.st_ino));
+        }
+        if let Some(found) = self.nodes.get_mut(&node) {
+            found.removed = Some(Box::new(Removed { stat, _held: held }));
+        }
+    }
+
     /// `UNLINK` or `RMDIR`: the name.
     fn remove(&mut self, parent: u64, body: &[u8], dir: bool) -> Answer {
         let name = entry_name(body)?;
@@ -2842,7 +2885,7 @@ impl Cow {
         step();
         self.clear(&path);
         self.entries.insert(path.clone(), Entry::Deleted);
-        self.move_nodes(&path, None);
+        self.remove_nodes(&path, dir.then_some(view));
         Ok(Vec::new())
     }
 
@@ -2967,7 +3010,7 @@ impl Cow {
             self.create_upper(&from, libc::O_WRONLY)?;
             step();
         }
-        self.move_nodes(&into, None);
+        self.remove_nodes(&into, target.filter(|_| source_dir));
         self.move_nodes(&from, Some(&into));
         Ok(Vec::new())
     }

@@ -740,6 +740,13 @@ fn mode_of(guest: &mut Guest, node: u64) -> u32 {
     u32::from_le_bytes(attr[16 + 60..16 + 64].try_into().unwrap())
 }
 
+/// How many names the guest sees `node` have.
+fn links_of(guest: &mut Guest, node: u64) -> u32 {
+    let (error, attr) = guest.call(GETATTR, node, &[0; 16]);
+    assert_eq!(error, 0);
+    u32::from_le_bytes(attr[16 + 64..16 + 68].try_into().unwrap())
+}
+
 #[test]
 fn every_handle_of_a_removed_file_sees_its_mode() {
     let tree = Tree::new("cow-handle-modes");
@@ -1084,6 +1091,66 @@ fn a_file_the_agent_has_open_still_changes_once_it_removes_or_replaces_it() {
     let after = fs::metadata(&yours).unwrap();
     assert_eq!(after.mode(), before.mode());
     assert_eq!(after.mtime(), before.mtime());
+}
+
+// spec(SHARE): In a copy-on-write share, `stat` on a directory that a process works in or has open still describes that directory, with a link count of 0, after the agent removes it or renames another over it.
+#[test]
+fn a_directory_in_use_is_still_described_once_the_agent_removes_or_replaces_it() {
+    let tree = Tree::new("cow-removed-dir-describes");
+    for name in ["yours", "changed", "replaced"] {
+        fs::create_dir(tree.root.join(name)).unwrap();
+    }
+    let mut guest = Guest::cow(&tree.root, &pending(&tree));
+    let [made, over] = [b"made", b"over"].map(|name| guest.mkdir(1, name).unwrap());
+    let [yours, changed, replaced] =
+        ["yours", "changed", "replaced"].map(|name| guest.walk(name).unwrap());
+    assert_eq!(guest.setattr(changed, FATTR_MODE, 0, 0o700), 0);
+    assert_eq!(guest.setattr(changed, FATTR_MTIME, 0, 0), 0);
+    let [other, last] = [&b"other"[..], b"last"].map(|name| guest.mkdir(1, name).unwrap());
+    let handle = guest.opendir(made).unwrap();
+    // The type and mode, the inode number, and the time of the last change.
+    let seen = |guest: &mut Guest, node| {
+        (
+            mode_of(guest, node),
+            guest.inode(node),
+            mtime_of(guest, node),
+        )
+    };
+    let nodes = [made, over, yours, changed, replaced];
+    let before = nodes.map(|node| seen(&mut guest, node));
+    assert_eq!((before[3].0, before[3].2), (S_IFDIR | 0o700, 0));
+
+    for name in ["made", "yours", "changed"] {
+        assert_eq!(guest.remove(RMDIR, 1, name.as_bytes()), 0);
+    }
+    assert_eq!(guest.rename(1, b"other", 1, b"replaced", 0), 0);
+    assert_eq!(guest.rename(1, b"last", 1, b"over", 0), 0);
+    // What is at the name now is another directory, with its own number.
+    let again = guest.mkdir(1, b"made").unwrap();
+    assert_eq!(guest.setattr(again, FATTR_MODE, 0, 0o711), 0);
+    assert_eq!(guest.walk("replaced"), Ok(other));
+    assert_eq!(guest.walk("over"), Ok(last));
+    // Yours is still there, and what becomes of it is no change of the one
+    // that the agent removed.
+    let moved = tree.root.join("moved");
+    fs::rename(tree.root.join("yours"), &moved).unwrap();
+    fs::set_permissions(&moved, fs::Permissions::from_mode(0o750)).unwrap();
+    let moved = guest.walk("moved").unwrap();
+    assert_ne!(guest.inode(moved), before[2].1);
+    assert_eq!(guest.setattr(moved, FATTR_MODE, 0, 0o711), 0);
+    for (node, before) in nodes.into_iter().zip(before) {
+        assert_eq!(seen(&mut guest, node), before);
+        assert_eq!(links_of(&mut guest, node), 0);
+    }
+    assert!(size_of(&mut guest, made, Some(handle)).is_ok());
+    assert_ne!(guest.inode(again), before[0].1);
+    assert_ne!(links_of(&mut guest, again), 0);
+    // Nothing is in it any more, and nothing can be made there.
+    assert_eq!(guest.lookup(made, b"file"), Err(ENOENT));
+    assert_eq!(guest.mkdir(made, b"new"), Err(ENOENT));
+    // Once nothing uses it, nothing describes it.
+    guest.call(FORGET, made, &1u64.to_le_bytes());
+    assert_eq!(size_of(&mut guest, made, None), Err(ESTALE));
 }
 
 #[test]

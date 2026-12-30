@@ -17,6 +17,8 @@
 //!
 //! In a share of kept state, a file that another server renamed takes a number
 //! of no file, because the guest sees another file at the new name.
+//! So does a directory of yours that the agent removed, because you can still
+//! rename it, and a process of the agent's can still be in the one it removed.
 
 use std::collections::{BTreeMap, BTreeSet};
 

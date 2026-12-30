@@ -40,8 +40,8 @@ pub(crate) const CLOCK_SIZE: u64 = PAGE_SIZE;
 const CONSOLE: &str = "console=ttyS0";
 /// The clock of a PC's serial port, which its divisor counts from.
 const SERIAL_CLOCK: u32 = 1_843_200;
-/// The rate of the clock that drives the registers of a PL031, which the
-/// kernel's driver asks for and does nothing with.
+/// The rate of the clock that drives the registers of a PL031. The kernel's
+/// bus code needs the clock to exist, and never reads its rate.
 const BUS_CLOCK_RATE: u32 = 24_000_000;
 /// How much randomness the kernel gets for its own generator, in place of what
 /// a CPU's instruction would give.

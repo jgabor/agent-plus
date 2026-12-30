@@ -6,6 +6,7 @@ use crate::toml::{self, Value};
 use crate::workspace::{self, no_cargo};
 use crate::{Problem, Verdict, gate, group, limit, lock, score};
 use std::collections::{BTreeMap, HashSet};
+use std::env;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -86,7 +87,11 @@ const FETCHES_OS: i64 = 5;
 /// Steps whose agents use an OS tier above `OS minimal`, so a walk that
 /// includes one also checks and hard-links the tree's copies of the upper OS
 /// layers.
-const UPPER_OS: [i64; 2] = [16, 28];
+const UPPER_OS: [i64; 3] = [16, 28, 29];
+/// The step that runs `cargo` on your host, on what an agent changed. It gets
+/// the path of the one that runs `xtask` as `CARGO`, because rustup would find
+/// no toolchain in the step's new home.
+const HOST_CARGO: i64 = 29;
 /// How long a step may run before it is stopped, and fails. The slowest step
 /// takes about a minute, and the longest `timeout` that a step gives one
 /// command is 15 minutes, which this leaves to report its own failure.
@@ -604,6 +609,11 @@ fn run_step(
         .env("PATH", format!("{}:/usr/bin:/bin", bin.display()));
     if let Some((name, key)) = key {
         command.env(name, key);
+    }
+    if step.id == HOST_CARGO
+        && let Some(cargo) = env::var_os("CARGO")
+    {
+        command.env("CARGO", cargo);
     }
     command
         .stdin(Stdio::null())

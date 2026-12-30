@@ -2933,3 +2933,42 @@ fn names_and_paths_too_long_for_your_host_don_t_stop_the_diff() {
         );
     }
 }
+
+/// From #3888: a directory of yours is at a path longer than `PATH_MAX`, with
+/// a `.gitignore` in it that names a file the agent deleted there. The agent's
+/// ordinary change shows, in a plain share and a repository.
+// spec(SHARE): Your `.gitignore` files in the share decide which files are git-ignored, and ones the agent wrote don't.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_directory_of_yours_past_the_longest_path_doesn_t_stop_the_diff() {
+    for repository in [false, true] {
+        let scratch = Scratch::new(&format!("yours-too-long-{repository}"));
+        let share = &scratch.share;
+        if repository {
+            repo::run(share, &["init", "-q"]);
+            repo::commit(share, "README", "hello\n", "start");
+        }
+        let (log, base) = common::ignore_deep(share, base);
+        let (run, pending) = scratch.run("notes", 1);
+        if repository {
+            repo::capture(share, &pending);
+        }
+        write(&pending, "main.rs", 0o644, b"one\n");
+        record(&pending, &base);
+        record(&pending, &format!("DELETE \"{log}\""));
+
+        let output = scratch.ap(&["diff", &run]);
+
+        assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+        assert_eq!(stderr(&output), "");
+        let title = match repository {
+            true => format!("branch ap/notes/{run} would carry 0 commits\n"),
+            false => String::new(),
+        };
+        let file = "diff --git a/main.rs b/main.rs\nnew file mode 100644\n--- /dev/null\n+++ b/main.rs\n@@ -0,0 +1 @@\n+one\n";
+        assert_eq!(
+            stdout(&output),
+            format!("{title}{file}skipped 1 git-ignored file\n")
+        );
+    }
+}

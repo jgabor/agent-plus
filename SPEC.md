@@ -1546,7 +1546,9 @@ powers the VM off if the harness hasn't exited 10 seconds later.
 - If the VM hasn't booted yet, the harness gets `SIGTERM` once it has, and the
   10 seconds count from then. If the VM hasn't booted 60 seconds after the
   stop, `ap stop` powers it off.
-- `ap stop` returns once the VM has stopped.
+- `ap stop` returns once the VM has stopped. If a write of the run's output
+  blocks `ap run` for a second after that, `ap run` leaves the rest out, and
+  exits. `ap logs` still prints it.
 - If the run's `ap run` is suspended, `ap stop` resumes it. It resumes
   nothing else in the job of that `ap run`.
 - Once `ap stop` has reached the run, its `ap run` no longer waits to be in

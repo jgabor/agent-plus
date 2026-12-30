@@ -158,7 +158,7 @@ use ap::approval::{self, Opening};
 use ap::boot::Error;
 use ap::filter::Filter;
 use ap::network::{Hidden, Injection, same_host};
-use ap::output;
+use ap::output::{self, Leaving};
 use ap::paths::{self, HostPath, NewFile};
 use ap::pending::Symlinks;
 use ap::runs::{self, End, FromRun, LayerName};
@@ -409,7 +409,7 @@ pub fn run(args: &Args) -> u8 {
 /// `ap`'s own, and sends the client how the run ended.
 pub fn session(args: &[OsString]) -> u8 {
     let (input, mut output) = match take_standard_streams() {
-        Ok(streams) => streams,
+        Ok((input, output)) => (input, Leaving::new(output)),
         Err(error) => {
             output::eprintln(format_args!("ap: can't start the session: {error}"));
             return runs::FAILED_STATUS;
@@ -425,7 +425,7 @@ pub fn session(args: &[OsString]) -> u8 {
         Ok(prepared) => {
             let client = Client {
                 input,
-                output: &mut output,
+                output: output.clone(),
             };
             run_prepared(&args, prepared, Some(client))
         }
@@ -514,9 +514,9 @@ fn run_prepared(args: &Args, prepared: Prepared, client: Option<Client>) -> Resu
 
 /// A session's client, as the session process has it: what the client
 /// sends, and where the run's messages for it go.
-struct Client<'a> {
+struct Client {
     input: File,
-    output: &'a mut File,
+    output: Leaving,
 }
 
 /// A session's log and stored ACP transcript, which the client's prompts and
@@ -737,7 +737,7 @@ fn approve_in_turn(
             let yes_and_no = Question::yes_and_no(acp::OptionKind::AllowAlways);
             let (question, message) =
                 ask_client(session, pending.question(), yes_and_no).ok_or_else(cant)?;
-            runs::send_to_exec(client.output, &FromRun::Acp(message)).map_err(|_| cant())?;
+            runs::send_to_exec(&mut client.output, &FromRun::Acp(message)).map_err(|_| cant())?;
             asked = Some(question);
         }
     }
@@ -817,7 +817,7 @@ fn run_agent(
         Some((mut client, Some(pending))) => {
             // As with a run's output, a client that went away changes
             // nothing: the end of its input stops the run.
-            let _ = ToClient::Started(&run.name, &policy, &workspace).send(client.output);
+            let _ = ToClient::Started(&run.name, &policy, &workspace).send(&mut client.output);
             let held = approve_in_turn(&mut client, &run.name, pending, root);
             // A run that never started leaves no record behind.
             let held = held.inspect_err(|_| {
@@ -868,8 +868,9 @@ fn run_agent(
     // What the run's other processes say shows through this process. Dropped
     // after each of their sockets, however this ends, it shows what they said
     // before this process says why the run failed.
+    let (shown, mut shown_errors) = output::run_streams();
     let (said, stderr) =
-        runs::Said::start(output::stderr()).map_err(fail("can't start the run"))?;
+        runs::Said::start(shown_errors.clone()).map_err(fail("can't start the run"))?;
     let (mut stream, theirs) = UnixStream::pair().map_err(fail("can't start the run"))?;
     // The network process and the share servers end once the run process,
     // which holds the only other end of each one's socket, does.
@@ -900,8 +901,10 @@ fn run_agent(
         .map_err(fail("can't start the network process"))?;
     drop(network_link);
     // Your keys have a pair of their own, so a harness that doesn't read
-    // them holds back nothing else.
+    // them holds back nothing else. The run process says on it that the VM is
+    // off.
     let (keys, keys_end) = UnixStream::pair().map_err(fail("can't start the run"))?;
+    let vm_off = keys.try_clone().map_err(fail("can't start the run"))?;
     let their_keys =
         share::inheritable(&mut command, keys_end.as_fd()).map_err(fail("can't start the run"))?;
     drop(keys_end);
@@ -1002,6 +1005,7 @@ fn run_agent(
         listener,
         Arc::clone(&writer),
         terminal.map(|size| (Arc::clone(&keys), size)),
+        vm_off,
         share_with_attach(name, os, screens),
         has_desktop("ap mcp", name, os),
     );
@@ -1016,11 +1020,7 @@ fn run_agent(
     }
     let asking = interactive.then(|| {
         let forwarding = Arc::clone(&execs);
-        Arc::new(Asking::new(
-            output::stdout(),
-            output::stderr(),
-            Some(forwarding),
-        ))
+        Arc::new(Asking::new(shown, shown_errors.clone(), Some(forwarding)))
     });
     let transcript_file = runs
         .create_transcript(&run.name)
@@ -1038,19 +1038,16 @@ fn run_agent(
     );
     let mut turns = match client {
         None => Turns::File(transcript, Some(Box::new(marks(TranscriptMark::LeftOut)))),
-        Some((Client { input, output }, held)) => {
+        Some((Client { input, mut output }, held)) => {
             // Unless it was told before it was asked.
             if held.is_none() {
-                let _ = ToClient::Started(&run.name, &policy, &workspace).send(output);
+                let _ = ToClient::Started(&run.name, &policy, &workspace).send(&mut output);
             }
             let log = Arc::new(SessionLog {
                 written: Mutex::new((log.clone(), Transcript::default(), Some(transcript))),
                 execs: Arc::clone(&execs),
             });
             // From here, each thread writes to the client through this.
-            let output = output
-                .try_clone()
-                .map_err(fail("can't start the session"))?;
             let client = Arc::new(AskingClient::new(
                 &run.name,
                 Some(Arc::clone(&execs)),
@@ -1186,7 +1183,7 @@ fn run_agent(
     drop(said);
     let blocked = ap::network::report(network, &reports);
     let terminal = output::stderr().is_terminal();
-    say_last(blocked, held_back, terminal, &mut output::stderr());
+    say_last(blocked, held_back, terminal, &mut shown_errors);
     ended
 }
 
@@ -2208,6 +2205,7 @@ fn relay<W: Write>(
     };
     let mut stdout_filter = Filter::default();
     let mut stderr_filter = Filter::default();
+    let (mut stdout, mut errors) = output::run_streams();
     loop {
         let (stderr, shown) = match runs::read_from_run(stream)? {
             Some(FromRun::Stdout(bytes)) => (false, stdout_filter.push(&bytes)),
@@ -2276,8 +2274,8 @@ fn relay<W: Write>(
                 let _ = runs::write_log(log, stderr, &shown);
                 asking.show(stderr, &shown);
             }
-            (None, false) => show(log, false, &shown, &mut output::stdout()),
-            (None, true) => show(log, true, &shown, &mut output::stderr()),
+            (None, false) => show(log, false, &shown, &mut stdout),
+            (None, true) => show(log, true, &shown, &mut errors),
         }
     }
 }
@@ -2375,7 +2373,7 @@ impl LastLines {
 /// dropped. Output past [`HELD`] bytes closes it as a no, so that the run
 /// never waits for you, and so does the end of your keys. Write errors are
 /// ignored, as [`relay`] says.
-pub(super) struct Asking<O = io::Stdout, E = io::Stderr>(Mutex<Asked<O, E>>);
+pub(super) struct Asking<O = Leaving, E = Leaving>(Mutex<Asked<O, E>>);
 
 struct Asked<O, E> {
     opening: Opening,
@@ -2571,7 +2569,7 @@ impl<O: Write, E: Write> Asked<O, E> {
 /// or a called run's, as [`Opening`] decides it. The thread that relays the
 /// run asks about a URL, a thread of the chain asks a called run's
 /// question, and the one that reads the client answers it.
-struct AskingClient<W = File> {
+struct AskingClient<W = Leaving> {
     session: String,
     /// What forwards the callback of a URL the client said yes to.
     forwarding: Option<Arc<runs::Execs>>,
@@ -6929,6 +6927,7 @@ mod tests {
             listener.unwrap(),
             Arc::new(Mutex::new(to_run)),
             None,
+            UnixStream::pair().unwrap().0,
             share_with_attach("helper", Os::Minimal, None),
             has_desktop("ap mcp", "helper", Os::Minimal),
         )
@@ -6948,7 +6947,8 @@ mod tests {
             )),
             execs: serve_execs(&root),
         };
-        let client = Arc::new(AskingClient::new("helper-1", None, create("output")));
+        let output = Leaving::new(create("output"));
+        let client = Arc::new(AskingClient::new("helper-1", None, output));
         let (input, mut to_session) = io::pipe().unwrap();
         // The run process reads none of the session's messages, as it does
         // once its guest has left enough unread.

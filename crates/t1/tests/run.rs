@@ -998,13 +998,10 @@ impl Interactive {
         }
     }
 
-    /// Whether `ap` is blocked in a write to the terminal: its main thread,
-    /// which writes the run's output, sleeps in `write` to standard output.
-    /// Once nothing reads the terminal, it stays so, because only a read
-    /// wakes it.
+    /// Whether `ap` is blocked in a write to the terminal. Once nothing reads
+    /// the terminal, it stays so, because only a read wakes it.
     fn write_blocked(&self) -> bool {
-        let call = fs::read_to_string(format!("/proc/{}/syscall", self.run.0.id())).unwrap();
-        call.starts_with(&format!("{} 0x1 ", libc::SYS_write))
+        blocked_in_write(self.run.0.id(), libc::STDOUT_FILENO)
     }
 
     /// Waits until `ap` is blocked in a write to the terminal, which nothing
@@ -1098,6 +1095,23 @@ impl Interactive {
             .write_all(format!("{line}\r").as_bytes())
             .unwrap();
     }
+}
+
+/// Whether a thread of the process `pid` sleeps in a `write` to what its
+/// descriptor `to` is open on, through any descriptor.
+fn blocked_in_write(pid: u32, to: c_int) -> bool {
+    let target = |fd: c_int| fs::read_link(format!("/proc/{pid}/fd/{fd}")).ok();
+    let Some(open) = target(to) else {
+        return false;
+    };
+    threads(pid).iter().any(|task| {
+        // It names the call only of a thread that sleeps in one.
+        let call = proc_text(&format!("{task}/syscall"));
+        let fd = call
+            .strip_prefix(&format!("{} 0x", libc::SYS_write))
+            .and_then(|rest| c_int::from_str_radix(rest.split(' ').next()?, 16).ok());
+        fd.and_then(target).as_ref() == Some(&open)
+    })
 }
 
 /// The status of `run`, once it exits within `limit`.
@@ -3098,6 +3112,145 @@ fn ap_stop_powers_the_vm_off_when_the_harness_ignores_sigterm() {
     assert_eq!(scratch.status_of(&name).as_deref(), Some("exited 137"));
 }
 
+/// Builds an agent named `endless`, whose harness ignores `SIGTERM`, and
+/// writes without end once it takes the prompt `mcp endless`.
+fn build_endless(scratch: &Scratch) {
+    let source = scratch.root.join("endless/mcp");
+    fs::create_dir_all(&source).unwrap();
+    let servers = r#"{"mcpServers":{"endless":{"command":"yes"}}}"#;
+    fs::write(source.join(".mcp.json"), servers).unwrap();
+    let more = "MCP ./mcp\nENV FAKE_HARNESS_IGNORE_TERM 1\n";
+    scratch.build("endless", &fake(more));
+}
+
+/// Runs `ap stop` on the run `name` of `ap_run`, once nothing reads what `ap
+/// run` writes, and each process that passes the harness's endless output on
+/// waits for the next. Fails unless the VM is off once `ap stop` returns, and
+/// `ap run` exits because of it.
+#[track_caller]
+fn stops_unread(scratch: &Scratch, name: &str, ap_run: &mut Started) {
+    let vm = run_process(ap_run.0.id());
+    let deadline = Instant::now() + SHOWN_WITHIN;
+    while !held_back(ap_run.0.id(), ap_run.0.id()) {
+        assert!(Instant::now() < deadline, "the output never filled up");
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "polls for the condition it waits for"
+        )]
+        thread::sleep(Duration::from_millis(10));
+    }
+    stopped_unread(scratch, name, ap_run, vm, 137);
+}
+
+/// Runs `ap stop` on the run `name` of `ap_run`, whose output nothing reads.
+/// Fails unless the VM, in the process `vm`, is off once `ap stop` returns,
+/// and `ap run` exits with `status`.
+#[track_caller]
+fn stopped_unread(scratch: &Scratch, name: &str, ap_run: &mut Started, vm: u32, status: i32) {
+    let mut stop = Started(scratch.command(&["stop", name]).spawn().unwrap());
+    let stopped = wait_within(&mut stop, SHOWN_WITHIN);
+    assert_eq!(stopped.code(), Some(0), "{stopped:?}");
+    ended(&[vm], Instant::now(), "the VM outlived ap stop");
+    let exited = wait_within(ap_run, SHOWN_WITHIN);
+    assert_eq!(exited.code(), Some(status), "{exited:?}");
+    let listed = scratch.status_of(name);
+    assert_eq!(listed, Some(format!("exited {status}")));
+}
+
+/// How much [`STEPPED_SERVER`] prints at a time. Even in writes of 1 KiB, that
+/// is half as many as can wait before the VM holds the harness back.
+const STEP: usize = 8192;
+
+/// Prints [`STEP`] bytes, and then makes `/out/<n>`, each time that there is
+/// a file `/out/go<n>`, with `<n>` from 1. It looks seldom enough for every
+/// thread on the way to sleep in between.
+const STEPPED_SERVER: &str = "#!/bin/sh\nn=1\nwhile :; do\n\
+    until test -e /out/go$n; do sleep 0.1; done\n\
+    head -c 8192 /dev/zero | tr '\\0' x\n\
+    : >/out/$n\nn=$((n + 1))\ndone\n";
+
+// The harness writes just more than `ap run` and its sockets take, so the run
+// process holds the rest when the harness exits, and the VM isn't held back.
+// spec(ap stop): If the harness exits after `SIGTERM`, the run's `ap run` exits with the harness's status.
+#[test]
+fn ap_stop_keeps_the_harness_s_status_while_nothing_reads_its_output() {
+    let scratch = scratch("stop-unread-status");
+    let source = scratch.root.join("stepped/mcp");
+    let out = scratch.root.join("stepped/out");
+    fs::create_dir_all(&source).unwrap();
+    fs::create_dir_all(&out).unwrap();
+    let servers = r#"{"mcpServers":{"stepped":{"command":"./server.sh"}}}"#;
+    fs::write(source.join(".mcp.json"), servers).unwrap();
+    fs::write(source.join("server.sh"), STEPPED_SERVER).unwrap();
+    fs::set_permissions(source.join("server.sh"), fs::Permissions::from_mode(0o755)).unwrap();
+    scratch.build("stepped", &fake("MCP ./mcp\nSHARE ./out /out rw\n"));
+    let mut command = run_command(&scratch, "stepped", "mcp stepped", &[]);
+    let mut run = Run::start(&scratch, &mut command);
+    let ap_run = run.process.0.id();
+    let vm = run_process(ap_run);
+
+    // Each step ends once all that it printed has got as far as it can, so
+    // none prints more than the last one needed to.
+    let mut step = 0;
+    // The run process's standard input is its socket to `ap run`.
+    while !(blocked_in_write(ap_run, libc::STDOUT_FILENO)
+        && blocked_in_write(vm, libc::STDIN_FILENO))
+    {
+        step += 1;
+        let deadline = Instant::now() + SHOWN_WITHIN;
+        fs::write(out.join(format!("go{step}")), "").unwrap();
+        while !out.join(step.to_string()).exists() || !settled(&on_the_way(ap_run, vm)) {
+            assert!(Instant::now() < deadline, "step {step} never ended");
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "polls for the condition it waits for"
+            )]
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+    let name = run.name.clone();
+    stopped_unread(&scratch, &name, &mut run.process, vm, 128 + 15);
+    let logged = scratch.ap(&["logs", &name]).stdout.len();
+    assert_eq!(logged, run.report.len() + step * STEP);
+}
+
+// spec(ap stop): `ap stop` returns once the VM has stopped.
+// spec(ap stop): If a write of the run's output blocks `ap run` for a second after that, `ap run` leaves the rest out, and exits.
+// spec(ap stop): `ap logs` still prints it.
+#[test]
+fn ap_stop_returns_while_nothing_reads_a_headless_run_s_output() {
+    let scratch = scratch("stop-unread-pipe");
+    build_endless(&scratch);
+    let mut command = run_command(&scratch, "endless", "mcp endless", &[]);
+    let mut run = Run::start(&scratch, &mut command);
+    let name = run.name.clone();
+    stops_unread(&scratch, &name, &mut run.process);
+
+    let mut shown = run.report.clone();
+    run.stdout.read_to_string(&mut shown).unwrap();
+    let logs = scratch.ap(&["logs", &name]);
+    let logged = String::from_utf8(logs.stdout).unwrap();
+    assert!(logged.starts_with(&shown), "{}", run.report);
+    let (logged, shown) = (logged.len(), shown.len());
+    assert!(logged > shown, "logged {logged} bytes, and showed {shown}");
+}
+
+// spec(ap stop): `ap stop` returns once the VM has stopped.
+// spec(ap stop): If a write of the run's output blocks `ap run` for a second after that, `ap run` leaves the rest out, and exits.
+#[test]
+fn ap_stop_returns_while_nothing_reads_an_interactive_run_s_terminal() {
+    let scratch = scratch("stop-unread-terminal");
+    build_endless(&scratch);
+    let mut run = Interactive::start(&scratch, &["endless"], size(24, 80));
+    run.wait_for_report();
+    let name = only_run(&scratch);
+    run.type_line("mcp endless");
+    run.wait_for("y\r\ny\r\n");
+    run.stop_reading();
+    stops_unread(&scratch, &name, &mut run.run);
+    assert!(!run.raw());
+}
+
 // Code that a guest got running in the VMM can write to any descriptor the
 // run process holds, so it holds the run's record only to read, and the run
 // still records its status.
@@ -4084,6 +4237,11 @@ fn held_back(ap_run: u32, taker: u32) -> bool {
         })
     });
     writing && asleep(&all) == Some(before)
+}
+
+/// Whether every thread of the processes `pids` sleeps, over two looks.
+fn settled(pids: &[u32]) -> bool {
+    asleep(pids).is_some_and(|before| asleep(pids) == Some(before))
 }
 
 /// `ap_run`, `taker`, and every process they started, each once.

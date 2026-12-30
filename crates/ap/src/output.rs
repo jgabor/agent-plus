@@ -8,9 +8,17 @@
 //! what a caller writes to [`stdout`] or [`stderr`]. The run's terminal
 //! relay writes the harness's output there, after [`crate::filter`] has
 //! filtered it.
+//!
+//! `ap run` writes to both through [`run_streams`], so that a reader that
+//! takes nothing can't hold it back once `ap stop` has stopped its run.
 
 use std::fmt::{self, Display};
 use std::io::{self, Write};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::thread;
+use std::time::Duration;
 
 /// Ends what a guest's output can leave open, in which your terminal would
 /// show nothing of what follows. ST ends any string sequence, and comes
@@ -101,9 +109,14 @@ pub fn written(written: io::Result<()>) -> Result<(), String> {
 
 /// Writes `text` and a newline to standard error. Unlike `eprintln!`, it goes
 /// on when it can't, because a failure has nowhere left to show, and the
-/// command still has its exit status to give.
+/// command still has its exit status to give. In `ap run`, it goes through
+/// [`run_streams`].
 pub fn eprintln(text: impl Display) {
-    let _ = writeln!(stderr(), "{text}");
+    let line = format!("{text}\n");
+    let _ = match RUN_STREAMS.get() {
+        Some((_, stderr)) => stderr.clone().write_all(line.as_bytes()),
+        None => stderr().write_all(line.as_bytes()),
+    };
 }
 
 /// Standard output, for a caller that writes bytes, or that handles a write
@@ -128,9 +141,133 @@ pub fn stderr() -> io::Stderr {
     io::stderr()
 }
 
+/// Whether a [`Leaving`] gives up on a reader that takes nothing.
+static GIVING_UP: AtomicBool = AtomicBool::new(false);
+
+/// How long a write may block before a [`Leaving`] gives up on the reader.
+const STALLED: Duration = Duration::from_secs(1);
+
+/// The most that a [`Leaving`] writes at a time: a page, which is what a full
+/// pipe has room for again first. So a slow reader isn't given up on while it
+/// reads that much in [`STALLED`].
+const PIECE: usize = 4096;
+
+/// From here on, each [`Leaving`] in this process gives up on a reader once a
+/// write blocks for [`STALLED`].
+pub fn give_up_on_readers() {
+    GIVING_UP.store(true, Ordering::SeqCst);
+}
+
+/// A writer that can leave a write that blocks, because a thread of its own
+/// makes it. Each write returns once it is made, as one straight to the
+/// output does, and fails as it does. After [`give_up_on_readers`], a write
+/// that blocks for [`STALLED`] is the last. The thread keeps it, and every
+/// later write goes nowhere at once. Clones write to the same output, in turn.
+#[derive(Clone)]
+pub struct Leaving(Arc<Mutex<Option<Pieces>>>);
+
+/// Where the pieces to write go, and what came of each one.
+type Pieces = (Sender<Vec<u8>>, Receiver<io::Result<()>>);
+
+impl Leaving {
+    pub fn new(mut to: impl Write + Send + 'static) -> Leaving {
+        let (pieces, waiting) = mpsc::channel::<Vec<u8>>();
+        let (wrote, written) = mpsc::channel();
+        thread::spawn(move || {
+            for piece in waiting {
+                let _ = wrote.send(to.write_all(&piece).and_then(|()| to.flush()));
+            }
+        });
+        Leaving(Arc::new(Mutex::new(Some((pieces, written)))))
+    }
+}
+
+impl Write for Leaving {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        let mut writing = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some((pieces, written)) = &*writing else {
+            return Ok(bytes.len());
+        };
+        let piece = &bytes[..bytes.len().min(PIECE)];
+        // If the thread is gone, so is what it would answer with.
+        let _ = pieces.send(piece.to_vec());
+        loop {
+            // Read before the wait, so that the reader has all of it.
+            let last = GIVING_UP.load(Ordering::SeqCst);
+            match written.recv_timeout(STALLED) {
+                Ok(written) => return written.map(|()| piece.len()),
+                Err(RecvTimeoutError::Timeout) if !last => {}
+                Err(_) => {
+                    *writing = None;
+                    return Ok(bytes.len());
+                }
+            }
+        }
+    }
+
+    /// Each write is flushed as it is made.
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// What [`run_streams`] returns, once it has been called.
+static RUN_STREAMS: OnceLock<(Leaving, Leaving)> = OnceLock::new();
+
+/// Standard output and standard error, as `ap run` writes to them. From the
+/// first call on, [`eprintln`] does too.
+pub fn run_streams() -> (Leaving, Leaving) {
+    RUN_STREAMS
+        .get_or_init(|| (Leaving::new(stdout()), Leaving::new(stderr())))
+        .clone()
+}
+
 #[cfg(test)]
 mod tests {
+    use std::io::Read;
+
     use super::*;
+
+    #[test]
+    fn a_reader_that_takes_nothing_holds_a_write_back_until_it_is_given_up_on() {
+        let (mut reader, to) = io::pipe().unwrap();
+        let mut leaving = Leaving::new(to);
+        leaving.write_all(b"first").unwrap();
+        let mut first = [0; 5];
+        reader.read_exact(&mut first).unwrap();
+        assert_eq!(&first, b"first");
+
+        // One that went away fails the write, as it would any other.
+        let (gone, to) = io::pipe().unwrap();
+        drop(gone);
+        let error = Leaving::new(to).write_all(b"lost").unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::BrokenPipe);
+
+        // More than a pipe holds, from two writers.
+        let (done, wrote) = mpsc::channel();
+        for _ in 0..2 {
+            let (mut leaving, done) = (leaving.clone(), done.clone());
+            thread::spawn(move || done.send(leaving.write_all(&vec![b'x'; 1 << 20])));
+        }
+        assert!(wrote.recv_timeout(STALLED * 2).is_err());
+        // This stays set in this test binary, where no other test writes
+        // through a `Leaving` and looks at what comes of it.
+        give_up_on_readers();
+        for _ in 0..2 {
+            // A guard against a hang.
+            let written = wrote.recv_timeout(Duration::from_secs(60));
+            assert!(matches!(written, Ok(Ok(()))), "{written:?}");
+        }
+        leaving.write_all(b"last").unwrap();
+
+        // The write that the thread was in ends once it is read, and nothing
+        // comes after it.
+        drop(leaving);
+        let mut rest = Vec::new();
+        reader.read_to_end(&mut rest).unwrap();
+        assert!(rest.len() < 1 << 20, "{} bytes", rest.len());
+        assert!(rest.iter().all(|byte| *byte == b'x'));
+    }
 
     #[test]
     fn a_chosen_value_shows_each_control_character_and_bidirectional_override_escaped() {

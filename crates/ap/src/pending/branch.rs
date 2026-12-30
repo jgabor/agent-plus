@@ -595,15 +595,11 @@ fn check_kind(id: &Id, named: Kind, kind: Kind) -> Result<(), git::Error> {
 }
 
 /// The regular file or symlink at `path` beneath `dir`, reached with no
-/// symlink on the way from `dir`, or `None` if there is neither there. The
-/// path of `dir` is the store's, which may go through a symlink of yours. A
-/// file longer than `MAX_OBJECT` is refused, as `read_at_most` says.
+/// symlink on the way from `dir`, or `None` if there is neither there. A file
+/// longer than `MAX_OBJECT` is refused, as `read_at_most` says.
 fn read_beneath(dir: &Path, path: &str) -> io::Result<Option<Content>> {
-    let name = CString::new(dir.as_os_str().as_bytes()).map_err(io::Error::other)?;
-    let dir = match openat2(libc::AT_FDCWD, &name, libc::O_DIRECTORY, 0) {
-        Ok(dir) => dir,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(error),
+    let Some(dir) = open_dir(dir)? else {
+        return Ok(None);
     };
     let Some(fd) = open_in(&dir, path.as_bytes(), O_PATH)? else {
         return Ok(None);
@@ -662,7 +658,7 @@ fn refused(why: impl fmt::Display) -> io::Error {
 }
 
 /// Syncs the file or directory at `path`, if there is one.
-pub(super) fn sync_at(path: &Path) -> io::Result<()> {
+fn sync_at(path: &Path) -> io::Result<()> {
     use io::ErrorKind::{NotADirectory, NotFound};
     match File::open(path) {
         Err(error) if matches!(error.kind(), NotFound | NotADirectory) => Ok(()),

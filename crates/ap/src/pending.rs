@@ -31,7 +31,7 @@ mod kept;
 mod symlinks;
 
 pub use branch::{Import, land};
-use branch::{commits_line, or_why, sync_at};
+use branch::{commits_line, or_why};
 pub use kept::{keeps, settle};
 pub use symlinks::Symlinks;
 
@@ -275,6 +275,25 @@ impl Records {
             self.view(path),
             View::Agent(Entry::File { .. } | Entry::Symlink { .. })
         )
+    }
+
+    /// Where in the share's tree each of the agent's files that an `ap apply`
+    /// can read is, with the directories that name them, and `""` for the
+    /// tree itself. It reads no file that `ignore`, your `.gitignore` files,
+    /// names, and those can be most of what the agent wrote.
+    fn copies(&self, ignore: &Gitignore) -> BTreeSet<&[u8]> {
+        let mut copies = BTreeSet::new();
+        for (path, entry) in &self.entries {
+            if matches!(entry, Entry::File { .. })
+                && (in_git(path) || !ignore.is_ignored(bytes_path(path), false))
+            {
+                let mut copy = path.as_slice();
+                while copies.insert(copy) && !copy.is_empty() {
+                    copy = split(copy).0;
+                }
+            }
+        }
+        copies
     }
 
     /// What the agent sees at `path`, where `above` is what the directories
@@ -535,6 +554,17 @@ fn openat2(directory: i32, name: &CStr, flags: i32, resolve: u64) -> io::Result<
 #[cfg(target_os = "macos")]
 fn openat2(_directory: i32, _name: &CStr, _flags: i32, _resolve: u64) -> io::Result<OwnedFd> {
     Err(crate::not_on_macos())
+}
+
+/// Opens the directory `dir`, or `None` if nothing is there. Its path is the
+/// store's, which may go through a symlink of yours.
+fn open_dir(dir: &Path) -> io::Result<Option<OwnedFd>> {
+    let name = CString::new(dir.as_os_str().as_bytes()).map_err(io::Error::other)?;
+    match openat2(libc::AT_FDCWD, &name, libc::O_DIRECTORY, 0) {
+        Ok(dir) => Ok(Some(dir)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
 }
 
 /// Opens `path` beneath `root` with `flags`, or `None` if nothing is there
@@ -1194,6 +1224,16 @@ fn sync(file: &File) -> io::Result<()> {
     }
 }
 
+/// Syncs the file or directory at `path` beneath `root`, if there is one, as
+/// [`open_in`] finds it. It never waits for a FIFO there to be written.
+fn sync_in(root: &OwnedFd, path: &[u8]) -> io::Result<()> {
+    let path = if path.is_empty() { b"." } else { path };
+    match open_in(root, path, libc::O_RDONLY | libc::O_NONBLOCK)? {
+        Some(file) => sync(&File::from(file)),
+        None => Ok(()),
+    }
+}
+
 /// The directory above `path`, `""` for the share's root, and its name.
 fn split(path: &[u8]) -> (&[u8], &[u8]) {
     match path.iter().rposition(|&byte| byte == b'/') {
@@ -1439,33 +1479,14 @@ impl Share<'_> {
         Ok(ignore)
     }
 
-    /// Where each of the agent's files that an `ap apply` can read is, with
-    /// the directories that name them. It reads no file that `ignore`, your
-    /// `.gitignore` files, names, and those can be most of what the agent
-    /// wrote.
-    fn copies(&self, records: &Records, ignore: &Gitignore) -> BTreeSet<PathBuf> {
-        let mut copies = BTreeSet::new();
-        for (path, entry) in &records.entries {
-            let copy = tree_file(self.dir, path);
-            if matches!(entry, Entry::File { .. })
-                && (in_git(path) || !ignore.is_ignored(bytes_path(path), false))
-                && fs::symlink_metadata(&copy).is_ok_and(|m| m.is_file())
-            {
-                for above in copy.ancestors() {
-                    if above == self.dir || !copies.insert(above.to_owned()) {
-                        break;
-                    }
-                }
-            }
-        }
-        copies
-    }
-
-    /// Syncs [`Share::copies`], before `ap apply` changes anything. The end
+    /// Syncs [`Records::copies`], before `ap apply` changes anything. The end
     /// of the run did too, unless `ap run` was killed, so this is quick with
     /// no threads, which would each take from the memory `ap apply` may use.
     fn sync_copies(&self, records: &Records, ignore: &Gitignore) -> io::Result<()> {
-        (self.copies(records, ignore).iter()).try_for_each(|copy| sync_at(copy))
+        match open_dir(&self.dir.join("tree"))? {
+            Some(tree) => (records.copies(ignore).iter()).try_for_each(|path| sync_in(&tree, path)),
+            None => Ok(()),
+        }
     }
 
     /// The share's journal, whose bases are what an `ap apply` left at each
@@ -1931,11 +1952,13 @@ pub fn sync_run(runs: &store::Runs, name: &str) -> io::Result<()> {
             dir: &share.dir,
         };
         let records = share.read()?;
-        let copies = Vec::from_iter(
-            share.copies(&records, &share.ignore_above(&records).unwrap_or_default()),
-        );
+        let Some(tree) = &open_dir(&share.dir.join("tree"))? else {
+            continue;
+        };
+        let copies =
+            Vec::from_iter(records.copies(&share.ignore_above(&records).unwrap_or_default()));
         thread::scope(|scope| {
-            let sync = |copies: &[PathBuf]| copies.iter().try_for_each(|copy| sync_at(copy));
+            let sync = |copies: &[&[u8]]| copies.iter().try_for_each(|path| sync_in(tree, path));
             let syncing = (copies.chunks(copies.len().div_ceil(SYNCS).max(1)))
                 .map(|copies| thread::Builder::new().spawn_scoped(scope, move || sync(copies)))
                 .collect::<io::Result<Vec<_>>>()?;
@@ -2722,10 +2745,9 @@ mod tests {
             "sub/out",
         ];
         for path in files {
-            fs::create_dir_all(tree_file(dir, path.as_bytes()).parent().unwrap()).unwrap();
-            fs::write(tree_file(dir, path.as_bytes()), "").unwrap();
             text += &format!("FILE \"{path}\" 644\n");
         }
+        fs::create_dir_all(dir).unwrap();
         let records = Records::read(text.as_bytes()).unwrap();
         for (path, content) in [
             ("share/.gitignore", "/built\n"),
@@ -2740,9 +2762,9 @@ mod tests {
         let synced = |root: &Path| -> Vec<&str> {
             let share = Share { root, dir };
             let ignore = share.ignore_above(&records).unwrap();
-            let copies = share.copies(&records, &ignore);
+            let copies = records.copies(&ignore);
             (files.into_iter())
-                .filter(|path| copies.contains(&tree_file(dir, path.as_bytes())))
+                .filter(|path| copies.contains(path.as_bytes()))
                 .collect()
         };
 

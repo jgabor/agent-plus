@@ -489,10 +489,11 @@ Mac's process can have only one VM, so the tests of one program that start one
 take turns there. The Mac runs
 every other test, and the gate on Linux runs them all for `main` as it is. Of
 `xtask`'s tests, the Mac runs all of those in `base`, `floors`, `mirror`,
-`quotes`, `score`, and `work`. It leaves out most that build `ap` for musl,
-which the bench, the journey, the nightly job, the gate, `merge`, `gaps`,
-`record`, and `roadmap` can each do. The gate can't run a test on macOS, so
-the [Mac check](#mac-check) runs them there each night. The gate's
+`quotes`, `score`, and `work`. It also runs those in `journey`, except the one
+that checks that Linux's `ap` is a static ELF file. It leaves out most that
+build `ap` for musl, which the bench, the nightly job, the gate, `merge`,
+`gaps`, `record`, and `roadmap` can each do. The gate can't run a test on macOS,
+so the [Mac check](#mac-check) runs them there each night. The gate's
 `macos-tests` check scans test files and `#[cfg(test)]` modules in every
 workspace package except `t1`, `t2`, `compositor`, and `guest` for unguarded
 references to `/proc/`, `systemd-run`, musl target triples, and full-proof
@@ -503,7 +504,9 @@ finding on stderr, then `pass macos-tests` or `fail macos-tests`.
 `aarch64-unknown-linux-musl`, which the Mac's `ap` has inside, as a gzip file.
 On a Mac, when the command of `cargo xtask run` is one of Cargo's that builds
 `ap`, `xtask` builds the guest's first, with `--release` if the command has it,
-and names its file in `AP_GUEST`, which the Mac's build reads. For any other
+and names its file in `AP_GUEST`, which the Mac's build reads. `cargo xtask
+journey` does the same for its [release build](#journey), and so does each
+command that builds `ap` as it does, such as `cargo xtask bench`. For any other
 build, such as T0's lint for macOS, `.cargo/config.toml` names an empty file. An
 `ap` with that inside says at its first boot which build it needs. macOS lets a
 program start a VM only when its signature has the Hypervisor entitlement. So on
@@ -1736,10 +1739,12 @@ its branch. The planner gives the blocker a label if it has none, as
 [Planning](#planning) says.
 
 A worker on a Mac does steps 1 to 5 and 8, with the checks that run there,
-because the gate and `cargo xtask journey <step>` need Linux, KVM, and systemd.
-It then opens the PR with its proof, its review, and any outstanding Linux-only
-checks (including changed `harness/journey/` steps), parks its status comment
-noting those checks for the Linux handoff, removes `host:macos` and
+because the gate needs Linux, KVM, and systemd. Those checks include `cargo
+xtask journey <step>` for journey steps 1 to 6, which pass on macOS so far, and
+it leaves the later ones to Linux. It then opens the PR with its proof, its
+review, and any outstanding Linux checks (including each changed
+`harness/journey/` step, whether or not it ran on the Mac), parks its status
+comment noting those checks for the Linux handoff, removes `host:macos` and
 `in-progress`, and removes its worktree as step 11 does. The issue is Available
 on its branch, so the next dispatch on Linux starts a worker that takes it
 over, runs any outstanding journey checks and the gate, and hands over or

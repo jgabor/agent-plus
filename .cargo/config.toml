@@ -16,7 +16,9 @@ linker = "rust-lld"
 runner = "harness/sign-macos.sh"
 
 # The guest's `ap` that a Mac's `ap` has inside. `cargo xtask run` builds it
-# and names it here. Any other build has this empty file inside, and says so.
+# and names it here, and so do `cargo xtask journey` and each command that
+# builds `ap` as it does. Any other build has this empty file inside, and says
+# so.
 [env]
 AP_GUEST = { value = "crates/ap/no-guest", relative = true }
 

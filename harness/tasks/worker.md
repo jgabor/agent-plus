@@ -56,9 +56,10 @@ search to load any T3 Code tool below that isn't already available.
    script it changes, before the review. It runs the step and the steps it
    needs, and exits 1 unless the step passes, so fix the change until it does.
    A step that spends money, or needs one that does, is skipped and exits 1,
-   and the merge sequence skips it too, so go on. On a Mac, skip `cargo xtask
-   journey <step>` (it requires Linux) and note each changed step as an
-   outstanding Linux check in the PR body and status comment.
+   and the merge sequence skips it too, so go on. On a Mac, run `cargo xtask
+   journey <step>` for each changed step from 1 to 6, which pass on macOS so
+   far, and skip the later ones. Note each changed step, whether or not it ran
+   on the Mac, as an outstanding Linux check in the PR body and status comment.
 
    A command under `cargo xtask run` on the Linux machine that a bench has
    waited 5 minutes for pauses until the bench ends, which takes about a
@@ -294,14 +295,15 @@ search to load any T3 Code tool below that isn't already available.
    delete, so say that instead. When you stop in any other way, such as parking
    before `prepare` passes, keep the worktree, except as step 2 says.
 
-On a Mac, which runs only issues with `host:macos`, the gate and `cargo xtask
-journey <step>` can't run, because they need Linux, KVM, and systemd. Prove the
-change with the checks that run there. Then, in place of steps 7 and 8:
+On a Mac, which runs only issues with `host:macos`, the gate can't run, because
+it needs Linux, KVM, and systemd. Prove the change with the checks that run
+there, such as `cargo xtask journey <step>` for steps 1 to 6. Then, in place of
+steps 7 and 8:
 
 1. Make sure the body of the PR from step 6 has your proof and your review,
-   names the commit you proved, and notes any outstanding Linux-only checks
-   (including any changed `harness/journey/` steps that still need `cargo xtask
-   journey <step>` on Linux).
+   names the commit you proved, and notes any outstanding Linux checks
+   (including each changed `harness/journey/` step, which still needs `cargo
+   xtask journey <step>` on Linux).
 2. Set your status comment's state to `parked`, and say in `Next` that a
    worker on Linux takes the branch through the gate (and any outstanding
    journey checks you listed). This comes first, so that the issue stays

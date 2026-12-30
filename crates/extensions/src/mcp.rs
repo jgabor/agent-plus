@@ -215,6 +215,7 @@ impl fmt::Display for Problem {
                     "args" => "a list of text",
                     "env" | "headers" | "http_headers" => "an object of text",
                     "mcpServers" | "extensions" => "an object",
+                    "enabled" | "disabled" => "true or false",
                     _ => "text",
                 };
                 write!(f, "`{key}` must be {kind}")
@@ -389,30 +390,49 @@ fn parse(format: Format, bytes: &[u8]) -> Result<Vec<Server>, Failure> {
     }
 }
 
+/// The servers in `servers`, without those that are turned off, which are
+/// still an error when they break `format`.
 fn entries(format: Format, servers: &[(String, Value)]) -> Result<Vec<Server>, Failure> {
     let mut seen = BTreeSet::new();
-    servers
-        .iter()
-        .map(|(name, entry)| {
-            let failed = |problem| (Some(name.clone()), problem);
-            if !seen.insert(name.as_str()) {
-                return Err(failed(Problem::Twice));
-            }
-            if let Some(key) = entry.repeated() {
-                return Err(failed(Problem::Repeated(key)));
-            }
-            let transport = match format {
-                Format::ClaudeCode => claude_code(entry),
-                Format::AgentPlugins => agent_plugins(entry),
-                Format::Codex => codex(entry),
-                Format::Antigravity => antigravity(entry),
-            };
-            Ok(Server {
+    let mut kept = Vec::new();
+    for (name, entry) in servers {
+        let failed = |problem| (Some(name.clone()), problem);
+        if !seen.insert(name.as_str()) {
+            return Err(failed(Problem::Twice));
+        }
+        if let Some(key) = entry.repeated() {
+            return Err(failed(Problem::Repeated(key)));
+        }
+        let transport = match format {
+            Format::ClaudeCode => claude_code(entry),
+            Format::AgentPlugins => agent_plugins(entry),
+            Format::Codex => codex(entry),
+            Format::Antigravity => antigravity(entry),
+        }
+        .map_err(failed)?;
+        if !turned_off(format, entry).map_err(failed)? {
+            kept.push(Server {
                 name: name.clone(),
-                transport: transport.map_err(failed)?,
-            })
-        })
-        .collect()
+                transport,
+            });
+        }
+    }
+    Ok(kept)
+}
+
+/// Whether `entry` turns its server off, which only Codex and Antigravity
+/// have a key for. Both read a `null` as no value.
+fn turned_off(format: Format, entry: &Value) -> Result<bool, Problem> {
+    let (key, off) = match format {
+        Format::Codex => ("enabled", false),
+        Format::Antigravity => ("disabled", true),
+        Format::ClaudeCode | Format::AgentPlugins => return Ok(false),
+    };
+    match entry.get(key) {
+        None | Some(Value::Null) => Ok(false),
+        Some(Value::Bool(value)) => Ok(*value == off),
+        Some(_) => Err(Problem::Kind(key)),
+    }
 }
 
 /// The servers in `top`, an object that Claude Code or Codex reads as the
@@ -513,8 +533,9 @@ fn agent_plugins(entry: &Value) -> Result<Transport, Problem> {
 /// as stdio, and one with a `url` as Streamable HTTP, whose headers are
 /// `http_headers`. A `type` that names another transport, or a key that
 /// Codex refuses in a server of that transport, is refused. Codex reads a
-/// `null` as no value. Any other key is skipped, and its value isn't
-/// checked, as Claude Code's reader skips keys such as `timeout`.
+/// `null` as no value. Any other key but `enabled`, which [`turned_off`]
+/// reads, is skipped, and its value isn't checked, as Claude Code's reader
+/// skips keys such as `timeout`.
 fn codex(entry: &Value) -> Result<Transport, Problem> {
     let members = entry.as_object().ok_or(Problem::NotObject)?;
     let present = members.iter().filter(|(_, value)| *value != Value::Null);
@@ -558,8 +579,7 @@ fn codex(entry: &Value) -> Result<Transport, Problem> {
 
 /// An Antigravity server, which has no `type`: one with a `command` is
 /// stdio, and one with a `serverUrl` or `url` is Streamable HTTP. A key the
-/// model has no place for, such as `timeoutSeconds` or `disabled`, is
-/// skipped.
+/// model has no place for, such as `timeoutSeconds`, is skipped.
 fn antigravity(entry: &Value) -> Result<Transport, Problem> {
     entry.as_object().ok_or(Problem::NotObject)?;
     if entry.get("command").is_some() {

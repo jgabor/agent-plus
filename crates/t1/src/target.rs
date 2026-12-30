@@ -15,8 +15,8 @@ pub fn workspace() -> PathBuf {
 
 /// The workspace's target directory, which `CARGO_TARGET_DIR` can move.
 pub fn directory() -> PathBuf {
-    let moved = env::var_os("CARGO_TARGET_DIR").unwrap_or_else(|| "target".into());
-    workspace().join(moved)
+    let moved = env::var_os("CARGO_TARGET_DIR").filter(|moved| !moved.is_empty());
+    workspace().join(moved.unwrap_or_else(|| "target".into()))
 }
 
 /// Where tests keep files of their own, which cargo makes before it builds

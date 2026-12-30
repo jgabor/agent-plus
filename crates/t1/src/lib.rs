@@ -20,6 +20,8 @@ pub mod devices;
 pub mod guest_binary;
 pub mod kernel;
 #[cfg(not(target_env = "musl"))]
+pub mod network;
+#[cfg(not(target_env = "musl"))]
 pub mod os;
 pub mod remote;
 pub mod report;
@@ -365,9 +367,10 @@ mod tests {
             if path.is_dir() {
                 let entries = std::fs::read_dir(path).unwrap();
                 left.extend(entries.map(|entry| entry.unwrap().path()));
-            } else if std::fs::read_to_string(&path)
-                .unwrap()
-                .contains(&built_with)
+            } else if path.extension().is_some_and(|kind| kind == "rs")
+                && std::fs::read_to_string(&path)
+                    .unwrap()
+                    .contains(&built_with)
             {
                 found.push(path);
             }

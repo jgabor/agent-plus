@@ -39,11 +39,6 @@ const MAX_COMPATIBILITY: usize = 500;
 /// has it, with the plugin's name and the colon before a skill's own.
 const MAX_CLAUDE_NAME: usize = 256;
 
-/// The skill name Claude Code keeps for the skills it downloads from
-/// claude.ai, so it skips a skill you author with it, as
-/// <https://code.claude.com/docs/en/skills> says.
-pub const CLAUDE_SYNCED: &str = "synced";
-
 /// One skill, with the front matter keys that the specification defines.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Skill {
@@ -452,14 +447,21 @@ fn as_claude(
     })
 }
 
-/// Whether Claude Code 2.1.323 loads a skill from the folder `name` in its
-/// skills directory. It keeps some names for the skills it downloads from
-/// claude.ai, and takes none with a character that you can't see but a space,
-/// with a space at either end, or with two in a row.
-fn claude_takes(name: &str) -> bool {
+/// Whether Claude Code 2.1.323 keeps the skill name `name` for the skills it
+/// downloads from claude.ai, so it skips a skill you author with it, as
+/// <https://code.claude.com/docs/en/skills> says.
+pub fn claude_keeps(name: &str) -> bool {
     let lower = name.to_lowercase();
-    lower.trim_end_matches(['.', ' ']) != CLAUDE_SYNCED
-        && lower.split(':').next() != Some("anthropic-skills")
+    lower.trim_end_matches(['.', ' ']) == "synced"
+        || lower.split(':').next() == Some("anthropic-skills")
+}
+
+/// Whether Claude Code 2.1.323 loads a skill from the folder `name` in its
+/// skills directory. It takes no name that it [keeps](claude_keeps), and none
+/// with a character that you can't see but a space, with a space at either
+/// end, or with two in a row.
+fn claude_takes(name: &str) -> bool {
+    !claude_keeps(name)
         && name.split(' ').all(|part| !part.is_empty())
         && agentfile::printable(name) == name
 }

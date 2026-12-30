@@ -632,33 +632,35 @@ fn a_codex_skill_inside_a_skill_from_a_remote_source_is_checked_as_one() {
 
 // spec(Build): Anything it cannot translate is a build warning.
 // spec(SKILL under Claude Code): Under `AGENT claude`, a skill named `synced` produces a build warning that names it, because Claude Code skips it, and is still installed.
+// spec(SKILL under Claude Code): Under `AGENT claude`, a skill named `anthropic-skills` gets that warning too, and is still installed.
 #[test]
-fn a_claude_code_skill_named_synced_is_a_warning() {
-    let scratch = Scratch::new("skill-synced");
-    let dir = scratch.project("notes", "AGENT claude\nOS minimal\nSKILL ./synced\n");
-    skill(&dir.join("synced"));
-    let output = scratch.ap(&dir, &["build", "--strict"]);
-    assert_eq!(output.status.code(), Some(1));
-    let message = stderr(&output);
-    assert!(message.starts_with("Agentfile:3: "), "{message}");
-    assert!(message.contains("`synced`"), "{message}");
-    assert!(scratch.agents().list().unwrap().agents.is_empty());
+fn a_claude_code_skill_with_a_name_it_keeps_is_a_warning() {
+    for name in ["synced", "anthropic-skills"] {
+        let scratch = Scratch::new(&format!("skill-{name}"));
+        let lines = format!("OS minimal\nSKILL ./{name}\n");
+        let dir = scratch.project("notes", &format!("AGENT claude\n{lines}"));
+        skill(&dir.join(name));
+        let warned = format!(
+            "Claude Code keeps the skill name `{name}` for skills it downloads from \
+             claude.ai, so it skips this one\n"
+        );
+        let output = scratch.ap(&dir, &["build", "--strict"]);
+        assert_eq!(output.status.code(), Some(1), "{name}");
+        assert_eq!(stderr(&output), format!("Agentfile:3: {warned}"));
+        assert!(scratch.agents().list().unwrap().agents.is_empty());
 
-    let output = scratch.ap(&dir, &["build"]);
-    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
-    assert_eq!(
-        stderr(&output),
-        "Agentfile:3: warning: Claude Code keeps the skill name `synced` for skills it \
-         downloads from claude.ai, so it skips this one\n"
-    );
-    let image = layer_image(&scratch, "notes", "SKILL ./synced");
-    assert_eq!(skill_names(&image, CLAUDE_SKILLS), ["synced"]);
+        let output = scratch.ap(&dir, &["build"]);
+        assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+        assert_eq!(stderr(&output), format!("Agentfile:3: warning: {warned}"));
+        let image = layer_image(&scratch, "notes", &format!("SKILL ./{name}"));
+        assert_eq!(skill_names(&image, CLAUDE_SKILLS), [name]);
 
-    // Codex has no such name.
-    scratch.write_agentfile(&dir, "AGENT codex:0.171.0\nOS minimal\nSKILL ./synced\n");
-    let output = scratch.ap(&dir, &["build", "--strict"]);
-    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
-    assert_eq!(stderr(&output), "");
+        // Codex has no such name.
+        scratch.write_agentfile(&dir, &format!("AGENT codex:0.171.0\n{lines}"));
+        let output = scratch.ap(&dir, &["build", "--strict"]);
+        assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+        assert_eq!(stderr(&output), "");
+    }
 }
 
 // spec(Build): Anything it cannot translate is a build warning.

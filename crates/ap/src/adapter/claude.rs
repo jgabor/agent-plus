@@ -61,7 +61,6 @@ pub const LOGIN_STATE: &str = "/home/agent/.claude/.claude.json";
 /// The directory Claude Code 2.1.323 makes as its lock while it saves
 /// [`LOGIN_STATE`].
 const LOGIN_STATE_LOCK: &str = "/home/agent/.claude/.claude.json.lock";
-pub use extensions::skill::CLAUDE_SYNCED as SYNCED;
 
 /// The most bytes of a `SKILL.md` that Claude Code 2.1.323 loads, from a
 /// plugin or from its own skills directory. It skips a skill with a longer

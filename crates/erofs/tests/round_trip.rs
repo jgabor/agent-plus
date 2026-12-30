@@ -1627,6 +1627,17 @@ fn the_pinned_compositor_layer_holds_the_compositor_built_here() {
     );
 }
 
+/// A change to any crate here that the compositor is built from makes a merge
+/// publish its layer again. So it is built from `desktop` alone, which holds
+/// only what the compositor shares with the other crates.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn the_compositor_is_built_from_no_crate_here_but_desktop() {
+    let (_, dirs) = compositor_packages(&workspace());
+    let expected = ["crates/compositor", "crates/desktop"].map(PathBuf::from);
+    assert_eq!(dirs, BTreeSet::from(expected));
+}
+
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 fn workspace() -> PathBuf {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -1667,6 +1678,39 @@ fn pinned<'a>(table: &'a str, key: &str) -> &'a str {
 /// out what only a test build compiles, as `without_test_items` says.
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 fn compositor_sources(root: &Path) -> String {
+    let (packages, dirs) = compositor_packages(root);
+    let packages = (packages.into_iter())
+        .flat_map(|p| (p + "\n").into_bytes())
+        .collect();
+    let scripts = os_scripts("compositor").iter();
+    let mut files: Vec<_> = scripts
+        .map(|name| Path::new("guest/os").join(name))
+        .collect();
+    for package in dirs {
+        let mut todo = vec![package.clone()];
+        while let Some(dir) = todo.pop() {
+            for entry in fs::read_dir(root.join(&dir)).expect("read a package") {
+                let entry = entry.expect("read a package");
+                let path = dir.join(entry.file_name());
+                if path == package.join("tests") {
+                    continue;
+                }
+                if entry.file_type().expect("read a package").is_dir() {
+                    todo.push(path);
+                } else {
+                    files.push(path);
+                }
+            }
+        }
+    }
+    files.sort();
+    digest(root, packages, files)
+}
+
+/// Each package that Cargo builds the compositor from, by name, version, and
+/// features, and the directory of each that the workspace at `root` holds.
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+fn compositor_packages(root: &Path) -> (BTreeSet<String>, BTreeSet<PathBuf>) {
     let tree = Command::new(var("CARGO"))
         .current_dir(root)
         .args(["tree", "--frozen", "--package", "compositor"])
@@ -1701,32 +1745,7 @@ fn compositor_sources(root: &Path) -> String {
             }
         }
     }
-    let packages = (packages.into_iter())
-        .flat_map(|p| (p + "\n").into_bytes())
-        .collect();
-    let scripts = os_scripts("compositor").iter();
-    let mut files: Vec<_> = scripts
-        .map(|name| Path::new("guest/os").join(name))
-        .collect();
-    for package in dirs {
-        let mut todo = vec![package.clone()];
-        while let Some(dir) = todo.pop() {
-            for entry in fs::read_dir(root.join(&dir)).expect("read a package") {
-                let entry = entry.expect("read a package");
-                let path = dir.join(entry.file_name());
-                if path == package.join("tests") {
-                    continue;
-                }
-                if entry.file_type().expect("read a package").is_dir() {
-                    todo.push(path);
-                } else {
-                    files.push(path);
-                }
-            }
-        }
-    }
-    files.sort();
-    digest(root, packages, files)
+    (packages, dirs)
 }
 
 /// The SHA-256 of `sources`, and then each of `files` in `root`, by path and

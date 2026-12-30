@@ -34,6 +34,7 @@
 //! credentials. Only a fetch finds that, so [`Grants::read`] lists none, and
 //! the caller adds each with [`Grants::credential`].
 
+pub use desktop::text::changes_direction;
 use std::fmt;
 use std::str::FromStr;
 
@@ -869,16 +870,6 @@ pub fn ignorable(c: char) -> bool {
             | '\u{1bca0}'..='\u{1bca3}'
             | '\u{1d173}'..='\u{1d17a}'
             | '\u{e0000}'..='\u{e0fff}'
-    )
-}
-
-/// Whether `c` changes the direction text is shown in: the Arabic letter
-/// mark, the left-to-right and right-to-left marks, and the bidirectional
-/// embeddings, overrides, and isolates.
-pub fn changes_direction(c: char) -> bool {
-    matches!(
-        c,
-        '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'
     )
 }
 

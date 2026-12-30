@@ -7,6 +7,7 @@ publish.workspace = true
 
 [dependencies]
 acp = { path = "../acp" }
+desktop = { path = "../desktop" }
 extensions = { path = "../extensions" }
 httparse = { version = "1", default-features = false }
 mcp = { path = "../mcp" }

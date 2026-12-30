@@ -3,9 +3,9 @@
 //! types any character. It is XKB text, which every client takes as it takes
 //! a keyboard layout's.
 
+use desktop::input::{KEY_ENTER, KEY_LEFTSHIFT, KEY_TAB, ROWS};
 use smithay::backend::input::KeyState;
 use std::fmt::Write;
-use vmm::input::{KEY_ENTER, KEY_LEFTSHIFT, KEY_TAB, ROWS};
 
 /// The key beside the left Shift that most keyboards have, but not a US one.
 const KEY_102ND: u16 = 86;

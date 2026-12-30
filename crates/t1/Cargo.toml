@@ -6,6 +6,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+desktop = { path = "../desktop" }
 extensions = { path = "../extensions" }
 guest = { path = "../guest" }
 libc = "0.2"

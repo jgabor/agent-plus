@@ -162,6 +162,7 @@ dependencies = [
 name = "agentfile"
 version = "0.0.0"
 dependencies = [
+ "desktop",
  "regex-syntax",
 ]
 
@@ -601,7 +602,7 @@ name = "compositor"
 version = "0.0.0"
 dependencies = [
  "ap",
- "extensions",
+ "desktop",
  "guest",
  "libc",
  "png",
@@ -920,6 +921,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "desktop"
+version = "0.0.0"
+dependencies = [
+ "miniz_oxide 0.9.1",
+ "png",
+]
+
+[[package]]
 name = "digest"
 version = "0.10.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1035,6 +1044,7 @@ name = "extensions"
 version = "0.0.0"
 dependencies = [
  "agentfile",
+ "desktop",
  "yaml-rust2",
 ]
 
@@ -1389,6 +1399,7 @@ version = "0.0.0"
 dependencies = [
  "acp",
  "agent-client-protocol",
+ "desktop",
  "extensions",
  "httparse",
  "libc",
@@ -3124,6 +3135,7 @@ dependencies = [
  "base64",
  "compositor",
  "control",
+ "desktop",
  "erofs",
  "extensions",
  "guest",
@@ -3450,8 +3462,7 @@ name = "vmm"
 version = "0.0.0"
 dependencies = [
  "applevisor-sys",
- "miniz_oxide 0.9.1",
- "png",
+ "desktop",
  "vm-fdt",
  "vm-superio",
 ]

@@ -24,7 +24,7 @@ pub const JOURNEY_FILE: &str = "harness/journey.toml";
 /// from, except for [`FLOORS`], whose checks a step names. Tests fail while a
 /// package they are built from, or a file that one includes or that a step
 /// names, is missing.
-const READS: [&str; 31] = [
+const READS: [&str; 32] = [
     ".cargo/",
     "Cargo.lock",
     "Cargo.toml",
@@ -33,6 +33,7 @@ const READS: [&str; 31] = [
     "crates/ap/",
     "crates/av1/",
     "crates/control/",
+    "crates/desktop/",
     "crates/erofs/",
     "crates/extensions/",
     "crates/fake-client/",

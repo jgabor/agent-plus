@@ -20,22 +20,23 @@
 //! The compositor flushes only what it drew anew, so a flush is how the VMM
 //! knows the screen changed. [`Settling`] waits for it to stop.
 
+pub use desktop::png::png;
+pub use desktop::screen::{
+    HEIGHT, LIMIT, MAX_MOTION_HINTS, MOTION_HINT_BUFFER_BYTES, MOTION_HINT_HEADER,
+    MOTION_HINT_SIZE, MotionHint, QUIET, Settle, Settling, WIDTH, encode_motion_hints,
+    validate_motion_hint,
+};
+use desktop::screen::{MOTION_HINT_MAGIC, SHARED_HINT_WORDS, hint_words};
 use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{self, Write};
 use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::net::UnixStream;
 use std::sync::atomic::{AtomicU32, Ordering, fence};
-use std::time::{Duration, Instant};
 
 use crate::memory::GuestMemory;
 use crate::sys::Mapping;
 use crate::virtio::{Chain, Transport};
-
-/// The width of the screen, in pixels.
-pub const WIDTH: u32 = 1280;
-/// The height of the screen, in pixels.
-pub const HEIGHT: u32 = 800;
 
 /// The bytes of the screen in a [`Shared`] file: `WIDTH` by `HEIGHT`
 /// pixels, row by row from the top left, each four bytes of blue, green,
@@ -44,100 +45,9 @@ pub const SHARED_BYTES: usize = (WIDTH * HEIGHT * 4) as usize;
 /// Optional shared-memory mailbox page appended after [`SHARED_BYTES`] for
 /// bounded, untrusted compositor motion hints.
 pub const SHARED_HINTS_BYTES: usize = 4096;
-/// Maximum number of untrusted motion hints carried per flush.
-pub const MAX_MOTION_HINTS: usize = 16;
-/// Wire header bytes for a guest-to-VMM motion hint transfer (`APMHINT1`,
-/// count, reserved).
-pub const MOTION_HINT_HEADER: usize = 16;
-/// Wire bytes for one [`MotionHint`] (`x, y, width, height, dx, dy`).
-pub const MOTION_HINT_SIZE: usize = 24;
-/// Bytes of the guest hint transfer buffer (`100 x 1` 32-bit pixels = 400 B).
-pub const MOTION_HINT_BUFFER_BYTES: usize =
-    MOTION_HINT_HEADER + MAX_MOTION_HINTS * MOTION_HINT_SIZE;
-const MOTION_HINT_MAGIC: [u8; 8] = *b"APMHINT1";
-/// Number of `u32` words per hint in the shared mailbox (`x, y, w, h, dx, dy`).
-const SHARED_HINT_WORDS: usize = 6;
 /// The bytes of a message that says which part of the screen changed: the
 /// rectangle's left, top, width, and height, each a little-endian `u32`.
 pub const DAMAGE: usize = 16;
-
-/// A bounded, untrusted optimization hint from the guest compositor saying
-/// that pixels in destination rectangle `(x, y, width, height)` moved by
-/// `(dx, dy)` pixels from the previous frame.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct MotionHint {
-    pub x: u32,
-    pub y: u32,
-    pub width: u32,
-    pub height: u32,
-    pub dx: i32,
-    pub dy: i32,
-}
-
-/// Strictly validates an untrusted [`MotionHint`] against the screen bounds.
-pub fn validate_motion_hint(hint: MotionHint) -> Option<MotionHint> {
-    if hint.width == 0 || hint.height == 0 || (hint.dx == 0 && hint.dy == 0) {
-        return None;
-    }
-    if hint.dx == i32::MIN || hint.dy == i32::MIN {
-        return None;
-    }
-    let right = hint.x.checked_add(hint.width)?;
-    let bottom = hint.y.checked_add(hint.height)?;
-    if right > WIDTH || bottom > HEIGHT {
-        return None;
-    }
-    if hint.dx.abs() >= WIDTH as i32 || hint.dy.abs() >= HEIGHT as i32 {
-        return None;
-    }
-    // At least part of the shifted source rectangle must lie on the screen.
-    let sx0 = (i64::from(hint.x) - i64::from(hint.dx)).max(0);
-    let sy0 = (i64::from(hint.y) - i64::from(hint.dy)).max(0);
-    let sx1 = (i64::from(right) - i64::from(hint.dx)).min(i64::from(WIDTH));
-    let sy1 = (i64::from(bottom) - i64::from(hint.dy)).min(i64::from(HEIGHT));
-    if sx0 >= sx1 || sy0 >= sy1 {
-        return None;
-    }
-    Some(hint)
-}
-
-/// Packs a [`MotionHint`] into its 6 wire `u32` words (`x, y, width, height, dx, dy`).
-const fn hint_words(hint: MotionHint) -> [u32; SHARED_HINT_WORDS] {
-    [
-        hint.x,
-        hint.y,
-        hint.width,
-        hint.height,
-        hint.dx as u32,
-        hint.dy as u32,
-    ]
-}
-
-/// Encodes up to [`MAX_MOTION_HINTS`] hints into `out` (at least
-/// [`MOTION_HINT_BUFFER_BYTES`] bytes) for transfer over a 2D virtio-gpu buffer.
-pub fn encode_motion_hints(hints: &[MotionHint], out: &mut [u8]) {
-    if out.len() < MOTION_HINT_HEADER {
-        return;
-    }
-    let max_fit = ((out.len() - MOTION_HINT_HEADER) / MOTION_HINT_SIZE).min(MAX_MOTION_HINTS);
-    let mut written = 0usize;
-    for &hint in hints {
-        if written >= max_fit {
-            break;
-        }
-        let Some(hint) = validate_motion_hint(hint) else {
-            continue;
-        };
-        let off = MOTION_HINT_HEADER + written * MOTION_HINT_SIZE;
-        for (i, field) in hint_words(hint).into_iter().enumerate() {
-            out[off + i * 4..off + i * 4 + 4].copy_from_slice(&field.to_le_bytes());
-        }
-        written += 1;
-    }
-    out[..8].copy_from_slice(&MOTION_HINT_MAGIC);
-    out[8..12].copy_from_slice(&(written as u32).to_le_bytes());
-    out[12..16].copy_from_slice(&0_u32.to_le_bytes());
-}
 
 /// Decodes and strictly validates a guest hint buffer. Returns `None` if the
 /// buffer does not carry the hint header magic or has malformed framing.
@@ -249,10 +159,6 @@ pub fn read_shared_hints(page: &[u8], last_seq: &mut u32) -> Option<Vec<MotionHi
         .collect();
     Some(valid)
 }
-/// How long the screen must go without a flush to have settled.
-pub const QUIET: Duration = Duration::from_millis(250);
-/// How long after an action's last input the screen has to settle.
-pub const LIMIT: Duration = Duration::from_secs(3);
 
 const DEVICE_ID: u32 = 16;
 const QUEUE_SIZE: u16 = 256;
@@ -309,65 +215,6 @@ pub struct Gpu {
     pending_hints: Vec<MotionHint>,
     /// How many flushes have reached the screen.
     drawn: u64,
-}
-
-/// A wait for the screen to settle after an action's last input. It has
-/// settled once it goes [`QUIET`] without a flush, unless [`LIMIT`] passes
-/// first. The caller says what time it is, each time.
-#[derive(Clone, Copy, Debug)]
-pub struct Settling {
-    /// When the limit passes.
-    limit: Instant,
-    /// When the action's last input was sent, or the last flush since.
-    last: Instant,
-    /// Whether a quiet time has passed already.
-    settled: bool,
-}
-
-/// Where a [`Settling`] wait stands.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Settle {
-    /// The screen settled.
-    Settled,
-    /// The limit passed before the screen settled.
-    Unsettled,
-    /// Nothing is known before this time, unless a flush comes first.
-    Until(Instant),
-}
-
-impl Settling {
-    /// A wait that starts at `input`, when the action's last input was sent.
-    pub fn after(input: Instant) -> Self {
-        Self {
-            limit: input + LIMIT,
-            last: input,
-            settled: false,
-        }
-    }
-
-    /// The screen was flushed at `now`.
-    pub fn drawn(&mut self, now: Instant) {
-        self.settled |= self.quiet_by(now);
-        self.last = self.last.max(now);
-    }
-
-    /// Where the wait stands at `now`.
-    pub fn at(&self, now: Instant) -> Settle {
-        if self.settled || self.quiet_by(now) {
-            Settle::Settled
-        } else if now >= self.limit {
-            Settle::Unsettled
-        } else {
-            Settle::Until((self.last + QUIET).min(self.limit))
-        }
-    }
-
-    /// Whether the screen had gone a quiet time without a flush by `now`,
-    /// within the limit.
-    fn quiet_by(&self, now: Instant) -> bool {
-        let quiet = self.last + QUIET;
-        quiet <= now && quiet <= self.limit
-    }
 }
 
 /// The screen, shared with a window in another process: a memory file that
@@ -1013,72 +860,6 @@ fn rect_at(body: &[u8]) -> Rect {
     }
 }
 
-const PNG_SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
-/// Eight bits for each of red, green, and blue.
-const PNG_DEPTH: u8 = 8;
-const PNG_RGB: u8 = 2;
-/// The rows go unfiltered. Screens of flat areas and text deflate well
-/// without, and the fastest level keeps a screenshot short of the guest's
-/// pace.
-const PNG_NO_FILTER: u8 = 0;
-const PNG_LEVEL: u8 = 1;
-
-/// `width` by `height` pixels of `rgb`, row by row from the top left, each
-/// one byte of red, green, and blue, as a PNG. Pixels past the end of `rgb`
-/// are black. `width` and `height` are each at least 1, as a PNG's are.
-pub fn png(rgb: &[u8], width: u32, height: u32) -> Vec<u8> {
-    let row = width as usize * 3;
-    let mut rows = Vec::with_capacity((row + 1) * height as usize);
-    for y in 0..height as usize {
-        rows.push(PNG_NO_FILTER);
-        let start = rows.len();
-        let line = rgb.get(y * row..).unwrap_or_default();
-        rows.extend_from_slice(&line[..row.min(line.len())]);
-        rows.resize(start + row, 0);
-    }
-    let mut header = Vec::with_capacity(13);
-    header.extend(width.to_be_bytes());
-    header.extend(height.to_be_bytes());
-    // The depth, the color type, and the standard compression, filtering,
-    // and no interlace.
-    header.extend([PNG_DEPTH, PNG_RGB, 0, 0, 0]);
-    let data = miniz_oxide::deflate::compress_to_vec_zlib(&rows, PNG_LEVEL);
-    let mut png = PNG_SIGNATURE.to_vec();
-    for (kind, body) in [(b"IHDR", &header[..]), (b"IDAT", &data), (b"IEND", &[])] {
-        png.extend((body.len() as u32).to_be_bytes());
-        let start = png.len();
-        png.extend(kind);
-        png.extend(body);
-        png.extend(crc32(&png[start..]).to_be_bytes());
-    }
-    png
-}
-
-/// The CRC-32 that PNG and zlib use, a byte at a time.
-fn crc32(bytes: &[u8]) -> u32 {
-    const TABLE: [u32; 256] = {
-        let mut table = [0; 256];
-        let mut at = 0;
-        while at < 256 {
-            let mut value = at as u32;
-            let mut bit = 0;
-            while bit < 8 {
-                value = match value & 1 {
-                    1 => 0xedb8_8320 ^ (value >> 1),
-                    _ => value >> 1,
-                };
-                bit += 1;
-            }
-            table[at] = value;
-            at += 1;
-        }
-        table
-    };
-    !bytes.iter().fold(!0, |crc, byte| {
-        TABLE[((crc ^ u32::from(*byte)) & 0xff) as usize] ^ (crc >> 8)
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1359,19 +1140,6 @@ mod tests {
         assert_eq!(driver.device.screen(), Some(&screen_of(pattern)[..]));
     }
 
-    /// What `png` gives for a PNG, as red, green, and blue, and its size.
-    fn decoded(png: &[u8]) -> Result<(Vec<u8>, u32, u32), png::DecodingError> {
-        let mut reader = png::Decoder::new(std::io::Cursor::new(png)).read_info()?;
-        let mut pixels = vec![0; reader.output_buffer_size().unwrap()];
-        let info = reader.next_frame(&mut pixels)?;
-        assert_eq!(
-            (info.color_type, info.bit_depth),
-            (png::ColorType::Rgb, png::BitDepth::Eight)
-        );
-        pixels.truncate(info.buffer_size());
-        Ok((pixels, info.width, info.height))
-    }
-
     #[test]
     fn only_a_flush_that_reaches_the_screen_counts_as_drawn() {
         let mut driver = Driver::new();
@@ -1385,66 +1153,6 @@ mod tests {
         assert_eq!(driver.device.drawn(), 2);
     }
 
-    /// The time `millis` after `start`.
-    fn after(start: Instant, millis: u64) -> Instant {
-        start + Duration::from_millis(millis)
-    }
-
-    // spec(OS): **Settled results.** An action returns once the screen has stopped changing, which is when the compositor has drawn nothing new for 250 milliseconds.
-    #[test]
-    fn the_screen_settles_once_a_quiet_time_passes_with_no_flush() {
-        let start = Instant::now();
-        let settling = Settling::after(start);
-        assert_eq!(settling.at(start), Settle::Until(after(start, 250)));
-        assert_eq!(
-            settling.at(after(start, 249)),
-            Settle::Until(after(start, 250))
-        );
-        assert_eq!(settling.at(after(start, 250)), Settle::Settled);
-        // A flush starts the quiet time again.
-        let mut settling = Settling::after(start);
-        settling.drawn(after(start, 100));
-        assert_eq!(
-            settling.at(after(start, 250)),
-            Settle::Until(after(start, 350))
-        );
-        assert_eq!(
-            settling.at(after(start, 349)),
-            Settle::Until(after(start, 350))
-        );
-        assert_eq!(settling.at(after(start, 350)), Settle::Settled);
-        // A quiet time that ended before a flush counts, though nobody
-        // looked until after the flush.
-        let mut settling = Settling::after(start);
-        settling.drawn(after(start, 250));
-        settling.drawn(after(start, 251));
-        assert_eq!(settling.at(after(start, 251)), Settle::Settled);
-    }
-
-    // spec(OS): If the screen is still changing 3 seconds after the action sent its last input, as with a video or a spinner, the action returns anyway and says so.
-    #[test]
-    fn a_screen_that_keeps_changing_is_unsettled_at_the_limit() {
-        let start = Instant::now();
-        let mut settling = Settling::after(start);
-        for millis in (200..3000).step_by(200) {
-            settling.drawn(after(start, millis));
-        }
-        assert_eq!(
-            settling.at(after(start, 2999)),
-            Settle::Until(after(start, 3000))
-        );
-        assert_eq!(settling.at(after(start, 3000)), Settle::Unsettled);
-        // A quiet time that ends after the limit doesn't count, whenever
-        // anybody looks.
-        assert_eq!(settling.at(after(start, 60_000)), Settle::Unsettled);
-        settling.drawn(after(start, 60_000));
-        assert_eq!(settling.at(after(start, 60_000)), Settle::Unsettled);
-        // One that ends at the limit does.
-        let mut settling = Settling::after(start);
-        settling.drawn(after(start, 2750));
-        assert_eq!(settling.at(after(start, 3000)), Settle::Settled);
-    }
-
     #[test]
     fn a_screenshot_is_the_vmm_s_copy_of_the_screen_as_a_png() {
         let mut driver = Driver::new();
@@ -1453,39 +1161,14 @@ mod tests {
         driver.transfer(1, SCREEN, 0);
         driver.flush(1, SCREEN);
         let screenshot = driver.device.screenshot();
-        assert_eq!(
-            decoded(&screenshot).unwrap(),
-            (screen_of(pattern), WIDTH, HEIGHT)
-        );
+        assert_eq!(screenshot, png(&screen_of(pattern), WIDTH, HEIGHT));
     }
 
     #[test]
     fn a_screenshot_before_the_first_flush_is_black() {
         let screenshot = Gpu::new().screenshot();
         let black = vec![0; (WIDTH * HEIGHT * 3) as usize];
-        assert_eq!(decoded(&screenshot).unwrap(), (black, WIDTH, HEIGHT));
-    }
-
-    #[test]
-    fn any_size_of_image_decodes_to_its_pixels_and_black_past_their_end() {
-        let rgb: Vec<u8> = (0..=255).cycle().take(3 * 7 * 5).collect();
-        for (width, height) in [(1, 1), (7, 5), (5, 7), (1, 105), (300, 2)] {
-            let (pixels, ..) = decoded(&png(&rgb, width, height)).unwrap();
-            let mut expected = rgb.clone();
-            expected.resize((3 * width * height) as usize, 0);
-            expected.truncate((3 * width * height) as usize);
-            assert_eq!(pixels, expected, "{width} by {height}");
-        }
-    }
-
-    #[test]
-    fn the_oracle_refuses_a_png_whose_checksum_is_wrong() {
-        let mut screenshot = png(&[1, 2, 3], 1, 1);
-        decoded(&screenshot).unwrap();
-        // The last byte of the image data's checksum.
-        let at = screenshot.len() - 12 - 1;
-        screenshot[at] ^= 1;
-        assert!(decoded(&screenshot).is_err());
+        assert_eq!(screenshot, png(&black, WIDTH, HEIGHT));
     }
 
     #[test]

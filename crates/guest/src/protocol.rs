@@ -25,30 +25,22 @@
 //! if a command beside the harness had written them.
 //!
 //! Inside the guest, the init asks the desktop's compositor for what only it
-//! knows with a [`ToCompositor`], on a connection of its own to the
-//! desktop's Wayland socket. The compositor answers on the same connection,
-//! with a [`FromCompositor::Window`] for each window, a
-//! [`FromCompositor::Png`] for each part of a window's PNG, or a
-//! [`FromCompositor::Tree`] for each part of a window's UI tree, then
-//! [`FromCompositor::Done`], or with [`FromCompositor::Refused`]. A request
-//! that changes a window, acts on one of its elements, types text, or waits
-//! for a window to open, ends with [`FromCompositor::Done`] once the screen
-//! settles, or with [`FromCompositor::Unsettled`] at the time limit, after a
-//! [`FromCompositor::Opened`] for the window that opened. Its frames are
-//! framed as the host's are.
+//! knows, in the same frames, as [`desktop::protocol`] says.
 //!
 //! A body holds at most [`MAX_BODY`] bytes, but for one ACP message of a
 //! session, [`ToGuest::Acp`] or [`ToHost::Acp`], which holds as many as
 //! [`MAX_ACP`]. Its tag says so, so a longer frame of any other kind is
 //! refused once its tag arrives, before the rest does.
 
-use std::io::{self, Read, Write};
-use std::time::Duration;
+use desktop::protocol::{
+    DONE, KEYMAP, Longer, PNG, REFUSED, UNSETTLED, check_texts, read_id, read_numbers, read_text,
+};
+pub use desktop::protocol::{
+    FromCompositor, LAUNCH_WAIT, MAX_BODY, MAX_OUTPUT, MAX_TEXT, Point, ProtocolError,
+    ToCompositor, Window,
+};
+use std::io::{Read, Write};
 
-/// The largest body either side reads or writes.
-pub const MAX_BODY: usize = 64 * 1024;
-/// The most output one frame carries. Half a body leaves room for the tag.
-pub const MAX_OUTPUT: usize = MAX_BODY / 2;
 /// The most bytes of the one ACP message that a frame of a session carries,
 /// which are as many as ACP's reader takes.
 pub const MAX_ACP: usize = acp::MAX_MESSAGE;
@@ -84,18 +76,17 @@ pub const TOOL_PORT: u32 = 1031;
 pub const fn is_reserved(port: u32) -> bool {
     port < 1024
 }
-/// The most bytes of key names or of text that one computer-use request
-/// carries.
-pub const MAX_TEXT: usize = 4096;
 /// The most bytes of a keyboard layout's keymap, as XKB text, that the
 /// guest takes. One with four layouts and a few options is about 84 KB.
 pub const MAX_KEYMAP: usize = 256 * 1024;
 /// The most bytes of the prompt that one call of another agent carries.
 pub const MAX_PROMPT: usize = MAX_OUTPUT;
-/// How long the compositor waits for the first window of a program that the
-/// init launched.
-pub const LAUNCH_WAIT: Duration = Duration::from_secs(10);
 
+/// Only an ACP message may pass [`MAX_BODY`].
+const LONGER: Longer = (ACP, 1 + MAX_ACP);
+
+// `desktop::protocol` has the tags that a message of the compositor's takes,
+// so no tag here has one of its numbers.
 const RUN: u8 = 1;
 const STDOUT: u8 = 2;
 const STDERR: u8 = 3;
@@ -113,23 +104,7 @@ const TERMINATE: u8 = 14;
 const OPEN: u8 = 15;
 const CONNECT: u8 = 16;
 const COMPUTER: u8 = 17;
-const PNG: u8 = 18;
-const DONE: u8 = 19;
-const REFUSED: u8 = 20;
 const OPEN_DISPLAY: u8 = 21;
-const UNSETTLED: u8 = 22;
-const WINDOWS: u8 = 23;
-const CAPTURE: u8 = 24;
-const WINDOW: u8 = 25;
-const FOCUS: u8 = 26;
-const MOVE: u8 = 27;
-const CLOSE: u8 = 28;
-const LAUNCHED: u8 = 29;
-const OPENED: u8 = 30;
-const UI_TREE: u8 = 31;
-const UI_ACT: u8 = 32;
-const TREE: u8 = 33;
-const KEYMAP: u8 = 34;
 const ACP: u8 = 35;
 const SESSION: u8 = 36;
 const LAYOUT: u8 = 37;
@@ -139,7 +114,6 @@ const TEXT: u8 = 40;
 const TURN: u8 = 41;
 const MODEL: u8 = 42;
 const NO_KEY: u8 = 43;
-const TYPE_TEXT: u8 = 44;
 const LEFT_OUT: u8 = 45;
 const TOOL: u8 = 46;
 
@@ -160,21 +134,6 @@ const START_AGENT: u8 = 2;
 const MESSAGE_AGENT: u8 = 3;
 const WAIT_AGENT: u8 = 4;
 const STOP_AGENT: u8 = 5;
-
-/// Why a frame was refused. The stream can't be trusted after any of these.
-#[derive(Debug)]
-pub enum ProtocolError {
-    Io(io::Error),
-    TooLarge(usize),
-    UnknownTag(u8),
-    Malformed,
-}
-
-impl From<io::Error> for ProtocolError {
-    fn from(error: io::Error) -> ProtocolError {
-        ProtocolError::Io(error)
-    }
-}
 
 /// What the host asks of the guest.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -867,12 +826,6 @@ pub enum Computer {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Point {
-    pub x: u16,
-    pub y: u16,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Button {
     Left,
     Middle,
@@ -966,251 +919,6 @@ impl Computer {
     }
 }
 
-/// What the init asks the desktop's compositor.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ToCompositor {
-    /// Lists the windows.
-    Windows,
-    /// Captures the window with this ID as a PNG.
-    Capture(u32),
-    /// Raises the window with this ID, and gives it the keyboard.
-    Focus(u32),
-    /// Moves the window with the ID `window` so its top left corner is at
-    /// `to`, and asks it to take `size`, a width and a height of at least 1
-    /// each, when one is given.
-    Move {
-        window: u32,
-        to: Point,
-        size: Option<(u16, u16)>,
-    },
-    /// Asks the window with this ID to close.
-    Close(u32),
-    /// The init started a program in the process group with this ID, and
-    /// waits for the first window that a process in that group opens, for
-    /// [`LAUNCH_WAIT`] at most.
-    Launched(u32),
-    /// Reads the UI tree of the window with this ID, as JSON.
-    UiTree(u32),
-    /// Asks the element with the ID `element`, in the UI tree of the window
-    /// with the ID `window`, to take its action named `action`. Each text
-    /// is at most [`MAX_TEXT`] bytes, with no NUL.
-    UiAct {
-        window: u32,
-        element: String,
-        action: String,
-    },
-    /// Takes the keymap that the init keeps at [`crate::agent::KEYMAP`]
-    /// again, or the default layout when there is none there, and selects
-    /// the layout of it that the init keeps at [`crate::agent::LAYOUT`], or
-    /// its first when there is none there.
-    Keymap,
-    /// Types this text, of at most [`MAX_TEXT`] bytes, with no NUL, whatever
-    /// keys the keyboard layout has. A line feed is the Return key, and a tab
-    /// the Tab key.
-    Type(String),
-}
-
-/// What the desktop's compositor answers the init. It runs as `agent`, so
-/// the init checks each value it reads.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum FromCompositor {
-    /// One of the windows that [`ToCompositor::Windows`] asked for, in
-    /// order.
-    Window(Window),
-    /// A part of the PNG that [`ToCompositor::Capture`] asked for, in order.
-    Png(Vec<u8>),
-    /// A part of the JSON that [`ToCompositor::UiTree`] asked for, in
-    /// order.
-    Tree(Vec<u8>),
-    /// The ID of the window that [`ToCompositor::Launched`] waited for.
-    Opened(u32),
-    /// The answer is whole, and the screen settled, if the request waits
-    /// for it to.
-    Done,
-    /// The request was carried out, and the screen was still changing when
-    /// the time limit passed.
-    Unsettled,
-    /// The request wasn't carried out, for this reason.
-    Refused(Vec<u8>),
-}
-
-/// A window, as the compositor lists it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Window {
-    /// What names the window for as long as the compositor runs.
-    pub id: u32,
-    /// Its title, empty when it has none. At most [`MAX_TEXT`] bytes, with
-    /// no NUL.
-    pub title: String,
-    /// The ID of the app that drew it, empty when it gave none. At most
-    /// [`MAX_TEXT`] bytes, with no NUL.
-    pub app_id: String,
-    /// Where its top left corner is on the screen.
-    pub x: i32,
-    pub y: i32,
-    pub width: u32,
-    pub height: u32,
-    /// Whether it has the keyboard.
-    pub focused: bool,
-}
-
-/// The bytes of a [`Window`] before its title.
-const WINDOW_FIELDS: usize = 21;
-
-impl Window {
-    /// The ID, the position, and the size, each a little-endian 32-bit
-    /// number, whether it has the keyboard as a byte of 0 or 1, then the
-    /// title, a NUL, and the app's ID, each UTF-8.
-    fn payload(&self) -> Result<Vec<u8>, ProtocolError> {
-        check_texts([&self.title, &self.app_id])?;
-        let mut payload =
-            Vec::with_capacity(WINDOW_FIELDS + 1 + self.title.len() + self.app_id.len());
-        payload.extend(self.id.to_le_bytes());
-        payload.extend(self.x.to_le_bytes());
-        payload.extend(self.y.to_le_bytes());
-        payload.extend(self.width.to_le_bytes());
-        payload.extend(self.height.to_le_bytes());
-        payload.push(u8::from(self.focused));
-        payload.extend(self.title.as_bytes());
-        payload.push(0);
-        payload.extend(self.app_id.as_bytes());
-        Ok(payload)
-    }
-
-    /// Reads what [`Window::payload`] writes, and nothing else.
-    fn read(payload: &[u8]) -> Result<Window, ProtocolError> {
-        let (fields, texts) = payload
-            .split_first_chunk::<WINDOW_FIELDS>()
-            .ok_or(ProtocolError::Malformed)?;
-        let number = |at: usize| [fields[at], fields[at + 1], fields[at + 2], fields[at + 3]];
-        let focused = match fields[20] {
-            0 => false,
-            1 => true,
-            _ => return Err(ProtocolError::Malformed),
-        };
-        let mut texts = texts.split(|byte| *byte == 0);
-        let (Some(title), Some(app_id), None) = (texts.next(), texts.next(), texts.next()) else {
-            return Err(ProtocolError::Malformed);
-        };
-        Ok(Window {
-            id: u32::from_le_bytes(number(0)),
-            x: i32::from_le_bytes(number(4)),
-            y: i32::from_le_bytes(number(8)),
-            width: u32::from_le_bytes(number(12)),
-            height: u32::from_le_bytes(number(16)),
-            focused,
-            title: read_text(title)?,
-            app_id: read_text(app_id)?,
-        })
-    }
-}
-
-impl ToCompositor {
-    /// Reads one message, or `None` if the stream ended between frames.
-    pub fn read(reader: &mut impl Read) -> Result<Option<ToCompositor>, ProtocolError> {
-        let Some(body) = read_body(reader, false)? else {
-            return Ok(None);
-        };
-        let (tag, payload) = body.split_first().ok_or(ProtocolError::Malformed)?;
-        let id = || read_id(payload);
-        Ok(Some(match *tag {
-            WINDOWS if payload.is_empty() => ToCompositor::Windows,
-            WINDOWS => return Err(ProtocolError::Malformed),
-            CAPTURE => ToCompositor::Capture(id()?),
-            FOCUS => ToCompositor::Focus(id()?),
-            CLOSE => ToCompositor::Close(id()?),
-            LAUNCHED => ToCompositor::Launched(id()?),
-            UI_TREE => ToCompositor::UiTree(id()?),
-            UI_ACT => read_act(payload)?,
-            MOVE => read_move(payload)?,
-            KEYMAP if payload.is_empty() => ToCompositor::Keymap,
-            KEYMAP => return Err(ProtocolError::Malformed),
-            TYPE_TEXT => {
-                let text = read_text(payload)?;
-                check_texts([&text])?;
-                ToCompositor::Type(text)
-            }
-            tag => return Err(ProtocolError::UnknownTag(tag)),
-        }))
-    }
-
-    pub fn write(&self, writer: &mut impl Write) -> Result<(), ProtocolError> {
-        match self {
-            ToCompositor::Windows => write_frame(writer, WINDOWS, &[]),
-            ToCompositor::Capture(id) => write_frame(writer, CAPTURE, &id.to_le_bytes()),
-            ToCompositor::Focus(id) => write_frame(writer, FOCUS, &id.to_le_bytes()),
-            ToCompositor::Close(id) => write_frame(writer, CLOSE, &id.to_le_bytes()),
-            ToCompositor::Launched(group) => write_frame(writer, LAUNCHED, &group.to_le_bytes()),
-            ToCompositor::UiTree(id) => write_frame(writer, UI_TREE, &id.to_le_bytes()),
-            ToCompositor::Keymap => write_frame(writer, KEYMAP, &[]),
-            ToCompositor::Type(text) => {
-                check_texts([text])?;
-                write_frame(writer, TYPE_TEXT, text.as_bytes())
-            }
-            ToCompositor::UiAct {
-                window,
-                element,
-                action,
-            } => {
-                check_texts([element, action])?;
-                let payload = [
-                    &window.to_le_bytes()[..],
-                    element.as_bytes(),
-                    b"\0",
-                    action.as_bytes(),
-                ];
-                write_frame(writer, UI_ACT, &payload.concat())
-            }
-            ToCompositor::Move { window, to, size } => {
-                let mut payload = window.to_le_bytes().to_vec();
-                payload.extend(to.x.to_le_bytes());
-                payload.extend(to.y.to_le_bytes());
-                if let Some((width, height)) = size {
-                    if *width == 0 || *height == 0 {
-                        return Err(ProtocolError::Malformed);
-                    }
-                    payload.extend(width.to_le_bytes());
-                    payload.extend(height.to_le_bytes());
-                }
-                write_frame(writer, MOVE, &payload)
-            }
-        }
-    }
-}
-
-/// Reads a [`ToCompositor::UiAct`]'s payload: the window's ID as a
-/// little-endian 32-bit number, then the element's ID, a NUL, and the
-/// action's name, each UTF-8 of at most [`MAX_TEXT`] bytes.
-fn read_act(payload: &[u8]) -> Result<ToCompositor, ProtocolError> {
-    let (window, texts) = (payload.split_first_chunk::<4>()).ok_or(ProtocolError::Malformed)?;
-    let mut texts = texts.split(|byte| *byte == 0);
-    let (Some(element), Some(action), None) = (texts.next(), texts.next(), texts.next()) else {
-        return Err(ProtocolError::Malformed);
-    };
-    Ok(ToCompositor::UiAct {
-        window: u32::from_le_bytes(*window),
-        element: read_text(element)?,
-        action: read_text(action)?,
-    })
-}
-
-/// Fails unless each of `texts` is at most [`MAX_TEXT`] bytes, with no NUL,
-/// as a frame that holds them NUL-separated needs.
-fn check_texts<'a>(texts: impl IntoIterator<Item = &'a String>) -> Result<(), ProtocolError> {
-    match (texts.into_iter()).all(|text| text.len() <= MAX_TEXT && !text.contains('\0')) {
-        true => Ok(()),
-        false => Err(ProtocolError::Malformed),
-    }
-}
-
-/// `text` as UTF-8 of at most [`MAX_TEXT`] bytes.
-fn read_text(text: &[u8]) -> Result<String, ProtocolError> {
-    match text.len() <= MAX_TEXT {
-        true => String::from_utf8(text.to_vec()).map_err(|_| ProtocolError::Malformed),
-        false => Err(ProtocolError::Malformed),
-    }
-}
-
 /// `name` as a name that [`is_name`] takes, in UTF-8.
 fn read_name(name: &[u8]) -> Result<String, ProtocolError> {
     match is_name(name) {
@@ -1219,85 +927,10 @@ fn read_name(name: &[u8]) -> Result<String, ProtocolError> {
     }
 }
 
-/// A little-endian 32-bit number that is all of `payload`, such as a
-/// window's ID.
-fn read_id(payload: &[u8]) -> Result<u32, ProtocolError> {
-    match payload.try_into() {
-        Ok(id) => Ok(u32::from_le_bytes(id)),
-        Err(_) => Err(ProtocolError::Malformed),
-    }
-}
-
-/// The little-endian 16-bit numbers that are all of `payload`, when it
-/// holds one of the `counts`.
-fn read_numbers(payload: &[u8], counts: &[usize]) -> Result<Vec<u16>, ProtocolError> {
-    match counts.contains(&(payload.len() / 2)) && payload.len().is_multiple_of(2) {
-        true => Ok((payload.as_chunks().0.iter())
-            .map(|pair| u16::from_le_bytes(*pair))
-            .collect()),
-        false => Err(ProtocolError::Malformed),
-    }
-}
-
-/// Reads a [`ToCompositor::Move`]'s payload: the window's ID as a
-/// little-endian 32-bit number, then the point, and the size if it has
-/// one, each side a little-endian 16-bit number. Neither side of a size is
-/// 0.
-fn read_move(payload: &[u8]) -> Result<ToCompositor, ProtocolError> {
-    let (window, rest) = (payload.split_first_chunk::<4>()).ok_or(ProtocolError::Malformed)?;
-    let sides = read_numbers(rest, &[2, 4])?;
-    let size = match sides[2..] {
-        [] => None,
-        [width, height] if width > 0 && height > 0 => Some((width, height)),
-        _ => return Err(ProtocolError::Malformed),
-    };
-    Ok(ToCompositor::Move {
-        window: u32::from_le_bytes(*window),
-        to: Point {
-            x: sides[0],
-            y: sides[1],
-        },
-        size,
-    })
-}
-
-impl FromCompositor {
-    /// Reads one message, or `None` if the stream ended between frames.
-    pub fn read(reader: &mut impl Read) -> Result<Option<FromCompositor>, ProtocolError> {
-        let Some(body) = read_body(reader, false)? else {
-            return Ok(None);
-        };
-        let (tag, payload) = body.split_first().ok_or(ProtocolError::Malformed)?;
-        match (*tag, payload) {
-            (WINDOW, window) => Ok(Some(FromCompositor::Window(Window::read(window)?))),
-            (PNG, part) => Ok(Some(FromCompositor::Png(part.to_vec()))),
-            (TREE, part) => Ok(Some(FromCompositor::Tree(part.to_vec()))),
-            (OPENED, id) => Ok(Some(FromCompositor::Opened(read_id(id)?))),
-            (DONE, []) => Ok(Some(FromCompositor::Done)),
-            (UNSETTLED, []) => Ok(Some(FromCompositor::Unsettled)),
-            (DONE | UNSETTLED, _) => Err(ProtocolError::Malformed),
-            (REFUSED, reason) => Ok(Some(FromCompositor::Refused(reason.to_vec()))),
-            (tag, _) => Err(ProtocolError::UnknownTag(tag)),
-        }
-    }
-
-    pub fn write(&self, writer: &mut impl Write) -> Result<(), ProtocolError> {
-        match self {
-            FromCompositor::Window(window) => write_frame(writer, WINDOW, &window.payload()?),
-            FromCompositor::Png(part) => write_frame(writer, PNG, part),
-            FromCompositor::Tree(part) => write_frame(writer, TREE, part),
-            FromCompositor::Opened(id) => write_frame(writer, OPENED, &id.to_le_bytes()),
-            FromCompositor::Done => write_frame(writer, DONE, &[]),
-            FromCompositor::Unsettled => write_frame(writer, UNSETTLED, &[]),
-            FromCompositor::Refused(reason) => write_frame(writer, REFUSED, reason),
-        }
-    }
-}
-
 impl ToGuest {
     /// Reads one message, or `None` if the stream ended between frames.
     pub fn read(reader: &mut impl Read) -> Result<Option<ToGuest>, ProtocolError> {
-        let Some(body) = read_body(reader, true)? else {
+        let Some(body) = read_body(reader)? else {
             return Ok(None);
         };
         let (tag, payload) = body.split_first().ok_or(ProtocolError::Malformed)?;
@@ -1866,7 +1499,7 @@ fn is_key(key: &[u8]) -> bool {
 impl ToHost {
     /// Reads one message, or `None` if the stream ended between frames.
     pub fn read(reader: &mut impl Read) -> Result<Option<ToHost>, ProtocolError> {
-        let Some(body) = read_body(reader, true)? else {
+        let Some(body) = read_body(reader)? else {
             return Ok(None);
         };
         let (tag, payload) = body.split_first().ok_or(ProtocolError::Malformed)?;
@@ -1905,54 +1538,12 @@ impl ToHost {
     }
 }
 
-/// The length is checked before anything is allocated for the body. Only
-/// an ACP message, which may come when `acp` says so, may pass
-/// [`MAX_BODY`], so a longer frame is checked again once its tag arrives.
-fn read_body(reader: &mut impl Read, acp: bool) -> Result<Option<Vec<u8>>, ProtocolError> {
-    let mut header = [0; 4];
-    let mut filled = 0;
-    while filled < header.len() {
-        match reader.read(&mut header[filled..]) {
-            Ok(0) if filled == 0 => return Ok(None),
-            Ok(0) => return Err(io::Error::from(io::ErrorKind::UnexpectedEof).into()),
-            Ok(count) => filled += count,
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-            Err(error) => return Err(error.into()),
-        }
-    }
-    let length = u32::from_le_bytes(header) as usize;
-    if length > if acp { most(ACP) } else { MAX_BODY } {
-        return Err(ProtocolError::TooLarge(length));
-    }
-    let mut tag = vec![0; length.min(1)];
-    reader.read_exact(&mut tag)?;
-    if tag.first().is_some_and(|tag| length > most(*tag)) {
-        return Err(ProtocolError::TooLarge(length));
-    }
-    let mut body = tag;
-    body.resize(length, 0);
-    reader.read_exact(&mut body[length.min(1)..])?;
-    Ok(Some(body))
-}
-
-/// The most bytes that a body with this tag holds.
-fn most(tag: u8) -> usize {
-    match tag {
-        ACP => 1 + MAX_ACP,
-        _ => MAX_BODY,
-    }
+/// The body of the next frame, which is longer than [`MAX_BODY`] only for an
+/// ACP message.
+fn read_body(reader: &mut impl Read) -> Result<Option<Vec<u8>>, ProtocolError> {
+    desktop::protocol::read_body(reader, Some(LONGER))
 }
 
 fn write_frame(writer: &mut impl Write, tag: u8, payload: &[u8]) -> Result<(), ProtocolError> {
-    let length = payload.len() + 1;
-    if length > most(tag) {
-        return Err(ProtocolError::TooLarge(length));
-    }
-    let mut frame = Vec::with_capacity(length + 4);
-    frame.extend_from_slice(&(length as u32).to_le_bytes());
-    frame.push(tag);
-    frame.extend_from_slice(payload);
-    writer.write_all(&frame)?;
-    writer.flush()?;
-    Ok(())
+    desktop::protocol::write_frame(writer, tag, payload, Some(LONGER))
 }

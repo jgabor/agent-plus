@@ -2736,8 +2736,9 @@ format. <!-- waived: pointer -->Under OpenCode, this differs, as
   folder that the harness would read a component from, and puts there the
   components that it renders.
 - When `ap` renders a plugin, it leaves out an MCP server that the plugin
-  turns off, which a Codex plugin does with `enabled` set to false, and an
-  Antigravity plugin with `disabled` set to true.
+  turns off, which a plugin read from `.codex-plugin/plugin.json` does with
+  `enabled` set to false, and an Antigravity plugin with `disabled` set to
+  true.
 - In a plugin in the harness's own format, which `ap` installs as it is, a
   symlink at or above a file or folder where that format keeps a component
   by default, such as `hooks -> elsewhere`, or in such a folder, such as

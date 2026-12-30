@@ -1437,7 +1437,7 @@ fn a_codex_plugin_with_a_hook_gets_its_directories_in_its_servers() {
     );
 }
 
-// spec(PLUGIN): When `ap` renders a plugin, it leaves out an MCP server that the plugin turns off, which a Codex plugin does with `enabled` set to false, and an Antigravity plugin with `disabled` set to true.
+// spec(PLUGIN): When `ap` renders a plugin, it leaves out an MCP server that the plugin turns off, which a plugin read from `.codex-plugin/plugin.json` does with `enabled` set to false, and an Antigravity plugin with `disabled` set to true.
 #[test]
 fn a_server_that_a_plugin_turns_off_is_left_out() {
     let scratch = Scratch::new("plugin-server-off");

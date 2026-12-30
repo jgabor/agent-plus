@@ -946,7 +946,14 @@ fn place_plugin(
     };
     let open = |path: &str| {
         let is_skill = extensions::skill::holder(&inside(path)).is_some();
-        bytes(path, is_skill).map(Cursor::new)
+        // Claude Code names some skills by their front matter, and takes almost
+        // any. For another harness, what breaks the specification there is an
+        // error, which a file past the limit doesn't get.
+        match is_skill && harness == Harness::Claude {
+            true => reader.front(&inside(path)),
+            false => bytes(path, is_skill),
+        }
+        .map(Cursor::new)
     };
     let mut plugin = match &merged {
         Some(merged) => merged.read(name, paths, harness, open),
@@ -1304,6 +1311,17 @@ impl<'a> Reader<'a> {
 
     fn open(&self, path: &str, allow_past_size: bool) -> io::Result<Cursor<Cow<'a, [u8]>>> {
         self.bytes(path, allow_past_size).map(Cursor::new)
+    }
+
+    /// As much of the `SKILL.md` at `path` as a reader looks at, or all of it,
+    /// from the file itself even where it is longer than the limit.
+    fn front(&self, path: &str) -> io::Result<Cow<'a, [u8]>> {
+        match (self.origin, read_listed(self.files, path)?) {
+            (Origin::Commit(tree), Data::Blob(_, id)) if self.past_size(path) => {
+                tree.front(id).map(Cow::Owned)
+            }
+            _ => self.bytes(path, true),
+        }
     }
 
     /// Whether the file at `path` is longer than the limit.

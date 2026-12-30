@@ -136,6 +136,64 @@ fn a_delta_whose_result_is_larger_than_the_limit_is_refused_before_it_applies() 
     assert_eq!(read.unwrap().unwrap().data.len(), LARGE);
 }
 
+/// The start of an object past the limit, loose, packed whole, and at the end of
+/// a chain whose first bytes are the last of a base past the limit.
+#[test]
+fn the_start_of_an_object_holds_little_more_than_itself() {
+    const START: usize = 0x10000;
+    let root = scratch("start");
+    let git = root.join(".git");
+    let mut data = vec![0; LARGE];
+    data[LARGE - START..].fill(7);
+    let last = [
+        &delta_header(LARGE, LARGE)[..],
+        // The last 64 KiB, and then the first of them until it is as large.
+        &[0x8f],
+        &((LARGE - START) as u32).to_le_bytes(),
+        &vec![0x80; LARGE / START - 1],
+    ]
+    .concat();
+    let mut entries = vec![(id(1), whole(3, &data)), (id(2), ref_delta(&id(1), &last))];
+    for n in 3..=20 {
+        let same = [delta_header(LARGE, LARGE), vec![0x80; LARGE / START]].concat();
+        entries.push((id(n), ref_delta(&id(n - 1), &same)));
+    }
+    plant_pack(&root, &entries);
+    let kind = Kind::Blob;
+    let loose = Repository::at(&git).write(&Object { kind, data }).unwrap();
+    for (id, byte) in [(loose, 0), (id(1), 0), (id(2), 7), (id(20), 7)] {
+        let repo = Repository::at(&git).with_limit(LIMIT);
+        assert_corrupt(repo.object(&id));
+        let (start, held) = peak(|| repo.object_start(&id, START));
+        assert!(start.unwrap().unwrap().data == vec![byte; START], "{id}");
+        // Itself, a piece of the file, and what that inflates to.
+        assert!(held < LIMIT / 2, "held {held} bytes for {id}");
+    }
+}
+
+/// The last delta copies one byte 65,536 times, and each one beneath it copies
+/// that byte, so a small pack could take minutes to read.
+#[test]
+fn the_start_of_a_chain_that_copies_too_many_parts_is_refused() {
+    const START: usize = 0x10000;
+    let root = scratch("parts");
+    let one = [delta_header(1, 1), vec![0x90, 1]].concat();
+    let many = [delta_header(1, START), [0x90, 1].repeat(START)].concat();
+    let mut entries = vec![(id(0), whole(3, b"a"))];
+    for n in 1..=100 {
+        entries.push((id(n), ref_delta(&id(n - 1), &one)));
+    }
+    // The longest chain that Git makes by default has 50 deltas.
+    entries.push((id(101), ref_delta(&id(49), &many)));
+    entries.push((id(102), ref_delta(&id(100), &many)));
+    plant_pack(&root, &entries);
+    let repo = Repository::at(root.join(".git"));
+    let start = repo.object_start(&id(101), START).unwrap().unwrap();
+    assert!(start.data == vec![b'a'; START]);
+    let why = "has a delta chain whose count of parts is larger than the limit";
+    assert_corrupt_as(repo.object_start(&id(102), START), why);
+}
+
 #[test]
 fn a_chain_of_deltas_is_applied_one_delta_at_a_time() {
     let root = scratch("chain");
@@ -234,6 +292,13 @@ fn each_read_counts_toward_the_total_with_the_chain_beneath_it() {
                 false => assert_corrupt(repo.object(last)),
             }
         }
+    }
+    // The start of one counts each entry that it reads, and here that is all
+    // that the whole of it counts.
+    for (id, counts) in reads {
+        let start = |total| (Repository::at(&git).with_total(total)).object_start(&id, 4);
+        assert_eq!(start(counts).unwrap().unwrap().data.len(), 4);
+        assert_corrupt(start(counts - 1));
     }
 }
 
@@ -512,6 +577,19 @@ fn the_sizes_of_a_delta_are_read_no_further_than_its_header_says() {
         }
         other => panic!("{other:?}"),
     }
+}
+
+/// The sizes of the delta are in its first block, and what comes after what
+/// that inserts isn't zlib.
+#[test]
+fn the_start_of_an_object_that_stops_being_zlib_is_refused_for_that() {
+    let root = scratch("start-zlib");
+    let sizes = [&delta_header(4, 2)[..], &[2, b'x']].concat();
+    let header = entry_header(7, sizes.len() + 1);
+    let delta = [header, id(1).0.to_vec(), stored(&[&sizes], &[0xff])].concat();
+    plant_pack(&root, &[(id(1), whole(3, b"four")), (id(2), delta)]);
+    let start = Repository::at(root.join(".git")).object_start(&id(2), 2);
+    assert_corrupt_as(start, "has an entry that isn't zlib");
 }
 
 /// The length of a sparse file, far more than the limit.

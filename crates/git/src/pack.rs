@@ -2,8 +2,8 @@
 //! does, resolving both kinds of delta.
 
 use std::cell::RefCell;
-use std::cmp::Ordering;
-use std::collections::{BTreeMap, HashMap};
+use std::cmp::{Ordering, Reverse};
+use std::collections::{BTreeMap, BinaryHeap, HashMap};
 use std::fs::File;
 use std::io::ErrorKind;
 use std::ops::Range;
@@ -11,7 +11,7 @@ use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use crate::stream::{CHUNK, Stream, Total, Why};
+use crate::stream::{Bytes, Stream, Total, Why, piece};
 use crate::{Error, Id, Kind, Object, Reader, corrupt};
 
 /// The start of a version 2 index: a magic number, then the version.
@@ -117,6 +117,39 @@ pub(crate) struct Delta {
 enum Entry {
     Whole(Kind),
     Delta { base: u64 },
+}
+
+/// The parts of an entry that are still to be read, the first one first: where
+/// each is in what the entry makes, where it goes, and how long it is.
+type Wanted = BinaryHeap<Reverse<(usize, usize, usize)>>;
+
+/// The most parts that [`Opened::start`] looks for, over all the entries of a
+/// chain. The deltas of a small pack can cut what it reads into single bytes,
+/// and then each entry beneath them takes as long as one of 64 KiB. Git makes a
+/// chain of at most 50 deltas unless it is told to, so this is enough for any
+/// 64 KiB in one, even cut like that.
+const MAX_PARTS: usize = 1 << 22;
+
+/// Gives `found` each part of `wanted` that is in the `len` bytes from `at`,
+/// and leaves the rest: where it is in them, where it goes, and how long it
+/// is. No part may start before `at`.
+fn each_within(
+    wanted: &mut Wanted,
+    at: usize,
+    len: usize,
+    mut found: impl FnMut(usize, usize, usize),
+) {
+    let end = at + len;
+    while let Some(&Reverse((from, to, whole))) = wanted.peek()
+        && from < end
+    {
+        wanted.pop();
+        let part = whole.min(end - from);
+        found(from - at, to, part);
+        if part < whole {
+            wanted.push(Reverse((end, to + part, whole - part)));
+        }
+    }
 }
 
 /// Where an object is: the address of its [`Pack`], which stays where it is
@@ -489,6 +522,140 @@ impl Opened<'_> {
         Ok((object, end))
     }
 
+    /// The object whose entry starts at `offset`, cut to its first `len`
+    /// bytes, however large it is. Each entry of its chain is inflated a piece
+    /// at a time, and no further than those bytes need, so no base and no
+    /// delta is held.
+    pub(crate) fn start(
+        &self,
+        mut offset: u64,
+        len: usize,
+        total: &Total,
+    ) -> Result<Object, Error> {
+        let kind = self.kind(offset)?;
+        let (entry, size, at) = self.entry(offset)?;
+        let mut made = match entry {
+            Entry::Whole(_) => size,
+            Entry::Delta { .. } => self.result_size(at, size, total)?,
+        };
+        let mut data = vec![0; made.min(len)];
+        let mut wanted = Wanted::new();
+        if !data.is_empty() {
+            wanted.push(Reverse((0, 0, data.len())));
+        }
+        let mut parts = 0;
+        // It ends sooner, unless the pack was written again since its kind was
+        // read.
+        for _ in 0..=self.pack.count() {
+            if wanted.is_empty() {
+                return Ok(Object { kind, data });
+            }
+            parts += wanted.len();
+            if parts > MAX_PARTS {
+                let why = "has a delta chain whose count of parts is larger than the limit";
+                return Err(self.bad(why));
+            }
+            let (entry, size, at) = self.entry(offset)?;
+            total.take(size)?;
+            match entry {
+                Entry::Whole(_) if size != made => return Err(self.bad("has a bad delta")),
+                Entry::Whole(_) => self.fill(at, size, total, &mut wanted, &mut data)?,
+                Entry::Delta { base } => {
+                    made = self.fill_from_delta(at, size, made, total, &mut wanted, &mut data)?;
+                    offset = base;
+                }
+            }
+        }
+        Err(self.bad("has a delta chain that loops"))
+    }
+
+    /// Fills `data` with all of `wanted`, from the zlib stream at `at`, which
+    /// must hold `size` bytes.
+    fn fill(
+        &self,
+        at: u64,
+        size: usize,
+        total: &Total,
+        wanted: &mut Wanted,
+        data: &mut [u8],
+    ) -> Result<(), Error> {
+        let mut output = vec![0; piece(size)];
+        let mut stream = Stream::new(&self.file, at, self.end, output.len(), total);
+        let (mut read, mut ended) = (0, false);
+        while !wanted.is_empty() {
+            if ended {
+                return Err(self.bad("has an entry shorter than its header says"));
+            }
+            let written;
+            (written, ended) = stream.next(&mut output).map_err(|why| self.why(why))?;
+            each_within(wanted, read, written, |from, to, len| {
+                data[to..to + len].copy_from_slice(&output[from..from + len]);
+            });
+            read += written;
+        }
+        Ok(())
+    }
+
+    /// Fills `data` with what of `wanted` the delta whose zlib data starts at
+    /// `at` inserts, and leaves in `wanted` what it copies from its base,
+    /// whose size it returns. The delta must hold `size` bytes, and make
+    /// `made`.
+    fn fill_from_delta(
+        &self,
+        at: u64,
+        size: usize,
+        made: usize,
+        total: &Total,
+        wanted: &mut Wanted,
+        data: &mut [u8],
+    ) -> Result<usize, Error> {
+        let piece = piece(size);
+        let mut inflated = Bytes::new(Stream::new(&self.file, at, self.end, piece, total), piece);
+        let mut bytes = inflated.by_ref().take(size);
+        let mut copied = Wanted::new();
+        let mut read = || {
+            let base = usize::try_from(delta_size(&mut bytes)?).ok()?;
+            if delta_size(&mut bytes)? != made as u64 {
+                return None;
+            }
+            let mut at = 0;
+            while !wanted.is_empty() {
+                let len;
+                match bytes.next()? {
+                    0 => return None,
+                    op if op & 0x80 != 0 => {
+                        let Range { start, end } = copy(op, &mut bytes)?;
+                        if end > base {
+                            return None;
+                        }
+                        len = end - start;
+                        each_within(wanted, at, len, |from, to, len| {
+                            copied.push(Reverse((start + from, to, len)));
+                        });
+                    }
+                    op => {
+                        let mut insert = [0; 0x7f];
+                        len = usize::from(op);
+                        for byte in &mut insert[..len] {
+                            *byte = bytes.next()?;
+                        }
+                        each_within(wanted, at, len, |from, to, len| {
+                            data[to..to + len].copy_from_slice(&insert[from..from + len]);
+                        });
+                    }
+                }
+                at += len;
+            }
+            Some(base)
+        };
+        let base = read();
+        if let Some(why) = inflated.failed {
+            return Err(self.why(why));
+        }
+        *wanted = copied;
+        base.ok_or_else(|| self.bad("has a bad delta"))
+    }
+
     /// The type of the object whose entry starts at `offset`: its own, or
     /// that of the base its chain of deltas ends in. It inflates nothing.
     pub(crate) fn kind(&self, mut offset: u64) -> Result<Kind, Error> {
@@ -598,12 +765,8 @@ impl Opened<'_> {
     fn inflate(&self, at: u64, size: usize, total: &Total) -> Result<(Vec<u8>, u64), Error> {
         // The size bounds the output, but isn't trusted with an allocation.
         let mut out = Vec::with_capacity(size.min(1 << 20));
-        // A small object needs small buffers. Zlib adds a few bytes to data
-        // it can't compress, and one byte more than the size is enough to
-        // find an entry that is too long.
-        let small = (size as u64).saturating_add(64).min(CHUNK) as usize;
-        let mut stream = Stream::new(&self.file, at, self.end, small, total);
-        let mut output = vec![0; small];
+        let mut output = vec![0; piece(size)];
+        let mut stream = Stream::new(&self.file, at, self.end, output.len(), total);
         loop {
             let (written, ended) = stream.next(&mut output).map_err(|why| self.why(why))?;
             // Checked before the output grows, so it never holds more.
@@ -634,25 +797,10 @@ impl Opened<'_> {
     /// delta.
     fn result_size(&self, at: u64, size: usize, total: &Total) -> Result<usize, Error> {
         // As git writes them, the sizes take at most 20 bytes.
-        let mut piece = [0; 32];
-        let mut stream = Stream::new(&self.file, at, self.end, 512, total);
-        let (mut next, mut filled, mut ended) = (0, 0, false);
-        let mut failed = None;
-        let mut bytes = std::iter::from_fn(|| {
-            if next == filled && !ended {
-                next = 0;
-                (filled, ended) = stream.next(&mut piece).unwrap_or_else(|why| {
-                    failed = Some(why);
-                    (0, true)
-                });
-            }
-            let byte = piece[..filled].get(next).copied();
-            next += usize::from(byte.is_some());
-            byte
-        })
-        .take(size);
+        let mut inflated = Bytes::new(Stream::new(&self.file, at, self.end, 512, total), 32);
+        let mut bytes = inflated.by_ref().take(size);
         let result = delta_size(&mut bytes).and_then(|_| delta_size(&mut bytes));
-        if let Some(why) = failed {
+        if let Some(why) = inflated.failed {
             return Err(self.why(why));
         }
         (result.and_then(|result| usize::try_from(result).ok()))
@@ -679,22 +827,8 @@ impl Opened<'_> {
         let mut out = Vec::with_capacity(size.min(1 << 24));
         while let Some(op) = bytes.next() {
             let piece = if op & 0x80 != 0 {
-                let mut start = 0;
-                for n in 0..4 {
-                    if op & (1 << n) != 0 {
-                        start |= usize::from(bytes.next().ok_or_else(bad)?) << (8 * n);
-                    }
-                }
-                let mut len = 0;
-                for n in 0..3 {
-                    if op & (0x10 << n) != 0 {
-                        len |= usize::from(bytes.next().ok_or_else(bad)?) << (8 * n);
-                    }
-                }
-                if len == 0 {
-                    len = 0x10000;
-                }
-                base.get(start..start + len).ok_or_else(bad)?
+                base.get(copy(op, &mut bytes).ok_or_else(bad)?)
+                    .ok_or_else(bad)?
             } else if op != 0 {
                 let at = delta.len() - bytes.len();
                 let piece = delta.get(at..at + usize::from(op)).ok_or_else(bad)?;
@@ -713,6 +847,27 @@ impl Opened<'_> {
         }
         Ok(out)
     }
+}
+
+/// The part of its base that the instruction `op` of a delta copies, whose
+/// operands are next in `bytes`, or `None` if they are cut short.
+fn copy(op: u8, bytes: &mut impl Iterator<Item = u8>) -> Option<Range<usize>> {
+    let mut start = 0;
+    for n in 0..4 {
+        if op & (1 << n) != 0 {
+            start |= usize::from(bytes.next()?) << (8 * n);
+        }
+    }
+    let mut len = 0;
+    for n in 0..3 {
+        if op & (0x10 << n) != 0 {
+            len |= usize::from(bytes.next()?) << (8 * n);
+        }
+    }
+    if len == 0 {
+        len = 0x10000;
+    }
+    Some(start..start + len)
 }
 
 /// A number as git's `get_delta_base` and `get_var_int` read it: big-endian,

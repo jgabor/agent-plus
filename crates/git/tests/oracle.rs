@@ -114,8 +114,22 @@ fn id(hex: &str) -> Id {
     Id::from_hex(hex.trim()).unwrap_or_else(|| panic!("not an id: {hex:?}"))
 }
 
+/// The start of the object `id` must be the start of `object`, up to each of a
+/// few lengths.
+fn assert_starts_match(repo: &Repository, id: &Id, object: &Object) {
+    let whole = object.data.len();
+    for len in [0, 1, whole / 3, whole.saturating_sub(1), whole, whole + 1] {
+        let start = repo.object_start(id, len).unwrap().unwrap();
+        assert_eq!(start.kind, object.kind, "{id}");
+        assert!(
+            start.data == object.data[..len.min(whole)],
+            "the first {len} bytes of {id}"
+        );
+    }
+}
+
 /// Every object in the repository, and in its alternates, must read as `git
-/// cat-file` reads it.
+/// cat-file` reads it, and so must its start.
 fn assert_objects_match(root: &Path) -> usize {
     let repo = Repository::at(root.join(".git")).with_alternates();
     let list = text(
@@ -137,6 +151,7 @@ fn assert_objects_match(root: &Path) -> usize {
         let found = repo.kind(&id(hex)).unwrap().map(|kind| kind.to_string());
         assert_eq!(found.as_deref(), Some(kind), "the type of {hex}");
         assert!(repo.contains(&id(hex)).unwrap(), "{hex}");
+        assert_starts_match(&repo, &id(hex), &object);
         assert_eq!(
             object.data,
             run(root, &["cat-file", kind, hex]),
@@ -1656,6 +1671,8 @@ fn a_planted_delta_reads_as_git_reads_it() {
         (&small, [delta_header(11, 1), vec![0, 1, b'x']].concat()),
         // The wrong size of base.
         (&small, [delta_header(10, 1), vec![1, b'x']].concat()),
+        // The wrong size of a base that it copies from.
+        (&small, [delta_header(12, 1), vec![0x90, 1]].concat()),
         // A result shorter or longer than the header says.
         (&small, [delta_header(11, 2), vec![1, b'x']].concat()),
         (&small, [delta_header(11, 1), vec![2, b'x', b'y']].concat()),
@@ -1682,9 +1699,10 @@ fn a_planted_delta_reads_as_git_reads_it() {
         );
         let hex = target.to_string();
         let theirs = output(&root, &["cat-file", "blob", &hex], b"");
-        let ours = Repository::at(root.join(".git")).object(&target);
-        match ours {
+        let repo = Repository::at(root.join(".git"));
+        match repo.object(&target) {
             Ok(Some(object)) => {
+                assert_starts_match(&repo, &target, &object);
                 assert!(theirs.status.success(), "{n}: git refuses {delta:?}");
                 assert_eq!(object.kind, Kind::Blob, "{n}");
                 assert_eq!(object.data, theirs.stdout, "{n}");
@@ -1694,6 +1712,124 @@ fn a_planted_delta_reads_as_git_reads_it() {
             }
             other => panic!("{n}: {other:?}"),
         }
+    }
+}
+
+/// The first `len` bytes of a delta come from anywhere in its base, in any
+/// order, and more than once, so each length here needs other parts of both
+/// bases.
+#[test]
+fn the_start_of_a_chain_of_deltas_is_the_start_of_what_git_reads() {
+    let copy = |start: u32, len: u32| {
+        let (start, len) = (start.to_le_bytes(), len.to_le_bytes());
+        [&[0xff][..], &start, &len[..3]].concat()
+    };
+    let insert = |text: &[u8]| [&[text.len() as u8][..], text].concat();
+    let base: Vec<u8> = (0..200_000u32)
+        .map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8)
+        .collect();
+    let first = [
+        delta_header(200_000, 90_113),
+        copy(150_000, 10),
+        insert(b"abc"),
+        copy(100, 90_000),
+        copy(149_990, 95),
+        copy(5, 5),
+    ]
+    .concat();
+    let second = [
+        delta_header(90_113, 71_016),
+        copy(90_000, 113),
+        copy(8, 10),
+        insert(b"in between"),
+        copy(9, 3),
+        copy(0, 70_000),
+        copy(12, 880),
+    ]
+    .concat();
+    let root = init("start");
+    let ids = ["a", "b", "c"].map(|digit| id(&digit.repeat(40)));
+    plant_pack(
+        &root,
+        &[
+            (ids[0], whole(3, &base)),
+            (ids[1], ref_delta(&ids[0], &first)),
+            (ids[2], ref_delta(&ids[1], &second)),
+        ],
+    );
+    let repo = Repository::at(root.join(".git"));
+    for (id, step) in [(ids[1], 8_191), (ids[2], 1_021)] {
+        let theirs = run(&root, &["cat-file", "blob", &id.to_string()]);
+        for len in (0..200).chain((200..theirs.len() + step).step_by(step)) {
+            let start = repo.object_start(&id, len).unwrap().unwrap();
+            assert_eq!(start.kind, Kind::Blob);
+            let expected = &theirs[..len.min(theirs.len())];
+            assert!(start.data == expected, "the first {len} bytes of {id}");
+        }
+    }
+}
+
+/// The base that a delta names can be a delta itself, which must make as many
+/// bytes as the other says its base has.
+#[test]
+fn a_start_from_a_delta_of_another_size_than_its_base_is_refused() {
+    let ids = ["a", "b", "c"].map(|digit| id(&digit.repeat(40)));
+    let copy = |base, result: u8| {
+        let delta = [delta_header(base, usize::from(result)), vec![0x90, result]];
+        delta.concat()
+    };
+    for (says, fits) in [(5, true), (4, false), (6, false)] {
+        let root = init(&format!("sizes-{says}"));
+        plant_pack(
+            &root,
+            &[
+                (ids[0], whole(3, b"hello world")),
+                (ids[1], ref_delta(&ids[0], &copy(11, 5))),
+                (ids[2], ref_delta(&ids[1], &copy(says, 2))),
+            ],
+        );
+        let start = Repository::at(root.join(".git")).object_start(&ids[2], 2);
+        match fits {
+            true => assert_eq!(start.unwrap().unwrap().data, b"he"),
+            false => assert!(matches!(start, Err(Error::Corrupt(_))), "{start:?}"),
+        }
+    }
+}
+
+/// What the start of an object needs must be there. What is past it isn't
+/// read, so nothing says that it is wrong.
+#[test]
+fn a_start_that_a_planted_delta_doesn_t_make_is_refused() {
+    let base = id(&"a".repeat(40));
+    let target = id(&"b".repeat(40));
+    let cases: [(&[u8], &[u8], usize); 7] = [
+        // A copy that ends past the base, or an insert past the delta.
+        (&delta_header(11, 12), &[1, b'x', 0x90, 12], 1),
+        (&delta_header(11, 4), &[1, b'x', 3, b'x'], 1),
+        // The reserved opcode, and nothing where an opcode has to be.
+        (&delta_header(11, 2), &[1, b'x', 0, 1, b'x'], 1),
+        (&delta_header(11, 2), &[1, b'x'], 1),
+        // A copy with no length after its opcode.
+        (&delta_header(11, 2), &[1, b'x', 0x90], 1),
+        // Another size of base than the one it copies from.
+        (&delta_header(12, 2), &[1, b'x', 0x90, 1], 1),
+        (&delta_header(10, 2), &[1, b'x', 0x90, 1], 1),
+    ];
+    for (n, (header, rest, fits)) in cases.iter().enumerate() {
+        let root = init(&format!("bad-start-{n}"));
+        let delta = [*header, *rest].concat();
+        plant_pack(
+            &root,
+            &[
+                (base, whole(3, b"hello world")),
+                (target, ref_delta(&base, &delta)),
+            ],
+        );
+        let repo = Repository::at(root.join(".git"));
+        let start = repo.object_start(&target, *fits).unwrap().unwrap();
+        assert_eq!(start.data, b"x", "{n}");
+        let past = repo.object_start(&target, fits + 1);
+        assert!(matches!(past, Err(Error::Corrupt(_))), "{n}: {past:?}");
     }
 }
 
@@ -1735,8 +1871,10 @@ fn a_planted_entry_git_refuses_is_refused() {
     for (n, entries) in cases.iter().enumerate() {
         let root = init(&format!("entry-{n}"));
         plant_pack(&root, entries);
-        let ours = Repository::at(root.join(".git")).object(&one);
-        assert!(matches!(ours, Err(Error::Corrupt(_))), "{n}: {ours:?}");
+        let repo = Repository::at(root.join(".git"));
+        for ours in [repo.object(&one), repo.object_start(&one, 2)] {
+            assert!(matches!(ours, Err(Error::Corrupt(_))), "{n}: {ours:?}");
+        }
         // A cycle of deltas is left to the crate alone.
         if n != 5 {
             let theirs = output(&root, &["cat-file", "-p", &one.to_string()], b"");

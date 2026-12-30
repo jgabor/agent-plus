@@ -1610,11 +1610,10 @@ fn a_plugin_with_several_manifests_is_read_from_the_harness_s_own_first() {
         file_text(&found, path)
     };
     let claude = "AGENT claude\nOS minimal\nPLUGIN ./tools\n";
-    let claude_at = format!("{CLAUDE_PLUGINS}/1");
     let claude_manifest = ".claude-plugin/plugin.json";
     // Claude Code's own.
     assert_eq!(
-        manifest(claude, &claude_at, claude_manifest),
+        manifest(claude, &claude_at(1, "claude"), claude_manifest),
         "{\"name\": \"claude\"}\n"
     );
     // Codex's own, which is Agent Plugins 1.0.
@@ -1624,13 +1623,13 @@ fn a_plugin_with_several_manifests_is_read_from_the_harness_s_own_first() {
     // Without Claude Code's, Claude Code gets Agent Plugins 1.0's.
     fs::remove_dir_all(tools.join(".claude-plugin")).unwrap();
     assert_eq!(
-        manifest(claude, &claude_at, claude_manifest),
+        manifest(claude, &claude_at(1, "agent"), claude_manifest),
         "{\n  \"name\": \"agent\"\n}\n"
     );
     // Without that either, Codex's compatibility manifest is next.
     fs::remove_file(tools.join("plugin.json")).unwrap();
     assert_eq!(
-        manifest(claude, &claude_at, claude_manifest),
+        manifest(claude, &claude_at(1, "codex"), claude_manifest),
         "{\n  \"name\": \"codex\"\n}\n"
     );
 }

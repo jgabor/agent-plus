@@ -939,12 +939,9 @@ fn build(args: &Args) -> Result<(String, Vec<String>), String> {
     };
     let whole = first.left_out.is_none();
     let sources = settle(&elsewhere, whole, &lock, &mut approving)?;
-    let sources_changed = sources != on_disk.sources;
-    // Whether the sources settled differently from the lock the first plan
-    // used, which for `ap update` holds no source.
-    let plan_stale = sources != lock.sources;
+    let sources_settled = sources != lock.sources;
     lock.sources = sources;
-    let harness_changed = lock::settle(
+    let harness_settled = lock::settle(
         &mut lock,
         &agent,
         &Client::new(),
@@ -956,11 +953,14 @@ fn build(args: &Args) -> Result<(String, Vec<String>), String> {
         },
     )
     .map_err(|error| at(agent_line, &error))?;
+    // Whether either differs from the lock the first plan used, which for `ap
+    // update` holds no source, and no harness from a channel.
+    let plan_stale = sources_settled || harness_settled;
     // A layer can capture the lockfile, so it is written before the layers
     // are planned, and put back if the build fails, as when the store can't
     // get the OS image it records. What was resolved stays, so that the next
     // build doesn't resolve it again.
-    let resolved_again = harness_changed || sources_changed;
+    let resolved_again = lock.harness != on_disk.harness || lock.sources != on_disk.sources;
     let os_changed = lock.os != image;
     let model_dropped = lock.model != on_disk.model;
     lock.os = image.clone();

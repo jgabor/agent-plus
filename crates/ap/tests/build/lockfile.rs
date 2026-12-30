@@ -1040,17 +1040,17 @@ fn ap_while(scratch: &Scratch, dir: &Path, command: &str, meanwhile: impl FnOnce
     ap.args([command, &format!("--approve={}", gate.display())]);
     ap.stdout(std::process::Stdio::piped());
     ap.stderr(std::process::Stdio::piped());
-    let mut ap = ap.spawn().unwrap();
-    let opened = common::open_once_read(command, &gate, || ap.try_wait().unwrap().is_some());
+    let mut ap = common::Started(Some(ap.spawn().unwrap()));
+    let opened = common::open_once_read(command, &gate, || ap.exited());
     if let Some(mut approval) = opened {
         meanwhile();
         approval.write_all(&grants).unwrap();
     }
     fs::remove_file(&gate).unwrap();
-    ap.wait_with_output().unwrap()
+    ap.output()
 }
 
-// spec(Build): When a session adds the line while a build runs, the build keeps or drops it by the same rule.
+// spec(Build): A build that writes the lockfile keeps or drops a line that a session added meanwhile by the same rule.
 // spec(Build): A layer that captures the lockfile, such as one from `ADD .`, holds it as the build leaves it, so the next build with nothing changed builds no layer again.
 #[test]
 fn a_build_keeps_the_model_that_a_session_records_meanwhile() {
@@ -1091,7 +1091,7 @@ fn a_build_keeps_the_model_that_a_session_records_meanwhile() {
     }
 }
 
-// spec(Build): A build or an update that has something to record fails, and leaves the lockfile as it is, when a pin in it changed since the command read it, unless the pin is now the one that the command would write.
+// spec(Build): A build or an update that has something to record fails, and leaves the lockfile as it is, when the harness, the OS image, or the sources in it changed since the command read it, unless they are now what the command would write.
 #[test]
 fn a_build_that_finds_other_pins_in_the_lockfile_leaves_them() {
     let scratch = Scratch::new("lock-pins-meanwhile");
@@ -1102,8 +1102,9 @@ fn a_build_that_finds_other_pins_in_the_lockfile_leaves_them() {
     let commit = "0123456789012345678901234567890123456789";
     let source = format!("SOURCE {} HEAD refs/heads/main {commit}\n", remote.url);
     type Change<'a> = &'a dyn Fn(&str) -> Option<String>;
-    let changes: [(&str, Change); 5] = [
+    let changes: [(&str, Change); 6] = [
         ("os", &|lock| Some(lock.replace(pinned, &other))),
+        ("update", &|lock| Some(lock.replace(pinned, &other))),
         ("harness", &|lock| Some(lock.replace("2.1.3", "2.1.4"))),
         ("source", &|lock| Some(format!("{lock}{source}"))),
         ("conflict", &|lock| Some(format!("<<<<<<< HEAD\n{lock}"))),
@@ -1113,7 +1114,8 @@ fn a_build_that_finds_other_pins_in_the_lockfile_leaves_them() {
         let dir = scratch.project(name, &agentfile);
         let path = dir.join("Agentfile.lock");
         let changed = change(&fs::read_to_string(&path).unwrap());
-        let output = ap_while(&scratch, &dir, "build", || match &changed {
+        let command = if name == "update" { name } else { "build" };
+        let output = ap_while(&scratch, &dir, command, || match &changed {
             Some(text) => fs::write(&path, text).unwrap(),
             None => fs::remove_file(&path).unwrap(),
         });

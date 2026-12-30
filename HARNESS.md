@@ -1674,9 +1674,11 @@ comment names no raw `to11y` output, usage figure, plan, or reset time.
 
 ### Worker
 
-1. Claim the issue. The compatibility `--thread` exit-2 rebase fallback for
-   older checkouts applies only after winning the claim (`status`, `hand-over`,
-   or `prepare`), never to `claim` itself.
+1. Claim the issue with the `xtask` of `main`, which it builds in a temporary
+   directory. `next` runs that `xtask` too, so both follow the same rules when
+   the issue's branch is older. The compatibility `--thread` exit-2 rebase
+   fallback for older checkouts applies only after winning the claim (`status`,
+   `hand-over`, or `prepare`), never to `claim` itself.
 2. Read the issue, the sentences it names, and the base scores.
 3. Write the check, and record it failing.
 4. Make the smallest change that passes.

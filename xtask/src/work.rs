@@ -1104,7 +1104,6 @@ pub fn run_claim(number: &str, thread: Option<&str>) -> Result<Verdict, Problem>
             "`claim` records the current branch, but this is `{branch}`. Check out the issue's branch"
         )));
     }
-    set_up(&root)?;
     let _slot = lock::claim_slot(&root)?;
     let now = now_seconds()?;
     let nanos = SystemTime::now()
@@ -1115,6 +1114,9 @@ pub fn run_claim(number: &str, thread: Option<&str>) -> Result<Verdict, Problem>
     let host = Host::here()?;
     match claim(&Gh::new(&root), parsed, branch, thread, now, host, &nonce)? {
         Claim::Won { comment, replaced } => {
+            // Only now, because a claim that loses may be in the worktree of
+            // the worker that won.
+            set_up(&root)?;
             println!(
                 "{{\"issue\":{parsed},\"comment\":{comment},\"branch\":{},\"replaced\":{}}}",
                 quoted(branch),

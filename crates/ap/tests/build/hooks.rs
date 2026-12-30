@@ -856,7 +856,7 @@ fn after_failure_warning() -> String {
 }
 
 // spec(PLUGIN across harnesses): A `PostToolUse` hook from an Antigravity plugin goes on `PostToolUseFailure` too for Claude Code, so that it also runs after a tool that failed, as in Antigravity.
-// spec(PLUGIN across harnesses): Codex runs such a hook after a command that fails, but not after any other tool that fails, such as a patch that doesn't apply, so one on more than `run_command` gets a build warning that says so.
+// spec(PLUGIN across harnesses): Codex runs such a hook after a command that fails, but not after any other tool that fails, such as a subagent that doesn't start, so one kept on any tool but `run_command` gets a build warning that says so.
 #[test]
 fn an_antigravity_plugin_s_hook_after_a_tool_runs_after_one_that_failed() {
     // Each matcher, the one it becomes for Claude Code, and whether Codex
@@ -865,7 +865,9 @@ fn an_antigravity_plugin_s_hook_after_a_tool_runs_after_one_that_failed() {
         ("run_command", "Bash", false),
         ("edit_file", "Edit", true),
         ("run_command|edit_file", "Bash|Edit", true),
+        ("^(run_command)$", "Bash", false),
         ("*", "*", true),
+        ("", "", true),
     ];
     for (at, (matcher, to, skips)) in cases.into_iter().enumerate() {
         for (agent, harness, folder, _) in hook_folders() {

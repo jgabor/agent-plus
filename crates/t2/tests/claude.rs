@@ -568,7 +568,8 @@ fn claude_code_runs_a_tool_in_the_guest() {
     let fails = r#"calls: [{"name": "Bash", "input": {"command": "exit 3"}}]"#;
     for (prompt, event) in [(None, "PostToolUse"), (Some(fails), "PostToolUseFailure")] {
         let shown = prompt.map(|prompt| run(prompt, &[]).1).unwrap_or_default();
-        let after = scratch.ap(&["exec", &name, "cat", NATIVE_AFTER_HOOKED]);
+        let take = "cat \"$0\" && rm \"$0\"";
+        let after = scratch.ap(&["exec", &name, "sh", "-c", take, NATIVE_AFTER_HOOKED]);
         let text = String::from_utf8_lossy(&after.stdout);
         let call = json::parse(&text).unwrap_or_else(|| panic!("no call: {after:?}{shown}"));
         let named = call.get("hook_event_name").and_then(Value::as_str);

@@ -147,7 +147,7 @@ no hooks of this kind.
 Antigravity runs a `PostToolUse` hook after a tool that failed too, so one
 from an Antigravity plugin also goes on `PostToolUseFailure` for Claude Code.
 Codex runs one after a command that fails, but not after any other tool that
-fails, so one on more than `run_command` gets a warning.
+fails, so one kept on any tool but `run_command` gets a warning.
 
 With OpenCode:
 

@@ -591,8 +591,9 @@ pub fn late_servers(directory: &Path, path: &str, servers: &[(&str, u32)]) {
 /// call to [`NATIVE_TOOL_HOOKED`], and denies it in Antigravity's form. The one
 /// on `invoke_subagent` makes [`NATIVE_SUBAGENT_HOOKED`], and the one on
 /// `grep_search` makes [`NATIVE_SEARCH_HOOKED`]. Its `PostToolUse` hook on
-/// `run_command` writes what it gets to [`NATIVE_AFTER_HOOKED`]. Returns the
-/// line that installs it.
+/// `run_command` writes what it gets to [`NATIVE_AFTER_HOOKED`], and the one on
+/// `invoke_subagent` makes [`NATIVE_AFTER_SUBAGENT_HOOKED`]. Returns the line
+/// that installs it.
 pub fn native_hook(scratch: &Scratch, name: &str) -> &'static str {
     use std::os::unix::fs::PermissionsExt;
     let dir = scratch.root.join(name).join("native");
@@ -611,7 +612,9 @@ pub fn native_hook(scratch: &Scratch, name: &str) -> &'static str {
                 {{"matcher":"grep_search",
                 "hooks":[{{"command":"touch {NATIVE_SEARCH_HOOKED}"}}]}}],
             "PostToolUse":[{{"matcher":"run_command",
-                "hooks":[{{"command":"cat > {NATIVE_AFTER_HOOKED}"}}]}}]}}}}"#
+                "hooks":[{{"command":"cat > {NATIVE_AFTER_HOOKED}"}}]}},
+                {{"matcher":"invoke_subagent",
+                "hooks":[{{"command":"touch {NATIVE_AFTER_SUBAGENT_HOOKED}"}}]}}]}}}}"#
     );
     fs::write(dir.join("hooks.json"), hooks).unwrap();
     let script = dir.join("scripts/start.sh");
@@ -649,9 +652,10 @@ pub const NATIVE_TOOL_HOOKED: &str = "/tmp/native-tool-hooked";
 pub const NATIVE_SUBAGENT_HOOKED: &str = "/tmp/native-subagent-hooked";
 pub const NATIVE_SEARCH_HOOKED: &str = "/tmp/native-search-hooked";
 
-/// The file in the guest that the `PostToolUse` hook of [`native_hook`]
-/// writes, after a command.
+/// The files in the guest that the `PostToolUse` hooks of [`native_hook`]
+/// make, after a command and after a subagent starts.
 pub const NATIVE_AFTER_HOOKED: &str = "/tmp/native-after-hooked";
+pub const NATIVE_AFTER_SUBAGENT_HOOKED: &str = "/tmp/native-after-subagent-hooked";
 
 /// Waits until `ap ps` lists the run that `run` started, and returns its
 /// name. Fails if `ap run` exits first, or the run never starts.

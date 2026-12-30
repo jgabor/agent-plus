@@ -4565,8 +4565,8 @@ Each component of a `PLUGIN` goes where this table says:
 - A `PostToolUse` hook from an Antigravity plugin goes on `PostToolUseFailure`
   too for Claude Code, so that it also runs after a tool that failed, as in
   Antigravity. Codex runs such a hook after a command that fails, but not after
-  any other tool that fails, such as a patch that doesn't apply, so one on more
-  than `run_command` gets a build warning that says so.
+  any other tool that fails, such as a subagent that doesn't start, so one kept
+  on any tool but `run_command` gets a build warning that says so.
 
 ### MCP across harnesses
 

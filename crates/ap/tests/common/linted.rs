@@ -152,6 +152,7 @@ pub fn unreadable_by_link(root: &Path, ap: impl Fn(&Path) -> Output) -> (PathBuf
         error.starts_with(&format!("{shown}/Agentfile.lock:1: ")),
         "{error:?}"
     );
+    assert!(!error.contains(['\x1b', '\u{202e}']), "{error:?}");
     fs::write(dir.join("notes"), b"\xff").unwrap();
     assert_eq!(failed(), [format!("ap: {shown}/notes isn't UTF-8 text")]);
     (link, format!("{shown}/notes"))

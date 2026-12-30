@@ -196,14 +196,17 @@ impl Scratch {
                 target = Some(dir.join(arg));
             }
         }
-        let context = target
+        // A linked Agentfile builds from the directory of the file it links to.
+        let agentfile = target
             .unwrap_or_else(|| dir.to_path_buf())
+            .join("Agentfile")
             .canonicalize()
             .ok()?;
-        let source = fs::read_to_string(context.join("Agentfile")).ok()?;
+        let context = agentfile.parent()?;
+        let source = fs::read_to_string(&agentfile).ok()?;
         let instructions = agentfile::parse(&source).ok()?;
         let grants = ap::approval::grants(&instructions, |text| {
-            ap::paths::HostPath::resolve(text, &context, &self.home)
+            ap::paths::HostPath::resolve(text, context, &self.home)
         })
         .ok()?;
         let file = self.root.join("approved-grants");

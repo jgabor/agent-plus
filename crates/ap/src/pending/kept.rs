@@ -172,6 +172,15 @@ fn read_upper_line(read: &mut Records, line: &[u8]) -> Option<()> {
     Some(())
 }
 
+/// Whether the tree of the share of kept state in the directory `state` holds
+/// a file for the agent, by its path there. The next server removes any other
+/// file: one that a server recorded as deleted, or made and never recorded,
+/// before it was killed.
+pub fn keeps(state: &Path) -> io::Result<impl Fn(&Path) -> bool + use<>> {
+    let records = read_upper(&records::read(state)?).map_err(io::Error::other)?;
+    Ok(move |path: &Path| records.written(path.as_os_str().as_bytes()))
+}
+
 /// Drops from `records` each path that the tree in the directory `state`
 /// lacks, as after a power loss, and returns them, because the next server
 /// drops them too. A whiteout stays while its directory is there, where that

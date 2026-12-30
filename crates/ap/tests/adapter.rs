@@ -3599,7 +3599,7 @@ fn resume_start(harness: agentfile::Harness, name: &str) -> String {
         let found = ap::adapter::session(harness, name.as_bytes(), held.as_bytes(), RESUMED_IN);
         lines.push_str(&format!("{path}: {}\n", found.as_deref().unwrap_or("none")));
     }
-    let latest = ap::adapter::latest_session(harness, &root, RESUMED_IN)
+    let latest = ap::adapter::latest_session(harness, &root, &|_| true, RESUMED_IN)
         .unwrap()
         .unwrap();
     lines.push_str(&format!("latest in {RESUMED_IN}: {latest}\n"));
@@ -3651,9 +3651,14 @@ fn each_adapter_resumes_the_latest_session_in_the_directory_by_its_id() {
     set_mtime(&older, 10);
     set_mtime(&newer, 20);
     assert_eq!(
-        ap::adapter::latest_session(agentfile::Harness::Antigravity, &agy_wal, RESUMED_IN)
-            .unwrap()
-            .as_deref(),
+        ap::adapter::latest_session(
+            agentfile::Harness::Antigravity,
+            &agy_wal,
+            &|_| true,
+            RESUMED_IN
+        )
+        .unwrap()
+        .as_deref(),
         Some(IDS[1])
     );
     // A write-ahead log holds a 32-byte header, then a frame per change.
@@ -3662,9 +3667,14 @@ fn each_adapter_resumes_the_latest_session_in_the_directory_by_its_id() {
     fs::write(&older_wal, frames).unwrap();
     set_mtime(&older_wal, 30);
     assert_eq!(
-        ap::adapter::latest_session(agentfile::Harness::Antigravity, &agy_wal, RESUMED_IN)
-            .unwrap()
-            .as_deref(),
+        ap::adapter::latest_session(
+            agentfile::Harness::Antigravity,
+            &agy_wal,
+            &|_| true,
+            RESUMED_IN
+        )
+        .unwrap()
+        .as_deref(),
         Some(IDS[0])
     );
     // A symlink `-wal` isn't followed.
@@ -3674,9 +3684,14 @@ fn each_adapter_resumes_the_latest_session_in_the_directory_by_its_id() {
     set_mtime(&target, 40);
     std::os::unix::fs::symlink(&target, &older_wal).unwrap();
     assert_eq!(
-        ap::adapter::latest_session(agentfile::Harness::Antigravity, &agy_wal, RESUMED_IN)
-            .unwrap()
-            .as_deref(),
+        ap::adapter::latest_session(
+            agentfile::Harness::Antigravity,
+            &agy_wal,
+            &|_| true,
+            RESUMED_IN
+        )
+        .unwrap()
+        .as_deref(),
         Some(IDS[1])
     );
     // Antigravity opens every conversation's `-wal` when it starts, so an
@@ -3686,9 +3701,14 @@ fn each_adapter_resumes_the_latest_session_in_the_directory_by_its_id() {
         fs::write(&older_wal, empty).unwrap();
         set_mtime(&older_wal, 50);
         assert_eq!(
-            ap::adapter::latest_session(agentfile::Harness::Antigravity, &agy_wal, RESUMED_IN)
-                .unwrap()
-                .as_deref(),
+            ap::adapter::latest_session(
+                agentfile::Harness::Antigravity,
+                &agy_wal,
+                &|_| true,
+                RESUMED_IN
+            )
+            .unwrap()
+            .as_deref(),
             Some(IDS[1])
         );
     }
@@ -3697,6 +3717,7 @@ fn each_adapter_resumes_the_latest_session_in_the_directory_by_its_id() {
         ap::adapter::latest_session(
             agentfile::Harness::Antigravity,
             &agy_wal,
+            &|_| true,
             "/home/agent/project/sub"
         )
         .unwrap()
@@ -3718,7 +3739,7 @@ fn each_adapter_resumes_the_latest_session_in_the_directory_by_its_id() {
         fs::write(dir.join(format!("{id}.jsonl")), claude_message(id, cwd)).unwrap();
     }
     let claude = agentfile::Harness::Claude;
-    let latest = ap::adapter::latest_session(claude, &root, &long).unwrap();
+    let latest = ap::adapter::latest_session(claude, &root, &|_| true, &long).unwrap();
     assert_eq!(latest.as_deref(), Some(IDS[0]));
     // A history that is missing has no session, and nor does one whose
     // files are all in other directories.
@@ -3729,17 +3750,70 @@ fn each_adapter_resumes_the_latest_session_in_the_directory_by_its_id() {
     ] {
         let missing = Path::new(env!("CARGO_TARGET_TMPDIR")).join("adapter-resume/missing");
         assert_eq!(
-            ap::adapter::latest_session(harness, &missing, RESUMED_IN).unwrap(),
+            ap::adapter::latest_session(harness, &missing, &|_| true, RESUMED_IN).unwrap(),
             None
         );
         if harness != agentfile::Harness::Antigravity {
             let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join("adapter-resume/claude");
             let elsewhere = "/home/agent/elsewhere";
             assert_eq!(
-                ap::adapter::latest_session(harness, &root, elsewhere).unwrap(),
+                ap::adapter::latest_session(harness, &root, &|_| true, elsewhere).unwrap(),
                 None
             );
         }
+    }
+}
+
+// spec(PERSIST): `ap run --resume <agent>` resumes the harness's latest session for that directory, by session ID, so a headless session counts too.
+#[test]
+fn a_file_that_the_next_share_server_removes_is_no_session_to_resume() {
+    let state = Path::new(env!("CARGO_TARGET_TMPDIR")).join("adapter-resume-removed");
+    let _ = fs::remove_dir_all(&state);
+    let started = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_800_000_000);
+    let write = |path: &str, held: &[u8], seconds: u64| {
+        let file = state.join("tree").join(path);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(&file, held).unwrap();
+        let file = fs::File::options().write(true).open(&file).unwrap();
+        let changed = started + std::time::Duration::from_secs(seconds);
+        file.set_modified(changed).unwrap();
+    };
+    let latest = |harness, records: &str| {
+        fs::write(state.join("records"), records).unwrap();
+        let keeps = ap::pending::keeps(&state).unwrap();
+        ap::adapter::latest_session(harness, &state.join("tree"), &keeps, RESUMED_IN).unwrap()
+    };
+
+    let dir = claude::session_directory(RESUMED_IN);
+    let [older, newer] = [IDS[0], IDS[1]].map(|id| format!("{dir}/{id}.jsonl"));
+    write(&older, claude_message(IDS[0], RESUMED_IN).as_bytes(), 10);
+    write(&newer, claude_message(IDS[1], RESUMED_IN).as_bytes(), 20);
+    let one = format!("DIR \"{dir}\" 755\nFILE \"{older}\" 644\n");
+    let both = format!("{one}FILE \"{newer}\" 644\n");
+    for (records, id) in [
+        (both.clone(), Some(IDS[1])),
+        // A server that was killed between a removal's record and the
+        // removal, and one killed before it recorded the file that it made.
+        (format!("{both}DELETE \"{newer}\"\n"), Some(IDS[0])),
+        (one, Some(IDS[0])),
+        (format!("{both}DELETE \"{dir}\"\n"), None),
+    ] {
+        let found = latest(agentfile::Harness::Claude, &records);
+        assert_eq!(found.as_deref(), id, "{records}");
+    }
+
+    // A write-ahead log counts for its database only while it is kept.
+    let [older, newer] = [IDS[0], IDS[1]].map(|id| format!("{id}.db"));
+    write(&older, b"SQLite format 3\0", 10);
+    write(&newer, b"SQLite format 3\0", 20);
+    write(&format!("{older}-wal"), &[0; 64], 30);
+    let kept = format!("FILE \"{older}\" 644\nFILE \"{newer}\" 644\nFILE \"{older}-wal\" 644\n");
+    for (records, id) in [
+        (kept.clone(), IDS[0]),
+        (format!("{kept}DELETE \"{older}-wal\"\n"), IDS[1]),
+    ] {
+        let found = latest(agentfile::Harness::Antigravity, &records);
+        assert_eq!(found.as_deref(), Some(id), "{records}");
     }
 }
 

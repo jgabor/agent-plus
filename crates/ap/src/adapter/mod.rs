@@ -604,8 +604,10 @@ const WAL_HEADER: u64 = 32;
 /// or `None` if it has none, from SPEC.md's `PERSIST`. `directory` has no
 /// symlink in it, because a harness records the path that the guest's kernel
 /// resolves. `history` is the host directory that holds what the guest sees
-/// at the path that [`persisted`] gives the sessions. The latest is the one
-/// whose file changed last, as the harness appends to a session in place.
+/// at the path that [`persisted`] gives the sessions, and `keeps` says
+/// whether the guest still sees a file there, by its path in `history`, as
+/// [`crate::pending::keeps`] does. The latest is the one whose file changed
+/// last, as the harness appends to a session in place.
 ///
 /// The agent wrote those files, so the reader is strict and bounded. It
 /// lists at most [`SESSION_ENTRIES`] entries, keeps the [`SESSION_TRIES`]
@@ -618,19 +620,22 @@ const WAL_HEADER: u64 = 32;
 pub fn latest_session(
     harness: Harness,
     history: &Path,
+    keeps: &dyn Fn(&Path) -> bool,
     directory: &str,
 ) -> io::Result<Option<String>> {
-    latest_within(harness, history, directory, SESSION_ENTRIES)
+    latest_within(harness, history, keeps, directory, SESSION_ENTRIES)
 }
 
 /// [`latest_session`], listing at most `entries` entries.
 fn latest_within(
     harness: Harness,
     history: &Path,
+    keeps: &dyn Fn(&Path) -> bool,
     directory: &str,
     entries: usize,
 ) -> io::Result<Option<String>> {
     let mut listing = Listing {
+        keeps: &|path| path.strip_prefix(history).is_ok_and(keeps),
         left: entries,
         newest: BinaryHeap::new(),
     };
@@ -677,7 +682,9 @@ fn latest_within(
 }
 
 /// The files of a history that the session reader has listed so far.
-struct Listing {
+struct Listing<'a> {
+    /// Whether the guest still sees the file at a path.
+    keeps: &'a dyn Fn(&Path) -> bool,
     /// How many more entries it may list.
     left: usize,
     /// The [`SESSION_TRIES`] files that changed last, each with when it
@@ -685,8 +692,8 @@ struct Listing {
     newest: BinaryHeap<Reverse<(SystemTime, std::ffi::OsString, PathBuf)>>,
 }
 
-impl Listing {
-    /// Lists the regular files in `dir`, or in its directories `depth`
+impl Listing<'_> {
+    /// Lists the regular files kept in `dir`, or in its directories `depth`
     /// levels down whose names are `named`, such as Codex's days, or the
     /// directories Claude Code names for a long path. A missing `dir` has
     /// none.
@@ -718,15 +725,20 @@ impl Listing {
                     continue;
                 }
                 let path = entry.path();
+                if !(self.keeps)(&path) {
+                    continue;
+                }
                 let mut changed = entry.metadata()?.modified()?;
                 if with_wal {
                     let mut wal = path.as_os_str().to_os_string();
                     wal.push("-wal");
+                    let wal = PathBuf::from(wal);
                     // A log with only its header holds no change, and
                     // Antigravity opens each conversation's log when it starts.
                     if let Ok(meta) = fs::symlink_metadata(&wal)
                         && meta.is_file()
                         && meta.len() > WAL_HEADER
+                        && (self.keeps)(&wal)
                         && let Ok(wal_changed) = meta.modified()
                     {
                         changed = changed.max(wal_changed);
@@ -2109,11 +2121,14 @@ mod tests {
         let file = dir.join(format!("{id}.jsonl"));
         std::os::unix::fs::symlink(&elsewhere, &file).unwrap();
         let claude = Harness::Claude;
-        assert_eq!(latest_within(claude, &root, directory, 10).unwrap(), None);
+        assert_eq!(
+            latest_within(claude, &root, &|_| true, directory, 10).unwrap(),
+            None
+        );
         fs::remove_file(&file).unwrap();
         fs::write(&file, &line).unwrap();
         assert_eq!(
-            latest_within(claude, &root, directory, 10)
+            latest_within(claude, &root, &|_| true, directory, 10)
                 .unwrap()
                 .unwrap(),
             id
@@ -2138,20 +2153,20 @@ mod tests {
             add_other(at);
         }
         changed(&file, 1_000_000_000);
-        let latest = latest_within(claude, &root, directory, SESSION_TRIES).unwrap();
+        let latest = latest_within(claude, &root, &|_| true, directory, SESSION_TRIES).unwrap();
         assert_eq!(latest.as_deref(), Some(id));
         add_other(SESSION_TRIES - 1);
         let entries = SESSION_TRIES + 1;
         changed(&file, 2_000_000_001);
-        let latest = latest_within(claude, &root, directory, entries).unwrap();
+        let latest = latest_within(claude, &root, &|_| true, directory, entries).unwrap();
         assert_eq!(latest.as_deref(), Some(id));
         changed(&file, 1_000_000_000);
         assert_eq!(
-            latest_within(claude, &root, directory, entries).unwrap(),
+            latest_within(claude, &root, &|_| true, directory, entries).unwrap(),
             None
         );
         // Past its bound, a history fails, and nothing in it is read.
-        let error = latest_within(claude, &root, directory, SESSION_TRIES).unwrap_err();
+        let error = latest_within(claude, &root, &|_| true, directory, SESSION_TRIES).unwrap_err();
         assert!(error.to_string().contains("too many"), "{error}");
         fs::remove_dir_all(&root).unwrap();
     }
@@ -2168,7 +2183,7 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
         fs::write(dir.join(format!("{id}.jsonl")), claude_line(id, &exact)).unwrap();
         assert_eq!(
-            latest_within(Harness::Claude, &root, &exact, 10)
+            latest_within(Harness::Claude, &root, &|_| true, &exact, 10)
                 .unwrap()
                 .as_deref(),
             Some(id)
@@ -2176,7 +2191,8 @@ mod tests {
         // A directory read error other than NotFound is reported.
         let not_a_dir = root.join("file");
         File::create(&not_a_dir).unwrap();
-        let error = latest_within(Harness::Codex, &not_a_dir, "/home/agent", 10).unwrap_err();
+        let error =
+            latest_within(Harness::Codex, &not_a_dir, &|_| true, "/home/agent", 10).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::NotADirectory);
         // Codex reads session files only at SESSION_DEPTH, ignoring files
         // higher up and digit-named subdirectories deeper down.
@@ -2200,7 +2216,7 @@ mod tests {
         fs::write(codex.join(&file_name), &codex_line).unwrap();
         fs::write(too_deep.join(&file_name), &codex_line).unwrap();
         assert_eq!(
-            latest_within(Harness::Codex, &codex, "/home/agent", 10).unwrap(),
+            latest_within(Harness::Codex, &codex, &|_| true, "/home/agent", 10).unwrap(),
             None
         );
         fs::remove_dir_all(&root).unwrap();

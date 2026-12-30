@@ -32,7 +32,7 @@ mod symlinks;
 
 pub use branch::{Import, land};
 use branch::{commits_line, or_why, sync_at};
-pub use kept::settle;
+pub use kept::{keeps, settle};
 pub use symlinks::Symlinks;
 
 /// How much of a file git reads to decide whether it is binary.

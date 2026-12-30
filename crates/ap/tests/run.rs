@@ -1016,15 +1016,31 @@ fn a_run_with_persist_home_removes_the_login_files_a_killed_run_left() {
 /// A session's ID, as Claude Code names one.
 const SESSION: &str = "0b5c3a52-8f4e-4c41-9d1e-6f0a2b7c9e13";
 
-/// Writes the file of a Claude Code session with the ID [`SESSION`] in
-/// `dir`, the directory where the agent's history keeps the sessions of one
-/// working directory, with a message from you that names `cwd`.
-fn claude_session(dir: &Path, cwd: &str) {
-    fs::create_dir_all(dir).unwrap();
+/// Keeps `held` in the file `path` of `history`, an agent's, as a share
+/// server does: in its tree, with a record.
+fn keep_session(history: &Path, path: &str, held: &[u8]) {
+    let file = history.join("tree").join(path);
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::write(file, held).unwrap();
+    let mut records = File::options()
+        .create(true)
+        .append(true)
+        .open(history.join("records"))
+        .unwrap();
+    if let Some((dir, _)) = path.split_once('/') {
+        writeln!(records, "DIR \"{dir}\" 755").unwrap();
+    }
+    writeln!(records, "FILE \"{path}\" 644").unwrap();
+}
+
+/// Keeps a Claude Code session with the ID [`SESSION`] in `dir` of `history`,
+/// where Claude Code has the sessions of one working directory, with a
+/// message from you that names `cwd`.
+fn claude_session(history: &Path, dir: &str, cwd: &str) {
     let line = format!(
         "{{\"type\":\"user\",\"sessionId\":\"{SESSION}\",\"cwd\":\"{cwd}\",\"message\":{{\"role\":\"user\",\"content\":\"hi\"}}}}\n"
     );
-    fs::write(dir.join(format!("{SESSION}.jsonl")), line).unwrap();
+    keep_session(history, &format!("{dir}/{SESSION}.jsonl"), line.as_bytes());
 }
 
 // spec(PERSIST): `ap run --resume` needs `PERSIST sessions` or `PERSIST home`.
@@ -1046,8 +1062,8 @@ fn ap_run_resume_needs_persisted_sessions_and_a_session_in_the_directory() {
     );
     let history = scratch
         .home
-        .join(".local/share/ap/state/home/sessions/claude/agent/tree");
-    claude_session(&history.join("-home-agent"), "/home/agent");
+        .join(".local/share/ap/state/home/sessions/claude/agent");
+    claude_session(&history, "-home-agent", "/home/agent");
     past_checks(&scratch.ap(&["run", "--resume", "home", "-p", "hi"], &[]));
 
     // Antigravity `--resume` needs a `<uuid>.db` SQLite database in its history.
@@ -1061,13 +1077,8 @@ fn ap_run_resume_needs_persisted_sessions_and_a_session_in_the_directory() {
     );
     let agy_history = scratch
         .home
-        .join(".local/share/ap/state/agy-kept/sessions/antigravity/agent/tree");
-    fs::create_dir_all(&agy_history).unwrap();
-    fs::write(
-        agy_history.join(format!("{SESSION}.db")),
-        b"SQLite format 3\0",
-    )
-    .unwrap();
+        .join(".local/share/ap/state/agy-kept/sessions/antigravity/agent");
+    keep_session(&agy_history, &format!("{SESSION}.db"), b"SQLite format 3\0");
     past_checks(&scratch.ap(&["run", "--resume", "agy-kept", "-p", "hi"], &[]));
 
     // OpenCode finds its session in the guest, so `ap` asks for none here.
@@ -1092,14 +1103,14 @@ fn ap_run_resume_needs_persisted_sessions_and_a_session_in_the_directory() {
     // the harness would keep this one's.
     let history = scratch
         .home
-        .join(".local/share/ap/state/kept/sessions/claude/agent/tree");
-    claude_session(&history.join("-home-agent-project"), "/home/agent/project");
-    claude_session(&history.join("-home-agent"), "/home/agent/elsewhere");
+        .join(".local/share/ap/state/kept/sessions/claude/agent");
+    claude_session(&history, "-home-agent-project", "/home/agent/project");
+    claude_session(&history, "-home-agent", "/home/agent/elsewhere");
     refused(
         &scratch.ap(&["run", "--resume", "kept", "-p", "hi"], &[]),
         none,
     );
-    claude_session(&history.join("-home-agent"), "/home/agent");
+    claude_session(&history, "-home-agent", "/home/agent");
     past_checks(&scratch.ap(&["run", "--resume", "kept", "-p", "hi"], &[]));
 }
 

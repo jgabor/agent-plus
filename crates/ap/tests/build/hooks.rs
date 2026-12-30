@@ -807,6 +807,7 @@ fn an_antigravity_plugin_s_tool_hooks_name_claude_code_s_and_codex_s_tools() {
                      plugin `tools`'s `PreToolUse` hooks for it run only there\n"
                 )
             })
+            .chain((agent != "claude").then(after_failure_warning))
             // One for each event with a tool call, so none for `Stop`.
             .chain(
                 ["PreToolUse", "PostToolUse"]
@@ -830,13 +831,82 @@ fn an_antigravity_plugin_s_tool_hooks_name_claude_code_s_and_codex_s_tools() {
             })
             .collect();
         let handlers = handlers.join(", ");
+        let after = format!("[{{\"hooks\": [{handlers}]}}]");
+        let failed = match agent {
+            "claude" => format!("\"PostToolUseFailure\": {after}, "),
+            _ => String::new(),
+        };
         let expected = extensions::json::parse(&format!(
-            "{{\"hooks\": {{\"PreToolUse\": [{}], \"PostToolUse\": [{{\"hooks\": \
-             [{handlers}]}}], \"Stop\": [{{\"hooks\": [{handlers}]}}]}}}}",
+            "{{\"hooks\": {{\"PreToolUse\": [{}], \"PostToolUse\": {after}, {failed}\"Stop\": \
+             {after}}}}}",
             groups.join(", ")
         ))
         .unwrap();
         assert_eq!(hooks, expected, "{agent}");
+    }
+}
+
+/// The line that `ap build` prints when the plugin `tools` on line 3 has a
+/// `PostToolUse` hook from Antigravity that Codex doesn't run after each tool
+/// that fails.
+fn after_failure_warning() -> String {
+    "Agentfile:3: warning: Codex runs `PostToolUse` hooks after a command that fails, but not \
+     after any other tool that fails, so the plugin `tools`'s don't run then\n"
+        .to_string()
+}
+
+// spec(PLUGIN across harnesses): A `PostToolUse` hook from an Antigravity plugin goes on `PostToolUseFailure` too for Claude Code, so that it also runs after a tool that failed, as in Antigravity.
+// spec(PLUGIN across harnesses): Codex runs such a hook after a command that fails, but not after any other tool that fails, such as a subagent that doesn't start, so one kept on any tool but `run_command` gets a build warning that says so.
+#[test]
+fn an_antigravity_plugin_s_hook_after_a_tool_runs_after_one_that_failed() {
+    // Each matcher, the one it becomes for Claude Code, and whether Codex
+    // skips it after a tool that failed.
+    let cases = [
+        ("run_command", "Bash", false),
+        ("edit_file", "Edit", true),
+        ("run_command|edit_file", "Bash|Edit", true),
+        ("^(run_command)$", "Bash", false),
+        ("*", "*", true),
+        ("", "", true),
+    ];
+    for (at, (matcher, to, skips)) in cases.into_iter().enumerate() {
+        for (agent, harness, folder, _) in hook_folders() {
+            let scratch = Scratch::new(&format!("plugin-after-failure-{at}-{harness}"));
+            let line = "PLUGIN ./tools";
+            let dir = scratch.project("notes", &format!("AGENT {agent}\nOS minimal\n{line}\n"));
+            let manifest = dir.join("tools/.antigravity-plugin");
+            fs::create_dir_all(&manifest).unwrap();
+            fs::write(manifest.join("plugin.json"), "{\"name\": \"tools\"}\n").unwrap();
+            let hooks = format!(
+                "{{\"after\": {{\"PostToolUse\": [{{\"matcher\": \"{matcher}\", \"hooks\": \
+                 [{{\"command\": \"true\"}}]}}]}}}}"
+            );
+            fs::write(dir.join("tools/hooks.json"), hooks).unwrap();
+
+            let output = scratch.ap(&dir, &["build"]);
+            assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+            let codex = harness == "Codex";
+            let warned = (codex && skips).then(after_failure_warning);
+            let form = tool_hook_warning(harness, "PostToolUse");
+            let expected = format!(
+                "{}Agentfile:3: warning: {form}\n",
+                warned.unwrap_or_default()
+            );
+            assert_eq!(stderr(&output), expected, "{matcher}");
+            let found = plugin_files(&scratch, "notes", line, &folder);
+            let hooks = extensions::json::parse(&file_text(&found, "hooks/hooks.json")).unwrap();
+            let groups = |event| hooks.get("hooks").and_then(|events| events.get(event));
+            let after = groups("PostToolUse").expect("no `PostToolUse`");
+            let failed = groups("PostToolUseFailure");
+            assert_eq!(failed, (!codex).then_some(after), "{matcher}");
+            if !codex {
+                let group = &after.as_array().unwrap()[0];
+                let matcher = group
+                    .get("matcher")
+                    .and_then(extensions::json::Value::as_str);
+                assert_eq!(matcher, Some(to));
+            }
+        }
     }
 }
 

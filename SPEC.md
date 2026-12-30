@@ -4719,6 +4719,10 @@ subscription sign-in, and it needs the host `bridge.claudeusercontent.com`.
 
 - Under `AGENT claude`, a skill named `synced` produces a build warning that
   names it, because Claude Code skips it, and is still installed.
+- Under `AGENT claude`, a skill from `SKILL` whose `SKILL.md` is over 1,000,000
+  bytes, or one from `PLUGIN` whose `SKILL.md` is over 1 MiB, gets a build
+  warning that names it, because Claude Code never loads it, and is still
+  installed.
 - Under `AGENT claude`, a skill that breaks the Agent Skills specification gets
   a build warning, which names the skill and what is wrong, and `ap` installs
   the skill, because Claude Code loads it.

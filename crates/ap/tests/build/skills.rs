@@ -1,5 +1,5 @@
 use super::credentials::{SIGNED_IN, credential_helper, rebuild_hits};
-use super::plugins::file_text;
+use super::plugins::{CLAUDE_PLUGINS, claude_plugin, file_text, plugin_files};
 #[cfg(target_os = "linux")]
 use super::repo::oversize_pack_indexes;
 use super::repo::with_repo;
@@ -328,6 +328,114 @@ fn a_broken_remote_skill_that_claude_code_loads_gets_a_warning_and_is_installed(
         skill_names(&image, CLAUDE_SKILLS),
         ["My.Skill", "list"].map(String::from)
     );
+}
+
+/// Writes three skills in `skills`: `fits`, whose `SKILL.md` is `most` bytes
+/// long, and `long` and `loose`, whose are a byte longer. Each allows a tool
+/// of a server that no line registers, and `loose` also breaks the Agent
+/// Skills specification in a way that Claude Code loads.
+fn write_long(skills: &Path, most: usize) {
+    for (folder, name, length) in [
+        ("fits", "fits", most),
+        ("long", "long", most + 1),
+        ("loose", "Moved Here", most + 1),
+    ] {
+        let tool = format!("mcp__gone__{folder}");
+        let mut text = format!("---\nname: {name}\ndescription: d\nallowed-tools: {tool}\n---\n");
+        text.extend(std::iter::repeat_n('\n', length - text.len()));
+        fs::create_dir_all(skills.join(folder)).unwrap();
+        fs::write(skills.join(folder).join("SKILL.md"), text).unwrap();
+    }
+}
+
+/// Checks that `message`, from a build of the skills of [`write_long`] on
+/// line 3, warns only that Claude Code never loads `long` and `loose`,
+/// with the file of each as `at` shows it and `of` after its name, and of the
+/// tool that `fits` allows.
+fn check_long(message: &str, most: usize, of: &str, at: impl Fn(&str) -> String) {
+    let mut warnings: Vec<&str> = (message.lines())
+        .filter_map(|line| line.strip_prefix("Agentfile:3: warning: "))
+        .collect();
+    let tool = warnings.iter().position(|it| it.contains("mcp__gone__"));
+    let tool = warnings.remove(tool.unwrap_or_else(|| panic!("{message}")));
+    assert!(tool.contains("`mcp__gone__fits`"), "{message}");
+    let never = ["long", "loose"].map(|name| {
+        format!(
+            "{}: it is over {most} bytes, so Claude Code never loads the skill `{name}`{of}",
+            at(&format!("{name}/SKILL.md"))
+        )
+    });
+    assert_eq!(warnings, never, "{message}");
+}
+
+/// The most bytes of a `SKILL.md` that Claude Code 2.1.323 loads from its
+/// skills directory, and from a plugin.
+const MOST: usize = 1_000_000;
+const MOST_IN_PLUGIN: usize = 1 << 20;
+
+// spec(SKILL under Claude Code): Under `AGENT claude`, a skill from `SKILL` whose `SKILL.md` is over 1,000,000 bytes, or one from `PLUGIN` whose `SKILL.md` is over 1 MiB, gets a build warning that names it, because Claude Code never loads it, and is still installed.
+// spec(PLUGIN): A skill, a command, or a subagent that the harness doesn't take gets no other build warning, and neither does an MCP server that it doesn't register.
+#[test]
+fn a_skill_too_long_for_claude_code_gets_a_warning_and_is_installed() {
+    let scratch = Scratch::new("skill-long");
+    let remote = Remote::serve_at(&scratch, "skillful/long", Access::Public, |work| {
+        write_long(&work.join("skills"), MOST);
+        common::repo::run(work, &["add", "."]);
+    });
+    let line = format!("SKILL {}", remote.url);
+    let dir = scratch.project("notes", "AGENT claude\nOS minimal\nSKILL ./skills\n");
+    write_long(&dir.join("skills"), MOST);
+    let build = |label: &str| {
+        let output = scratch.ap(&dir, &["build"]);
+        let message = stderr(&output);
+        assert_eq!(output.status.code(), Some(0), "{message}");
+        let image = layer_image(&scratch, "notes", label);
+        let names = ["fits", "long", "loose"].map(String::from);
+        assert_eq!(skill_names(&image, CLAUDE_SKILLS), names);
+        message
+    };
+    check_long(&build("SKILL ./skills"), MOST, "", |file| {
+        dir.join("skills").join(file).display().to_string()
+    });
+
+    // No rule of `ap lint` flags one, though each has over 500 lines.
+    let output = scratch.ap(&dir, &["lint"]);
+    let printed =
+        String::from_utf8(output.stdout).unwrap() + &String::from_utf8_lossy(&output.stderr);
+    assert!(printed.contains("skill fits has"), "{printed}");
+    assert!(!printed.contains("skill long"), "{printed}");
+    assert!(!printed.contains("skill loose"), "{printed}");
+
+    // From a remote source too, and Codex loads a skill of any length.
+    scratch.write_agentfile(&dir, &with_repo(&format!("{line}\n")));
+    check_long(&build(&line), MOST, "", |file| format!("skills/{file}"));
+    fs::remove_dir_all(dir.join("skills/loose")).unwrap();
+    scratch.write_agentfile(&dir, "AGENT codex:0.171.0\nOS minimal\nSKILL ./skills\n");
+    let output = scratch.ap(&dir, &["build"]);
+    let message = stderr(&output);
+    assert_eq!(output.status.code(), Some(0), "{message}");
+    assert!(!message.contains("never loads"), "{message}");
+}
+
+// spec(SKILL under Claude Code): Under `AGENT claude`, a skill from `SKILL` whose `SKILL.md` is over 1,000,000 bytes, or one from `PLUGIN` whose `SKILL.md` is over 1 MiB, gets a build warning that names it, because Claude Code never loads it, and is still installed.
+#[test]
+fn a_plugin_s_skill_too_long_for_claude_code_gets_a_warning_and_is_installed() {
+    let scratch = Scratch::new("plugin-long-skill");
+    let dir = scratch.project("notes", "AGENT claude\nOS minimal\nPLUGIN ./tools\n");
+    let tools = dir.join("tools");
+    claude_plugin(&tools, Some("tools"));
+    write_long(&tools.join("skills"), MOST_IN_PLUGIN);
+    let output = scratch.ap(&dir, &["build"]);
+    let message = stderr(&output);
+    assert_eq!(output.status.code(), Some(0), "{message}");
+    let of = " of the plugin `tools`";
+    check_long(&message, MOST_IN_PLUGIN, of, |file| {
+        tools.join("skills").join(file).display().to_string()
+    });
+    let at = format!("{CLAUDE_PLUGINS}/1");
+    let found = plugin_files(&scratch, "notes", "PLUGIN ./tools", &at);
+    let long = file_text(&found, "skills/long/SKILL.md");
+    assert_eq!(long.len(), MOST_IN_PLUGIN + 1);
 }
 
 // spec(PLUGIN): Two components that the harness shows by the same name, from any combination of `PLUGIN`, `SKILL`, and `MCP` instructions, are an error.

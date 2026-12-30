@@ -39,7 +39,14 @@ case $command in
     ;;
 esac
 
-work=$(mktemp -d /tmp/cargo-install.XXXXXX)
+# A run that is killed can't delete its directory, which holds gigabytes, so
+# its name has the run's process ID, and the next run deletes it.
+for left in /tmp/cargo-install.*.*; do
+  pid=${left#/tmp/cargo-install.}
+  kill -0 "${pid%%.*}" 2>/dev/null || rm -rf "$left" || :
+done
+
+work=$(mktemp -d "/tmp/cargo-install.$$.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 trap 'exit 1' HUP INT TERM
 mkdir "$work/home" "$work/steps"

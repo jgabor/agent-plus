@@ -525,9 +525,9 @@ directory) and writes an image into the local store.
   before `ap` recorded one or because `OS` changed, gets the one that `ap` pins
   for that tier. A build refuses a lockfile that records an OS image older than
   the oldest one `ap` builds with, and says to run `ap update`. `ap build` and
-  `ap update` refuse a lockfile that isn't a regular file, or a symlink to
-  one. Unless it is killed, a build or an update that fails keeps the OS image
-  that the lockfile recorded. Builds reuse locked resolutions; `ap update`
+  `ap update` refuse an `Agentfile.lock` that is, or links to, something other
+  than a regular file. Unless it is killed, a build or an update that fails
+  keeps the OS image that the lockfile recorded. Builds reuse locked resolutions; `ap update`
   resolves them again and rebuilds the agent. An `AGENT` that names an exact
   version keeps the digest the lockfile records for it. The `MODEL` line that a
   session adds (see

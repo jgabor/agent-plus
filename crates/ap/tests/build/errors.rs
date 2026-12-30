@@ -91,7 +91,7 @@ fn a_text_path_to_no_regular_file_is_an_error() {
     }
 }
 
-// spec(Build): `ap build` and `ap update` refuse a lockfile that isn't a regular file, or a symlink to one.
+// spec(Build): `ap build` and `ap update` refuse an `Agentfile.lock` that is, or links to, something other than a regular file.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_lockfile_that_is_no_regular_file_is_refused() {
@@ -107,6 +107,9 @@ fn a_lockfile_that_is_no_regular_file_is_refused() {
     let error = format!("ap: Agentfile.lock: {} isn't a file", lock.display());
     refuses_what_is_no_file(&scratch, &dir, &error);
     fs::remove_file(&lock).unwrap();
+    fs::create_dir(&lock).unwrap();
+    refuses_what_is_no_file(&scratch, &dir, &error);
+    fs::remove_dir(&lock).unwrap();
     symlink("kept.lock", &lock).unwrap();
     scratch.build(&dir, &[]);
 }

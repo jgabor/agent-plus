@@ -67,11 +67,17 @@ ends. Three things outlast a run:
 An image is made of **layers**. `AGENT` makes one layer, and so does each
 `ADD`, `REPO`, `SKILL`, `PLUGIN`, and `MCP <source>`. A layer is keyed by
 its instruction, its arguments, and what they resolved to, such as a commit
-or a file's hash. So when you change one of these instructions, only its
-layer is built again. Build instructions such as `PROMPT` and `MODEL` make no
-layer of their own. The store keeps each layer once, by the digest of its
-content, and every agent that needs it shares it. That is why the OS image
-and a harness download only once.
+or a file's hash. Build instructions such as `PROMPT` and `MODEL` make no
+layer of their own. One last, small layer holds the harness's configuration.
+
+A change rebuilds only the layers made from what changed. A new `PLUGIN`
+under Codex rebuilds the configuration layer and the plugin's own. A change
+to an `MCP <source>` rebuilds its own layer, and can rebuild the
+configuration layer too.
+
+The store keeps each layer once, by the digest of its content, and every
+agent that needs it shares it. That is why the OS image and a harness
+download only once.
 
 The other instructions, such as `SHARE`, `NETWORK`, and `SECRET`, are run
 instructions. The image keeps them as requests, and `ap` binds them each

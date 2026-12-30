@@ -769,8 +769,13 @@ directory) and writes an image into the local store.
   differ on how to read those. An image reaches your terminal only once it is
   whole, so that no other output can change it, and one longer than 1 MiB is
   removed. Any other APC is removed, and so is any SOS or PM, because Ghostty
-  can find an image in one. A DCS, such as a Sixel image, reaches your terminal
-  only once it is whole too, and one longer than 16 MiB is removed. A DCS that
+  can find an image in one. An image for iTerm2 (`OSC 1337 ; File=`) is removed
+  if `name=` comes before its data, because mlterm would write the image over
+  its own configuration file of that name on your machine, and then delete that
+  file. Such an image is removed too if the `:` before its data isn't within the
+  first 256 bytes of the sequence, because a name could still follow. A DCS,
+  such as a Sixel image, reaches your terminal only once it is whole too, and
+  one longer than 16 MiB is removed. A DCS that
   holds a character past ASCII is removed, because WezTerm and Ghostty can read
   one byte of that character as the start of a sequence. A DCS is removed too if
   anything but `ESC \` ends it, because terminals differ on what else does. An

@@ -573,7 +573,9 @@ fn a_control_inside_iterm2s_key_does_not_hide_it() {
 fn other_iterm2_sequences_pass() {
     assert_passes(b"\x1b]1337;SetMark\x07");
     assert_passes(b"\x1b]1337;CurrentDir=/tmp\x1b\\");
-    assert_passes(b"\x1b]1337;File=name=Copy=;inline=1:aGk=\x07");
+    assert_passes(b"\x1b]1337;File=type=Copy=;inline=1:aGk=\x07");
+    assert_passes(b"\x1b]1337;Filename=a\x07");
+    assert_passes(b"\x1b]1337\x07");
     assert_passes(b"\x1b]1337;copy=:aGk=\x07");
     assert_passes(b"\x1b]1337;Cop\x07");
     assert_passes(b"\x1b]1337;\x07");
@@ -583,6 +585,52 @@ fn other_iterm2_sequences_pass() {
 #[test]
 fn an_unfinished_iterm2_clipboard_sequence_is_not_written() {
     assert_eq!(filtered(b"\x1b]1337;Cop"), b"");
+}
+
+// spec(Run): An image for iTerm2 (`OSC 1337 ; File=`) is removed if `name=` comes before its data, because mlterm would write the image over its own configuration file of that name on your machine, and then delete that file.
+#[test]
+fn an_image_that_names_mlterms_configuration_is_removed() {
+    // `bWFpbg==` is `main`, mlterm's main configuration file.
+    for image in [
+        ";File=name=bWFpbg==:aGk=",
+        ";File=inline=1;name=bWFpbg==;width=1:aGk=",
+        // mlterm needs no `;` after the code, and finds `name=` anywhere.
+        "File=name=bWFpbg==:aGk=",
+        ";File=filename=bWFpbg==:aGk=",
+        ";Fi\nle=na\nme=bWFpbg==:aGk=",
+        ";File=name=bWFpbg==",
+    ] {
+        for (start, end) in [("\x1b]", "\x07"), ("\x1b]", "\x1b\\"), ("\u{9d}", "\u{9c}")] {
+            assert_filters(format!("a{start}1337{image}{end}b").as_bytes(), b"ab");
+        }
+    }
+    // mlterm reads on past an 8-bit ST, so the name would still count.
+    for st in [&b"\x9c"[..], b"\xc2\x9c"] {
+        let input = [b"\x1b]1337;File=inline=1", st, b";name=bWFpbg==:aGk=\x07"].concat();
+        let output = filtered(&input);
+        assert!(!output.contains(&b']'), "{output:?}");
+    }
+}
+
+#[test]
+fn an_image_for_iterm2_without_a_name_passes() {
+    assert_passes(b"\x1b]1337;File=:aGk=\x07");
+    assert_passes(b"\x1b]1337;File=inline=1;width=50%:aGk=\x1b\\");
+    // Only what comes before the data can name a file.
+    assert_passes(b"\x1b]1337;File=inline=1:name=\x07");
+}
+
+// spec(Run): Such an image is removed too if the `:` before its data isn't within the first 256 bytes of the sequence, because a name could still follow.
+#[test]
+fn an_image_for_iterm2_with_long_arguments_is_removed() {
+    let image = |length: usize| {
+        let start = "\x1b]1337;File=";
+        let arguments = "a".repeat(length - start.len() - 1);
+        format!("{start}{arguments}:aGk=\x07")
+    };
+    assert_passes(image(256).as_bytes());
+    assert_filters(image(257).as_bytes(), b"");
+    assert_filters(b"a\x1b]1337;File=inline=1\x07b", b"ab");
 }
 
 #[test]

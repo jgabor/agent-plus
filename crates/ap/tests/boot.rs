@@ -73,9 +73,11 @@ fn a_dynamically_linked_ap_refuses_to_boot_and_exits_125() {
 
 /// The guest is Linux, so a Mac's `ap` gives it one built for it.
 #[cfg(target_os = "macos")]
+const EM_AARCH64: u16 = 183;
+
+#[cfg(target_os = "macos")]
 #[test]
 fn a_mac_s_ap_has_a_static_arm64_ap_inside() {
-    const EM_AARCH64: u16 = 183;
     let guest = boot::unpack_guest(boot::GUEST).unwrap_or_else(|error| panic!("{error}"));
     assert!(boot::is_static(&guest));
     assert_eq!(guest[18..20], EM_AARCH64.to_le_bytes());
@@ -90,7 +92,6 @@ fn unpack_guest_accepts_a_raw_static_arm64_elf() {
     const PT_LOAD: u32 = 1;
     const PT_INTERP: u32 = 3;
     const EM_X86_64: u16 = 62;
-    const EM_AARCH64: u16 = 183;
 
     let mut arm64 = elf(&[PT_LOAD]);
     arm64[18..20].copy_from_slice(&EM_AARCH64.to_le_bytes());
@@ -100,16 +101,24 @@ fn unpack_guest_accepts_a_raw_static_arm64_elf() {
     dynamic[18..20].copy_from_slice(&EM_AARCH64.to_le_bytes());
     let error = boot::unpack_guest(&dynamic).unwrap_err();
     assert_eq!(error.exit_code(), 125);
+    assert!(
+        error.to_string().contains("isn't a static aarch64"),
+        "{error}"
+    );
 
     let mut x86_64 = elf(&[PT_LOAD]);
     x86_64[18..20].copy_from_slice(&EM_X86_64.to_le_bytes());
     let error = boot::unpack_guest(&x86_64).unwrap_err();
     assert_eq!(error.exit_code(), 125);
+    assert!(
+        error.to_string().contains("isn't a static aarch64"),
+        "{error}"
+    );
 
     let error = boot::unpack_guest(&[]).unwrap_err();
     assert_eq!(error.exit_code(), 125);
     let message = error.to_string();
-    for expected in ["AP_GUEST", "aarch64-unknown-linux-musl"] {
+    for expected in ["`AP_GUEST`", "`aarch64-unknown-linux-musl`"] {
         assert!(message.contains(expected), "{message}");
     }
 }
@@ -163,7 +172,7 @@ fn an_ap_without_a_guest_fails_before_hypervisor_or_fetch() {
     assert_eq!(output.status.code(), Some(125), "{output:?}");
     assert!(output.stdout.is_empty(), "{output:?}");
     let stderr = String::from_utf8_lossy(&output.stderr);
-    for expected in ["AP_GUEST", "aarch64-unknown-linux-musl"] {
+    for expected in ["`AP_GUEST`", "`aarch64-unknown-linux-musl`"] {
         assert!(stderr.contains(expected), "{stderr}");
     }
     assert!(

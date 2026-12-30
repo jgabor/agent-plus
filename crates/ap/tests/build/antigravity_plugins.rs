@@ -156,7 +156,7 @@ fn a_plugin_written_for_another_harness_is_translated_for_antigravity() {
         "Antigravity never fires `Notification`, so `ap` leaves out the plugin `tools`'s hooks \
          on it",
         SESSION_START_WARNING,
-        &tool_hook_warning("PreToolUse"),
+        &tool_hook_warning("Antigravity", "PreToolUse"),
     ];
     let output = scratch.ap(&dir, &["build", "--strict"]);
     assert_eq!(output.status.code(), Some(1));

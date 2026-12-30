@@ -4518,6 +4518,13 @@ Each component of a `PLUGIN` goes where this table says:
 - Such a hook on `Glob` or `Grep`, which Claude Code has only in an agent or
   subagent without `Bash`, or on `webrun`, which Codex has only with some
   models, runs only there, and gets a build warning that says so.
+- A plugin in Antigravity's format that keeps a hook on `PreToolUse` or
+  `PostToolUse` under Claude Code or Codex gets a build warning that names the
+  event, because a script written only for Antigravity can't read the call,
+  which it gets in `tool_name` and `tool_input` and not in `toolCall`, and
+  can't deny it with a `decision` of `deny`. As in a plugin rendered for
+  Antigravity, `ap` doesn't translate the call or the answer, and keeps the
+  hook.
 
 ### MCP across harnesses
 

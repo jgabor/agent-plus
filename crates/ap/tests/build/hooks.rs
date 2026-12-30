@@ -427,7 +427,7 @@ fn an_agent_plugins_plugin_s_hooks_are_a_warning_for_codex() {
 // spec(PLUGIN across harnesses): A hook handler from an Antigravity plugin with no `type` gets the type `command`, which is Antigravity's default, because Claude Code and Codex load no handler without one.
 #[test]
 fn an_antigravity_plugin_s_hook_runs_in_its_folder_under_claude_code_and_codex() {
-    for (agent, at, before) in hook_folders() {
+    for (agent, harness, at, before) in hook_folders() {
         let scratch = Scratch::new(&format!("plugin-antigravity-hook-{}", &agent[..5]));
         let line = "PLUGIN ./tools";
         let dir = scratch.project("notes", &format!("AGENT {agent}\nOS minimal\n{line}\n"));
@@ -444,8 +444,15 @@ fn an_antigravity_plugin_s_hook_runs_in_its_folder_under_claude_code_and_codex()
                     {"type": "command", "command": "\"$PLUGIN_ROOT\"/check.sh"}]}]}}"#,
         )
         .unwrap();
-        let output = scratch.ap(&dir, &["build", "--strict"]);
+        let output = scratch.ap(&dir, &["build"]);
         assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+        // Its `Stop` hook gets none.
+        let warning = tool_hook_warning(harness, "PreToolUse");
+        assert_eq!(
+            stderr(&output),
+            format!("Agentfile:3: warning: {warning}\n"),
+            "{agent}"
+        );
         let found = plugin_files(&scratch, "notes", line, &at);
         let hooks = extensions::json::parse(&file_text(&found, "hooks/hooks.json")).unwrap();
         let before = before.replace('"', "\\\"");
@@ -556,6 +563,8 @@ fn a_codex_plugin_s_hook_finds_its_plugin_in_single_quotes_under_claude_code() {
 // spec(PLUGIN across harnesses): Each tool that a part matches and `ap` knows no name for in the harness is left out with a build warning that names it, such as `list_dir`, because Claude Code and Codex list folders with commands, or `view_file` for Codex, which reads files with commands too.
 // spec(PLUGIN across harnesses): Such a hook on `Glob` or `Grep`, which Claude Code has only in an agent or subagent without `Bash`, or on `webrun`, which Codex has only with some models, runs only there, and gets a build warning that says so.
 // spec(PLUGIN across harnesses): A part that matches no tool that `ap` knows in Antigravity, such as `Bash`, is left out with a build warning that names it too, and so is a group whose matcher has nothing else.
+// spec(PLUGIN across harnesses): A plugin in Antigravity's format that keeps a hook on `PreToolUse` or `PostToolUse` under Claude Code or Codex gets a build warning that names the event, because a script written only for Antigravity can't read the call, which it gets in `tool_name` and `tool_input` and not in `toolCall`, and can't deny it with a `decision` of `deny`.
+// spec(PLUGIN across harnesses): As in a plugin rendered for Antigravity, `ap` doesn't translate the call or the answer, and keeps the hook.
 #[test]
 fn an_antigravity_plugin_s_tool_hooks_name_claude_code_s_and_codex_s_tools() {
     // Each matcher, and for Claude Code and for Codex, the one it becomes, and
@@ -761,7 +770,7 @@ fn an_antigravity_plugin_s_tool_hooks_name_claude_code_s_and_codex_s_tools() {
          \"Stop\": [{handlers}]}}}}",
         groups.join(", ")
     );
-    for (index, (agent, at, before)) in hook_folders().into_iter().enumerate() {
+    for (index, (agent, harness, at, before)) in hook_folders().into_iter().enumerate() {
         let scratch = Scratch::new(&format!("plugin-antigravity-tools-{index}"));
         let line = "PLUGIN ./tools";
         let dir = scratch.project("notes", &format!("AGENT {agent}\nOS minimal\n{line}\n"));
@@ -796,6 +805,12 @@ fn an_antigravity_plugin_s_tool_hooks_name_claude_code_s_and_codex_s_tools() {
                      plugin `tools`'s `PreToolUse` hooks for it run only there\n"
                 )
             })
+            // One for each event with a tool call, so none for `Stop`.
+            .chain(
+                ["PreToolUse", "PostToolUse"]
+                    .map(|event| tool_hook_warning(harness, event))
+                    .map(|warning| format!("Agentfile:3: warning: {warning}\n")),
+            )
             .collect();
         assert_eq!(stderr(&output), expected, "{agent}");
         let found = plugin_files(&scratch, "notes", line, &at);
@@ -823,19 +838,21 @@ fn an_antigravity_plugin_s_tool_hooks_name_claude_code_s_and_codex_s_tools() {
     }
 }
 
-/// Claude Code and Codex, each with the folder of the plugin `tools` from an
-/// Agentfile's first `PLUGIN`, and what `ap` writes before the command of a
-/// hook from an Antigravity plugin.
-fn hook_folders() -> [(&'static str, String, &'static str); 2] {
+/// Claude Code and Codex, each with its name in a warning, the folder of the
+/// plugin `tools` from an Agentfile's first `PLUGIN`, and what `ap` writes
+/// before the command of a hook from an Antigravity plugin.
+fn hook_folders() -> [(&'static str, &'static str, String, &'static str); 2] {
     [
         (
             "claude",
+            "Claude Code",
             format!("{CLAUDE_PLUGINS}/1"),
             "cd \"$CLAUDE_PLUGIN_ROOT\" || exit 1; export PLUGIN_ROOT=\"$CLAUDE_PLUGIN_ROOT\" \
              PLUGIN_DATA=\"$CLAUDE_PLUGIN_DATA\"; ",
         ),
         (
             "codex:0.171.0",
+            "Codex",
             format!("{CODEX_PLUGINS}/tools/local"),
             "cd \"$PLUGIN_ROOT\" || exit 1; ",
         ),
@@ -1022,7 +1039,8 @@ fn a_claude_code_plugin_s_hooks_name_antigravity_s_tools() {
         // Not for `Stop`, which has no tool call.
         .chain(
             ["PreToolUse", "PostToolUse"]
-                .map(|event| format!("Agentfile:3: warning: {}\n", tool_hook_warning(event))),
+                .map(|event| tool_hook_warning("Antigravity", event))
+                .map(|warning| format!("Agentfile:3: warning: {warning}\n")),
         )
         .collect();
     assert_eq!(stderr(&output), expected);
@@ -1057,10 +1075,10 @@ fn a_claude_code_plugin_s_hooks_name_antigravity_s_tools() {
 }
 
 /// The build warning for the hooks on `event` that the plugin `tools` keeps
-/// for Antigravity.
-pub(super) fn tool_hook_warning(event: &str) -> String {
+/// for `harness`, whose form for them isn't its own.
+pub(super) fn tool_hook_warning(harness: &str, event: &str) -> String {
     format!(
-        "Antigravity has its own form for a hook's tool call and answer, so the plugin `tools`'s \
+        "{harness} has its own form for a hook's tool call and answer, so the plugin `tools`'s \
          `{event}` hooks still run, but one written only for another harness can't read or deny \
          the call"
     )
@@ -1246,7 +1264,7 @@ fn a_hook_handler_with_an_if_is_left_out_for_antigravity() {
             // `PostToolUse` keeps no hook.
             format!(
                 "Agentfile:3: warning: {}\n",
-                tool_hook_warning("PreToolUse")
+                tool_hook_warning("Antigravity", "PreToolUse")
             ),
         ]
         .concat()

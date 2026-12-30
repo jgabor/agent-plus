@@ -574,10 +574,11 @@ pub fn late_servers(directory: &Path, path: &str, servers: &[(&str, u32)]) {
 /// no `type`. The script writes three lines to [`NATIVE_HOOKED`]: where it
 /// runs, its `PLUGIN_ROOT`, and the data directory. It renames the file into
 /// place whole, because the harness of the run itself runs the hook too, beside
-/// the one a test starts. Its `PreToolUse` hook on `run_command` makes the file
-/// [`NATIVE_TOOL_HOOKED`], the one on `invoke_subagent` makes
-/// [`NATIVE_SUBAGENT_HOOKED`], and the one on `grep_search` makes
-/// [`NATIVE_SEARCH_HOOKED`]. Returns the line that installs it.
+/// the one a test starts. Its `PreToolUse` hook on `run_command` writes the
+/// call to [`NATIVE_TOOL_HOOKED`], and denies it in Antigravity's form. The one
+/// on `invoke_subagent` makes [`NATIVE_SUBAGENT_HOOKED`], and the one on
+/// `grep_search` makes [`NATIVE_SEARCH_HOOKED`]. Returns the line that installs
+/// it.
 pub fn native_hook(scratch: &Scratch, name: &str) -> &'static str {
     use std::os::unix::fs::PermissionsExt;
     let dir = scratch.root.join(name).join("native");
@@ -586,10 +587,11 @@ pub fn native_hook(scratch: &Scratch, name: &str) -> &'static str {
     }
     let manifest = r#"{"name":"native"}"#;
     fs::write(dir.join(".antigravity-plugin/plugin.json"), manifest).unwrap();
+    let deny = r#"echo '{\"decision\": \"deny\", \"reason\": \"No.\"}'"#;
     let hooks = format!(
         r#"{{"note":{{"SessionStart":[{{"command":"./scripts/start.sh \"$PLUGIN_DATA\""}}],
             "PreToolUse":[{{"matcher":"run_command",
-                "hooks":[{{"command":"touch {NATIVE_TOOL_HOOKED}"}}]}},
+                "hooks":[{{"command":"cat > {NATIVE_TOOL_HOOKED}; {deny}"}}]}},
                 {{"matcher":"invoke_subagent",
                 "hooks":[{{"command":"touch {NATIVE_SUBAGENT_HOOKED}"}}]}},
                 {{"matcher":"grep_search",
@@ -609,6 +611,21 @@ pub fn native_hook(scratch: &Scratch, name: &str) -> &'static str {
 /// The file in the guest that the `SessionStart` hook of [`native_hook`]
 /// writes.
 pub const NATIVE_HOOKED: &str = "/tmp/native-hooked";
+
+/// Checks that the hook of [`native_hook`] on `run_command`, in the run `name`,
+/// got a call of the harness's `Bash` in the form that Claude Code and Codex
+/// share, and not in Antigravity's.
+pub fn native_tool_call(scratch: &Scratch, name: &str) {
+    let call = scratch.ap(&["exec", name, "cat", NATIVE_TOOL_HOOKED]);
+    assert_eq!(call.status.code(), Some(0), "{call:?}");
+    let text = String::from_utf8(call.stdout).unwrap();
+    let call = json::parse(&text).unwrap_or_else(|| panic!("no call: {text}"));
+    let tool = call.get("tool_name").and_then(Value::as_str);
+    assert_eq!(tool, Some("Bash"), "{text}");
+    let command = call.get("tool_input").and_then(|it| it.get("command"));
+    assert!(command.is_some(), "{text}");
+    assert!(call.get("toolCall").is_none(), "{text}");
+}
 
 /// The files in the guest that the `PreToolUse` hooks of [`native_hook`] make,
 /// before a command, before a subagent starts, and before a search.

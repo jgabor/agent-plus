@@ -212,6 +212,8 @@ merge is a count lower than the base's. Each step gets a new `HOME` and working
 directory, and only `HOME`, `PATH`, and `XDG_CACHE_HOME` in its environment.
 All the steps share the cache directory that `XDG_CACHE_HOME` names. A step
 that spends also gets its provider's key, as [Paid checks](#check-tiers) says.
+Step 29 runs `cargo test` on the host, so it also gets the path of the cargo
+that runs `xtask`, as `CARGO`.
 
 A step runs in a process group of its own, which is stopped when the step
 ends, and when `xtask` dies. A step that runs for 20 minutes is stopped, and

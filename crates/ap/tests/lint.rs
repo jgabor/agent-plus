@@ -777,6 +777,67 @@ fn a_file_past_the_size_gets_its_size_finding_and_no_other() {
     );
 }
 
+/// Claude Code loads a `SKILL.md` of up to 1,000,000 bytes from `SKILL`, and of
+/// up to 1 MiB from a plugin. The skills at each limit show that the rules read
+/// what the harness loads, and each longer one breaks the same rules.
+// spec(ap lint): A skill that the harness never loads because its `SKILL.md` is too long gets no finding, even past that size, because `ap build` reports it.
+// spec(ap lint): The table has a row for each part that the harness takes, in the order of their lines, then of their names: the `SYSTEM` text, a `PROMPT`, each skill, command, and subagent, and each MCP server.
+#[test]
+fn a_skill_too_long_for_claude_code_gets_no_finding() {
+    let scratch = Scratch::new("never-loaded");
+    let body = format!("Use tabs.\nNever use tabs.\n{}", numbered("L", 497));
+    let of = |name: &str, len: usize| padded(skill_md(name, &body), len);
+    let skills = [
+        ("fits", of("fits", 1_000_000)),
+        ("long", of("long", 1_000_001)),
+        ("longer", of("longer", MAX_FILE + 1)),
+    ];
+    let in_plugin = [
+        ("fits", of("fits", MAX_FILE)),
+        ("long", of("long", MAX_FILE + 1)),
+    ];
+    let mut files = vec![(
+        "tools/.claude-plugin/plugin.json".to_string(),
+        "{\"name\":\"tools\"}\n",
+    )];
+    for (name, text) in &skills {
+        files.push((format!("skills/{name}/SKILL.md"), text));
+    }
+    for (name, text) in &in_plugin {
+        files.push((format!("tools/skills/{name}/SKILL.md"), text));
+    }
+    let files: Vec<(&str, &str)> = (files.iter())
+        .map(|(path, text)| (path.as_str(), *text))
+        .collect();
+    scratch.write(&files);
+    let url = "https://github.com/skillful/long";
+    let commit = &cached(&scratch, url, &[&files[..]], false)[0];
+    let lock = format!("LOCK 1\nSOURCE {url} main refs/heads/main {commit}\n");
+    scratch.write(&[("Agentfile.lock", &lock)]);
+
+    for (line, name) in [
+        ("SKILL ./skills", "fits"),
+        ("SKILL skillful/long/skills@main", "fits"),
+        ("PLUGIN ./tools", "tools:fits"),
+        ("PLUGIN skillful/long/tools@main", "tools:fits"),
+    ] {
+        scratch.write(&[("Agentfile", &format!("AGENT claude\nOS minimal\n{line}\n"))]);
+        let found = printed(&scratch.ap(&["lint"]), 0);
+        assert!(!found.is_empty(), "{line}");
+        for finding in &found {
+            assert!(
+                finding.contains(&format!("skill {name} ")),
+                "{line}: {found:?}"
+            );
+        }
+        let cost = stdout_lines(&scratch.ap(&["lint", "--cost"]));
+        let rows: Vec<&str> = (cost[1..cost.len() - 1].iter())
+            .map(|row| parse_cost_row(row).3)
+            .collect();
+        assert_eq!(rows, [format!("skill {name}")], "{line}");
+    }
+}
+
 // spec(ap lint): It writes nothing, so the directory, `Agentfile.lock`, the store, and the download cache stay as they were.
 // spec(ap lint): It never asks for approval, fetches, resolves a ref, starts `git` or a VM, or connects to a host.
 #[test]

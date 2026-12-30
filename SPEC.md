@@ -741,7 +741,9 @@ directory) and writes an image into the local store.
   5383 is removed too, because mlterm takes its own commands from them, such as
   one that scrolls that question out of view. DECDMAC is removed too, because
   the macro it defines can hold any sequence in hexadecimal, such as one of
-  those commands, for your terminal to read later. Any `CSI ? h` that sets
+  those commands, for your terminal to read later. DECUDK is removed too,
+  because the text it gives a function key, such as F6, would be typed at your
+  shell if you press that key after the run. Any `CSI ? h` that sets
   mode 38, alone or with other modes, is removed too, because the Tektronix mode
   it starts on xterm and mintty could make that question unreadable. A
   `CSI ? h` with more than 16 modes is removed too, because a terminal can read

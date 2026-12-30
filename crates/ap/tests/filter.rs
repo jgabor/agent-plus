@@ -1013,6 +1013,26 @@ fn a_macro_that_could_hide_a_sequence_is_removed() {
     assert_passes(b"\x1b[0*z\x1b[!p\x1bP0;1z\x1b\\\x1bP1!|\x1b\\");
 }
 
+// spec(Run): DECUDK is removed too, because the text it gives a function key, such as F6, would be typed at your shell if you press that key after the run.
+#[test]
+fn text_for_a_function_key_is_removed() {
+    // `id` and a carriage return, for F6.
+    for keys in [
+        "0;1|17/69640d",
+        "1;1|17/69640D;18/69640D",
+        "|17/69640d",
+        // The control runs, and is no part of the parameters.
+        "0;\n1|17/69640d",
+        "0;1|",
+    ] {
+        for (start, end) in [("\x1bP", "\x1b\\"), ("\u{90}", "\x1b\\")] {
+            assert_filters(format!("a{start}{keys}{end}b").as_bytes(), b"ab");
+        }
+    }
+    // A Sixel image that holds the same bytes.
+    assert_passes(b"\x1bP0;1q|17/69640d\x1b\\");
+}
+
 // spec(Run): Any `CSI ? h` that sets mode 38, alone or with other modes, is removed too, because the Tektronix mode it starts on xterm and mintty could make that question unreadable.
 #[test]
 fn tektronix_mode_is_removed() {

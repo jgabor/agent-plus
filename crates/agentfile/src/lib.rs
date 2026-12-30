@@ -203,6 +203,8 @@ pub fn parse(source: &str) -> Result<Vec<Instruction>, Vec<Error>> {
 /// Reads a whole Agentfile as [`parse`] does, and also checks it against
 /// what `adapter` keeps for its harness, as [`reserved`] does. `adapter`
 /// takes the harness and the provider that [`Settings::provider`] gives.
+/// When `AGENT` names no harness that can be read, it checks the names that
+/// every harness keeps.
 pub fn parse_for<'a>(
     source: &str,
     adapter: impl Fn(Harness, Option<&str>) -> Reserved<'a>,
@@ -313,9 +315,11 @@ pub fn parse_lines<'a>(
     }
     errors.extend(secrets::check_together(&instructions));
     errors.extend(network::check_together(&instructions));
-    if let Some((harness, provider)) = settings::named(&instructions) {
-        errors.extend(reserved(&instructions, &adapter(harness, provider)));
-    }
+    let kept = match settings::named(&instructions) {
+        Some((harness, provider)) => adapter(harness, provider),
+        None => Reserved::by_every(adapter),
+    };
+    errors.extend(reserved(&instructions, &kept));
     if !seen.contains_key("AGENT") {
         errors.push(Error::new(
             first_line.unwrap_or(1),

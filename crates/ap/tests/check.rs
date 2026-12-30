@@ -226,7 +226,7 @@ fn each_finding_and_not_checked_warning_is_printed_once_in_its_first_part() {
         (
             "Agentfile",
             &format!(
-                "agent claude\n\
+                "agent codex:0.171.0\n\
                  SYSTEM {o}\n\
                  SKILL ./broken\n\
                  SKILL skillful/skills/alpha@main\n\
@@ -363,7 +363,7 @@ fn exit_status_and_strict_mode() {
 
     // Lint error alone (deduplicated out of contract): 1 plain, 1 strict.
     scratch.write(&[
-        ("Agentfile", "AGENT claude\nSKILL ./broken\n"),
+        ("Agentfile", "AGENT codex:0.171.0\nSKILL ./broken\n"),
         ("broken/SKILL.md", "# No front matter\n"),
     ]);
     let plain = scratch.ap(&["check"]);

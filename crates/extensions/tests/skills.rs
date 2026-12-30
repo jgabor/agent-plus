@@ -137,7 +137,7 @@ fn claude_code_loads_a_broken_skill_by_its_folder_name_as_written() {
     let refused = |harness, folder: &str| match read(harness, folder) {
         Err(Error::Invalid { path, problem }) => {
             assert_eq!(path, format!("{folder}/SKILL.md"));
-            assert_eq!(problem, Problem::Name("Else Where".into()));
+            assert_eq!(problem, Problem::NotText("allowed-tools"));
         }
         other => panic!("{folder:?} for {harness:?}: {other:?}"),
     };
@@ -160,7 +160,7 @@ fn claude_code_loads_a_broken_skill_by_its_folder_name_as_written() {
     ] {
         let found = read(Harness::Claude, folder).unwrap();
         assert_eq!(names(&found), [(folder, folder)]);
-        assert_eq!(found[0].fault, Some(Problem::Name("Else Where".into())));
+        assert_eq!(found[0].fault, Some(Problem::NotText("allowed-tools")));
         assert_eq!(found[0].allowed_tools(), ["Read"]);
         refused(Harness::Codex, folder);
     }

@@ -1,4 +1,5 @@
 use super::credentials::{SIGNED_IN, credential_helper, rebuild_hits};
+use super::plugins::file_text;
 #[cfg(target_os = "linux")]
 use super::repo::oversize_pack_indexes;
 use super::repo::with_repo;
@@ -294,10 +295,7 @@ fn a_broken_skill_that_claude_code_loads_gets_a_warning_and_is_installed() {
     let image = layer_image(&scratch, "notes", "SKILL ./skills");
     let found = under(&image, &format!("{CLAUDE_SKILLS}/"));
     for (folder, text, _) in LOADED {
-        assert_eq!(
-            found[&format!("{folder}/SKILL.md")],
-            common::erofs::Entry::File(0o644, text.into())
-        );
+        assert_eq!(file_text(&found, &format!("{folder}/SKILL.md")), text);
     }
 
     // A name picks one by its folder, and only that one gets a warning.

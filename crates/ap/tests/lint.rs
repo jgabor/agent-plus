@@ -306,7 +306,7 @@ fn an_error_that_stops_a_rule_is_printed_as_fmt_and_build_print_it() {
     scratch.write(&[
         (
             "Agentfile",
-            "AGENT claude\nSYSTEM ./system.md\nSKILL ./broken\nREPO ./code\n",
+            "AGENT codex:0.171.0\nSYSTEM ./system.md\nSKILL ./broken\nREPO ./code\n",
         ),
         ("system.md", &numbered("Line", 201)),
         ("broken/SKILL.md", "# No front matter\n"),
@@ -2078,7 +2078,7 @@ MCP ./local-mcp
 
     // An error (such as a broken `SKILL.md`) makes `ap lint --cost` exit 1.
     scratch.write(&[
-        ("Agentfile", "AGENT claude\nSKILL ./broken\n"),
+        ("Agentfile", "AGENT codex:0.171.0\nSKILL ./broken\n"),
         ("broken/SKILL.md", "# No front matter\n"),
     ]);
     let failed = scratch.ap(&["lint", "--cost"]);

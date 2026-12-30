@@ -1031,7 +1031,8 @@ pub fn record_model(
     let opened = HostPath::recorded(path.to_owned())
         .open_parent()
         .and_then(|(dir, name)| {
-            let file = regular(paths::open_in(&dir, &name), path)?;
+            let opened = paths::open_in(&dir, &name).map_err(failed)?;
+            let file = paths::regular(opened, path)?;
             Ok((dir, name, file))
         });
     let (dir, name, mut file) = match opened {
@@ -1098,22 +1099,9 @@ fn open_regular(path: &Path) -> io::Result<fs::File> {
     let opened = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
-        .open(path);
-    regular(opened, path)
-}
-
-/// The file `opened` from `path`, which must be a regular one.
-fn regular(opened: io::Result<fs::File>, path: &Path) -> io::Result<fs::File> {
-    let shown = path.display();
-    let failed = |error: io::Error| io::Error::new(error.kind(), format!("{shown}: {error}"));
-    let file = opened.map_err(failed)?;
-    if !file.metadata().map_err(failed)?.is_file() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!("{shown} isn't a file"),
-        ));
-    }
-    Ok(file)
+        .open(path)
+        .map_err(|error| paths::with_path(path, error))?;
+    paths::regular(opened, path)
 }
 
 /// Checks that `path` is a file with the digest `sha256`, which is `what`'s.

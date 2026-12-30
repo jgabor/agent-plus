@@ -111,6 +111,13 @@ impl HostPath {
         self.open_with_parent().map(|(_, file)| file)
     }
 
+    /// Opens the canonical path as `open` does, and fails unless a regular
+    /// file is there, so that a read can't go on forever, as one of
+    /// `/dev/zero` does.
+    pub fn open_file(&self) -> io::Result<File> {
+        regular(self.open()?, &self.path)
+    }
+
     /// Opens the canonical path as `open` does, and returns the directory that
     /// it was opened in, as `open_parent` does, and then its handle.
     pub fn open_with_parent(&self) -> io::Result<(File, File)> {
@@ -251,6 +258,18 @@ fn unlink_at(dir: &File, name: &CStr) -> io::Result<()> {
 pub fn open_in(dir: &File, name: &CStr) -> io::Result<File> {
     let flags = libc::O_RDONLY | libc::O_NONBLOCK | libc::O_NOCTTY;
     openat(dir, name, flags)
+}
+
+/// `file`, which was opened from `path`, if it is a regular file.
+pub fn regular(file: File, path: &Path) -> io::Result<File> {
+    let metadata = file.metadata().map_err(|error| with_path(path, error))?;
+    if !metadata.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("{} isn't a file", path.display()),
+        ));
+    }
+    Ok(file)
 }
 
 /// Opens what is at `path`, the names beneath `dir`, a directory that
@@ -450,6 +469,7 @@ fn canonical(path: &Path) -> io::Result<PathBuf> {
     path.canonicalize().map_err(|error| with_path(path, error))
 }
 
-fn with_path(path: &Path, error: io::Error) -> io::Error {
+/// `error`, from an operation on `path`, with the path in its message.
+pub fn with_path(path: &Path, error: io::Error) -> io::Error {
     io::Error::new(error.kind(), format!("{}: {error}", path.display()))
 }

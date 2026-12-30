@@ -109,8 +109,9 @@ quoted string, so the quotes are kept.
 
 **Bare path.** A value that is one [argument](#arguments) and starts with an
 unquoted `./`, `../`, `/`, or `~/` is the path of a host file whose content is
-the text. A missing file is an error, never silently treated as
-text. <!-- waived: advice -->Quote the whole value to use it as text.
+the text. A missing file is an error, never silently treated as text. A path to
+anything but a regular file, such as a directory or a device, is an error
+too. <!-- waived: advice -->Quote the whole value to use it as text.
 
 ```
 SYSTEM ./prompts/system.md
@@ -523,11 +524,12 @@ directory) and writes an image into the local store.
   lockfile that records no OS image for the agent's tier, because it is from
   before `ap` recorded one or because `OS` changed, gets the one that `ap` pins
   for that tier. A build refuses a lockfile that records an OS image older than
-  the oldest one `ap` builds with, and says to run `ap update`. Unless it is
-  killed, a build or an update that fails keeps the OS image that the lockfile
-  recorded. Builds reuse locked resolutions; `ap update` resolves them again and
-  rebuilds the agent. An `AGENT` that names an exact version keeps the digest
-  the lockfile records for it. The `MODEL` line that a session adds (see
+  the oldest one `ap` builds with, and says to run `ap update`. `ap build` and
+  `ap update` refuse a lockfile that isn't a regular file, or a symlink to
+  one. Unless it is killed, a build or an update that fails keeps the OS image
+  that the lockfile recorded. Builds reuse locked resolutions; `ap update`
+  resolves them again and rebuilds the agent. An `AGENT` that names an exact
+  version keeps the digest the lockfile records for it. The `MODEL` line that a session adds (see
   [MODEL](#model)), such as `MODEL opus claude-opus-5-5`, holds the name that
   the Agentfile's `MODEL` gives, or `-` for an Agentfile with none, and then the
   model that the agent's harness reported. A lockfile holds one `MODEL` line at

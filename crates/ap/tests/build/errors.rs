@@ -101,10 +101,10 @@ fn a_lockfile_that_is_no_regular_file_is_refused() {
     let kept = dir.join("kept.lock");
     fs::rename(&lock, &kept).unwrap();
     symlink("/dev/zero", &lock).unwrap();
-    refuses_what_is_no_file(&scratch, &dir, "Agentfile.lock: /dev/zero isn't a file");
+    refuses_what_is_no_file(&scratch, &dir, "ap: Agentfile.lock: /dev/zero isn't a file");
     fs::remove_file(&lock).unwrap();
     common::mkfifo(&lock);
-    let error = format!("Agentfile.lock: {} isn't a file", lock.display());
+    let error = format!("ap: Agentfile.lock: {} isn't a file", lock.display());
     refuses_what_is_no_file(&scratch, &dir, &error);
     fs::remove_file(&lock).unwrap();
     symlink("kept.lock", &lock).unwrap();

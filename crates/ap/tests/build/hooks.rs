@@ -425,8 +425,6 @@ fn an_agent_plugins_plugin_s_hooks_are_a_warning_for_codex() {
 // spec(PLUGIN across harnesses): A hook's command from an Antigravity plugin runs in the plugin's folder under Claude Code and Codex too, with `PLUGIN_ROOT` and `PLUGIN_DATA` set, as Antigravity runs it.
 // spec(PLUGIN across harnesses): So `ap` writes a `cd` to that folder before the command, and for Claude Code, which sets neither variable, an `export` of both.
 // spec(PLUGIN across harnesses): A hook handler from an Antigravity plugin with no `type` gets the type `command`, which is Antigravity's default, because Claude Code and Codex load no handler without one.
-// spec(PLUGIN across harnesses): A plugin in Antigravity's format that keeps a hook on `PreToolUse` or `PostToolUse` under Claude Code or Codex gets a build warning that names the event, because a script written only for Antigravity can't read the call, which it gets in `tool_name` and `tool_input` and not in `toolCall`, and can't deny it with a `decision` of `deny`.
-// spec(PLUGIN across harnesses): As in a plugin rendered for Antigravity, `ap` doesn't translate the call or the answer, and keeps the hook.
 #[test]
 fn an_antigravity_plugin_s_hook_runs_in_its_folder_under_claude_code_and_codex() {
     for (agent, harness, at, before) in hook_folders() {
@@ -565,6 +563,8 @@ fn a_codex_plugin_s_hook_finds_its_plugin_in_single_quotes_under_claude_code() {
 // spec(PLUGIN across harnesses): Each tool that a part matches and `ap` knows no name for in the harness is left out with a build warning that names it, such as `list_dir`, because Claude Code and Codex list folders with commands, or `view_file` for Codex, which reads files with commands too.
 // spec(PLUGIN across harnesses): Such a hook on `Glob` or `Grep`, which Claude Code has only in an agent or subagent without `Bash`, or on `webrun`, which Codex has only with some models, runs only there, and gets a build warning that says so.
 // spec(PLUGIN across harnesses): A part that matches no tool that `ap` knows in Antigravity, such as `Bash`, is left out with a build warning that names it too, and so is a group whose matcher has nothing else.
+// spec(PLUGIN across harnesses): A plugin in Antigravity's format that keeps a hook on `PreToolUse` or `PostToolUse` under Claude Code or Codex gets a build warning that names the event, because a script written only for Antigravity can't read the call, which it gets in `tool_name` and `tool_input` and not in `toolCall`, and can't deny it with a `decision` of `deny`.
+// spec(PLUGIN across harnesses): As in a plugin rendered for Antigravity, `ap` doesn't translate the call or the answer, and keeps the hook.
 #[test]
 fn an_antigravity_plugin_s_tool_hooks_name_claude_code_s_and_codex_s_tools() {
     // Each matcher, and for Claude Code and for Codex, the one it becomes, and

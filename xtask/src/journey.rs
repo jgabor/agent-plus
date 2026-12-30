@@ -4,7 +4,7 @@ use crate::bench::{self, Copies};
 use crate::ledger::Downloads;
 use crate::toml::{self, Value};
 use crate::workspace::{self, no_cargo};
-use crate::{Problem, Verdict, gate, group, limit, lock, score};
+use crate::{Problem, Verdict, gate, group, guest, limit, lock, score};
 use std::collections::{BTreeMap, HashSet};
 use std::env;
 use std::fs;
@@ -75,6 +75,15 @@ pub fn reads(path: &str) -> bool {
 }
 
 pub const STATIC_TARGET: &str = "x86_64-unknown-linux-musl";
+/// The target of a guest binary on this host: `aarch64-unknown-linux-musl` on
+/// macOS on Apple Silicon, and [`STATIC_TARGET`] on Linux.
+const GUEST_TARGET: &str = if cfg!(target_os = "macos") {
+    guest::TARGET
+} else {
+    STATIC_TARGET
+};
+/// Entitlements signed onto the Mac's `ap` so it can start a VM.
+const MACOS_ENTITLEMENTS: &str = "crates/ap/ap.entitlements";
 const FAKE_HARNESS: &str = "fake-harness";
 /// The server on your host that step 10 reaches from the guest.
 const FAKE_UPSTREAM: &str = "fake-upstream";
@@ -489,18 +498,58 @@ fn read_milestone(
     })
 }
 
-/// Builds a statically linked `ap` for release from `root`, so the same file
-/// can run as the guest's `/init`, and returns where the binary is.
+/// Builds `ap` for release from `root`, and returns where the binary is.
+/// On Linux, it is statically linked for [`STATIC_TARGET`] so the same file
+/// can run as the guest's `/init`. On macOS, it builds and packs the guest's
+/// `ap` for [`guest::TARGET`], builds the host `ap` with `AP_GUEST` pointing
+/// to it, and signs the host binary ad hoc when [`MACOS_ENTITLEMENTS`] exists
+/// in `root`.
 pub fn build_ap(root: &Path, target: &Path) -> Result<PathBuf, Problem> {
-    build_static(root, target, "ap")
+    build_ap_with_guest(root, target).map(|(binary, _)| binary)
 }
 
-/// Builds the binary of `package` for release, statically linked, so it can
-/// run in the guest.
-fn build_static(root: &Path, target: &Path, package: &str) -> Result<PathBuf, Problem> {
-    let status = Command::new("cargo")
+/// Builds a statically linked `ap` for [`STATIC_TARGET`], for release archives
+/// that target Linux x86_64 regardless of the host.
+pub fn build_static_ap(root: &Path, target: &Path) -> Result<PathBuf, Problem> {
+    build_release(root, target, "ap", Some(STATIC_TARGET), None, None)
+}
+
+/// Builds `ap` for release on this host, returning the host binary and (on
+/// macOS) the packed guest binary passed to it in `AP_GUEST`.
+fn build_ap_with_guest(root: &Path, target: &Path) -> Result<(PathBuf, Option<PathBuf>), Problem> {
+    if !cfg!(target_os = "macos") {
+        return Ok((build_static_ap(root, target)?, None));
+    }
+    let packed =
+        guest::build_packed(root, target, &["--release", "--locked"], true)?.ok_or_else(|| {
+            Problem(format!(
+                "`cargo build --release --package ap --target {}` failed",
+                guest::TARGET
+            ))
+        })?;
+    let binary = build_release(root, target, "ap", None, Some("ap"), Some(&packed))?;
+    let entitlements = root.join(MACOS_ENTITLEMENTS);
+    if entitlements.is_file() {
+        sign_macos(&binary, &entitlements)?;
+    }
+    Ok((binary, Some(packed)))
+}
+
+/// Builds the release binary of `package` with `CC=false` and `CXX=false`.
+/// When `triple` is `Some`, builds for that target; otherwise builds for the
+/// host. When `bin` is `Some`, passes `--bin <bin>`. When `guest` is `Some`,
+/// sets [`guest::VARIABLE`] to it.
+fn build_release(
+    root: &Path,
+    target: &Path,
+    package: &str,
+    triple: Option<&str>,
+    bin: Option<&str>,
+    guest: Option<&Path>,
+) -> Result<PathBuf, Problem> {
+    let mut cargo = Command::new("cargo");
+    cargo
         .args(["build", "--release", "--locked", "--package", package])
-        .args(["--target", STATIC_TARGET])
         .arg("--target-dir")
         .arg(target)
         .current_dir(root)
@@ -508,33 +557,106 @@ fn build_static(root: &Path, target: &Path, package: &str) -> Result<PathBuf, Pr
         .env("CXX", "false")
         // In a merge, our input is the pipe to the supervisor.
         .stdin(Stdio::null())
-        .stdout(Stdio::from(io::stderr()))
-        .status()
-        .map_err(no_cargo)?;
+        .stdout(Stdio::from(io::stderr()));
+    if let Some(triple) = triple {
+        cargo.args(["--target", triple]);
+    }
+    if let Some(bin) = bin {
+        cargo.args(["--bin", bin]);
+    }
+    if let Some(guest) = guest {
+        cargo.env(guest::VARIABLE, guest);
+    }
+    let status = cargo.status().map_err(no_cargo)?;
     if !status.success() {
         return Err(Problem(format!(
             "`cargo build --release --package {package}` failed"
         )));
     }
-    Ok(target.join(STATIC_TARGET).join("release").join(package))
+    let profile = match triple {
+        Some(triple) => target.join(triple).join("release"),
+        None => target.join("release"),
+    };
+    Ok(profile.join(package))
 }
 
-/// Builds the fake harness for release, statically linked, or `None` if the
-/// workspace has no such package.
+/// Signs `binary` ad hoc with `entitlements` on macOS, replacing it in one
+/// step so nothing sees a half-signed file.
+fn sign_macos(binary: &Path, entitlements: &Path) -> Result<(), Problem> {
+    let name = binary
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("ap");
+    let mut copy = binary.as_os_str().to_os_string();
+    copy.push(format!(".signing.{}", std::process::id()));
+    let copy = PathBuf::from(copy);
+    fs::copy(binary, &copy).map_err(|e| {
+        Problem(format!(
+            "couldn't copy {} for signing: {e}",
+            binary.display()
+        ))
+    })?;
+    let output = Command::new("codesign")
+        .args([
+            "--force",
+            "--sign",
+            "-",
+            "--identifier",
+            name,
+            "--entitlements",
+        ])
+        .arg(entitlements)
+        .arg(&copy)
+        .stdin(Stdio::null())
+        .output();
+    let output = match output {
+        Ok(output) => output,
+        Err(e) => {
+            let _ = fs::remove_file(&copy);
+            return Err(Problem(format!("couldn't run `codesign`: {e}")));
+        }
+    };
+    if !output.status.success() {
+        let _ = fs::remove_file(&copy);
+        let said = String::from_utf8_lossy(&output.stderr);
+        return Err(Problem(format!(
+            "couldn't sign {}: {}",
+            binary.display(),
+            said.trim()
+        )));
+    }
+    if let Err(e) = fs::rename(&copy, binary) {
+        let _ = fs::remove_file(&copy);
+        return Err(Problem(format!(
+            "couldn't replace {} with its signed copy: {e}",
+            binary.display()
+        )));
+    }
+    Ok(())
+}
+
+/// Builds the fake harness for release, statically linked for this host's
+/// guest architecture, or `None` if the workspace has no such package.
 pub fn build_fake_harness(root: &Path, target: &Path) -> Result<Option<PathBuf>, Problem> {
-    build_if_present(root, target, FAKE_HARNESS)
+    build_if_present(root, target, FAKE_HARNESS, Some(GUEST_TARGET), None)
 }
 
-/// Builds `package` as [`build_static`] does, or `None` if the workspace has
+/// Builds `package` as [`build_release`] does, or `None` if the workspace has
 /// no such package.
-fn build_if_present(root: &Path, target: &Path, package: &str) -> Result<Option<PathBuf>, Problem> {
+fn build_if_present(
+    root: &Path,
+    target: &Path,
+    package: &str,
+    triple: Option<&str>,
+    guest: Option<&Path>,
+) -> Result<Option<PathBuf>, Problem> {
     if !workspace::packages(root)?
         .iter()
         .any(|known| known.name == package)
     {
         return Ok(None);
     }
-    build_static(root, target, package).map(Some)
+    build_release(root, target, package, triple, None, guest).map(Some)
 }
 
 /// Builds `ap` for release, and each of [`FAKES`] that the workspace has,
@@ -542,10 +664,18 @@ fn build_if_present(root: &Path, target: &Path, package: &str) -> Result<Option<
 /// harness in an agent itself, and starts the fake upstream and the fake
 /// client on your host.
 fn install(root: &Path, journey: &Path) -> Result<PathBuf, Problem> {
-    let built = build_ap(root, &root.join("target"))?;
+    let target = root.join("target");
+    let (built, guest) = build_ap_with_guest(root, &target)?;
     let mut fakes = Vec::new();
     for package in FAKES {
-        if let Some(fake) = build_if_present(root, &root.join("target"), package)? {
+        let (triple, guest_env) = if package == FAKE_HARNESS {
+            (Some(GUEST_TARGET), None)
+        } else if cfg!(target_os = "macos") {
+            (None, guest.as_deref())
+        } else {
+            (Some(STATIC_TARGET), None)
+        };
+        if let Some(fake) = build_if_present(root, &target, package, triple, guest_env)? {
             fakes.push((fake, package));
         }
     }

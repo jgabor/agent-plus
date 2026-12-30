@@ -95,8 +95,8 @@ component where OpenCode reads that kind of file.
   a component there that the harness wouldn't load or run as written, and
   keeps it.
 - For Codex and Antigravity, a hook handler of a type the harness doesn't
-  have, such as Claude Code's `http`, is left out with a warning that names
-  it. A hook left with no handler is left out too.
+  run, such as `http` or `prompt`, is left out with a warning that names it.
+  A hook left with no handler is left out too.
 - A plugin that `ap` translates keeps its other files, so a script that a
   server or a hook runs is still there. `ap` replaces only the files and
   folders the harness reads components from.

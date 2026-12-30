@@ -19,7 +19,9 @@
 //! and 721 do on rxvt-unicode, so it removes both, and OSC 5379 to 5383, which
 //! mlterm takes its own commands from. It removes any OSC that starts with a
 //! character past ASCII, which Contour can read as one of these codes.
-//! It removes DECDMAC, because a macro can hold any of these in hexadecimal.
+//! It removes DECDMAC, because a macro can hold any of these in hexadecimal, and
+//! DECUDK, because xterm, Contour, and Tera Term type the text that it gives a
+//! function key when the user presses that key, even after the run.
 //! It removes a `CSI ? h` that sets mode 38, because xterm and mintty then draw
 //! text as a Tektronix terminal does, which could hide a question too.
 //! It removes every CSI that ends in `i`, because mlterm and xterm save the
@@ -477,7 +479,9 @@ impl Filter {
                         .any(|parameter| matches!(&parameter[..], b"1000" | b"2000"));
                 // DECDMAC. The macro can hold any sequence in hexadecimal.
                 let defines_macro = byte == b'z' && intermediates(&self.held) == b"!";
-                if kitty || decrqss || control || defines_macro {
+                // DECUDK.
+                let programs_keys = byte == b'|' && intermediates(&self.held).is_empty();
+                if kitty || decrqss || control || defines_macro || programs_keys {
                     self.remove(out);
                 } else {
                     self.held.push(byte);

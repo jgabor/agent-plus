@@ -237,6 +237,22 @@ esac
         path
     }
 
+    /// Claims issue 7 in a new worktree. Says what the claim printed, and
+    /// whether it set the worktree up, which links the main checkout's notes.
+    fn claim_in_worktree(&self) -> (Output, bool) {
+        fs::create_dir(self.root.join("notes")).unwrap();
+        common::write(&self.root, ".cargo/config.toml", "");
+        self.git(&["add", "Cargo.toml", "scripts", ".cargo"]);
+        let worktree = self.add_worktree("7-x");
+        let output = self
+            .command(env!("CARGO_BIN_EXE_xtask"))
+            .args(["claim", "7"])
+            .current_dir(&worktree)
+            .output()
+            .unwrap();
+        (output, fs::symlink_metadata(worktree.join("notes")).is_ok())
+    }
+
     fn command(&self, program: impl AsRef<std::ffi::OsStr>) -> Command {
         let mut command = Command::new(program);
         command
@@ -921,9 +937,9 @@ fn claim_on_the_default_branch_is_a_problem() {
 #[test]
 fn claim_of_a_claimed_issue_fails_without_writing() {
     let repo = Repo::new("claim-held", &[claimed(7, T)]);
-    repo.git(&["checkout", "-q", "-b", "7-x"]);
-    let output = repo.xtask(&["claim", "7"]);
+    let (output, set_up) = repo.claim_in_worktree();
     assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
+    assert!(!set_up, "the worktree may be the winner's");
     let calls = repo.calls();
     assert!(!calls.contains("issue edit"), "{calls}");
     assert!(!calls.contains("issue comment"), "{calls}");
@@ -933,7 +949,6 @@ fn claim_of_a_claimed_issue_fails_without_writing() {
 #[test]
 fn claim_writes_through_gh_and_labels_when_it_wins() {
     let repo = Repo::new("claim-wins", &[open(7, &["auto:merge"], T)]);
-    repo.git(&["checkout", "-q", "-b", "7-x"]);
     let shell = issue(
         7,
         "OPEN",
@@ -948,8 +963,9 @@ fn claim_writes_through_gh_and_labels_when_it_wins() {
     );
     fs::write(repo.bin.join("view-before"), before).unwrap();
     fs::write(repo.bin.join("view-after"), format!("\"}}{after}")).unwrap();
-    let output = repo.xtask(&["claim", "7"]);
+    let (output, set_up) = repo.claim_in_worktree();
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert!(set_up);
     assert!(
         stdout(&output).contains("\"comment\":500"),
         "{}",

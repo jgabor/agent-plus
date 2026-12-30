@@ -2605,6 +2605,16 @@ const TARGETS: [Target; 59] = [
                 "\n",
                 r#"{"method":"turn/completed","params":{"threadId":"t","turn":{"id":"v","status":"completed"}}}"#,
             ),
+            // An answer to `initialize` whose ID is zero in another form.
+            concat!(
+                r#"{"id":-0,"result":{}}"#,
+                "\n",
+                r#"{"id":1,"result":{"thread":{"id":"t"}}}"#,
+                "\n",
+                r#">{"jsonrpc":"2.0","id":1,"method":"session/prompt","params":{"sessionId":"run","prompt":[]}}"#,
+                "\n",
+                r#"{"method":"turn/completed","params":{"threadId":"t","turn":{"id":"u","status":"completed"}}}"#,
+            ),
         ],
         words: &[
             "\"id\":-1,",
@@ -12146,7 +12156,8 @@ mod tests {
                 (3, true),
                 (2, true),
                 (0, false),
-                (3, true)
+                (3, true),
+                (1, true)
             ]
         );
     }

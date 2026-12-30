@@ -479,8 +479,8 @@ impl Filter {
                         .any(|parameter| matches!(&parameter[..], b"1000" | b"2000"));
                 // DECDMAC. The macro can hold any sequence in hexadecimal.
                 let defines_macro = byte == b'z' && intermediates(&self.held) == b"!";
-                // DECUDK.
-                let programs_keys = byte == b'|' && intermediates(&self.held).is_empty();
+                // DECUDK. Contour reads one with two intermediates or more too.
+                let programs_keys = byte == b'|';
                 if kitty || decrqss || control || defines_macro || programs_keys {
                     self.remove(out);
                 } else {

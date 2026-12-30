@@ -402,7 +402,7 @@ fn other_sequences_pass() {
     assert_passes(b"\x1b]0;a title\x07");
     assert_passes(b"\x1b]8;;https://example.com\x1b\\link\x1b]8;;\x1b\\");
     assert_passes(b"\x1b]520;x\x07");
-    assert_passes(b"\x1bP1;2|x\x1b\\");
+    assert_passes(b"\x1bP1;2qx\x1b\\");
     assert_passes(b"\x1bc");
     assert_passes(b"\x1b(B");
 }
@@ -1010,10 +1010,10 @@ fn a_macro_that_could_hide_a_sequence_is_removed() {
         }
     }
     // Other sequences that end with the same bytes, or start the same way.
-    assert_passes(b"\x1b[0*z\x1b[!p\x1bP0;1z\x1b\\\x1bP1!|\x1b\\");
+    assert_passes(b"\x1b[0*z\x1b[!p\x1bP0;1z\x1b\\\x1bP1!x\x1b\\");
 }
 
-// spec(Run): DECUDK is removed too, because the text it gives a function key, such as F6, would be typed at your shell if you press that key after the run.
+// spec(Run): Any DCS whose final byte is `|` is removed too, because as DECUDK it gives a function key, such as F6, text that would be typed at your shell if you press that key after the run.
 #[test]
 fn text_for_a_function_key_is_removed() {
     // `id` and a carriage return, for F6.
@@ -1024,6 +1024,10 @@ fn text_for_a_function_key_is_removed() {
         // The control runs, and is no part of the parameters.
         "0;\n1|17/69640d",
         "0;1|",
+        // Contour drops the intermediates when there are two or more.
+        "0;1!!|17/69640d",
+        "  |17/69640d",
+        "0;1!|17/69640d",
     ] {
         for (start, end) in [("\x1bP", "\x1b\\"), ("\u{90}", "\x1b\\")] {
             assert_filters(format!("a{start}{keys}{end}b").as_bytes(), b"ab");
@@ -1505,7 +1509,7 @@ fn sixel_graphics_and_other_lookalikes_pass() {
 }
 
 /// What the filter removes after an 8-bit introducer. A CSI ends by itself.
-const REMOVED: [(u8, &str); 31] = [
+const REMOVED: [(u8, &str); 32] = [
     (0x9b, "5i"),
     (0x9b, "?38h"),
     (0x9b, "20t"),
@@ -1535,6 +1539,7 @@ const REMOVED: [(u8, &str); 31] = [
     (0x90, "1000p"),
     (0x90, "2000p"),
     (0x90, "0;0;1!z1b63"),
+    (0x90, "0;1|17/69640d"),
     (0x9f, "Gt=s;L25hbWU="),
     (0x9f, "x"),
 ];
@@ -1543,7 +1548,7 @@ const REMOVED: [(u8, &str); 31] = [
 // spec(Run): An ESC with any bytes from 0x20 to 0x2F after it, such as `ESC (`, reaches your terminal only with the byte that ends the sequence, and is removed if a character past ASCII comes first, because WezTerm and Ghostty read that character a byte at a time too.
 #[test]
 fn one_byte_of_a_character_starts_no_sequence_that_the_filter_removes() {
-    let strings = ["\x1bPq#0", "\x1bP1|", "\x1bP1:2|", "\u{90}1|"].map(str::to_string);
+    let strings = ["\x1bPq#0", "\x1bP1q", "\x1bP1:2q", "\u{90}1q"].map(str::to_string);
     let intermediates = (b' '..=b'/').map(|byte| format!("\x1b{}", char::from(byte)));
     let more = ["\x1b((", "\x1b\n(\n", "\x1b$("].map(str::to_string);
     for start in strings.into_iter().chain(intermediates).chain(more) {

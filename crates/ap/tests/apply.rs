@@ -1904,6 +1904,17 @@ impl Repository {
         repo::land(&self.guest, self.share(), &self.pending);
     }
 
+    /// The agent's `HEAD` names `branch`, whose file holds `commit`, at a path
+    /// too long for one call.
+    fn deep_branch(&self, branch: &str, commit: &str) {
+        let head = format!("ref: refs/heads/{branch}\n");
+        write(&self.pending, ".git/HEAD", 0o644, head.as_bytes());
+        let heads = self.pending.join("tree/.git/refs/heads");
+        common::write_deep(&heads, branch, format!("{commit}\n").as_bytes());
+        let file = format!("FILE \".git/refs/heads/{branch}\" 644");
+        record(&self.pending, &file);
+    }
+
     fn apply(&self) -> Output {
         self.scratch.ap_with_git(&["apply", &self.run])
     }
@@ -2614,12 +2625,7 @@ fn a_branch_with_a_path_too_long_for_one_call_is_imported() {
     let commit = repository.commit("README", "hello, world\n");
     repository.land();
     let branch = vec!["b".repeat(200); 21].join("/");
-    let head = format!("ref: refs/heads/{branch}\n");
-    write(&repository.pending, ".git/HEAD", 0o644, head.as_bytes());
-    let heads = repository.pending.join("tree/.git/refs/heads");
-    common::write_deep(&heads, &branch, format!("{commit}\n").as_bytes());
-    let file = format!("FILE \".git/refs/heads/{branch}\" 644");
-    record(&repository.pending, &file);
+    repository.deep_branch(&branch, &commit);
 
     let output = repository.apply();
 
@@ -2628,6 +2634,38 @@ fn a_branch_with_a_path_too_long_for_one_call_is_imported() {
         repo::history(repository.share(), &repository.branch()),
         repo::history(&repository.guest, "HEAD")
     );
+}
+
+/// From #3994: a power loss once the branch is written can't have emptied the
+/// ref that the agent's `HEAD` names, even where one call can't take its path.
+#[test]
+fn a_ref_with_a_path_too_long_for_one_call_is_synced_before_the_branch_is_written() {
+    let repository = Repository::new("deep-synced", true, &[]);
+    let commit = repository.commit("README", "hello, world\n");
+    repository.land();
+    let branch = vec!["b".repeat(200); 21].join("/");
+    repository.deep_branch(&branch, &commit);
+
+    let text = repository.scratch.traced(&["apply", &repository.run]);
+
+    assert!(repository.has_branch());
+    let (before, _) = text.split_once("\"update-ref\"").expect(&text);
+    let synced: Vec<_> = (before.lines().filter_map(traced))
+        .filter(|(call, _)| matches!(*call, "fsync" | "fdatasync"))
+        .map(|(_, paths)| paths.last().cloned())
+        .collect();
+    // The ref, and each directory above it. `strace` names none whose path is
+    // too long for one call.
+    let file = (repository.pending.join("tree/.git/refs/heads")).join(branch);
+    let (long, short): (Vec<_>, Vec<_>) = (file.ancestors())
+        .take_while(|path| *path != repository.pending)
+        .partition(|path| path.as_os_str().len() >= libc::PATH_MAX as usize);
+    for path in short {
+        assert!(synced.contains(&Some(path.to_owned())), "{path:?}:\n{text}");
+    }
+    let unnamed = synced.iter().filter(|path| path.is_none()).count();
+    assert!(!long.is_empty());
+    assert_eq!(unnamed, long.len(), "{text}");
 }
 
 // spec(SHARE): Before the agent's objects or the branch move in, `ap apply` writes the objects to a quarantine directory and runs your host's `git fsck --strict` on them, against your repository.

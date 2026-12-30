@@ -126,8 +126,8 @@ type Wanted = BinaryHeap<Reverse<(usize, usize, usize)>>;
 /// The most parts that [`Opened::start`] looks for, over all the entries of a
 /// chain. The deltas of a small pack can cut what it reads into single bytes,
 /// and then each entry beneath them takes as long as one of 64 KiB. Git copies
-/// at least 16 bytes at a time, and makes a chain of 50 deltas, or of 250 with
-/// `gc --aggressive`, so this is twice what it takes to find 64 KiB there.
+/// at least 4 bytes at a time, and makes a chain of at most 50 deltas unless it
+/// is told to, so this is more than twice what 64 KiB takes there.
 const MAX_PARTS: usize = 1 << 21;
 
 /// Gives `found` each part of `wanted` that is in the `len` bytes from `at`,

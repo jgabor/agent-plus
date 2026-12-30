@@ -386,7 +386,90 @@ fn which_instructions_produce_a_layer_of_their_own() {
     assert_eq!(layers(), each);
 }
 
-// spec(Build): A layer is keyed by the instruction, its arguments, and its resolved inputs: commit SHAs, URL digests, and file hashes.
+// spec(Build): A harness or OS layer is keyed by its name and the digests of what `ap` downloads for it, and any other layer by the instruction, its arguments, and its resolved inputs: commit SHAs and file hashes.
+#[test]
+fn a_harness_or_os_layer_is_keyed_by_its_name_and_its_digests() {
+    let scratch = Scratch::new("pinned-key");
+    let dir = scratch.project("notes", "AGENT claude\nOS minimal\n");
+    let path = dir.join("Agentfile.lock");
+    let read = || fs::read_to_string(&path).unwrap();
+    let build = |agentfile: &str, lock: &str| {
+        fs::write(dir.join("Agentfile"), agentfile).unwrap();
+        fs::write(&path, lock).unwrap();
+        rebuilt(&scratch.build(&dir, &[]))
+    };
+    let layers = || scratch.agent("notes").layers;
+    let none = Vec::<String>::new();
+    scratch.build(&dir, &[]);
+    let (first, lock) = (layers(), read());
+
+    // The version that the lockfile records, named in the Agentfile.
+    assert_eq!(build("AGENT claude:0.0.0\nOS minimal\n", &lock), none);
+    assert_eq!((layers(), read()), (first.clone(), lock.clone()));
+    // Another version of each, with the same digest.
+    let os_version = format!(" {} ", ap::fetch::os_version("minimal"));
+    let newer_os = format!("{}0 ", os_version.trim_end());
+    let newer = (lock.replace(" claude 0.0.0 ", " claude 0.0.1 ")).replace(&os_version, &newer_os);
+    assert!(newer.contains(" claude 0.0.1 ") && newer.contains(&newer_os));
+    assert_eq!(build("AGENT claude:0.0.1\nOS minimal\n", &newer), none);
+    assert_eq!(layers()[0], first[0]);
+    assert_eq!(layers()[1].key, first[1].key);
+
+    // Another tier, which stands on the same `OS minimal` layer.
+    common::seed_os_layers(&scratch.store());
+    assert_eq!(build("AGENT claude\nOS standard\n", &lock), none);
+    let standard = layers();
+    assert_eq!(standard[0], first[0]);
+    assert_eq!(standard[1].instruction, "OS standard");
+    assert_eq!(standard[2..], first[1..]);
+    // Another name, with the same version and digest. A build finds an OS
+    // layer by its digest, so only the key it records tells the two apart.
+    let standard_version = format!(" {} ", ap::fetch::os_version("standard"));
+    let same = (read().replace(&standard[1].digest, &first[0].digest))
+        .replace(&os_version, &newer_os)
+        .replace(&standard_version, &newer_os);
+    assert_eq!(same.matches(&newer_os).count(), 2, "{same}");
+    assert_eq!(build("AGENT claude\nOS standard\n", &same), none);
+    let same = layers();
+    assert_eq!(same[1].digest, same[0].digest);
+    assert_eq!(same[0].key, first[0].key);
+    assert_ne!(same[1].key, same[0].key);
+
+    // Another digest for each.
+    let file = common::codex_file();
+    let digest = common::digest(&file);
+    fs::write(common::cached(&scratch.home, &digest), file).unwrap();
+    common::seed_layer(&scratch.store(), &digest);
+    let other = (lock.replace(&first[0].digest, &digest))
+        .replace(&common::digest(common::HARNESS), &digest);
+    let agent = "AGENT claude:0.0.0";
+    assert_eq!(build("AGENT claude\nOS minimal\n", &other), [agent]);
+    assert_eq!(layers()[0].digest, digest);
+    assert_ne!(layers()[0].key, first[0].key);
+
+    // Another harness, with that same digest, and then with each other file
+    // that Codex can have added, and changed.
+    let file = store::compress(b"another file", 3);
+    let changed = common::digest(&file);
+    fs::write(common::cached(&scratch.home, &changed), file).unwrap();
+    scratch.write_agentfile(&dir, "AGENT codex:0.169.0\nOS minimal\n");
+    let agent = ("built".to_string(), "AGENT codex:0.169.0".to_string());
+    let (lock, alone) = (read(), format!("{digest} - -"));
+    assert!(lock.contains(&alone), "{lock}");
+    for files in [
+        alone.clone(),
+        format!("{digest} {digest} -"),
+        format!("{digest} {changed} -"),
+        format!("{digest} - {changed}"),
+        format!("{digest} {changed} {digest}"),
+        format!("{digest} {changed} {changed}"),
+    ] {
+        fs::write(&path, lock.replace(&alone, &files)).unwrap();
+        assert_eq!(harness_line(&scratch.build(&dir, &[])), agent, "{files}");
+    }
+}
+
+// spec(Build): A harness or OS layer is keyed by its name and the digests of what `ap` downloads for it, and any other layer by the instruction, its arguments, and its resolved inputs: commit SHAs and file hashes.
 #[test]
 fn a_layer_is_built_again_when_its_instruction_an_argument_or_an_input_changes() {
     let scratch = Scratch::new("layer-key");
@@ -427,25 +510,6 @@ fn a_layer_is_built_again_when_its_instruction_an_argument_or_an_input_changes()
     let output = scratch.ap(&dir, &["update"]);
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
     assert_eq!(rebuilt(&stdout(&output)), [repo.as_str()]);
-
-    // A URL digest: the lockfile pins another file for the harness.
-    let path = dir.join("Agentfile.lock");
-    let lock = fs::read_to_string(&path).unwrap();
-    let (old, other) = (
-        common::digest(common::HARNESS),
-        b"#!/bin/sh\necho another\n",
-    );
-    let new = common::digest(other);
-    fs::write(common::cached(&scratch.home, &new), other).unwrap();
-    assert!(
-        lock.starts_with(&format!(
-            "LOCK 1\nHARNESS claude 2.1.3 {}\n",
-            common::per_arch(&old, &old)
-        )),
-        "{lock}"
-    );
-    fs::write(&path, lock.replace(&old, &new)).unwrap();
-    assert_eq!(rebuilt(&scratch.build(&dir, &[])), ["AGENT claude:2.1.3"]);
 
     // A file hash, with the same size.
     fs::write(dir.join("b"), "owt").unwrap();

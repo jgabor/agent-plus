@@ -413,21 +413,33 @@ fn a_skill_too_long_for_claude_code_gets_a_warning_and_is_installed() {
 #[test]
 fn a_plugin_s_skill_too_long_for_claude_code_gets_a_warning_and_is_installed() {
     let scratch = Scratch::new("plugin-long-skill");
-    let dir = scratch.project("notes", "AGENT claude\nOS minimal\nPLUGIN ./tools\n");
+    let write = |tools: &Path| {
+        claude_plugin(tools, Some("tools"));
+        write_long(&tools.join("skills"), MOST_IN_PLUGIN);
+    };
+    let remote = Remote::serve_at(&scratch, "skillful/tools", Access::Public, |work| {
+        write(work);
+        common::repo::run(work, &["add", "."]);
+    });
+    let dir = scratch.project("notes", "");
     let tools = dir.join("tools");
-    claude_plugin(&tools, Some("tools"));
-    write_long(&tools.join("skills"), MOST_IN_PLUGIN);
-    let output = scratch.ap(&dir, &["build"]);
-    let message = stderr(&output);
-    assert_eq!(output.status.code(), Some(0), "{message}");
-    let of = " of the plugin `tools`";
-    check_long(&message, MOST_IN_PLUGIN, of, |file| {
+    write(&tools);
+    let check = |line: &str, at: &dyn Fn(&str) -> String| {
+        scratch.write_agentfile(&dir, &with_repo(&format!("{line}\n")));
+        let output = scratch.ap(&dir, &["build"]);
+        let message = stderr(&output);
+        assert_eq!(output.status.code(), Some(0), "{message}");
+        check_long(&message, MOST_IN_PLUGIN, " of the plugin `tools`", at);
+        let found = plugin_files(&scratch, "notes", line, &format!("{CLAUDE_PLUGINS}/1"));
+        let long = file_text(&found, "skills/long/SKILL.md");
+        assert_eq!(long.len(), MOST_IN_PLUGIN + 1);
+    };
+    check("PLUGIN ./tools", &|file| {
         tools.join("skills").join(file).display().to_string()
     });
-    let at = format!("{CLAUDE_PLUGINS}/1");
-    let found = plugin_files(&scratch, "notes", "PLUGIN ./tools", &at);
-    let long = file_text(&found, "skills/long/SKILL.md");
-    assert_eq!(long.len(), MOST_IN_PLUGIN + 1);
+    check(&format!("PLUGIN {}", remote.url), &|file| {
+        format!("skills/{file}")
+    });
 }
 
 // spec(PLUGIN): Two components that the harness shows by the same name, from any combination of `PLUGIN`, `SKILL`, and `MCP` instructions, are an error.

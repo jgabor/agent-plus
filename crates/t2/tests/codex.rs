@@ -1791,20 +1791,13 @@ fn codex_resumes_a_session_from_before_its_directory_was_renamed() {
     scratch.rename("codex", "renamed");
     forget_requests(&upstream);
 
-    // An interactive Codex doesn't ask which of the two directories to use.
+    // An interactive Codex that asked which of the two directories to use
+    // wouldn't take the prompt.
+    let after = "Say it again.";
     let mut command = scratch.run("codex");
-    command.arg("--resume").env("CODEX_API_KEY", FAKE_KEY);
+    (command.args(["--resume", "-i", "-p", after])).env("CODEX_API_KEY", FAKE_KEY);
     let mut run = Interactive::start(command);
     let name = listed(&scratch, &mut run);
-    run.wait_until("Codex to resume the session", ANSWERS_WITHIN, |shown| {
-        shown.contains(before)
-    });
-    let after = "Say it again.";
-    run.send(after.as_bytes());
-    run.wait_until("Codex to show the line", ANSWERS_WITHIN, |shown| {
-        shown.contains(after)
-    });
-    run.send(b"\r");
     run.wait_until("the turn's answer", ANSWERS_WITHIN, |_| {
         let traced = scratch.ap(&["trace", "--json", &name]).stdout;
         String::from_utf8_lossy(&traced).contains("stopReason")

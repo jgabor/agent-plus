@@ -5,7 +5,9 @@
 use std::collections::BTreeMap;
 use std::io;
 
+use agentfile::Harness;
 use extensions::mcp::{self, Error, Format, MAX_FILE, Problem, Server, Transport};
+use extensions::plugin;
 
 const SCHEMA: &str = "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json";
 
@@ -330,25 +332,43 @@ fn codex_reads_a_command_as_stdio_and_a_url_as_http() {
 }
 
 #[test]
-fn a_server_that_its_format_turns_off_is_left_out() {
+fn a_server_that_its_plugin_turns_off_is_left_out() {
     // Codex 0.171.0 reads `enabled` as an `Option<bool>`, in
     // `codex-rs/config/src/mcp_types.rs`. Antigravity 1.5.30's
     // `agy plugin validate` takes a `disabled` of `null`, and says that it
     // skips a server whose `disabled` is text or a number.
-    for (format, key, off, on) in [
-        (Format::Codex, "enabled", "false", "true"),
-        (Format::Antigravity, "disabled", "true", "false"),
+    for (format, manifest, key, off, on) in [
+        (Format::Codex, plugin::CODEX, "enabled", "false", "true"),
+        (
+            Format::Antigravity,
+            plugin::ANTIGRAVITY,
+            "disabled",
+            "true",
+            "false",
+        ),
     ] {
-        let text = format!(
-            r#"{{"mcpServers": {{
-  "off": {{"command": "a", "{key}": {off}}},
-  "on": {{"command": "b", "{key}": {on}}},
-  "null": {{"command": "c", "{key}": null}},
-  "unset": {{"command": "d"}}
-}}}}"#
-        );
-        let names: Vec<String> = (servers(format, &text).unwrap().into_iter())
-            .map(|server| server.name)
+        let read = |servers: String| {
+            let text = format!(r#"{{"mcpServers": {{{servers}}}}}"#);
+            let paths = [manifest, format.file()];
+            plugin::read("source", paths, Harness::Claude, |path| {
+                let manifest = r#"{"name": "tools"}"#;
+                let text = if path == format.file() {
+                    &text
+                } else {
+                    manifest
+                };
+                Ok(io::Cursor::new(text.as_bytes().to_vec()))
+            })
+        };
+        let plugin = read(format!(
+            r#""off": {{"command": "a", "{key}": {off}}},
+               "on": {{"command": "b", "{key}": {on}}},
+               "null": {{"command": "c", "{key}": null}},
+               "unset": {{"command": "d"}}"#
+        ))
+        .unwrap();
+        let names: Vec<&str> = (plugin.servers.iter())
+            .map(|server| server.name.as_str())
             .collect();
         assert_eq!(names, ["on", "null", "unset"], "{format:?}");
 
@@ -367,12 +387,17 @@ fn a_server_that_its_format_turns_off_is_left_out() {
                 Problem::Twice,
             ),
         ] {
-            let text = format!(r#"{{"mcpServers": {{{servers}}}}}"#);
-            assert_eq!(
-                problem(format, &text),
-                (Some("s".to_string()), expected),
-                "{text}"
-            );
+            match read(servers) {
+                Err(plugin::Error::Mcp(Error::Invalid {
+                    path,
+                    server,
+                    problem,
+                })) => {
+                    assert_eq!(path, format.file());
+                    assert_eq!((server.as_deref(), problem), (Some("s"), expected));
+                }
+                other => panic!("expected {expected:?}, got {other:?}"),
+            }
         }
     }
     // Claude Code has neither key.

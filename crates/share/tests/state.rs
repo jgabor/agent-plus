@@ -399,6 +399,23 @@ fn a_file_takes_the_owner_it_has_and_no_other() {
     }
 }
 
+// As the guest's kernel does to clear a setuid bit at a `chown`.
+#[test]
+fn an_owner_and_a_mode_in_one_request_change_the_mode() {
+    let dir = state("owner-and-mode");
+    let mut guest = serve(&dir);
+    let [named, removed] = [b"named", b"other"].map(|name| guest.create(1, name, 0).unwrap().0);
+    assert_eq!(guest.remove(UNLINK, 1, b"other"), 0);
+    for node in [named, removed] {
+        assert_eq!(guest.setattr(node, FATTR_MODE, 0, 0o4755), 0);
+        let mut body = (FATTR_UID | FATTR_GID | FATTR_MODE).to_le_bytes().to_vec();
+        body.resize(68, 0);
+        body.extend([0o755, 0, AGENT, AGENT, 0].map(u32::to_le_bytes).concat());
+        assert_eq!(guest.call(SETATTR, node, &body).0, 0);
+        assert_eq!(mode_of(&mut guest, node), S_IFREG | 0o755);
+    }
+}
+
 #[test]
 fn a_record_half_written_goes_and_a_bad_one_stops_the_server() {
     let dir = state("records");

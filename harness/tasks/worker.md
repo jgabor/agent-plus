@@ -12,16 +12,19 @@ search to load any T3 Code tool below that isn't already available.
    thread's id.
 2. Claim the issue with the `xtask` of `main`, from the top of your worktree.
    The branch may be older than the rules that offered you the issue, and its
-   own `xtask` would then refuse the claim. This builds `main` in `target/`,
-   and changes neither the branch nor a file that git tracks:
+   own `xtask` would then refuse the claim. This builds in a temporary
+   directory, so a claim that loses changes nothing in the worktree:
 
    ```sh
-   rm -rf target/claim && mkdir -p target/claim &&
+   (
+     main=$(mktemp -d) || exit
+     trap 'rm -rf "$main"' EXIT
      git fetch origin main &&
-     git archive -o target/claim/main.tar origin/main &&
-     tar -xf target/claim/main.tar -C target/claim &&
-     (cd target/claim && cargo build --quiet --package xtask) &&
-     target/claim/target/debug/xtask claim <issue> --thread <id>
+       git archive -o "$main/main.tar" origin/main &&
+       tar -xf "$main/main.tar" -C "$main" &&
+       (cd "$main" && cargo build --quiet --package xtask) &&
+       "$main/target/debug/xtask" claim <issue> --thread <id>
+   )
    ```
 
    It prints the id of your status comment, and `replaced`, the thread that

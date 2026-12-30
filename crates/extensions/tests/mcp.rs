@@ -330,6 +330,60 @@ fn codex_reads_a_command_as_stdio_and_a_url_as_http() {
 }
 
 #[test]
+fn a_server_that_its_format_turns_off_is_left_out() {
+    // Codex 0.171.0 reads `enabled` as an `Option<bool>`, in
+    // `codex-rs/config/src/mcp_types.rs`. Antigravity 1.5.30's
+    // `agy plugin validate` takes a `disabled` of `null`, and says that it
+    // skips a server whose `disabled` is text or a number.
+    for (format, key, off, on) in [
+        (Format::Codex, "enabled", "false", "true"),
+        (Format::Antigravity, "disabled", "true", "false"),
+    ] {
+        let text = format!(
+            r#"{{"mcpServers": {{
+  "off": {{"command": "a", "{key}": {off}}},
+  "on": {{"command": "b", "{key}": {on}}},
+  "null": {{"command": "c", "{key}": null}},
+  "unset": {{"command": "d"}}
+}}}}"#
+        );
+        let names: Vec<String> = (servers(format, &text).unwrap().into_iter())
+            .map(|server| server.name)
+            .collect();
+        assert_eq!(names, ["on", "null", "unset"], "{format:?}");
+
+        // One that is off still has to be a server, and can't share its name.
+        for (servers, expected) in [
+            (
+                format!(r#""s": {{"command": "a", "{key}": "{off}"}}"#),
+                Problem::Kind(key),
+            ),
+            (
+                format!(r#""s": {{"command": 1, "{key}": {off}}}"#),
+                Problem::Kind("command"),
+            ),
+            (
+                format!(r#""s": {{"command": "a", "{key}": {off}}}, "s": {{"command": "b"}}"#),
+                Problem::Twice,
+            ),
+        ] {
+            let text = format!(r#"{{"mcpServers": {{{servers}}}}}"#);
+            assert_eq!(
+                problem(format, &text),
+                (Some("s".to_string()), expected),
+                "{text}"
+            );
+        }
+    }
+    // Claude Code has neither key.
+    let text = r#"{"s": {"command": "a", "enabled": false, "disabled": true}}"#;
+    assert_eq!(
+        servers(Format::ClaudeCode, text).unwrap(),
+        [server("s", stdio("a", &[], &[], None))]
+    );
+}
+
+#[test]
 fn codex_refuses_a_type_that_names_another_transport() {
     // Codex drops `type`, and warns when it names no transport it knows.
     // Claude Code, and the file's author, read each of these as the
@@ -1084,6 +1138,14 @@ fn each_problem_reads_as_a_sentence() {
         (
             Problem::Kind("mcpServers"),
             "`mcpServers` must be an object".to_string(),
+        ),
+        (
+            Problem::Kind("enabled"),
+            "`enabled` must be true or false".to_string(),
+        ),
+        (
+            Problem::Kind("disabled"),
+            "`disabled` must be true or false".to_string(),
         ),
         (
             Problem::Kind("command"),

@@ -53,6 +53,67 @@ fn a_missing_text_file_is_an_error() {
     );
 }
 
+/// Checks that a build and an update in `dir` fail with only `error`, and so
+/// before they ask for approval. The kernel stops either one that reads on.
+#[cfg(target_os = "linux")]
+fn refuses_what_is_no_file(scratch: &Scratch, dir: &Path, error: &str) {
+    for command in ["build", "update"] {
+        let mut ap = scratch.ap_command(dir);
+        ap.arg(command).stdin(std::process::Stdio::null());
+        common::repo::limit_cpu(&mut ap, 20);
+        common::repo::limit_memory(&mut ap, 256 << 20);
+        let output = ap.output().unwrap();
+        assert_eq!(stderr(&output), format!("{error}\n"), "{command}");
+        assert_eq!(output.status.code(), Some(1), "{command}");
+    }
+}
+
+// spec(Text values): A path to anything but a regular file, such as a directory or a device, is an error too.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_text_path_to_no_regular_file_is_an_error() {
+    let scratch = Scratch::new("text-no-file");
+    for instruction in ["SYSTEM", "PROMPT"] {
+        let agentfile = format!("AGENT claude\nOS minimal\n{instruction} /dev/zero\n");
+        let dir = scratch.project("device", &agentfile);
+        refuses_what_is_no_file(&scratch, &dir, "Agentfile:3: /dev/zero isn't a file");
+
+        let agentfile = format!("AGENT claude\nOS minimal\n{instruction} ./text\n");
+        let dir = scratch.project("others", &agentfile);
+        let text = dir.join("text");
+        let error = format!("Agentfile:3: {} isn't a file", text.display());
+        common::mkfifo(&text);
+        refuses_what_is_no_file(&scratch, &dir, &error);
+        fs::remove_file(&text).unwrap();
+        fs::create_dir(&text).unwrap();
+        refuses_what_is_no_file(&scratch, &dir, &error);
+        fs::remove_dir(&text).unwrap();
+    }
+}
+
+// spec(Build): `ap build` and `ap update` refuse an `Agentfile.lock` that is, or links to, something other than a regular file.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_lockfile_that_is_no_regular_file_is_refused() {
+    let scratch = Scratch::new("lock-no-file");
+    let dir = scratch.project("notes", "AGENT claude\nOS minimal\n");
+    let lock = dir.join("Agentfile.lock");
+    let kept = dir.join("kept.lock");
+    fs::rename(&lock, &kept).unwrap();
+    symlink("/dev/zero", &lock).unwrap();
+    refuses_what_is_no_file(&scratch, &dir, "ap: Agentfile.lock: /dev/zero isn't a file");
+    fs::remove_file(&lock).unwrap();
+    common::mkfifo(&lock);
+    let error = format!("ap: Agentfile.lock: {} isn't a file", lock.display());
+    refuses_what_is_no_file(&scratch, &dir, &error);
+    fs::remove_file(&lock).unwrap();
+    fs::create_dir(&lock).unwrap();
+    refuses_what_is_no_file(&scratch, &dir, &error);
+    fs::remove_dir(&lock).unwrap();
+    symlink("kept.lock", &lock).unwrap();
+    scratch.build(&dir, &[]);
+}
+
 // spec(SHARE): A missing `<src>` is an error, at build time and at run time.
 #[test]
 fn a_missing_share_source_is_an_error() {

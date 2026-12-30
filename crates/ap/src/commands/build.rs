@@ -79,7 +79,7 @@ use ap::fetch::{self, Arch, Client, Pin};
 use ap::lock::{self, Lock, Locked};
 use ap::network::Asked;
 use ap::output;
-use ap::paths::HostPath;
+use ap::paths::{self, HostPath};
 use ap::source::{self, Credentials, Upstream};
 use extensions::mcp::{Server, Transport};
 use extensions::plugin::Kind;
@@ -327,12 +327,7 @@ fn locate_inner(dir: Option<&Path>, limit: Option<usize>) -> Result<Option<Locat
     // its place is never recorded as the one that the agent was built from.
     let (context_id, bytes) = agentfile
         .open_with_parent()
-        .and_then(|(dir, file)| {
-            Ok((
-                ap::paths::directory_id(&dir)?,
-                read_file_bounded(file, limit)?,
-            ))
-        })
+        .and_then(|(dir, file)| Ok((paths::directory_id(&dir)?, read_file_bounded(file, limit)?)))
         .map_err(|error| failed(format_args!("{shown}: {error}")))?;
     if limit.is_some_and(|max| bytes.len() > max) {
         return Ok(None);
@@ -2057,7 +2052,7 @@ fn plan(
                     }
                     continue;
                 };
-                match host.and_then(|host| read_text(&host, resolved.limit())) {
+                match host.and_then(|host| read_bounded(&host, resolved.limit())) {
                     Ok(value) => (value, Some(path)),
                     Err(error) => {
                         let error = fail(line, error.to_string());
@@ -3501,18 +3496,11 @@ fn read_file_bounded(file: std::fs::File, limit: Option<usize>) -> io::Result<Ve
     Ok(bytes)
 }
 
-/// Opens `host` and reads it whole, or with `limit`, at most `limit + 1` bytes.
+/// Reads the regular file at `host` whole, or with `limit`, at most
+/// `limit + 1` bytes, through the handle that its checked path opens.
 fn read_bounded(host: &HostPath, limit: Option<usize>) -> io::Result<Vec<u8>> {
-    read_file_bounded(host.open()?, limit)
-}
-
-/// Reads the file a `SYSTEM` or `PROMPT` path names, through the handle that
-/// its checked path opens, or with a `limit`, no more than `limit + 1` bytes.
-fn read_text(host: &HostPath, limit: Option<usize>) -> io::Result<Vec<u8>> {
-    let file = host.open()?;
-    read_file_bounded(file, limit).map_err(|error| {
-        io::Error::new(error.kind(), format!("{}: {error}", host.path().display()))
-    })
+    read_file_bounded(host.open_file()?, limit)
+        .map_err(|error| paths::with_path(host.path(), error))
 }
 
 /// `server`, from an `MCP` source captured at `dir`, whose plugin data
@@ -3777,13 +3765,7 @@ fn open_cached(what: &str, path: &Path) -> io::Result<fs::File> {
             ),
             _ => io::Error::new(error.kind(), format!("{shown}: {error}")),
         })?;
-    if !file.metadata()?.is_file() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!("{shown} isn't a file"),
-        ));
-    }
-    Ok(file)
+    paths::regular(file, path)
 }
 
 /// Reads the cached download for `what` at `path` and checks its SHA-256

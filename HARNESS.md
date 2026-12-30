@@ -2047,27 +2047,29 @@ to be staged: teach the reader first, and change the file in a later PR.
 3. Fetch `main`, rebase the branch onto it, and drop any ledger record an
    earlier attempt left at the tip. A PR that changes what the compositor is
    built from pins its own layer, so when another such PR merges while it
-   waits, both changed the compositor's table in `guest/os/pin.toml`. Where
-   nothing else conflicts, and at most one side changed the pin outside that
-   table, the rebase takes `main`'s table, and skips a commit that only
-   pinned the branch's layer. Then, if the rebased tree pins the compositor's
-   layer, the command runs the check that the layer holds the compositor
-   built here, waiting for a place as a proof does. When the check fails, the
-   command publishes the layer again, so the worker needn't:
+   waits, both changed the compositor's tables in `guest/os/pin.toml`, one
+   for each architecture. Where nothing else conflicts, and at most one side
+   changed the pin outside those tables, the rebase takes `main`'s, keeps one
+   that only the branch adds, and skips a commit that only pinned the
+   branch's layer. Then, if the rebased tree pins the compositor's layer, the
+   command runs the check that the layer holds the compositor built here,
+   waiting for a place as a proof does. When the check fails, the command
+   publishes the layer again for each architecture it is pinned for, so the
+   worker needn't:
    - It pushes the rebased head to the PR's branch, with a lease on the head
      it fetched, because the layer's build fetches it from GitHub. The PR
      shows that head from then on.
-   - In the repository whose release the pin names, it names that head in
-     `os/source.txt` on `main`, and pushes that with the layer's next tag,
-     which starts the build. If an earlier run did that already, it takes
-     that run's tag.
-   - Once the build has passed, it pins the release's layer, with the
+   - In the repository whose releases the pin names, it names that head in
+     `os/source.txt` on `main`, and pushes that with a tag for each
+     architecture, all of the layer's next version, which start the builds. If
+     an earlier run did that already, it takes that run's tags.
+   - Once the builds have passed, it pins each release's layer, with the
      `sources` that the check named, in a commit above the rebased head, and
      pushes that.
 
-   The timeout doesn't stop while the build runs, so a build that takes
+   The timeout doesn't stop while the builds run, so a build that takes
    longer stops the command. The next run goes on from what this one pushed.
-   It waits for the same build if its rebase left the head as it was, and
+   It waits for the same builds if its rebase left the head as it was, and
    publishes nothing once the pin is pushed. A build that fails stops the
    command, which links it. Rerun that build, and run the command again.
 4. Post `pending` on the branch's current head. Run the gate on the rebased

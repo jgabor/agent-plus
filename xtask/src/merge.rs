@@ -2462,7 +2462,7 @@ fn record_at(root: &Path, commit: &str, issue: u64) -> Result<bool, Problem> {
 /// branch's.
 fn rebase(tree: &Path, main: &str) -> Result<bool, Problem> {
     let mut output = base::git(tree, &["rebase", "-q", main])?;
-    while !output.status.success() && layer::take_mains_table(tree)? {
+    while !output.status.success() && layer::take_mains_tables(tree)? {
         let unchanged = base::git(tree, &["diff", "--cached", "--quiet"])?;
         let step = if unchanged.status.success() {
             "--skip"
@@ -3441,8 +3441,10 @@ mod layer {
 
     /// The file that pins the OS layers.
     pub const PIN: &str = "guest/os/pin.toml";
-    /// The header of the compositor's table in it.
-    const TABLE: &str = "[compositor]";
+    /// The headers of the compositor's tables in it, which are next to each
+    /// other: the layer for an x86_64 guest, and the one for an arm64 guest, if
+    /// it pins that.
+    const TABLES: [&str; 2] = ["[compositor]", "[compositor_arm64]"];
     /// The check that the pinned layer holds the compositor built here, as its
     /// package, its test program, and its name. The gate runs it first, by the
     /// same names, and the tests of `gate.rs` check that the tree has it.
@@ -3456,31 +3458,48 @@ mod layer {
     /// Where a merge clones the repository that publishes the layer, in its tree.
     const CLONE: &str = "target/xtask-guest";
 
-    /// What comes before the compositor's table in a pin, the table, and what
-    /// comes after it. The table runs from its header to the next table.
+    /// What comes before the compositor's tables in a pin, the tables, and what
+    /// comes after them. They run from the first one's header to the next
+    /// table that isn't the compositor's.
     fn split(text: &str) -> Option<(&str, &str, &str)> {
-        let starts = || {
-            let after = text.match_indices('\n').map(|(at, _)| at + 1);
-            std::iter::once(0)
-                .chain(after)
-                .filter(|&at| at < text.len())
+        let ours = |at: usize| {
+            let header = text[at..].lines().next();
+            TABLES.iter().any(|table| header == Some(table))
         };
-        let start = starts().find(|&at| text[at..].lines().next() == Some(TABLE))?;
-        let end = starts()
-            .find(|&at| at > start && text[at..].starts_with('['))
+        let start = headers(text).find(|&at| ours(at))?;
+        let end = headers(text)
+            .find(|&at| at > start && !ours(at))
             .unwrap_or(text.len());
         Some((&text[..start], &text[start..end], &text[end..]))
     }
 
+    /// Where each table of a pin starts, at its header.
+    fn headers(text: &str) -> impl Iterator<Item = usize> {
+        let after = text.match_indices('\n').map(|(at, _)| at + 1);
+        std::iter::once(0)
+            .chain(after)
+            .filter(|&at| text[at..].starts_with('['))
+    }
+
+    /// Each of `tables`, which start with a header.
+    fn each(tables: &str) -> Vec<&str> {
+        let starts: Vec<usize> = headers(tables).collect();
+        let ends = starts.iter().skip(1).copied().chain([tables.len()]);
+        (starts.iter().zip(ends))
+            .map(|(&start, end)| &tables[start..end])
+            .collect()
+    }
+
     /// The pin that merging `theirs` into `ours`, from `base`, gives when they
-    /// differ outside the compositor's table on one side at most. It has the
-    /// table of `ours`.
-    fn with_our_table(base: &str, ours: &str, theirs: &str) -> Option<String> {
+    /// differ outside the compositor's tables on one side at most. It has the
+    /// tables of `ours`, and after them any that only `theirs` adds. A table
+    /// that `theirs` removes is for a person to merge.
+    fn with_our_tables(base: &str, ours: &str, theirs: &str) -> Option<String> {
         let [base, ours, theirs] = [base, ours, theirs].map(split);
         let [
-            (before, _, after),
-            (ours_before, table, ours_after),
-            (their_before, _, their_after),
+            (before, based, after),
+            (ours_before, tables, ours_after),
+            (their_before, theirs, their_after),
         ] = [base?, ours?, theirs?];
         let (before, after) = if (their_before, their_after) == (before, after) {
             (ours_before, ours_after)
@@ -3489,14 +3508,29 @@ mod layer {
         } else {
             return None;
         };
-        Some(format!("{before}{table}{after}"))
+        let has = |tables: &str, table: &str| {
+            (each(tables).iter()).any(|held| held.lines().next() == table.lines().next())
+        };
+        if each(based).iter().any(|table| !has(theirs, table)) {
+            return None;
+        }
+        let mut tables = tables.to_string();
+        for table in each(theirs) {
+            if !has(based, table) && !has(&tables, table) {
+                if !tables.ends_with("\n\n") {
+                    tables.push('\n');
+                }
+                tables += table;
+            }
+        }
+        Some(format!("{before}{tables}{after}"))
     }
 
     /// Resolves a rebase that stopped on a conflict when nothing but the
-    /// compositor's table in the pin conflicts. It takes the table that the
-    /// rebase builds on, which is `main`'s, and stages the pin. Says whether it
-    /// did.
-    pub fn take_mains_table(tree: &Path) -> Result<bool, Problem> {
+    /// compositor's tables in the pin conflicts. It takes the tables that the
+    /// rebase builds on, which are `main`'s, with any that only the commit it
+    /// replays adds, and stages the pin. Says whether it did.
+    pub fn take_mains_tables(tree: &Path) -> Result<bool, Problem> {
         let unmerged = base::git_text(tree, &["diff", "--name-only", "--diff-filter=U"])?;
         if unmerged.trim() != PIN {
             return Ok(false);
@@ -3511,7 +3545,7 @@ mod layer {
         let (Some(base), Some(ours), Some(theirs)) = (stage(1)?, stage(2)?, stage(3)?) else {
             return Ok(false);
         };
-        let Some(merged) = with_our_table(&base, &ours, &theirs) else {
+        let Some(merged) = with_our_tables(&base, &ours, &theirs) else {
             return Ok(false);
         };
         fs::write(tree.join(PIN), merged)
@@ -3524,7 +3558,7 @@ mod layer {
     /// which the check of the pin compares.
     pub fn pinned(tree: &Path) -> bool {
         let text = fs::read_to_string(tree.join(PIN)).unwrap_or_default();
-        split(&text).is_some_and(|(_, table, _)| value(table, "sources").is_some())
+        split(&text).is_some_and(|(_, tables, _)| value(tables, "sources").is_some())
     }
 
     /// The `sources` that the check of the compositor's pin asks for, when the
@@ -3576,43 +3610,71 @@ mod layer {
         table.split_inclusive('\n').map(line).collect()
     }
 
-    /// Publishes the compositor's layer from `commit`, which GitHub has, in the
-    /// repository whose release the tree's pin names, and pins it in the tree,
-    /// with `sources`, in a commit of its own.
+    /// A release that a table of the pin names, by its URL.
+    struct Release<'a> {
+        /// The repository that holds it, as `<owner>/<name>`.
+        repository: String,
+        /// Its tag, without the version at the end.
+        prefix: &'a str,
+        version: &'a str,
+        file: &'a str,
+    }
+
+    impl<'a> Release<'a> {
+        /// The one that `table` names, as
+        /// `https://github.com/<owner>/<name>/releases/download/<tag>/<file>`.
+        fn of(table: &'a str) -> Option<Self> {
+            let version = value(table, "version")?;
+            let path = value(table, "url")?.strip_prefix("https://github.com/")?;
+            let parts: Vec<&str> = path.split('/').collect();
+            let [owner, name, "releases", "download", tag, file] = parts[..] else {
+                return None;
+            };
+            Some(Release {
+                repository: format!("{owner}/{name}"),
+                prefix: tag.strip_suffix(version)?,
+                version,
+                file,
+            })
+        }
+    }
+
+    /// Publishes the compositor's layer from `commit`, which GitHub has, for
+    /// each architecture that the tree pins it for, in the repository whose
+    /// releases the pin names. Pins them in the tree at one version, with
+    /// `sources`, in a commit of its own.
     pub fn publish(gh: &Gh, tree: &Path, commit: &str, sources: &str) -> Result<(), Problem> {
         let path = tree.join(PIN);
         let text =
             fs::read_to_string(&path).map_err(|e| Problem(format!("couldn't read {PIN}: {e}")))?;
         let unpinned = || Problem(format!("{PIN} pins no compositor's layer from a release"));
-        let (before, table, after) = split(&text).ok_or_else(unpinned)?;
-        let (version, url) = (value(table, "version"), value(table, "url"));
-        let (Some(version), Some(url)) = (version, url) else {
-            return Err(unpinned());
-        };
-        // As https://github.com/<owner>/<repository>/releases/download/<tag>/<file>.
-        let release = url
-            .strip_prefix("https://github.com/")
-            .ok_or_else(unpinned)?;
-        let parts: Vec<&str> = release.split('/').collect();
-        let [owner, name, "releases", "download", tag, file] = parts[..] else {
-            return Err(unpinned());
-        };
-        let prefix = tag.strip_suffix(version).ok_or_else(unpinned)?;
-        let repository = format!("{owner}/{name}");
-        let remote = format!("https://github.com/{repository}.git");
-        let tag = build(tree, &remote, tag, commit)?;
-        let sha256 = built(gh, &repository, &tag, file)?;
-        let values = [
-            ("version", tag.strip_prefix(prefix).ok_or_else(unpinned)?),
-            (
-                "url",
-                &format!("https://github.com/{repository}/releases/download/{tag}/{file}"),
-            ),
-            ("sha256", &sha256),
-            ("sources", sources),
-        ];
-        let table = with_values(table, &values);
-        fs::write(&path, format!("{before}{table}{after}"))
+        let (before, tables, after) = split(&text).ok_or_else(unpinned)?;
+        let tables = each(tables);
+        let releases: Option<Vec<Release>> = tables.iter().map(|t| Release::of(t)).collect();
+        let releases = releases.ok_or_else(unpinned)?;
+        let version = build(tree, &releases, commit)?;
+        let mut pinned = String::new();
+        for (table, release) in tables.iter().zip(&releases) {
+            let Release {
+                repository,
+                prefix,
+                file,
+                ..
+            } = release;
+            let tag = format!("{prefix}{version}");
+            let sha256 = built(gh, repository, &tag, file)?;
+            let url = format!("https://github.com/{repository}/releases/download/{tag}/{file}");
+            pinned += &with_values(
+                table,
+                &[
+                    ("version", &version),
+                    ("url", &url),
+                    ("sha256", &sha256),
+                    ("sources", sources),
+                ],
+            );
+        }
+        fs::write(&path, format!("{before}{pinned}{after}"))
             .map_err(|e| Problem(format!("couldn't write {PIN}: {e}")))?;
         base::git_text(tree, &["add", "--", PIN])?;
         let message = format!("Pin the compositor's layer built from {}", &commit[..7]);
@@ -3620,15 +3682,22 @@ mod layer {
         Ok(())
     }
 
-    /// Has `remote` build the layer from `commit`, and gives the tag that starts
-    /// the build. Its `os/source.txt` names the commit on `main`, and a tag like
-    /// `tag`, which ends in a number after its last `.`, marks that: the one
-    /// after the newest, or the newest that an earlier merge pushed before it
-    /// stopped.
-    fn build(tree: &Path, remote: &str, tag: &str, commit: &str) -> Result<String, Problem> {
-        let (stem, _) = tag
+    /// Has the repository of `releases`, which is the same for each, build each
+    /// one's layer from `commit`, and gives their version. Its `os/source.txt`
+    /// names the commit on `main`, and a tag for each release, which starts its
+    /// build, marks that. The version ends in a number after its last `.`: the
+    /// one after the newest of any of them, or the newest that an earlier merge
+    /// pushed for all of them before it stopped.
+    fn build(tree: &Path, releases: &[Release], commit: &str) -> Result<String, Problem> {
+        let Release {
+            repository,
+            version,
+            ..
+        } = &releases[0];
+        let remote = &format!("https://github.com/{repository}.git");
+        let (stem, _) = version
             .rsplit_once('.')
-            .ok_or_else(|| Problem(format!("the tag {tag} ends in no number")))?;
+            .ok_or_else(|| Problem(format!("the version {version} ends in no number")))?;
         let clone = tree.join(CLONE);
         if clone.exists() {
             fs::remove_dir_all(&clone)
@@ -3660,36 +3729,43 @@ mod layer {
             base::git_text(&clone, &["commit", "-q", "-a", "-m", &message])?;
         }
         let head = base::git_text(&clone, &["rev-parse", "HEAD"])?;
+        let head = head.trim();
         let listed = base::git_text(&clone, &["ls-remote", "--tags", "--refs", "origin"])?;
-        // Each tag like `tag`, by its number, and whether it marks the head.
+        // Each release's tags, by number, and whether each marks the head.
         let tags: Vec<(u64, &str, bool)> = listed
             .lines()
-            .filter_map(|line| {
-                let (marked, name) = line.split_once("\trefs/tags/")?;
-                let number = name.strip_prefix(stem)?.strip_prefix('.')?.parse().ok()?;
-                Some((number, name, marked == head.trim()))
+            .filter_map(|line| line.split_once("\trefs/tags/"))
+            .flat_map(|(marked, name)| {
+                releases.iter().filter_map(move |release| {
+                    let version = name.strip_prefix(release.prefix)?;
+                    let number = version.strip_prefix(stem)?.strip_prefix('.')?;
+                    Some((number.parse().ok()?, release.prefix, marked == head))
+                })
             })
             .collect();
-        // Of the tags at the head, the newest started the newest build.
-        if let Some((_, name, _)) = tags.iter().filter(|(_, _, at)| *at).max() {
+        let numbers = || tags.iter().map(|(number, _, _)| *number);
+        // Of the versions with every tag at the head, the newest started the
+        // newest builds.
+        let started = |number: &u64| {
+            (releases.iter()).all(|release| tags.contains(&(*number, release.prefix, true)))
+        };
+        if let Some(number) = numbers().filter(started).max() {
             let _ = fs::remove_dir_all(&clone);
-            return Ok(name.to_string());
+            return Ok(format!("{stem}.{number}"));
         }
-        let newest = tags.iter().map(|(number, _, _)| *number).max().unwrap_or(0);
-        let tag = format!("{stem}.{}", newest + 1);
-        base::git_text(&clone, &["tag", "--no-sign", &tag])?;
-        let marked = format!("refs/tags/{tag}");
-        let pushed = [
-            "push",
-            "-q",
-            "--atomic",
-            "origin",
-            "HEAD:refs/heads/main",
-            &marked,
-        ];
+        let version = format!("{stem}.{}", numbers().max().unwrap_or(0) + 1);
+        let mut pushed: Vec<String> = ["push", "-q", "--atomic", "origin", "HEAD:refs/heads/main"]
+            .map(String::from)
+            .into();
+        for release in releases {
+            let tag = format!("{}{version}", release.prefix);
+            base::git_text(&clone, &["tag", "--no-sign", &tag])?;
+            pushed.push(format!("refs/tags/{tag}"));
+        }
+        let pushed: Vec<&str> = pushed.iter().map(String::as_str).collect();
         base::git_text(&clone, &pushed)?;
         let _ = fs::remove_dir_all(&clone);
-        Ok(tag)
+        Ok(version)
     }
 
     /// The SHA-256 of `file` in the release that `tag` starts in `repository`,
@@ -3746,9 +3822,15 @@ mod layer {
         use super::*;
 
         const PIN_TEXT: &str = "version = \"1\"\n\n[desktop]\nversion = \"2\"\n\n[compositor]\nversion = \"13-ap.3\"\n# a comment\nsources = \"aa\"\n\n[later]\nversion = \"4\"\n";
+        const ARM64: &str = "[compositor_arm64]\nversion = \"13-ap.3\"\nsources = \"aa\"\n\n";
+
+        /// `PIN_TEXT` with the arm64 layer's table too.
+        fn both() -> String {
+            PIN_TEXT.replace("[later]", &format!("{ARM64}[later]"))
+        }
 
         #[test]
-        fn the_compositors_table_runs_from_its_header_to_the_next_table() {
+        fn the_compositors_tables_run_from_the_first_ones_header_to_the_next_table() {
             let (before, table, after) = split(PIN_TEXT).unwrap();
             assert_eq!(before, "version = \"1\"\n\n[desktop]\nversion = \"2\"\n\n");
             assert_eq!(
@@ -3761,22 +3843,53 @@ mod layer {
                 "[compositor]\nversion = \"1\"\n"
             );
             assert_eq!(split("[desktop]\nversion = \"1\"\n"), None);
+
+            let pin = both();
+            let (again, tables, rest) = split(&pin).unwrap();
+            assert_eq!((again, rest), (before, after));
+            assert_eq!(each(tables), [table, ARM64]);
         }
 
         #[test]
-        fn a_conflict_only_in_the_compositors_table_takes_ours() {
+        fn a_conflict_only_in_the_compositors_tables_takes_ours() {
             let ours = PIN_TEXT.replace("13-ap.3", "13-ap.5");
             let theirs = PIN_TEXT.replace("13-ap.3", "13-ap.4");
-            assert_eq!(with_our_table(PIN_TEXT, &ours, &theirs), Some(ours.clone()));
+            assert_eq!(
+                with_our_tables(PIN_TEXT, &ours, &theirs),
+                Some(ours.clone())
+            );
+            let (both_ours, both_theirs) = (
+                both().replace("13-ap.3", "13-ap.5"),
+                both().replace("13-ap.3", "13-ap.4"),
+            );
+            assert_eq!(
+                with_our_tables(&both(), &both_ours, &both_theirs),
+                Some(both_ours.clone())
+            );
+            // The table that only one side adds stays.
+            let added = PIN_TEXT
+                .replace("13-ap.3", "13-ap.5")
+                .replace("[later]", &format!("{ARM64}[later]"));
+            assert_eq!(with_our_tables(PIN_TEXT, &ours, &both()), Some(added));
+            // So it does at the end of a pin, a blank line below the others.
+            let ends = |pin: &str| pin.split_once("\n[later]").unwrap().0.to_string();
+            let added = format!("{}\n{}", ends(&ours), ARM64.trim_end());
+            let theirs_at_end = ends(&both());
+            assert_eq!(
+                with_our_tables(&ends(PIN_TEXT), &ends(&ours), &theirs_at_end),
+                Some(format!("{added}\n"))
+            );
+            // One that a side removes doesn't come back.
+            assert_eq!(with_our_tables(&both(), &both_ours, PIN_TEXT), None);
             // A change outside the table on one side stays.
             let theirs = theirs.replace("version = \"2\"", "version = \"3\"");
             let merged = PIN_TEXT
                 .replace("13-ap.3", "13-ap.5")
                 .replace("version = \"2\"", "version = \"3\"");
-            assert_eq!(with_our_table(PIN_TEXT, &ours, &theirs), Some(merged));
+            assert_eq!(with_our_tables(PIN_TEXT, &ours, &theirs), Some(merged));
             // Changes outside it on both sides are for a person to merge.
             let ours = ours.replace("version = \"4\"", "version = \"5\"");
-            assert_eq!(with_our_table(PIN_TEXT, &ours, &theirs), None);
+            assert_eq!(with_our_tables(PIN_TEXT, &ours, &theirs), None);
         }
 
         #[test]

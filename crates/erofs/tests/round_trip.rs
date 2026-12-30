@@ -1242,8 +1242,8 @@ fn os_arch() -> (u16, &'static str) {
     }
 }
 
-/// `guest/os/build.sh` runs this on each layer but the compositor's, above the
-/// ones below it. Every program there, and every library, is for the
+/// `guest/os/build.sh` runs this on each layer, above the ones below it, and on
+/// the compositor's alone. Every program there, and every library, is for the
 /// architecture that `AP_OS_ARCH` names, and what else can be run is a script
 /// or text. Go's source is left out, because it holds objects for each
 /// architecture that Go builds for, and its tests read programs for others.
@@ -1277,7 +1277,11 @@ fn the_os_layer_holds_programs_of_its_architecture() {
         }
     }
     assert!(wrong.is_empty(), "these aren't programs for it: {wrong:?}");
-    for program in ["/usr/bin/bash", "/usr/bin/git", "/usr/bin/ls"] {
+    let programs = match resolve(&root, "usr/lib/ap/compositor") {
+        Some(_) => &["/usr/lib/ap/compositor"][..],
+        None => &["/usr/bin/bash", "/usr/bin/git", "/usr/bin/ls"],
+    };
+    for program in programs {
         assert!(elf.iter().any(|path| path == program), "{program}");
     }
 }

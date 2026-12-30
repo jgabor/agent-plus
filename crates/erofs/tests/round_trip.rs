@@ -1733,7 +1733,9 @@ fn compositor_packages(root: &Path) -> (BTreeSet<String>, BTreeSet<PathBuf>) {
     let ours = format!(" ({}/", root.display());
     let mut packages = BTreeSet::new();
     let mut dirs = BTreeSet::new();
-    for line in String::from_utf8_lossy(&tree.stdout).lines() {
+    let text = String::from_utf8_lossy(&tree.stdout);
+    // An empty line is between the two architectures' trees.
+    for line in text.lines().filter(|line| !line.is_empty()) {
         let line = line.trim_end_matches(" (*)").replace(" (proc-macro)", "");
         match line.split_once(&ours) {
             Some((package, rest)) => {

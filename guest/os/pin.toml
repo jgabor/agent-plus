@@ -35,7 +35,7 @@ sha256 = "257a7d2ce412448b77f16ce3e8b7b1d2a8a9e2b73835b1fdc3c7ac27d3b7c674"
 
 # The SHA-256 of the scripts that built each layer, which its release holds, as
 # crates/erofs/tests/round_trip.rs reads them. A merge can replace all of the
-# compositor's table, so these are apart from it.
+# compositor's tables, so these are apart from them.
 [scripts]
 minimal = "ad27796d3f6fc833ca8e46efc1d17a96e0d4ee38602d871f7a04f5480a66e556"
 minimal_arm64 = "ad27796d3f6fc833ca8e46efc1d17a96e0d4ee38602d871f7a04f5480a66e556"

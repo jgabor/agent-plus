@@ -17,10 +17,25 @@ fn pin(version: &str, sha256: &str, sources: &str) -> String {
     )
 }
 
+/// `pin`, with the compositor's layer for an arm64 guest too.
+fn both(version: &str, sha256: &str, sources: &str) -> String {
+    let pin = pin(version, sha256, sources);
+    let sha256 = match sha256 {
+        LAYER_DIGEST => ARM64_DIGEST.to_string(),
+        other => format!("{other}64"),
+    };
+    format!(
+        "{pin}\n[compositor_arm64]\nversion = \"{version}\"\nurl = \"https://github.com/o/r-guest/releases/download/os-compositor-arm64-{version}/compositor.erofs\"\nsha256 = \"{sha256}\"\nsources = \"{sources}\"\n"
+    )
+}
+
+/// What writes a pin: `pin` or `both`.
+type Pin = fn(&str, &str, &str) -> String;
+
 /// The guest's repository, as GitHub would hold it: `os/source.txt` on
-/// `main`, and a tag for each of `versions` of the compositor's layer. Gives
-/// the settings that send git there in place of GitHub.
-fn guest(repo: &Repo, versions: &[&str]) -> [(String, String); 3] {
+/// `main`, and the tag of each release that a pin from `pin` names, of each of
+/// `versions`. Gives the settings that send git there in place of GitHub.
+fn guest(repo: &Repo, pin: Pin, versions: &[&str]) -> [(String, String); 3] {
     let parent = repo.root.parent().unwrap();
     let work = parent.join("guest-work");
     let git = |directory: &Path, args: &[&str]| {
@@ -41,7 +56,12 @@ fn guest(repo: &Repo, versions: &[&str]) -> [(String, String); 3] {
     git(&work, &["add", "-A"]);
     git(&work, &["commit", "-q", "-m", "Build"]);
     for version in versions {
-        git(&work, &["tag", &format!("os-compositor-{version}")]);
+        for url in pin(version, "", "")
+            .lines()
+            .filter(|l| l.starts_with("url"))
+        {
+            git(&work, &["tag", url.split('/').nth(7).unwrap()]);
+        }
     }
     let bare = parent.join("guest/r-guest.git");
     let (work, bare) = (work.display().to_string(), bare.display().to_string());
@@ -73,9 +93,9 @@ fn in_guest(repo: &Repo, args: &[&str]) -> String {
     stdout(&output).trim().to_string()
 }
 
-/// `main` holds a compositor and its layer, `13-ap.1`, and the PR's branch
-/// adds `on_branch`.
-fn pinned(name: &str, on_branch: &[(&str, &str)]) -> Repo {
+/// `main` holds a compositor and its layer, `13-ap.1`, as `pin` writes it, and
+/// the PR's branch adds `on_branch`.
+fn pinned(name: &str, pin: Pin, on_branch: &[(&str, &str)]) -> Repo {
     let erofs = common::manifest("erofs");
     let first = pin("13-ap.1", "a1", "aa00ff");
     changing(
@@ -94,7 +114,7 @@ fn pinned(name: &str, on_branch: &[(&str, &str)]) -> Repo {
 /// Another PR that changed the compositor merges, with its own layer,
 /// `13-ap.4`. The guest's repository has every layer up to it. Gives the
 /// settings that send git there.
-fn replace_the_layer(repo: &Repo) -> [(String, String); 3] {
+fn replace_the_layer(repo: &Repo, pin: Pin) -> [(String, String); 3] {
     repo.git(&["checkout", "-q", "main"]);
     repo.write("compositor.txt", "bb\n00\nff\n");
     repo.write("guest/os/pin.toml", &pin("13-ap.4", "a4", "bb00ff"));
@@ -102,26 +122,27 @@ fn replace_the_layer(repo: &Repo) -> [(String, String); 3] {
     repo.git(&["push", "-q", "origin", "main"]);
     repo.git(&["checkout", "-q", BRANCH]);
     repo.forget_calls();
-    guest(repo, &["13-ap.1", "13-ap.2", "13-ap.3", "13-ap.4"])
+    guest(repo, pin, &["13-ap.1", "13-ap.2", "13-ap.3", "13-ap.4"])
 }
 
 /// A branch that changes the compositor and pins its own layer, `13-ap.2`,
 /// and then pins `13-ap.3` in a commit of its own, as a worker does once
 /// `main` has moved. Meanwhile `main` gained another change to the
-/// compositor, and its layer, `13-ap.4`. The guest's repository has them all,
-/// and the settings that send git there.
+/// compositor, and its layer, `13-ap.4`. Each is pinned for both
+/// architectures. The guest's repository has them all, and the settings that send git there.
 fn racing(name: &str) -> (Repo, [(String, String); 3]) {
-    let ours = pin("13-ap.2", "a2", "aa00cc");
-    let again = pin("13-ap.3", "a3", "aa00cc");
+    let ours = both("13-ap.2", "a2", "aa00cc");
+    let again = both("13-ap.3", "a3", "aa00cc");
     let repo = pinned(
         name,
+        both,
         &[
             ("compositor.txt", "aa\n00\ncc\n"),
             ("guest/os/pin.toml", ours.as_str()),
         ],
     );
     repo.change_branch("guest/os/pin.toml", &again);
-    let settings = replace_the_layer(&repo);
+    let settings = replace_the_layer(&repo, both);
     (repo, settings)
 }
 
@@ -145,18 +166,16 @@ fn a_compositor_layer_that_main_replaced_is_published_again_from_the_rebased_bra
     let built = repo.origin(&["rev-parse", &format!("{}~2", merged.trim())]);
     let main = repo.origin(&["rev-parse", "refs/heads/main~1"]);
     assert_eq!(repo.origin(&["rev-parse", &format!("{built}~1")]), main);
-    let tag = "refs/tags/os-compositor-13-ap.5";
-    let source = in_guest(&repo, &["show", &format!("{tag}:os/source.txt")]);
+    let source = in_guest(&repo, &["show", "refs/heads/main:os/source.txt"]);
     assert_eq!(
         source,
         format!("repository = https://github.com/o/r\ncommit = {built}")
     );
-    assert_eq!(
-        in_guest(&repo, &["rev-parse", "refs/heads/main"]),
-        in_guest(&repo, &["rev-parse", &format!("{tag}^{{commit}}")])
-    );
+    let published = in_guest(&repo, &["tag", "--points-at", "refs/heads/main"]);
+    let tags = ["os-compositor-13-ap.5", "os-compositor-arm64-13-ap.5"];
+    assert_eq!(published.lines().collect::<Vec<_>>(), tags);
     let pinned = repo.origin(&["show", &format!("{}~1:guest/os/pin.toml", merged.trim())]);
-    assert_eq!(pinned, pin("13-ap.5", LAYER_DIGEST, "bb00cc").trim_end());
+    assert_eq!(pinned, both("13-ap.5", LAYER_DIGEST, "bb00cc").trim_end());
     let changed = repo.origin(&[
         "diff",
         "--name-only",
@@ -201,7 +220,7 @@ fn a_merge_that_stopped_after_it_published_goes_on_from_there() {
     assert_eq!(output.status.code(), None, "{}", stderr(&output));
     let built = repo.head();
     let (tagged, building) = (tags(), guest_main());
-    assert!(tagged.contains("13-ap.5"), "{tagged}");
+    assert_eq!(tagged.matches("13-ap.5").count(), 2, "{tagged}");
 
     // The next merge waits for that build, and pins its layer. It stops
     // after that.
@@ -211,7 +230,7 @@ fn a_merge_that_stopped_after_it_published_goes_on_from_there() {
     let pinned = repo.head();
     assert_eq!(repo.origin(&["rev-parse", &format!("{pinned}~1")]), built);
     let pin_file = repo.origin(&["show", &format!("{pinned}:guest/os/pin.toml")]);
-    assert_eq!(pin_file, pin("13-ap.5", LAYER_DIGEST, "bb00cc").trim_end());
+    assert_eq!(pin_file, both("13-ap.5", LAYER_DIGEST, "bb00cc").trim_end());
 
     // The last merge finds the layer pinned.
     let output = merge(None);
@@ -253,11 +272,12 @@ fn a_pin_that_conflicts_still_fails_early_and_publishes_nothing() {
 /// pins a layer that needs a new build, and the batch splits before its proof.
 /// The merge in the slot proves its own PR alone, and publishes nothing. The
 /// other's own run then publishes the layer, from its PR rebased onto the
-/// first one's squash, and proves that PR alone.
+/// first one's squash, and proves that PR alone. The pin has the layer for one
+/// architecture, so the run publishes no other.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_batch_whose_layer_needs_a_new_build_splits_and_the_prs_own_run_publishes_it() {
-    let repo = pinned("layer-batch", &[(JOURNEY_READS, "x\n")]);
+    let repo = pinned("layer-batch", pin, &[(JOURNEY_READS, "x\n")]);
     let ours = pin("13-ap.2", "a2", "aa00cc");
     repo.other_pr_with(
         10,
@@ -272,7 +292,7 @@ fn a_batch_whose_layer_needs_a_new_build_splits_and_the_prs_own_run_publishes_it
         ],
     );
     repo.set_issue_of(10, &["auto:merge"], None);
-    let settings = replace_the_layer(&repo);
+    let settings = replace_the_layer(&repo, pin);
     let before = repo.origin(&["rev-parse", "refs/heads/main"]);
     let xtask = || {
         let mut command = standing_in(&repo);

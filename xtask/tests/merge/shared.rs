@@ -839,8 +839,10 @@ pub fn assert_refused(repo: &Repo, output: &Output, message: &str) {
     assert!(!repo.calls().contains("git push"), "{}", repo.calls());
 }
 
-/// The digest of each layer that the fake `gh` says a release holds.
+/// The digest of each layer that the fake `gh` says a release holds, and of
+/// each for an arm64 guest.
 pub const LAYER_DIGEST: &str = "d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1";
+pub const ARM64_DIGEST: &str = "a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6";
 
 /// When the fake `gh` says auto-merge was armed, unless the PR's `armed-`
 /// file names a time. It comes before every comment the fake posts.
@@ -877,9 +879,9 @@ impl Repo {
     /// the branch's `head-` file names, as GitHub keeps it. It says of a PR
     /// with no `pr-` file of its own what it says of PR 9. Each workflow run
     /// that it lists has passed, and each release holds a layer whose digest
-    /// is `LAYER_DIGEST`. `STAND_IN_PROOF` stands in for the proof's cargo
-    /// work, and for the scopes its tests run in, as the comments of
-    /// `STAND_IN_PROOF` and `STAND_IN_SCOPE` say.
+    /// is `LAYER_DIGEST`, or `ARM64_DIGEST`. `STAND_IN_PROOF` stands in for the
+    /// proof's cargo work, and for the scopes its tests run in, as the comments
+    /// of `STAND_IN_PROOF` and `STAND_IN_SCOPE` say.
     fn write_tools(&self) {
         let bin = self.bin.display();
         let git = real("git");
@@ -1013,6 +1015,7 @@ maybe_kill before
     if [ -f '{bin}/pending-fails' ] && [ "$6" = state=pending ]; then echo 'no pending' >&2; exit 1; fi
     printf '{{"statuses":[{{"context":"xtask/gate","state":"%s","description":"%s"}}]}}\n' "${{6#state=}}" "${{10#description=}}" > "{bin}/status-${{4##*/}}" ;;
   "api repos/"*/actions/runs*) echo '{{"workflow_runs":[{{"status":"completed","conclusion":"success","html_url":"https://github.com/o/r-guest/actions/runs/1"}}]}}' ;;
+  "api repos/"*/releases/tags/*-arm64-*) echo '{{"assets":[{{"name":"compositor.erofs","digest":"sha256:{ARM64_DIGEST}"}}]}}' ;;
   "api repos/"*/releases/tags/*) echo '{{"assets":[{{"name":"compositor.erofs","digest":"sha256:{LAYER_DIGEST}"}}]}}' ;;
   "api repos/"*/comments) case "$*" in *@json*) cat '{bin}/pr-acceptances' ;; *) cat '{bin}/pr-comments' ;; esac 2>/dev/null
     exit 0 ;;

@@ -7,8 +7,9 @@ fn the_pinned_compositor_layer_holds_the_compositor_built_here() {
     let read = |name: &str| std::fs::read_to_string(root.join(name)).unwrap();
     let here: String = read("compositor.txt").lines().collect();
     let pin = read("guest/os/pin.toml");
+    let mut sources = pin.lines().filter(|line| line.starts_with("sources = "));
     assert!(
-        pin.contains(&format!("sources = \"{here}\"")),
+        sources.all(|line| line == format!("sources = \"{here}\"")),
         "publish the layer again, and pin it in guest/os/pin.toml, with `sources = \"{here}\"`"
     );
 }

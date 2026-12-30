@@ -240,19 +240,18 @@ fn history_guests(history: &Path) -> PathBuf {
 /// `history`, with that of the run that starts, `guest`, which this adds. A
 /// harness names a session's directory by its path in the guest, and that
 /// path changes with the name of a directory that a `SHARE` with no
-/// destination shares.
+/// destination shares. Each path is appended after a NUL, which no path has in
+/// it, so of two runs that start at once, neither loses the other's.
 pub fn shown_at(history: &Path, guest: &str) -> io::Result<Vec<String>> {
     let file = history_guests(history);
+    let mut file = (OpenOptions::new().read(true).append(true).create(true)).open(file)?;
     let mut kept = String::new();
-    absent_ok(File::open(&file).and_then(|mut file| file.read_to_string(&mut kept).map(drop)))?;
-    let mut guests: Vec<String> = kept.split_terminator('\0').map(str::to_owned).collect();
-    if !guests.iter().any(|known| known == guest) {
-        guests.push(guest.to_owned());
-        // No path has a NUL in it.
-        let kept: String = guests.iter().map(|path| format!("{path}\0")).collect();
-        replace(&file, 0o600, |file| file.write_all(kept.as_bytes()))?;
+    file.read_to_string(&mut kept)?;
+    let known = kept.split('\0').skip(1);
+    if !known.clone().any(|known| known == guest) {
+        file.write_all(format!("\0{guest}").as_bytes())?;
     }
-    Ok(guests)
+    Ok(known.chain([guest]).map(str::to_owned).collect())
 }
 
 /// Moves each of `agent`'s histories in the store at `root` for `old`, or a

@@ -643,22 +643,23 @@ fn latest_within(
     };
     match harness {
         Harness::Claude => {
-            for directory in directories {
-                let name = claude::session_directory(directory);
-                match name.get(..claude::SESSION_DIRECTORY) {
-                    // Claude Code shortens a longer name, and ends it with a
-                    // hash, so each directory that starts as it does is read,
-                    // and the `cwd` in each session picks the right one.
-                    Some(start) if name.len() > start.len() => {
-                        let start = format!("{start}-");
-                        listing.list(
-                            history,
-                            1,
-                            &|name: &[u8]| name.starts_with(start.as_bytes()),
-                            false,
-                        )?;
-                    }
-                    _ => listing.list(&history.join(name), 0, &|_| false, false)?,
+            // Two directories can have one name here, such as `a_b` and `a-b`.
+            let names: BTreeSet<String> = (directories.iter())
+                .map(|directory| {
+                    let mut name = claude::session_directory(directory);
+                    name.truncate(claude::SESSION_DIRECTORY + 1);
+                    name
+                })
+                .collect();
+            for name in names {
+                // Claude Code shortens a longer name, and ends it with a
+                // hash, so each directory that starts as it does is read,
+                // and the `cwd` in each session picks the right one.
+                if name.len() > claude::SESSION_DIRECTORY {
+                    let start = |found: &[u8]| found.starts_with(name.as_bytes());
+                    listing.list(history, 1, &start, false)?;
+                } else {
+                    listing.list(&history.join(name), 0, &|_| false, false)?;
                 }
             }
         }
@@ -2240,6 +2241,16 @@ mod tests {
                 .unwrap()
                 .as_deref(),
             Some(id)
+        );
+        // Two paths of one directory can have the same name there, which is
+        // listed once.
+        let had = ["/home/agent/a-b", "/home/agent/a_b"].map(str::to_owned);
+        let dir = root.join("-home-agent-a-b");
+        fs::create_dir(&dir).unwrap();
+        fs::write(dir.join(format!("{id}.jsonl")), claude_line(id, &had[1])).unwrap();
+        assert_eq!(
+            latest_within(Harness::Claude, &root, &|_| true, &had, 1).unwrap(),
+            Some((id.to_owned(), had[1].clone()))
         );
         // A directory read error other than NotFound is reported.
         let not_a_dir = root.join("file");

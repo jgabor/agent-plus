@@ -4183,7 +4183,7 @@ fn at_each(directory: &str, guest: Option<&str>, shown_at: &[String]) -> Vec<Str
                 .chain(beneath.components())
                 .collect();
             let path = path.to_string_lossy().into_owned();
-            if path != directory {
+            if !each.contains(&path) {
                 each.push(path);
             }
         }
@@ -6534,7 +6534,7 @@ mod tests {
 
     #[test]
     fn a_working_directory_is_looked_for_at_each_path_that_its_share_had() {
-        let had = ["/home/agent/a", "/work", "/home/agent/b"].map(str::to_owned);
+        let had = ["/home/agent/a", "/work", "/work", "/home/agent/b"].map(str::to_owned);
         let each = |directory, guest| at_each(directory, guest, &had);
         let share = Some("/home/agent/b");
         assert_eq!(

@@ -352,9 +352,8 @@ impl Follower {
 
     /// Watches the folder named `name` too, which is beside the directory from
     /// [`Follower::before_run`], and holds the session that the run resumes.
-    pub fn and_beside(mut self, name: &OsStr) -> io::Result<Follower> {
-        self.start_in(Path::new("..").join(name))?;
-        Ok(self)
+    pub fn also_beside(&mut self, name: &OsStr) -> io::Result<()> {
+        self.start_in(Path::new("..").join(name))
     }
 
     /// Watches the directory at `path` before the harness starts, so that each
@@ -1661,9 +1660,10 @@ mod tests {
         let (home, former) = (Sessions(above.0.join("b")), Sessions(above.0.join("a")));
         fs::create_dir(&former.0).unwrap();
         former.add(SESSION, format!("{PROMPT}\n"));
-        let mut follower = Follower::before_run(&home.0, SessionFormat::Claude)
-            .and_then(|follower| follower.and_beside(OsStr::new("a")))
-            .unwrap();
+        let mut follower = Follower::before_run(&home.0, SessionFormat::Claude).unwrap();
+        // One that can't be watched leaves the rest as it was.
+        assert!(follower.also_beside(OsStr::new("gone")).is_err());
+        follower.also_beside(OsStr::new("a")).unwrap();
         former.add(SESSION, format!("{SAID}\n"));
         assert_eq!(sent(&mut follower), [acp(SAID)]);
         home.add(NEW, format!("{ANSWER}\n"));

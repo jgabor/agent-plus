@@ -389,18 +389,21 @@ pub fn serve(
             .filter(|_| started.is_ok())
             .and_then(|session_files| {
                 let (path, resumed) = resolve_session_files(session_files, &start.directory);
-                Follower::before_run(&path, session_files.format)
-                    .and_then(|follower| match &resumed {
-                        Some(folder) => follower.and_beside(folder),
-                        None => Ok(follower),
-                    })
-                    .inspect_err(|error| {
-                        eprintln!(
-                            "ap: can't follow the sessions in {}: {error}",
-                            path.display()
-                        );
-                    })
-                    .ok()
+                let failed = |path: &Path, error: &io::Error| {
+                    eprintln!(
+                        "ap: can't follow the sessions in {}: {error}",
+                        path.display()
+                    );
+                };
+                let mut follower = Follower::before_run(&path, session_files.format)
+                    .inspect_err(|error| failed(&path, error))
+                    .ok()?;
+                if let Some(folder) = resumed
+                    && let Err(error) = follower.also_beside(&folder)
+                {
+                    failed(&path.with_file_name(folder), &error);
+                }
+                Some(follower)
             });
         // Start listening for `ap stop` before any pre-run replay snapshot so
         // `ap stop` ends a stalled snapshot promptly as well as the harness

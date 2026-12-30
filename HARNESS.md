@@ -670,7 +670,8 @@ A program's bytes hold each absolute path that it is built with, such as
 `env!("CARGO_MANIFEST_DIR")` or `env!("CARGO_BIN_EXE_ap")`, and a proof's tree
 is never at the path of a worker's. So a program keeps a proof's result only
 when it reads such a path at run time, as `std::env::var` does, because cargo
-sets both while a test runs.
+sets both while a test runs. Cargo sets `CARGO_TARGET_TMPDIR` only for a build,
+so T1 finds that directory from the package's own, in `crates/t1/src/target.rs`.
 
 **What a test program reads.** The gate runs each test program that declares
 paths under `confine`, as cargo's runner. `confine` is the binary of the

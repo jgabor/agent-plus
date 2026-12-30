@@ -317,7 +317,6 @@ fn a_waker_reaches_a_guest_that_never_exits() {
 mod linux {
     use super::*;
     use std::io::Read;
-    use std::path::Path;
     use std::process::{self, Command, Stdio};
     use std::{env, fs};
     use t1::started::{Started, stopped};

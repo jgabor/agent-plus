@@ -5,7 +5,6 @@
 use erofs::{Dir, File, Node};
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::Path;
 use std::process;
 use std::time::Duration;
 use store::Layers;

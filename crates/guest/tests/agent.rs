@@ -1029,6 +1029,7 @@ fn only_a_git_that_antigravity_counts_ends_the_search_for_a_project_s_servers() 
 // spec(MCP under Antigravity): In an Antigravity session, the manifest of a project's plugin is the first that is there of `.antigravity-plugin/plugin.json`, `.gemini-plugin/plugin.json`, and `plugin.json`.
 // spec(MCP under Antigravity): When Antigravity can't read that one, it loads no other, so `ap` lists none of the plugin's servers.
 // spec(MCP under Antigravity): The same goes for one with the `$schema` of an Agent Plugins version other than 1.0.0, and a `$schema` of any other kind changes nothing.
+// spec(MCP under Antigravity): A plugin with the `$schema` of Agent Plugins 1.0.0 loads, but Antigravity takes its servers from another file, so `ap` lists none from its `mcp_config.json`.
 #[test]
 fn a_project_s_plugin_hides_a_later_one_only_when_antigravity_loads_it() {
     use extensions::plugin::{ANTIGRAVITY, GEMINI, ROOT, SCHEMA};

@@ -5824,7 +5824,9 @@ The only channel for `antigravity` is `latest`.
   `.gemini-plugin/plugin.json`, and `plugin.json`. When Antigravity can't read
   that one, it loads no other, so `ap` lists none of the plugin's servers. The
   same goes for one with the `$schema` of an Agent Plugins version other than
-  1.0.0, and a `$schema` of any other kind changes nothing.
+  1.0.0, and a `$schema` of any other kind changes nothing. A plugin with the
+  `$schema` of Agent Plugins 1.0.0 loads, but Antigravity takes its servers from
+  another file, so `ap` lists none from its `mcp_config.json`.
 - In an Antigravity session, `ap` reads no more than 64 KiB of each of the
   project's files, and lists none of the project's servers if they would make
   `mcp_config.json` larger than that, so the first prompt may not see them.

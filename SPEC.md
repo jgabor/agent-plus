@@ -2855,8 +2855,7 @@ Rules:
 - `${VAR}` references in server configuration resolve against the guest
   environment, which includes `ENV` values and `SECRET`
   placeholders. <!-- waived: pointer -->Under Codex, this differs, as
-  [MCP under Codex](#mcp-under-codex) says. <!-- waived: pointer -->Under
-  OpenCode, this differs, as [MCP under OpenCode](#mcp-under-opencode) says.
+  [MCP under Codex](#mcp-under-codex) says.
 - A `${VAR}` without a default, in a server's configuration, gets a build
   warning that names the server and the variable, unless an `ENV` key, a
   `SECRET`, or a `SEAL` names it, or
@@ -5358,12 +5357,14 @@ ends then, with status 1.
 - OpenCode has neither `sse` nor `ws`, so under OpenCode, a server with
   either transport gets the build warning that [MCP](#mcp) gives for a
   transport the harness doesn't have, and isn't registered.
-- On OpenCode, the adapter writes each `${VAR}` as OpenCode's `{env:VAR}`,
-  which OpenCode replaces with the variable's value in the guest when it
-  reads the file, and with nothing when the variable is unset. A server
-  with a `${VAR:-default}` produces a build warning that names it, and gets
-  the text as it is, because OpenCode has no default. `ap build --strict`
-  makes that an error.
+- Under OpenCode, the adapter expands each `${VAR}` and `${VAR:-default}` in
+  its file at every run's start, as
+  [MCP under Antigravity](#mcp-under-antigravity) says.
+- OpenCode replaces each `{env:VAR}` and `{file:path}` in the text of that
+  file, and escapes what it puts there only when the text isn't JSON without
+  that, so the adapter escapes each one. A server under OpenCode gets such
+  text as it is written, as in `"args": ["{file:/etc/hostname}"]`, and gets a
+  variable's value exactly, with its quotes and backslashes.
 
 #### ENV under OpenCode
 
@@ -5683,7 +5684,8 @@ The only channel for `antigravity` is `latest`.
 - Under `AGENT antigravity`, a `${VAR}` whose variable isn't set expands to
   nothing, `${VAR:-default}` expands to the default when the variable isn't
   set or is empty, any other `${` stays as written, and what a variable
-  expands to isn't expanded again.
+  expands to isn't expanded again. There, a variable whose value isn't UTF-8
+  counts as one that isn't set.
 - A headless Antigravity run holds the first prompt for longer than those 15
   seconds, because Antigravity does so by itself.
 - When Antigravity still holds that prompt 30 seconds after it starts, `ap`

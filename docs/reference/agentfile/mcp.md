@@ -94,13 +94,12 @@ registers one remote server, named `example`.
   a server's one `Authorization` header when it is `Bearer ${VAR}`. The
   name is a letter or `_`, then letters, digits, and `_`. Any other
   `${VAR}` gets a build warning, and stays as it is.
-- Antigravity expands no `${VAR}` in its `mcp_config.json`, so the adapter
-  writes the variable's value in its place as each run starts. One that
-  isn't set becomes nothing, and `${VAR:-default}` becomes the default when
-  the variable isn't set or is empty.
-- For OpenCode, the adapter writes each `${VAR}` as OpenCode's own
-  `{env:VAR}`, which becomes nothing when the variable isn't set. OpenCode has
-  no default, so `${VAR:-default}` gets a build warning, and stays as it is.
+- Antigravity expands no `${VAR}` in its `mcp_config.json`, and OpenCode has
+  another form for it, which can change a value with a backslash or a
+  quote. So for both, the adapter writes the variable's value in its place
+  as each run starts. One that isn't set becomes nothing, and
+  `${VAR:-default}` becomes the default when the variable isn't set or is
+  empty.
 - Keys outside what `ap` models, such as Claude Code's `headersHelper` and
   `oauth`, are dropped, for Claude Code too.
 
@@ -177,7 +176,6 @@ These are warnings, and errors with `ap build --strict`:
 - a server whose transport the harness doesn't have, `sse` or `ws` on
   Codex, Antigravity, and OpenCode. It isn't registered.
 - with Codex, a `${VAR}` that the adapter can't hand to Codex
-- with OpenCode, a server with a `${VAR:-default}`
 
 ## Grant
 

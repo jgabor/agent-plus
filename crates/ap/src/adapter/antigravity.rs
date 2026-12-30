@@ -44,7 +44,7 @@ use std::collections::BTreeSet;
 use std::io;
 use std::path::Path;
 
-use agentfile::{Auth, Effort, Mode, Os, Settings};
+use agentfile::{Auth, Effort, Mode, Settings};
 use extensions::json::{self, Layout, Value};
 use extensions::mcp::{Server, Transport};
 use guest::protocol::{ConfigKey, ConfigSetting, PassThroughConfig, Servers};
@@ -629,7 +629,7 @@ pub fn mcp(servers: &[Server]) -> Vec<u8> {
 /// [`super::plugin::AGENT_PLUGINS_VARIABLES`] in a plugin's, so `ap run`
 /// runs this once the guest environment (including `ENV` values and hidden
 /// `SECRET` placeholders) is assembled, before starting the guest.
-pub fn expand_mcp(contents: &[u8], env: &[(Vec<u8>, Vec<u8>)], left: &[&str]) -> Option<Vec<u8>> {
+pub fn expand_mcp(contents: &[u8], env: &super::Variables, left: &[&str]) -> Option<Vec<u8>> {
     let text = std::str::from_utf8(contents).ok()?;
     let mut root = json::parse(text)?;
     let after = &text[text.trim_ascii_end().len()..];
@@ -643,12 +643,6 @@ pub fn expand_mcp(contents: &[u8], env: &[(Vec<u8>, Vec<u8>)], left: &[&str]) ->
             Value::Object(servers) => Some(servers),
             _ => None,
         })?;
-    let lookup = |name: &str| -> Option<&str> {
-        env.iter()
-            .rev()
-            .find(|(k, _)| k.as_slice() == name.as_bytes())
-            .and_then(|(_, v)| std::str::from_utf8(v).ok())
-    };
     let mut changed = false;
     for (_, server) in servers.iter_mut() {
         let Value::Object(fields) = server else {
@@ -657,19 +651,19 @@ pub fn expand_mcp(contents: &[u8], env: &[(Vec<u8>, Vec<u8>)], left: &[&str]) ->
         for (key, value) in fields.iter_mut() {
             match (key.as_str(), value) {
                 ("command" | "cwd" | "serverUrl" | "url", Value::String(text)) => {
-                    changed |= expand_string(text, lookup, left);
+                    changed |= super::expand(text, env, left);
                 }
                 ("args", Value::Array(items)) => {
                     for item in items.iter_mut() {
                         if let Value::String(text) = item {
-                            changed |= expand_string(text, lookup, left);
+                            changed |= super::expand(text, env, left);
                         }
                     }
                 }
                 ("env" | "headers", Value::Object(pairs)) => {
                     for (_, pair_value) in pairs.iter_mut() {
                         if let Value::String(text) = pair_value {
-                            changed |= expand_string(text, lookup, left);
+                            changed |= super::expand(text, env, left);
                         }
                     }
                 }
@@ -678,28 +672,6 @@ pub fn expand_mcp(contents: &[u8], env: &[(Vec<u8>, Vec<u8>)], left: &[&str]) ->
         }
     }
     changed.then(|| format!("{}{after}", json::text(&root, Layout::Indented)).into_bytes())
-}
-
-/// Replaces `${VAR}` and `${VAR:-default}` references in `text`, except those
-/// in `left`, in a single pass using `lookup`, returning whether `text`
-/// changed.
-fn expand_string<'a>(
-    text: &mut String,
-    lookup: impl Fn(&str) -> Option<&'a str>,
-    left: &[&str],
-) -> bool {
-    let expanded = super::with_references(text, |whole, name, default| {
-        let value = lookup(name);
-        (!left.contains(&whole))
-            .then(|| match default {
-                Some(default) => value.filter(|value| !value.is_empty()).unwrap_or(default),
-                None => value.unwrap_or_default(),
-            })
-            .map(str::to_owned)
-    });
-    let changed = expanded != *text;
-    *text = expanded;
-    changed
 }
 
 /// Whether `AUTH login` also holds Antigravity's session history.
@@ -773,15 +745,7 @@ pub(super) fn prepare_run(
     // Antigravity expands almost no `${VAR}` in its MCP files, so expand each
     // here against the guest's environment and place it at every run's start
     // (over any persisted home via `from_image`).
-    let mut guest_env: Vec<(Vec<u8>, Vec<u8>)> = context
-        .env
-        .iter()
-        .map(|(k, v)| (k.clone(), v.clone()))
-        .collect();
-    guest::agent::name_bundle(&mut guest_env);
-    if context.settings.os == Os::Desktop {
-        guest::agent::name_display(&mut guest_env);
-    }
+    let guest_env = context.guest_env();
     if let Some(raw) = (context.configured)(MCP_CONFIG)? {
         let expanded = expand_mcp(&raw, &guest_env, &[]).unwrap_or(raw);
         files.push((MCP_CONFIG.to_owned(), expanded));
@@ -805,7 +769,7 @@ pub(super) fn prepare_run(
 fn plugin_mcp(
     root: &Path,
     layers: &[::store::Layer],
-    env: &[(Vec<u8>, Vec<u8>)],
+    env: &super::Variables,
 ) -> io::Result<Vec<(String, Vec<u8>)>> {
     let store = ::store::Layers::new(root);
     let mut files = Vec::new();

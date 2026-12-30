@@ -1034,38 +1034,22 @@ fn a_variable_codex_wont_expand_is_a_warning() {
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
 }
 
-// spec(MCP under OpenCode): On OpenCode, the adapter writes each `${VAR}` as OpenCode's `{env:VAR}`, which OpenCode replaces with the variable's value in the guest when it reads the file, and with nothing when the variable is unset.
-// spec(MCP under OpenCode): A server with a `${VAR:-default}` produces a build warning that names it, and gets the text as it is, because OpenCode has no default.
-// spec(MCP under OpenCode): `ap build --strict` makes that an error.
+// spec(MCP under OpenCode): Under OpenCode, the adapter expands each `${VAR}` and `${VAR:-default}` in its file at every run's start, as [MCP under Antigravity](#mcp-under-antigravity) says.
 #[test]
-fn a_variable_with_a_default_is_a_warning_on_opencode() {
+fn a_variable_stays_in_an_opencode_image_for_each_run_to_expand() {
     let scratch = Scratch::new("mcp-default-opencode");
     let dir = scratch.project(
         "notes",
         "AGENT opencode:2.5.1\nOS minimal\nENV NOTES_ROOT /notes\nMCP ./servers\n",
     );
-    let source = dir.join("servers");
-    mcp_source(&source, "mcp.json", NOTES_PLUGINS_MCP);
-    let output = scratch.ap(&dir, &["build", "--strict"]);
-    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
-    let file = configured(&scratch, "notes", OPENCODE_MCP).expect("no MCP file");
-    assert!(file.contains("\"{env:NOTES_ROOT}\""), "{file}");
-
-    let manifest = NOTES_PLUGINS_MCP.replace("${NOTES_ROOT}", "${NOTES_ROOT:-/srv}");
-    mcp_source(&source, "mcp.json", &manifest);
-    let output = scratch.ap(&dir, &["build"]);
-    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
-    let message = stderr(&output);
-    assert_eq!(message.lines().count(), 1, "{message}");
-    assert!(message.starts_with("Agentfile:4: warning: "), "{message}");
-    assert!(message.contains("`notes`"), "{message}");
-    let file = configured(&scratch, "notes", OPENCODE_MCP).expect("no MCP file");
-    assert!(file.contains("\"${NOTES_ROOT:-/srv}\""), "{file}");
-
-    let output = scratch.ap(&dir, &["build", "--strict"]);
-    assert_eq!(output.status.code(), Some(1));
-    let message = stderr(&output);
-    assert!(message.starts_with("Agentfile:4: "), "{message}");
+    for variable in ["${NOTES_ROOT}", "${NOTES_ROOT:-/srv}"] {
+        let manifest = NOTES_PLUGINS_MCP.replace("${NOTES_ROOT}", variable);
+        mcp_source(&dir.join("servers"), "mcp.json", &manifest);
+        let output = scratch.ap(&dir, &["build", "--strict"]);
+        assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+        let file = configured(&scratch, "notes", OPENCODE_MCP).expect("no MCP file");
+        assert!(file.contains(&format!("\"{variable}\"")), "{file}");
+    }
 }
 
 // spec(SKILL under OpenCode): Under OpenCode, the harness's skills directory is `~/.config/opencode/skills`.

@@ -50,7 +50,6 @@ fn a_plugin_s_components_go_where_opencode_reads_them() {
         warnings,
         [
             "OpenCode has no `sse` transport, so the MCP server `old` isn't registered",
-            "OpenCode has no default for a variable, so the MCP server `notes` gets its `${VAR:-default}` as it is",
             "OpenCode ignores `allowed-tools` in the plugin `tools`'s `skills/lint/SKILL.md`",
             "OpenCode ignores `disallowed-tools` in the plugin `tools`'s `skills/lint/SKILL.md`",
             "OpenCode ignores `model` in the plugin `tools`'s `skills/lint/SKILL.md`",

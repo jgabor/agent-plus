@@ -6,10 +6,10 @@
         "command": [
           "/usr/local/lib/ap/mcp/1/server.sh",
           "--root",
-          "{env:NOTES_ROOT}"
+          "${NOTES_ROOT}"
         ],
         "environment": {
-          "NOTES_TOKEN": "{env:NOTES_TOKEN}"
+          "NOTES_TOKEN": "${NOTES_TOKEN}"
         },
         "codemode": false
       },
@@ -17,7 +17,7 @@
         "type": "remote",
         "url": "https://mcp.example.com/mcp",
         "headers": {
-          "Authorization": "Bearer {env:DOCS_TOKEN}"
+          "Authorization": "Bearer ${DOCS_TOKEN}"
         },
         "oauth": false,
         "codemode": false

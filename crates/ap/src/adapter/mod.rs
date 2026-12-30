@@ -1073,6 +1073,29 @@ fn with_references(
     out
 }
 
+/// Variables of the guest and their values, of which the last with a name wins.
+pub type Variables = [(Vec<u8>, Vec<u8>)];
+
+/// Replaces the `${VAR}` and `${VAR:-default}` references in `text`, except
+/// those in `left`, in a single pass with their values in `env`, returning
+/// whether `text` changed.
+fn expand(text: &mut String, env: &Variables, left: &[&str]) -> bool {
+    let expanded = with_references(text, |whole, name, default| {
+        let value = (env.iter().rev())
+            .find(|(key, _)| key == name.as_bytes())
+            .and_then(|(_, value)| std::str::from_utf8(value).ok());
+        (!left.contains(&whole))
+            .then(|| match default {
+                Some(default) => value.filter(|value| !value.is_empty()).unwrap_or(default),
+                None => value.unwrap_or_default(),
+            })
+            .map(str::to_owned)
+    });
+    let changed = expanded != *text;
+    *text = expanded;
+    changed
+}
+
 /// Why `harness` can't register `server`, if it can't, as
 /// [`missing_transport`] says.
 pub fn unregistered(harness: Harness, server: &Server) -> Option<String> {
@@ -1100,23 +1123,15 @@ pub fn unstarted(harness: Harness, version: &str, server: &Server) -> Option<Str
     }
 }
 
-/// The warning for `server` when `harness` won't expand a `${VAR}` in it:
-/// Codex expands none in its configuration, and OpenCode expands none with a
-/// default, so the server gets the text as it is.
+/// The warning for `server` when `harness` won't expand a `${VAR}` in it, so
+/// the server gets the text as it is: Codex expands none in its configuration.
 pub fn unexpanded(harness: Harness, server: &Server) -> Option<String> {
     match harness {
-        Harness::Claude | Harness::Antigravity => None,
+        Harness::Claude | Harness::Antigravity | Harness::OpenCode => None,
         Harness::Codex => codex::unexpanded(&server.transport).then(|| {
             format!(
                 "Codex expands no `${{VAR}}` in its configuration, so the MCP server `{}` gets \
                  it as it is",
-                server.name
-            )
-        }),
-        Harness::OpenCode => opencode::unexpanded(&server.transport).then(|| {
-            format!(
-                "OpenCode has no default for a variable, so the MCP server `{}` gets its \
-                 `${{VAR:-default}}` as it is",
                 server.name
             )
         }),
@@ -1290,6 +1305,19 @@ pub struct RunContext<'a> {
     pub layers: &'a [::store::Layer],
     pub prompt_path: &'a str,
     pub configured: Configured<'a>,
+}
+
+impl RunContext<'_> {
+    /// The harness's whole environment in the guest, which sets some
+    /// variables itself, for an adapter that expands variables.
+    fn guest_env(&self) -> Vec<(Vec<u8>, Vec<u8>)> {
+        let mut env = Vec::from_iter(self.env.clone());
+        guest::agent::name_bundle(&mut env);
+        if self.settings.os == Os::Desktop {
+            guest::agent::name_display(&mut env);
+        }
+        env
+    }
 }
 
 /// Per-run files, variables, and prompt state prepared by [`prepare_run`].

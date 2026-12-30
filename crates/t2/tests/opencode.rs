@@ -1336,7 +1336,7 @@ fn a_rebuild_changes_the_servers_of_the_next_opencode_run() {
 
 // spec(MCP under OpenCode): A stdio server becomes a `local` server, and an HTTP server a `remote` one, with OAuth off.
 // spec(MCP under OpenCode): The OpenCode adapter sets `codemode` to false for each server in its file, a plugin's included, so OpenCode offers the server's tools to the model as tools of their own, as Claude Code does, and not through OpenCode's `execute` tool.
-// spec(MCP under OpenCode): On OpenCode, the adapter writes each `${VAR}` as OpenCode's `{env:VAR}`, which OpenCode replaces with the variable's value in the guest when it reads the file, and with nothing when the variable is unset.
+// spec(MCP under OpenCode): Under OpenCode, the adapter expands each `${VAR}` and `${VAR:-default}` in its file at every run's start, as [MCP under Antigravity](#mcp-under-antigravity) says.
 #[test]
 fn opencode_calls_a_tool_of_an_mcp_server_by_its_own_name() {
     let scratch = Scratch::new("opencode-mcp-call");
@@ -1381,6 +1381,62 @@ fn opencode_calls_a_tool_of_an_mcp_server_by_its_own_name() {
         ],
         "{tools:?}"
     );
+}
+
+// spec(MCP under OpenCode): Under OpenCode, the adapter expands each `${VAR}` and `${VAR:-default}` in its file at every run's start, as [MCP under Antigravity](#mcp-under-antigravity) says.
+// spec(MCP under OpenCode): A server under OpenCode gets such text as it is written, as in `"args": ["{file:/etc/hostname}"]`, and gets a variable's value exactly, with its quotes and backslashes.
+#[test]
+fn opencode_gives_a_server_each_value_unchanged() {
+    // With each put in the file as it is, the file is still JSON, because
+    // OpenCode escapes the values by itself when it isn't. The second would add
+    // a variable, and the third holds what OpenCode replaces.
+    let set = [
+        ("DIR", r"C:\temp\new"),
+        ("ODD", r#"x\\","EVIL":"y"#),
+        ("NESTED", "{env:HOME}{file:/etc/hostname}"),
+    ];
+    let scratch = Scratch::new("opencode-mcp-values");
+    extensions(&scratch, "opencode");
+    let script = format!(
+        r#"printf '%s\n' "$@" "$GOT_DIR" "$GOT_ODD" "$GOT_NESTED" "$EVIL" > /tmp/got; exec {SERVER_SCRIPT}"#
+    );
+    let args = [
+        "-c",
+        &script,
+        "sh",
+        "{file:/etc/hostname}",
+        "{env:HOME}",
+        "${DIR}",
+        "${NO_SUCH_VARIABLE:-a default}",
+    ];
+    let args = args.map(json::string).join(",");
+    let servers = format!(
+        r#"{{"mcpServers":{{"notes":{{"command":"/bin/sh","args":[{args}],"env":{{"GOT_DIR":"${{DIR}}","GOT_ODD":"${{ODD}}","GOT_NESTED":"${{NESTED}}"}}}}}}}}"#
+    );
+    fs::write(scratch.root.join("opencode/mcp/.mcp.json"), servers).unwrap();
+    let env = set.map(|(name, value)| format!("ENV {name} {value}\n"));
+    build(&scratch, &format!("NETWORK -\nMCP ./mcp\n{}", env.concat()));
+    let mut run = Interactive::start(scratch.run("opencode"));
+    let name = listed(&scratch, &mut run);
+    run.wait_until("OpenCode's first screen", WITHIN, |shown| {
+        plain_text(shown).contains(FIRST_SCREEN)
+    });
+    lists_servers(&scratch, &mut run, &name, &["notes"], &[]);
+    let got = scratch.ap(&["exec", &name, "cat", "/tmp/got"]);
+    assert_eq!(got.status.code(), Some(0), "{got:?}");
+    let got = String::from_utf8(got.stdout).unwrap();
+    let [dir, odd, nested] = set.map(|(_, value)| value);
+    let expected = [
+        "{file:/etc/hostname}",
+        "{env:HOME}",
+        dir,
+        "a default",
+        dir,
+        odd,
+        nested,
+        "",
+    ];
+    assert_eq!(got.lines().collect::<Vec<_>>(), expected);
 }
 
 /// Puts beside the Agentfile the plugin `tools` of [`plugin`], written for

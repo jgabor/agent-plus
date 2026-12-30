@@ -3279,6 +3279,9 @@ How it works:
 - In a copy-on-write share, once you replace or remove a file that the agent
   has open for reading, and hasn't written, changing its mode or times
   through the open file fails.
+- In a copy-on-write share, `stat` on a directory that a process works in or
+  has open still describes that directory, with a link count of 0, after the
+  agent removes it or renames another over it.
 - In an `ro` or `rw` share, `fstat` on a file the agent holds open fails
   once the name the agent last reached the file by is removed, unless the
   file has no name left and the agent removed its last name in that share.

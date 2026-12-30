@@ -1152,24 +1152,44 @@ fn a_project_plugin_s_server_starts_as_antigravity_starts_it() {
 #[test]
 fn antigravity_loads_a_plugin_whose_manifest_it_reads_and_that_is_not_disabled() {
     use extensions::plugin::{ANTIGRAVITY, ANTIGRAVITY_SCHEMA, GEMINI, ROOT, SCHEMA};
+    let named = |file, manifest: &str| session::plugin_name(file, manifest.as_bytes(), "folder");
     for file in [ANTIGRAVITY, GEMINI, ROOT] {
-        for (manifest, loads) in [
-            (r#"{"name": "k"}"#, true),
-            ("{}", true),
-            (r#"{"disabled": false}"#, true),
-            (r#"{"disabled": true}"#, false),
-            ("[]", false),
-            ("{", false),
+        for (manifest, name) in [
+            (r#"{"name": "k"}"#, Some("k")),
+            ("{}", Some("folder")),
+            (r#"{"name": ""}"#, Some("folder")),
+            (r#"{"name": null}"#, Some("folder")),
+            (r#"{"name": 5}"#, None),
+            (r#"{"disabled": false}"#, Some("folder")),
+            (r#"{"disabled": true}"#, None),
+            ("[]", None),
+            ("{", None),
         ] {
-            let loaded = session::plugin_loads(file, manifest.as_bytes());
-            assert_eq!(loaded, loads, "{file} {manifest}");
+            assert_eq!(named(file, manifest).as_deref(), name, "{file} {manifest}");
         }
     }
     for (schema, loads) in [(ANTIGRAVITY_SCHEMA, true), (SCHEMA, false)] {
         let manifest = format!(r#"{{"$schema": "{schema}"}}"#);
-        assert_eq!(session::plugin_loads(ROOT, manifest.as_bytes()), loads);
-        assert!(session::plugin_loads(ANTIGRAVITY, manifest.as_bytes()));
+        assert_eq!(named(ROOT, &manifest).is_some(), loads);
+        assert!(named(ANTIGRAVITY, &manifest).is_some());
     }
+}
+
+// spec(MCP under Antigravity): Antigravity sorts these paths as a `file` URL has them, with `%20` for a space, so `/srv/a b/.agents` comes before `/srv/a-b/.agents`, which comes before `/srv/a/.agents`.
+#[test]
+fn paths_sort_as_antigravity_sorts_them() {
+    // The order that Antigravity 1.5.30 ran servers of the same name in, from
+    // directories whose names differ in this character.
+    let observed = "$ !\"#%'()*<>?[\\]^`{|}é日&+,-.0:;=@A_a~";
+    let paths = observed.chars().map(|c| format!("/srv/q{c}z/.agents"));
+    let paths: Vec<String> = paths.collect();
+    let mut sorted = paths.clone();
+    sorted.sort();
+    assert_ne!(sorted, paths);
+    sorted.sort_by_key(|path| session::url_order(path.as_bytes()));
+    assert_eq!(sorted, paths);
+    let slash = ["/srv/a b/.agents", "/srv/a-b/.agents", "/srv/a/.agents"];
+    assert!(slash.is_sorted_by_key(|path| session::url_order(path.as_bytes())));
 }
 
 #[test]
@@ -1350,7 +1370,7 @@ mod harness {
             }
             let cwd = directory.as_os_str().as_encoded_bytes().to_vec();
             let guest = thread::spawn(move || {
-                agent::session(command, &cwd, driver, &mut Guest(guest), None)
+                agent::session(command, &cwd, &[], driver, &mut Guest(guest), None)
             });
             let mut reader = channel.try_clone().unwrap();
             let (sender, reports) = mpsc::channel();

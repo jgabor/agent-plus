@@ -49,7 +49,7 @@ fn main() {
         config: "/srv/config".to_owned(),
         started: "/srv/started".to_owned(),
     };
-    agent::add_project_servers(&servers, Path::new("/srv/project")).unwrap();
+    agent::add_project_servers(&servers, &["/srv/project".into()]).unwrap();
     let listed = fs::read("/srv/config/mcp_config.json").unwrap_or_default();
     println!(
         "listed={}",

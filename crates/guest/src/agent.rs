@@ -430,7 +430,15 @@ pub fn serve(
         match (started, start.terminal, driver) {
             (Ok((command, context)), _, Some(driver)) => {
                 let relays = Some(&context.relays);
-                return session(command, &start.directory, driver, channel, relays);
+                let projects = held::projects(&start.directory, &start.argv);
+                return session(
+                    command,
+                    &start.directory,
+                    &projects,
+                    driver,
+                    channel,
+                    relays,
+                );
             }
             (Ok((command, context)), None, None) => {
                 let from_host = match stop_target {
@@ -488,17 +496,18 @@ pub fn serve(
 }
 
 /// Runs a session of the harness that `command` starts, with `directory` as
-/// its working directory, which `driver` talks with, as [`crate::session`]
-/// says. The ACP messages that the host sends on `channel` go to the
-/// driver, and so does the harness's standard output. What the harness
-/// writes to standard error goes to the host as it is. The end of the
-/// host's input, or its hanging up, ends the harness's input. Once the
-/// harness has ended, and the host has taken what each of `relays` has
-/// left, as [`Relays`] says, the host gets the harness's status, or why its
-/// session couldn't open.
+/// its working directory, and `projects`, from [`held::projects`], as its
+/// workspace, which `driver` talks with, as [`crate::session`] says. The ACP
+/// messages that the host sends on `channel` go to the driver, and so does the
+/// harness's standard output. What the harness writes to standard error goes to
+/// the host as it is. The end of the host's input, or its hanging up, ends the
+/// harness's input. Once the harness has ended, and the host has taken what
+/// each of `relays` has left, as [`Relays`] says, the host gets the harness's
+/// status, or why its session couldn't open.
 pub fn session(
     command: Command,
     directory: &[u8],
+    projects: &[PathBuf],
     driver: Driver,
     channel: &mut impl Split,
     relays: Option<&Relays>,
@@ -509,7 +518,7 @@ pub fn session(
         Driver::PassThrough(PassThroughConfig {
             servers: Some(servers),
             ..
-        }) => add_project_servers(servers, Path::new(OsStr::from_bytes(directory)))
+        }) => add_project_servers(servers, projects)
             .inspect_err(|error| eprintln!("ap: can't add the project's MCP servers: {error}"))
             .ok()
             .flatten(),
@@ -2264,18 +2273,13 @@ pub fn wait_for_servers(servers: &Servers, within: Duration) {
 
 /// Each server that a headless Antigravity 1.5.30 starts, by the name of its
 /// directory in `servers.started`: those that [`configured_servers`] finds,
-/// and those of the project at each of `directories`. Where two have the same
+/// and those that [`project_servers`] finds for `directories`. Where two have the same
 /// name, both are here, and only one starts. One that is off is here too,
 /// because Antigravity's own wait counts it.
 pub(crate) fn listed_servers(servers: &Servers, directories: &[PathBuf]) -> Vec<(String, Value)> {
     let config = Path::new(&servers.config);
     let mut listed = configured_servers(config);
-    let read = || {
-        directories
-            .iter()
-            .flat_map(|directory| project_servers(config, directory))
-    };
-    match as_agent(|| read().collect::<Vec<_>>()) {
+    match as_agent(|| project_servers(config, directories)) {
         Ok(projects) => listed.extend(projects),
         Err(error) => eprintln!("ap: can't read the project's MCP servers: {error}"),
     }
@@ -2341,7 +2345,7 @@ impl AddedServers {
     }
 }
 
-/// Adds the servers of the project at `directory` to the user's in
+/// Adds the servers of the projects at `directories` to the user's in
 /// `servers.config`, so that the harness starts them as it starts those, and
 /// [`wait_for_servers`] waits for them. Antigravity 1.5.30 on its own starts
 /// them only once it takes a prompt, whose model requests don't list them,
@@ -2353,12 +2357,12 @@ impl AddedServers {
 /// reserves its path, so nothing on the host sees what is added.
 pub fn add_project_servers(
     servers: &Servers,
-    directory: &Path,
+    directories: &[PathBuf],
 ) -> io::Result<Option<AddedServers>> {
     let config = Path::new(&servers.config);
     let taken = configured_servers(config);
     let mut added: Vec<(String, Value)> = Vec::new();
-    for (name, server) in as_agent(|| project_servers(config, directory))? {
+    for (name, server) in as_agent(|| project_servers(config, directories))? {
         if taken.iter().any(|(taken, _)| *taken == name) {
             continue;
         }
@@ -2418,14 +2422,18 @@ fn as_agent<T: Send>(read: impl FnOnce() -> T + Send) -> io::Result<T> {
     })
 }
 
-/// The servers that Antigravity 1.5.30 starts for the project at
-/// `directory`, by the name it gives each, with the one it runs first where
-/// two have the same name. Its files are in `.agents` in `directory`, and in
-/// each directory above it up to the first with a `.git`, if one has it: an
-/// `mcp_config.json`, and one for each plugin in `plugins`, unless `config`
-/// turns that plugin off. It follows a symlink to any of them, as Antigravity
-/// does, so [`add_project_servers`] calls it [`as_agent`].
-fn project_servers(config: &Path, directory: &Path) -> Vec<(String, Value)> {
+/// The directories where Antigravity 1.5.30 looks for a project's servers, in
+/// each directory of its workspace.
+const PROJECT_DIRECTORIES: [&str; 4] = [".agent", ".agents", "_agent", "_agents"];
+
+/// The servers that Antigravity 1.5.30 starts for the projects at
+/// `directories`, by the name it gives each, with the one it runs first where
+/// two have the same name. Its files are in each of [`PROJECT_DIRECTORIES`],
+/// in each of `directories` and in each one above it up to the first with a
+/// `.git`, if one has it: an `mcp_config.json`, and one for each plugin in
+/// `plugins`, unless `config` turns that plugin off. It follows a symlink to
+/// any of them, as Antigravity does, so its callers read [`as_agent`].
+fn project_servers(config: &Path, directories: &[PathBuf]) -> Vec<(String, Value)> {
     // A FIFO there holds nothing up.
     let read = |path: PathBuf| {
         File::options()
@@ -2434,32 +2442,39 @@ fn project_servers(config: &Path, directory: &Path) -> Vec<(String, Value)> {
             .open(path)
     };
     let file = extensions::mcp::Format::Antigravity.file();
-    let top = (directory.ancestors()).position(|above| above.join(".git").exists());
-    let mut agents: Vec<PathBuf> = (directory.ancestors().take(top.unwrap_or(0) + 1))
-        .map(|above| above.join(".agents"))
-        .collect();
-    agents.reverse();
+    let mut agents: Vec<PathBuf> = Vec::new();
+    for directory in directories {
+        let top = (directory.ancestors()).position(|above| above.join(".git").exists());
+        for above in directory.ancestors().take(top.unwrap_or(0) + 1) {
+            agents.extend(PROJECT_DIRECTORIES.map(|name| above.join(name)));
+        }
+    }
+    agents.sort_by_cached_key(|agents| session::url_order(agents.as_os_str().as_bytes()));
+    agents.dedup();
+    let off = session::plugins_off(&contents(open_unfollowed(&config.join("config.json"))));
     let mut servers: Vec<(String, Value)> = (agents.iter())
         .flat_map(|agents| session::named_servers(&contents(read(agents.join(file))), None))
         .collect();
-    let off = session::plugins_off(&contents(open_unfollowed(&config.join("config.json"))));
+    let mut loaded = Vec::new();
     for agents in &agents {
         let plugins = fs::read_dir(agents.join("plugins")).into_iter().flatten();
         let mut plugins: Vec<PathBuf> = plugins.flatten().map(|plugin| plugin.path()).collect();
         plugins.sort();
         for plugin in plugins {
-            let name = plugin.file_name().and_then(OsStr::to_str);
-            let (Some(name), Some(directory)) = (name, plugin.to_str()) else {
+            let folder = plugin.file_name().and_then(OsStr::to_str);
+            let (Some(folder), Some(directory)) = (folder, plugin.to_str()) else {
                 continue;
             };
             let manifest = ([ANTIGRAVITY, GEMINI, ROOT].into_iter())
                 .find_map(|manifest| Some((manifest, read(plugin.join(manifest)).ok()?)));
             if let Some((manifest, opened)) = manifest
-                && session::plugin_loads(manifest, &contents(Ok(opened)))
-                && !off.iter().any(|off| off == name)
+                && !off.iter().any(|off| off == folder)
+                && let Some(name) = session::plugin_name(manifest, &contents(Ok(opened)), folder)
+                && !loaded.contains(&name)
             {
+                loaded.push(name);
                 let config = contents(read(plugin.join(file)));
-                servers.extend(session::project_plugin_servers(&config, name, directory));
+                servers.extend(session::project_plugin_servers(&config, folder, directory));
             }
         }
     }

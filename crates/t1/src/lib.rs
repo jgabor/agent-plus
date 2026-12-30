@@ -353,6 +353,28 @@ pub fn download(mut curl: Command, url: &str, output: &Path) -> bool {
 mod tests {
     use super::*;
 
+    /// Such a path makes each tree's build of a program differ, so the program
+    /// never keeps a proof's result.
+    #[test]
+    fn no_program_is_built_with_a_path_of_its_tree() {
+        // In two parts, so that this file doesn't hold it.
+        let built_with = ["env!(\"", "CARGO_"].concat();
+        let mut left = vec![target::workspace().join("crates/t1")];
+        let mut found = Vec::new();
+        while let Some(path) = left.pop() {
+            if path.is_dir() {
+                let entries = std::fs::read_dir(path).unwrap();
+                left.extend(entries.map(|entry| entry.unwrap().path()));
+            } else if std::fs::read_to_string(&path)
+                .unwrap()
+                .contains(&built_with)
+            {
+                found.push(path);
+            }
+        }
+        assert!(found.is_empty(), "use `t1::target` in {found:?}");
+    }
+
     #[test]
     fn one_port_skips_a_port_another_socket_holds() {
         // The first listener's port, which this test holds for UDP too.

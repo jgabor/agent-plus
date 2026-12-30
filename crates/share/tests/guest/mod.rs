@@ -473,6 +473,13 @@ pub fn named(name: &[u8]) -> Vec<u8> {
     body
 }
 
+/// The type and mode the guest sees of `node`.
+pub fn mode_of(guest: &mut Guest, node: u64) -> u32 {
+    let (error, attr) = guest.call(GETATTR, node, &[0; 16]);
+    assert_eq!(error, 0);
+    u32::from_le_bytes(attr[16 + 60..16 + 64].try_into().unwrap())
+}
+
 pub fn node_of(entry: &[u8]) -> u64 {
     u64::from_le_bytes(entry[..8].try_into().unwrap())
 }
@@ -493,6 +500,18 @@ impl Guest {
         let (error, attr) = self.call(GETATTR, node, &[0; 16]);
         assert_eq!(error, 0, "{node}");
         u64::from_le_bytes(attr[16..24].try_into().unwrap())
+    }
+
+    /// The size the guest sees of `node`: by itself, as an `fstat` or a `stat`
+    /// asks, or by `handle`, as the guest's kernel asks before a read.
+    pub fn size(&mut self, node: u64, handle: Option<u64>) -> Result<u64, i32> {
+        // `struct fuse_getattr_in`, with `FUSE_GETATTR_FH` for a handle.
+        let mut body = u64::from(handle.is_some()).to_le_bytes().to_vec();
+        body.extend(handle.unwrap_or(0).to_le_bytes());
+        match self.call(GETATTR, node, &body) {
+            (0, attr) => Ok(u64::from_le_bytes(attr[24..32].try_into().unwrap())),
+            (error, _) => Err(error),
+        }
     }
 
     /// The inode number that a `stat` of `path` gives the guest, which forgets

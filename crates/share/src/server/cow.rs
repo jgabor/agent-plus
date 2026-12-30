@@ -283,6 +283,9 @@ struct Node {
     /// another server took its path away. If that server renamed the file,
     /// the new name shows another number.
     number: Option<u64>,
+    /// The type and mode of the agent's file here, once its path is gone,
+    /// because a handle can still have it open and no record has its mode.
+    mode: Option<u32>,
     /// What a directory was when the agent removed it, or renamed another
     /// over it, because a process can still work in it or have it open.
     removed: Option<Box<Removed>>,
@@ -306,12 +309,10 @@ struct Dirent {
 
 enum Handle {
     /// An open file: the agent's copy, or with `lower`, yours, which is
-    /// open for reading alone. `mode` is what the guest saw when it opened
-    /// it, or has seen since of the agent's copy.
+    /// open for reading alone.
     File {
         fd: OwnedFd,
         node: u64,
-        mode: u32,
         lower: bool,
         /// Your file, which this handle had open before the agent's copy
         /// was made, kept so a `flock` on it holds.
@@ -681,6 +682,10 @@ impl Moved {
     }
 }
 
+/// A path that a `DELETE` removed, and each entry it dropped there and
+/// beneath it.
+type Dropped = (Vec<u8>, Vec<(Vec<u8>, Entry)>);
+
 /// What the records of a share of kept state hold, read from them, and how
 /// far they have been read.
 #[derive(Default)]
@@ -699,16 +704,15 @@ struct Kept {
 
 impl Kept {
     /// Reads what `records` holds past what has been read, in order, with
-    /// its `flock` held, and returns each path a `DELETE` removed. What
-    /// doesn't count of it, by `tree`, is then what a server that stopped
-    /// left, so it goes. A record of a path that `ours` refuses is read and
-    /// left out.
+    /// its `flock` held, and returns what each `DELETE` dropped. What doesn't
+    /// count of it, by `tree`, is then what a server that stopped left, so it
+    /// goes. A record of a path that `ours` refuses is read and left out.
     fn read(
         &mut self,
         records: BorrowedFd,
         tree: BorrowedFd,
         ours: &dyn Fn(&[u8]) -> bool,
-    ) -> io::Result<Vec<Vec<u8>>> {
+    ) -> io::Result<Vec<Dropped>> {
         let mut deleted = Vec::new();
         if sys::fstat(records)?.st_size as u64 == self.len {
             return Ok(deleted);
@@ -737,19 +741,19 @@ impl Kept {
         }
         for line in text.split_inclusive(|&byte| byte == b'\n') {
             let line = &line[..line.len() - 1];
-            let path = self.read_line(line, ours).ok_or_else(|| {
+            let dropped = self.read_line(line, ours).ok_or_else(|| {
                 let line = String::from_utf8_lossy(line);
                 io::Error::new(io::ErrorKind::InvalidData, format!("bad record {line:?}"))
             })?;
-            deleted.extend(path);
+            deleted.extend(dropped);
             self.len += line.len() as u64 + 1;
         }
         Ok(deleted)
     }
 
-    /// Reads one record, and returns its path if it is a `DELETE` of a path
-    /// that `ours` takes.
-    fn read_line(&mut self, line: &[u8], ours: &dyn Fn(&[u8]) -> bool) -> Option<Option<Vec<u8>>> {
+    /// Reads one record, and returns what it dropped if it is a `DELETE` of a
+    /// path that `ours` takes.
+    fn read_line(&mut self, line: &[u8], ours: &dyn Fn(&[u8]) -> bool) -> Option<Option<Dropped>> {
         let mut words = Words::new(line);
         let word = words.bare()?;
         let path = words.quoted()?;
@@ -790,11 +794,14 @@ impl Kept {
                 Entry::Special { mode, rdev }
             }
             b"DELETE" => {
-                if ours {
-                    take(&mut self.entries, &path);
-                    take(&mut self.xattrs, &path);
+                words.end()?;
+                if !ours {
+                    return Some(None);
                 }
-                Entry::Deleted
+                let dropped = take(&mut self.entries, &path);
+                take(&mut self.xattrs, &path);
+                self.entries.insert(path.clone(), Entry::Deleted);
+                return Some(Some((path, dropped)));
             }
             // It heads the records of a move, which say what it changed.
             b"MOVE" => {
@@ -839,27 +846,25 @@ impl Kept {
         if !ours {
             return Some(None);
         }
-        let deleted = (entry == Entry::Deleted).then(|| path.clone());
-        if in_move && deleted.is_none() {
+        if in_move {
             self.moved.push(path.clone());
         }
         self.entries.insert(path, entry);
-        Some(deleted)
+        Some(None)
     }
 
     /// Makes the tree and `records` agree, once they have been read, and
-    /// returns each path that this dropped. The tree loses what no record
-    /// names, and gets the empty file of each whiteout it lacks, such as one
-    /// that a server recorded with a rename, and stopped before it made. Any
-    /// other path it lacks, such as one that a power loss took, gets a
-    /// `DELETE`, so that nothing the records say of it comes back with a new
-    /// file there.
+    /// returns what this dropped. The tree loses what no record names, and
+    /// gets the empty file of each whiteout it lacks, such as one that a
+    /// server recorded with a rename, and stopped before it made. Any other
+    /// path it lacks, such as one that a power loss took, gets a `DELETE`, so
+    /// that nothing the records say of it comes back with a new file there.
     fn mend(
         &mut self,
         records: BorrowedFd,
         tree: BorrowedFd,
         ours: &dyn Fn(&[u8]) -> bool,
-    ) -> io::Result<Vec<Vec<u8>>> {
+    ) -> io::Result<Vec<Dropped>> {
         let lost = prune(tree, &self.entries, ours)?;
         let mut lines = Vec::new();
         for &path in &lost {
@@ -1548,7 +1553,7 @@ impl Cow {
         };
         let share = Self::serving(None, owner, None, store, listed, kept)?;
         // An earlier server may not have synced a removal.
-        let removed = deleted.into_iter().map(|path| (path, false)).collect();
+        let removed = deleted.into_iter().map(|(path, _)| (path, false)).collect();
         Ok(Self { removed, ..share })
     }
 
@@ -1582,6 +1587,7 @@ impl Cow {
                     path: Some(Vec::new()),
                     lookups: 1,
                     number: None,
+                    mode: None,
                     removed: None,
                 },
             )]),
@@ -1683,7 +1689,7 @@ impl Cow {
         (self.entries, self.xattrs, self.unsynced) = (kept.entries, kept.xattrs, kept.unsynced);
         match read {
             Ok(deleted) => {
-                for path in deleted {
+                for (path, dropped) in deleted {
                     if self.entries.get(&path) == Some(&Entry::Deleted) {
                         // A server that stopped inside the removal left the
                         // copy, which would keep its name taken.
@@ -1693,6 +1699,9 @@ impl Cow {
                         };
                     }
                     self.keep_numbers(&path);
+                    for (path, entry) in &dropped {
+                        self.keep_mode(path, entry);
+                    }
                     self.move_nodes(&path, None);
                     self.removed.insert(path, false);
                 }
@@ -1725,6 +1734,14 @@ impl Cow {
             if let Some(found) = self.nodes.get_mut(&node) {
                 found.number = number;
             }
+        }
+    }
+
+    /// Has the node at `path` keep the mode of `entry`, which goes.
+    fn keep_mode(&mut self, path: &[u8], entry: &Entry) {
+        let node = self.paths.get(path);
+        if let Some(found) = node.and_then(|node| self.nodes.get_mut(node)) {
+            found.mode = Some(entry.mode());
         }
     }
 
@@ -2212,14 +2229,12 @@ impl Cow {
         for (id, fd) in moves.readers {
             if let Some(Handle::File {
                 fd: open,
-                mode,
                 lower,
                 kept,
                 ..
             }) = self.handles.get_mut(&id)
             {
                 *kept = Some(std::mem::replace(open, fd));
-                *mode = stat.st_mode;
                 *lower = false;
             }
         }
@@ -2312,8 +2327,10 @@ impl Cow {
     /// The attributes of the file that `fd`, a handle on `node`, has open,
     /// once the node is gone.
     fn unnamed(&self, node: u64, fd: BorrowedFd) -> Result<libc::stat, i32> {
+        let found = self.nodes.get(&node).ok_or(libc::ESTALE)?;
         let mut stat = sys::fstat(fd).map_err(errno)?;
-        stat.st_ino = match self.nodes.get(&node).and_then(|found| found.number) {
+        stat.st_mode = found.mode.ok_or(libc::ENOENT)?;
+        stat.st_ino = match found.number {
             Some(number) => number,
             None => self.shown((stat.st_dev, stat.st_ino))?,
         };
@@ -2351,6 +2368,7 @@ impl Cow {
                         path: Some(path),
                         lookups: 1,
                         number: None,
+                        mode: None,
                         removed: None,
                     },
                 );
@@ -2415,13 +2433,11 @@ impl Cow {
                     return Ok(attr_out(&removed.stat, self.owner));
                 }
                 let open = self.handles_on(node).find_map(|(_, handle)| match handle {
-                    Handle::File { fd, mode, .. } => Some((fd, *mode)),
+                    Handle::File { fd, .. } => Some(fd),
                     Handle::Dir { .. } => None,
                 });
-                let (fd, mode) = open.ok_or(libc::ENOENT)?;
-                let mut stat = self.unnamed(node, fd.as_fd())?;
-                stat.st_mode = mode;
-                Ok(attr_out(&stat, self.owner))
+                let fd = open.ok_or(libc::ENOENT)?;
+                Ok(attr_out(&self.unnamed(node, fd.as_fd())?, self.owner))
             }
             Err(error) => Err(error),
         }
@@ -2469,20 +2485,18 @@ impl Cow {
         if self.reads_another(node, &stat)? {
             return Err(libc::ESTALE);
         }
-        let mut mode = stat.st_mode;
-        if !is(mode, libc::S_IFREG) {
+        if !is(stat.st_mode, libc::S_IFREG) {
             return Err(libc::EINVAL);
         }
         let lower = !writes(flags) && view.entry.is_none();
         let fd = if writes(flags) {
             WRITING.with(|hook| hook.borrow_mut().as_mut().map(|hook| hook()));
             self.copy_up(path)?;
-            // You may have changed your file's mode since the look above, or
-            // replaced it, and then the copy can be a placeholder.
-            let Some(Entry::File { mode: copied }) = self.entries.get(path) else {
+            // You may have replaced your file since the look above, and then
+            // the copy can be a placeholder.
+            if !matches!(self.entries.get(path), Some(Entry::File { .. })) {
                 return Err(libc::EINVAL);
-            };
-            mode = libc::S_IFREG | copied;
+            }
             let fd = self.open_copy(path, open_flags(flags))?;
             if flags & libc::O_TRUNC != 0 {
                 sys::ftruncate(fd.as_fd(), 0).map_err(errno)?;
@@ -2500,7 +2514,6 @@ impl Cow {
         Ok(self.add_handle(Handle::File {
             fd,
             node,
-            mode,
             lower,
             kept: None,
             flock: None,
@@ -2674,11 +2687,9 @@ impl Cow {
             self.keep(&path, Entry::File { mode })?;
             let mut out = self.remember(path)?;
             let node = u64_at(&out, 0).ok_or(libc::EIO)?;
-            let mode = libc::S_IFREG | mode;
             let handle = Handle::File {
                 fd,
                 node,
-                mode,
                 lower: false,
                 kept: None,
                 flock: None,
@@ -2822,15 +2833,21 @@ impl Cow {
     }
 
     /// Takes the nodes at `path` and beneath it away from their paths, once
-    /// the agent removed or replaced what was there. If that was a directory,
-    /// which `dir` shows, its node keeps what it was.
-    fn remove_nodes(&mut self, path: &[u8], dir: Option<View>) {
+    /// the agent removed or replaced what was there, which `gone` shows. Its
+    /// node keeps the mode of a file, and all that a directory was.
+    fn remove_nodes(&mut self, path: &[u8], gone: Option<View>) {
         let node = self.paths.get(path).copied();
+        if let Some(entry) = gone.as_ref().and_then(|gone| gone.entry.as_ref()) {
+            self.keep_mode(path, entry);
+        }
         self.move_nodes(path, None);
-        let (Some(node), Some(held)) = (node, dir) else {
+        let (Some(node), Some(held)) = (node, gone) else {
             return;
         };
         let Ok(host) = held.stat() else { return };
+        if !is(host.st_mode, libc::S_IFDIR) {
+            return;
+        }
         let Ok(mut stat) = self.numbered(host) else {
             return;
         };
@@ -2885,7 +2902,7 @@ impl Cow {
         step();
         self.clear(&path);
         self.entries.insert(path.clone(), Entry::Deleted);
-        self.remove_nodes(&path, dir.then_some(view));
+        self.remove_nodes(&path, Some(view));
         Ok(Vec::new())
     }
 
@@ -3010,7 +3027,7 @@ impl Cow {
             self.create_upper(&from, libc::O_WRONLY)?;
             step();
         }
-        self.remove_nodes(&into, target.filter(|_| source_dir));
+        self.remove_nodes(&into, target);
         self.move_nodes(&from, Some(&into));
         Ok(Vec::new())
     }
@@ -3236,10 +3253,7 @@ impl Cow {
                 _ => None,
             };
             if let Some(changed) = changed {
-                self.set(&path, changed.clone())?;
-                if let Entry::File { mode } = changed {
-                    self.set_handle_modes(node, libc::S_IFREG | mode);
-                }
+                self.set(&path, changed)?;
             }
         }
         let times = FATTR_ATIME | FATTR_MTIME | FATTR_ATIME_NOW | FATTR_MTIME_NOW;
@@ -3270,7 +3284,7 @@ impl Cow {
     /// handle, and any on the node does, because all of them have the same
     /// file. Only a handle that is named is sure to be open for writing, as
     /// a new size needs. The mode has no record left to change, so the
-    /// handles keep it.
+    /// node keeps it.
     fn setattr_open(&mut self, node: u64, body: &[u8]) -> Answer {
         let field = |at| u64_at(body, at).ok_or(libc::EINVAL);
         let word = |at| u32_at(body, at).ok_or(libc::EINVAL);
@@ -3309,25 +3323,12 @@ impl Cow {
                 .times
                 .set_unnamed(fd.as_fd(), &[access, modify])?;
         }
-        let mut stat = self.unnamed(node, fd.as_fd())?;
-        if valid & FATTR_MODE != 0 {
-            self.set_handle_modes(node, libc::S_IFREG | word(68)? & PERMISSIONS);
+        if valid & FATTR_MODE != 0
+            && let Some(found) = self.nodes.get_mut(&node)
+        {
+            found.mode = Some(libc::S_IFREG | word(68)? & PERMISSIONS);
         }
-        let Some(Handle::File { mode, .. }) = self.handles.get(&handle) else {
-            return Err(libc::EIO);
-        };
-        stat.st_mode = *mode;
-        Ok(attr_out(&stat, self.owner))
-    }
-
-    /// Gives each handle the guest has open on `node` the mode `mode`, for
-    /// when its node is gone.
-    fn set_handle_modes(&mut self, node: u64, mode: u32) {
-        for (_, id) in self.open_files.range((node, 0)..=(node, u64::MAX)) {
-            if let Some(Handle::File { mode: old, .. }) = self.handles.get_mut(id) {
-                *old = mode;
-            }
-        }
+        Ok(attr_out(&self.unnamed(node, fd.as_fd())?, self.owner))
     }
 
     /// `struct fuse_fallocate_in`.
@@ -3715,7 +3716,8 @@ mod tests {
         }
         let read = compared(|| {
             let deleted = kept.read_line(b"DELETE \"a\"", &|_| true);
-            assert_eq!(deleted, Some(Some(b"a".to_vec())));
+            let dropped = [b"a".to_vec(), b"a/b".to_vec()].map(|path| (path, file()));
+            assert_eq!(deleted, Some(Some((b"a".to_vec(), dropped.into()))));
         });
         assert_eq!(kept.entries.get(&b"a"[..]), Some(&Entry::Deleted));
         assert_eq!(kept.entries.get(&b"a-b"[..]), Some(&file()));

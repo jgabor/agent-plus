@@ -3707,6 +3707,8 @@ PERSIST sessions
   harness's own locks work across runs. <!-- waived: vendor -->Those locks
   protect the file, not the token exchange, so two runs can still race a
   refresh.
+- `fstat` on a file in persisted state that a run has open still describes
+  that file, after any run of the agent removes it or renames another over it.
 - Without `PERSIST home`, a file or a directory in persisted state keeps its
   inode number while a run lasts, even once the agent changes or renames it.
 - With `PERSIST home`, a file or a directory that the agent makes in the home

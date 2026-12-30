@@ -260,6 +260,7 @@ impl Layer {
         limit: Option<usize>,
     ) -> io::Result<(Layer, Vec<extensions::skill::Skill>)> {
         let shown = host.path().display().to_string();
+        let at = |path: &str| host.path().join(path).display().to_string();
         let (walk, mode, mut entries) = source_dir(host, limit)?;
         let (found, installed, texts) = {
             let mut files = BTreeMap::new();
@@ -272,7 +273,6 @@ impl Layer {
             let found = extensions::skill::find_for(harness, None, &root, paths, &asked, |path| {
                 reader.open(path, true)
             });
-            let at = |path: &str| host.path().join(path).display().to_string();
             let mut found = read_skills(found, &shown, at)?;
             let installed = found.len();
             if crate::adapter::nested_skills(harness) {
@@ -317,10 +317,8 @@ impl Layer {
             field(hash, source.as_bytes());
             field_each(hash, names);
         });
-        let at = |path: &str| host.path().join(path).display().to_string();
-        layer
-            .warnings
-            .extend(broken_skills(&found, None, harness, at));
+        let broken = broken_skills(&found, None, harness, at);
+        layer.warnings.extend(broken);
         layer.texts = texts;
         Ok((layer, found))
     }

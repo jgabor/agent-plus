@@ -2363,13 +2363,16 @@ pub fn add_project_servers(
 ) -> io::Result<Option<AddedServers>> {
     let config = Path::new(&servers.config);
     let taken = configured_servers(config);
-    let mut added: Vec<(String, Value)> = Vec::new();
+    let mut added: Vec<(String, Vec<(String, Value)>)> = Vec::new();
     for (name, server) in as_agent(|| project_servers(config, directories))? {
+        // Antigravity 1.5.30 reads no entry that either of these passes over.
         let disabled = match server.get("disabled") {
             None | Some(Value::Null) => false,
             Some(Value::Bool(disabled)) => *disabled,
-            // Antigravity 1.5.30 doesn't read this one.
             Some(_) => continue,
+        };
+        let Value::Object(server) = server else {
+            continue;
         };
         if taken.iter().any(|(taken, _)| *taken == name) {
             continue;
@@ -2377,11 +2380,10 @@ pub fn add_project_servers(
         match added.iter_mut().find(|(first, _)| *first == name) {
             None => added.push((name, server)),
             // The first one runs, and the last one turns it on or off.
-            Some((_, Value::Object(first))) => {
+            Some((_, first)) => {
                 first.retain(|(key, _)| key != "disabled");
                 first.push(("disabled".to_owned(), Value::Bool(disabled)));
             }
-            Some(_) => {}
         }
     }
     if added.is_empty() {
@@ -2399,6 +2401,9 @@ pub fn add_project_servers(
             Some(before)
         }
     };
+    let added = (added.into_iter())
+        .map(|(name, server)| (name, Value::Object(server)))
+        .collect();
     // A longer file would name nothing to `configured_servers`, so the first
     // prompt would wait for none of the user's servers either.
     let with = session::with_servers(before.as_deref().unwrap_or(b"{}"), added)

@@ -676,14 +676,19 @@ fn assert_project_server(servers: &Servers, sub: &Path, name: &str, command: &st
     added.take_out().unwrap();
 }
 
-/// An `mcp_config.json` with the server `jot`, which `command` starts, and the
-/// JSON `disabled` as its `disabled`.
-fn jot(command: &str, disabled: &str) -> String {
-    format!(r#"{{"mcpServers": {{"jot": {{"command": "{command}", "disabled": {disabled}}}}}}}"#)
+/// An entry of an `mcp_config.json` that is on, and one that is off. `@` is for
+/// its command.
+const ON: &str = r#"{"command": "@"}"#;
+const OFF: &str = r#"{"command": "@", "disabled": true}"#;
+
+/// An `mcp_config.json` with `entry`, which `command` starts, as `jot`.
+fn jot(command: &str, entry: &str) -> String {
+    let entry = entry.replace('@', command);
+    format!(r#"{{"mcpServers": {{"jot": {entry}}}}}"#)
 }
 
 // spec(MCP under Antigravity): Where several of the project's files have a server of the same name, the `disabled` of the last in that order says whether the first prompt waits for it, because that one decides whether Antigravity offers the model its tools.
-// spec(MCP under Antigravity): There, an entry whose `disabled` is neither a boolean nor `null` doesn't count, because Antigravity doesn't read it.
+// spec(MCP under Antigravity): There, an entry that isn't an object, or whose `disabled` is neither a boolean nor `null`, doesn't count, because Antigravity doesn't read it.
 #[test]
 fn the_last_of_a_project_s_files_turns_a_server_on_or_off() {
     let dir = fresh_root("servers-last");
@@ -694,20 +699,27 @@ fn the_last_of_a_project_s_files_turns_a_server_on_or_off() {
     let top = dir.join("top");
     let sub = top.join("mid/sub");
     write_at(top.join(".git"), "gitdir: elsewhere");
-    for (disabled, command, holds) in [
-        (["false", "false", "true"], "top", false),
-        (["true", "false", "true"], "top", false),
-        (["true", "true", "false"], "top", true),
-        (["true", "true", "null"], "top", true),
-        // Antigravity 1.5.30 passes over one with the wrong type.
-        (["false", "false", r#""true""#], "top", true),
-        (["false", "true", "0"], "top", false),
-        ([r#""true""#, "true", "false"], "mid", true),
+    let set_on = r#"{"command": "@", "disabled": false}"#;
+    let null = r#"{"command": "@", "disabled": null}"#;
+    let text = r#"{"command": "@", "disabled": "true"}"#;
+    for (entries, command, holds) in [
+        ([ON, ON, OFF], "top", false),
+        ([OFF, ON, OFF], "top", false),
+        ([ON, ON, r#"{"disabled": true}"#], "top", false),
+        ([OFF, OFF, ON], "top", true),
+        ([OFF, OFF, set_on], "top", true),
+        ([OFF, OFF, null], "top", true),
+        // Antigravity 1.5.30 passes over the last or the first of these.
+        ([ON, ON, text], "top", true),
+        ([ON, OFF, text], "top", false),
+        ([ON, OFF, "null"], "top", false),
+        ([text, OFF, ON], "mid", true),
+        (["5", OFF, ON], "mid", true),
     ] {
-        for (above, disabled) in ["top", "top/mid", "top/mid/sub"].into_iter().zip(disabled) {
+        for (above, entry) in ["top", "top/mid", "top/mid/sub"].into_iter().zip(entries) {
             let command = above.rsplit('/').next().unwrap();
             let file = dir.join(above).join(".agents/mcp_config.json");
-            write_at(file, &jot(command, disabled));
+            write_at(file, &jot(command, entry));
         }
         assert_project_server(&servers, &sub, "jot", command, holds);
     }
@@ -726,8 +738,8 @@ fn a_project_s_plugin_that_an_earlier_one_hides_turns_no_server_off() {
     write_at(top.join(".git"), "gitdir: elsewhere");
     let plugin = |above: &Path| above.join(".agents/plugins/kit");
     write_at(plugin(&top).join("plugin.json"), r#"{"name": "kit"}"#);
-    write_at(plugin(&top).join("mcp_config.json"), &jot("top", "false"));
-    write_at(plugin(&sub).join("mcp_config.json"), &jot("sub", "true"));
+    write_at(plugin(&top).join("mcp_config.json"), &jot("top", ON));
+    write_at(plugin(&sub).join("mcp_config.json"), &jot("sub", OFF));
     // By another name, Antigravity loads the later one too, so it counts.
     for (name, holds) in [("kit", true), ("other", false)] {
         let manifest = format!(r#"{{"name": "{name}"}}"#);

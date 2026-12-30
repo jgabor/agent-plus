@@ -268,10 +268,10 @@ const CODEX_ALIASES: [(&str, &str); 3] = [
 const TOOL_EVENTS: [&str; 3] = ["PreToolUse", "PermissionRequest", "PostToolUse"];
 
 /// The names in [`ANTIGRAVITY_OWN_TOOLS`] of tools that their harness has only
-/// at times, each with that harness and when. Claude Code's release for Linux has `Glob` and
-/// `Grep` only where `Bash` isn't. Codex has `webrun` only with a model whose
-/// `use_responses_lite` is set, and any other one searches the web on the
-/// vendor's servers, where no hook runs.
+/// at times, each with that harness and when. Claude Code's release for Linux
+/// has `Glob` and `Grep` only where `Bash` isn't. Codex has `webrun` only with a
+/// model whose `use_responses_lite` is set, and any other one searches the web
+/// on the vendor's servers, where no hook runs.
 const SOMETIMES: [(Harness, &str, &str); 3] = [
     (
         Harness::Claude,

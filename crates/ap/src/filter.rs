@@ -86,7 +86,8 @@ enum State {
     Intermediate,
     Csi,
     Osc,
-    /// In an OSC 1337, reading the key that says what it does.
+    /// In an OSC 1337, reading the key that says what it does, and what follows
+    /// an image's key until its data.
     OscKey,
     /// In an OSC that passes only as a query, until it is whole or anything else.
     Query,

@@ -607,9 +607,10 @@ fn an_image_that_names_mlterms_configuration_is_removed() {
     // mlterm reads on past an 8-bit ST, so the name would still count.
     for st in [&b"\x9c"[..], b"\xc2\x9c"] {
         let input = [b"\x1b]1337;File=inline=1", st, b";name=bWFpbg==:aGk=\x07"].concat();
-        let output = filtered(&input);
-        assert!(!output.contains(&b']'), "{output:?}");
+        assert_filters(&input, &[st, b";name=bWFpbg==:aGk=\x07"].concat());
     }
+    // 2^32 + 1337, which wraps at 32 bits.
+    assert_filters(b"a\x1b]4294968633;File=name=bWFpbg==:aGk=\x07b", b"ab");
 }
 
 #[test]
@@ -629,7 +630,7 @@ fn an_image_for_iterm2_with_long_arguments_is_removed() {
         format!("{start}{arguments}:aGk=\x07")
     };
     assert_passes(image(256).as_bytes());
-    assert_filters(image(257).as_bytes(), b"");
+    assert_filters(format!("a{}b", image(257)).as_bytes(), b"ab");
     assert_filters(b"a\x1b]1337;File=inline=1\x07b", b"ab");
 }
 

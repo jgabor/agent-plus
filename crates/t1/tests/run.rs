@@ -6321,6 +6321,28 @@ fn ap_run_resume_fails_while_another_run_is_active_in_the_directory() {
     );
 }
 
+// spec(PERSIST across harnesses): Under Claude Code and Codex, `ap run --resume` also finds a session that ran in the same host directory when that had another path in the guest, such as before you renamed it and ran `ap build --replace`, and the session goes on at the new path.
+#[test]
+fn ap_run_resume_finds_a_session_of_a_share_that_an_image_s_symlink_led_to() {
+    let scratch = scratch("resume-share-link");
+    let context = scratch.root.join("kept");
+    for dir in ["work", "links/real"] {
+        fs::create_dir_all(context.join(dir)).unwrap();
+    }
+    std::os::unix::fs::symlink("real", context.join("links/to")).unwrap();
+    let agentfile = |destination: &str| {
+        let lines = format!("PERSIST sessions\nADD ./links\nSHARE ./work {destination}\n");
+        fake(&lines)
+    };
+    scratch.build("kept", &agentfile("~/links/to/old"));
+    let first = scratch.run(&["kept", "-p", "say first"]);
+    let led_to = "/home/agent/links/real/old";
+    assert_eq!(string(&first, &["directory"]), led_to, "{first}");
+    scratch.build("kept", &agentfile("~/new"));
+    let resumed = scratch.run(&["--resume", "kept", "-p", "say again"]);
+    resumed_first_in(&resumed, "/home/agent/new");
+}
+
 /// The directory in the store that keeps the persisted state of `agent`.
 fn state(scratch: &Scratch, agent: &str) -> PathBuf {
     scratch.home.join(".local/share/ap/state").join(agent)

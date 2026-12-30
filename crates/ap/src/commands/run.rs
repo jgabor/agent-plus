@@ -3556,23 +3556,23 @@ fn start_image(
     let finds_session = args.resume && ap::adapter::session_resume(harness) == SessionResume::Host;
     // Only a `-` rule and the working directory of the session to resume
     // follow the symlinks in persisted state.
-    let follows = finds_session || files.permissions.iter().any(|rule| !rule.allow);
-    // The image's layers, from the bottom up.
-    let open_image = || -> io::Result<Vec<File>> {
-        let store = ::store::Layers::new(root);
-        (record.layers.iter())
-            .map(|layer| store.open(&layer.digest))
-            .collect()
-    };
+    let denies = files.permissions.iter().any(|rule| !rule.allow);
+    let follows = finds_session || denies;
+    let store = ::store::Layers::new(root);
+    // The image's layers, from the bottom up, each opened as it is reached.
+    let open_layers = || (record.layers.iter()).map(|layer| store.open(&layer.digest));
     let kept: Vec<Option<Symlinks>> = (shares.iter().zip(&roots))
         .map(|(path, opened)| {
             if !(follows && opened.mode.keeps()) {
                 return Ok(None);
             }
             let symlinks = match opened.overlay {
-                true => open_image().and_then(|image| {
-                    Symlinks::home(&opened.host, image.into_iter().map(Ok), path)
-                }),
+                // The boot says which layer it can't read. A `-` rule can't
+                // go without what that layer holds.
+                true => {
+                    let layers = open_layers().filter(|layer| denies || layer.is_ok());
+                    Symlinks::home(&opened.host, layers, path)
+                }
                 false => Symlinks::kept(&opened.host),
             };
             symlinks
@@ -3584,22 +3584,18 @@ fn start_image(
         mount.shows = mount.shows.or(kept.as_ref().map(Shows::Kept));
     }
     // Each guest path at which the session to resume can have run.
-    let looks_in = finds_session
-        .then(|| {
-            let image = open_image()
-                .map_err(|error| fail(format!("can't read the agent's layers: {error}")))?;
-            let resolves = |path: &str| resolves_to(path, &mounts, &image);
-            let guest = started_in.as_ref().map(|(_, guest)| resolves(guest));
-            let directory = resolves(&directory);
-            // Where an earlier share's path leads in this image, and the
-            // path itself, which that run's image may have resolved another
-            // way.
-            let shown_at: Vec<String> = (shown_at.iter())
-                .flat_map(|path| [resolves(path), path.clone()])
-                .collect();
-            Ok(at_each(&directory, guest.as_deref(), &shown_at))
-        })
-        .transpose()?;
+    let looks_in = finds_session.then(|| {
+        // The boot says which layer it can't read.
+        let in_image = |at: &Path| image_symlink(open_layers(), at).ok()?;
+        let resolves = |path: &str| resolves_to(path, &mounts, in_image);
+        let guest = started_in.as_ref().map(|(_, guest)| resolves(guest));
+        // Where an earlier share's path leads in this image, and the path
+        // itself, which that run's image may have resolved another way.
+        let shown_at: Vec<String> = (shown_at.iter())
+            .flat_map(|path| [resolves(path), path.clone()])
+            .collect();
+        at_each(&resolves(&directory), guest.as_deref(), &shown_at)
+    });
     let placed = place_rules(&files.permissions, &[&directory, &own_directory], &mounts)
         .map_err(unreadable)?;
     for (opened, mut rules) in roots.iter_mut().zip(placed) {
@@ -4236,16 +4232,19 @@ fn leads_to(
 
 /// The path by which the harness knows its working directory, the guest path
 /// `directory`: the one its kernel resolves, with each symlink followed that
-/// one of `mounts` shows, or that the image holds where nothing is mounted.
-/// `image` is its layers, from the bottom up. A program that reads a name that
-/// isn't UTF-8 as text has U+FFFD in it too. A path that leads nowhere fails
-/// the run in the guest, whatever this gives for it.
-fn resolves_to(directory: &str, mounts: &[Mount], image: &[File]) -> String {
+/// one of `mounts` shows, or that `in_image` finds where nothing is mounted. A
+/// program that reads a name that isn't UTF-8 as text has U+FFFD in it too. A
+/// path that leads nowhere fails the run in the guest, whatever this gives for
+/// it.
+fn resolves_to(
+    directory: &str,
+    mounts: &[Mount],
+    in_image: impl Fn(&Path) -> Option<PathBuf>,
+) -> String {
     let follow = |path: &str, mounts: &[Mount]| {
         let look = |at: &Path| match serving(at, mounts) {
             Some(_) => symlink_at(at, mounts),
-            // The guest can't start on a layer that can't be read.
-            None => image_symlink(image.iter(), at).ok()?,
+            None => in_image(at),
         };
         leads_to(Path::new(path), look, &mut Targets::new())
             .pop()
@@ -6781,38 +6780,6 @@ mod tests {
         assert_eq!(each("/home/agent", None), ["/home/agent"]);
     }
 
-    /// An image's layer in the new file `path` that holds each of `links`, a
-    /// symlink's path and its target.
-    fn layer(path: &Path, links: &[(&str, &str)]) -> File {
-        let mut file = (File::options().read(true).write(true).create_new(true))
-            .open(path)
-            .unwrap();
-        let dir = || erofs::Dir {
-            mode: 0o755,
-            entries: BTreeMap::new(),
-        };
-        let mut root = dir();
-        for (path, target) in links {
-            let mut names: Vec<&str> = path.split('/').skip(1).collect();
-            let name = names.pop().unwrap();
-            let into = names.into_iter().fold(&mut root, |into, name| {
-                let next =
-                    (into.entries.entry(name.into())).or_insert_with(|| erofs::Node::Dir(dir()));
-                let erofs::Node::Dir(next) = next else {
-                    panic!("{path} is beneath a symlink");
-                };
-                next
-            });
-            let link = erofs::Symlink {
-                mode: 0o777,
-                target: target.as_bytes().to_vec(),
-            };
-            into.entries.insert(name.into(), erofs::Node::Symlink(link));
-        }
-        erofs::write(root, &mut file).unwrap();
-        file
-    }
-
     #[test]
     fn a_working_directory_resolves_through_the_symlinks_in_shares_and_the_image() {
         let root = std::env::temp_dir().join(format!("ap-run-resolves-{}", std::process::id()));
@@ -6826,18 +6793,16 @@ mod tests {
             std::os::unix::fs::symlink(target, root.join(link)).unwrap();
         }
         let work = File::open(&root).unwrap();
-        let image = [layer(
-            &root.join("layer"),
-            &[
-                ("/link", "/data"),
-                ("/home/agent/app/current", "packages/web"),
-                ("/home/agent/into", "work/current"),
-                ("/srv/www", "/var/www"),
-                // Where something is mounted, the guest sees none of these.
-                ("/home/agent/work/repos", "hidden"),
-                ("/tmp/link", "/hidden"),
-            ],
-        )];
+        let image = HashMap::from([
+            ("/link", "/data"),
+            ("/home/agent/app/current", "packages/web"),
+            ("/home/agent/into", "work/current"),
+            ("/srv/www", "/var/www"),
+            // Where something is mounted, the guest sees none of these.
+            ("/home/agent/work/repos", "hidden"),
+            ("/tmp/link", "/hidden"),
+        ]);
+        let in_image = |at: &Path| image.get(at.to_str()?).map(PathBuf::from);
         let mounts = [
             // A symlink of the image's leads to where the guest mounts it.
             Mount {
@@ -6868,7 +6833,7 @@ mod tests {
             ("/link/moved/current", "/data/moved/repos/app"),
             ("/tmp/link", "/tmp/link"),
         ] {
-            assert_eq!(resolves_to(directory, &mounts, &image), real);
+            assert_eq!(resolves_to(directory, &mounts, in_image), real);
         }
         fs::remove_dir_all(&root).unwrap();
     }

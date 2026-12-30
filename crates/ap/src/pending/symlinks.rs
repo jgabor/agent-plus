@@ -128,12 +128,13 @@ impl Symlinks {
 
 /// The target of the symlink that `layers`, an image's from the bottom up,
 /// show at the guest path `path`, if one is there. It reads only the
-/// directories on the way.
+/// directories on the way, and no layer below the one that decides.
 pub fn image_symlink<R: Read + Seek>(
-    layers: impl DoubleEndedIterator<Item = R>,
+    layers: impl DoubleEndedIterator<Item = io::Result<R>>,
     path: &Path,
 ) -> io::Result<Option<PathBuf>> {
-    for mut layer in layers.rev() {
+    for layer in layers.rev() {
+        let mut layer = layer?;
         // The nearest entry to `path` that this layer has, at it or above.
         for at in path.ancestors() {
             let (mut directory, mut link) = (false, None);
@@ -315,10 +316,10 @@ mod tests {
             ("kept", None),
         ] {
             let path = Path::new("/home/agent").join(path);
-            let found = image_symlink(layers.iter_mut(), &path).unwrap();
+            let found = image_symlink(layers.iter_mut().map(Ok), &path).unwrap();
             assert_eq!(found, target.map(PathBuf::from), "{}", path.display());
         }
-        let root = image_symlink(layers.iter_mut(), Path::new("/")).unwrap();
+        let root = image_symlink(layers.iter_mut().map(Ok), Path::new("/")).unwrap();
         assert_eq!(root, None);
     }
 

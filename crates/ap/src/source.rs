@@ -2189,6 +2189,15 @@ impl Tree {
         Ok((data, size))
     }
 
+    /// As much of the `SKILL.md` whose blob is `id` as a reader looks at,
+    /// however large the blob is.
+    pub(crate) fn front(&self, id: &Id) -> io::Result<Vec<u8>> {
+        let len = extensions::skill::MAX_FRONT_MATTER + 1;
+        let start = self.fetched.repository.object_start(id, len);
+        let start = start.map_err(|error| read_failed_limited(error, self.bounded()))?;
+        Ok(start.ok_or_else(|| missing(id))?.data)
+    }
+
     /// All of the blob `id`, for a component that `ap` changes for the
     /// harness, which can make it longer. It takes its size of
     /// [`MAX_COMPONENTS`].

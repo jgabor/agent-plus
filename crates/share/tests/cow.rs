@@ -1134,6 +1134,83 @@ fn a_directory_in_use_is_still_described_once_the_agent_removes_or_replaces_it()
     assert_eq!(guest.size(made, None), Err(ESTALE));
 }
 
+// spec(SHARE): In a copy-on-write share, once the agent removes a directory that a process works in or has open, or renames another over it, the directory lists nothing, and the agent can still change its mode, and its access and modification times, but its change time stays the same.
+#[test]
+fn a_directory_in_use_lists_nothing_and_still_changes_once_the_agent_removes_or_replaces_it() {
+    let tree = Tree::new("cow-removed-dir-changes");
+    for name in ["yours", "replaced"] {
+        fs::create_dir(tree.root.join(name)).unwrap();
+    }
+    let mut guest = Guest::cow(&tree.root, &pending(&tree));
+    let made = guest.mkdir(1, b"made").unwrap();
+    let [yours, replaced] = ["yours", "replaced"].map(|name| guest.walk(name).unwrap());
+    let other = guest.mkdir(1, b"other").unwrap();
+    for name in ["made", "yours"] {
+        assert_eq!(guest.remove(RMDIR, 1, name.as_bytes()), 0);
+    }
+    assert_eq!(guest.rename(1, b"other", 1, b"replaced", 0), 0);
+    // What is at the name now is another directory, and has a file in it.
+    guest.create(other, b"file", 0).unwrap();
+    let again = guest.mkdir(1, b"yours").unwrap();
+    guest.create(again, b"file", 0).unwrap();
+    // The seconds of the access, modification, and change times, then their
+    // nanoseconds, and the mode.
+    let seen = |guest: &mut Guest, node| {
+        let (error, attr) = guest.call(GETATTR, node, &[0; 16]);
+        assert_eq!(error, 0);
+        let long = |at: usize| u64::from_le_bytes(attr[at..at + 8].try_into().unwrap());
+        let word = |at: usize| u32::from_le_bytes(attr[at..at + 4].try_into().unwrap());
+        let seconds = [40, 48, 56].map(long);
+        (seconds, [64, 68, 72].map(word), word(76))
+    };
+    let kept = [other, again].map(|node| seen(&mut guest, node));
+    let host = ["yours", "replaced"].map(|name| tree.root.join(name));
+    let before = host.clone().map(|path| fs::metadata(path).unwrap());
+
+    // As the guest asks for both times. For the time that it is, it sends
+    // that too.
+    const FATTR_ATIME: u32 = 1 << 4;
+    const NOW: u32 = 1 << 7 | 1 << 8;
+    let times = |valid: u32, seconds: [u64; 2], nanoseconds: [u32; 2]| {
+        let mut body = valid.to_le_bytes().to_vec();
+        body.resize(32, 0);
+        body.extend(seconds.map(u64::to_le_bytes).concat());
+        body.resize(56, 0);
+        body.extend(nanoseconds.map(u32::to_le_bytes).concat());
+        body.resize(88, 0);
+        body
+    };
+    for node in [made, yours, replaced] {
+        assert_eq!(guest.list(node), BTreeSet::new());
+        let ([a, m, c], [an, mn, cn], old) = seen(&mut guest, node);
+        let mode = S_IFDIR | 0o711;
+        assert_ne!(old, mode);
+        assert_eq!(guest.setattr(node, FATTR_MODE, 0, 0o711), 0);
+        assert_eq!(seen(&mut guest, node), ([a, m, c], [an, mn, cn], mode));
+        // One of them alone, then both.
+        let body = times(FATTR_ATIME, [1, 2], [3, 4]);
+        assert_eq!(guest.call(SETATTR, node, &body).0, 0);
+        assert_eq!(seen(&mut guest, node), ([1, m, c], [3, mn, cn], mode));
+        let body = times(FATTR_MTIME, [5, 6], [7, 8]);
+        assert_eq!(guest.call(SETATTR, node, &body).0, 0);
+        assert_eq!(seen(&mut guest, node), ([1, 6, c], [3, 8, cn], mode));
+        let body = times(FATTR_ATIME | FATTR_MTIME | NOW, [77, 78], [79, 80]);
+        assert_eq!(guest.call(SETATTR, node, &body).0, 0);
+        assert_eq!(seen(&mut guest, node), ([77, 78, c], [79, 80, cn], mode));
+        assert_eq!(links_of(&mut guest, node), 0);
+        assert_eq!(guest.setattr(node, FATTR_SIZE, 0, 0), EISDIR);
+    }
+    // The other directories, and yours on the host, never change.
+    assert_eq!([other, again].map(|node| seen(&mut guest, node)), kept);
+    for (path, before) in host.iter().zip(before) {
+        let after = fs::metadata(path).unwrap();
+        assert_eq!(
+            (after.mode(), after.mtime()),
+            (before.mode(), before.mtime())
+        );
+    }
+}
+
 #[test]
 fn an_open_for_writing_that_races_your_replacement_of_a_file_it_reads_copies_nothing() {
     let tree = Tree::new("cow-reader-raced");
@@ -2016,6 +2093,22 @@ fn open_directories_stop_at_the_listing_bound() {
         handles.push(guest.opendir(dir).unwrap());
     }
     assert_eq!(guest.opendir(dir), Err(libc::EMFILE));
+}
+
+#[test]
+fn open_removed_directories_stop_at_the_listing_bound() {
+    const BOUND: usize = 1 << 16;
+    let tree = Tree::new("cow-open-removed-dirs");
+    let mut guest = Guest::cow(&tree.root, &pending(&tree));
+    let made = guest.mkdir(1, b"made").unwrap();
+    assert_eq!(guest.remove(RMDIR, 1, b"made"), 0);
+    // Each one counts, though it lists nothing.
+    let opened = (0..=BOUND).map_while(|_| guest.opendir(made).ok());
+    let handles: Vec<_> = opened.collect();
+    assert_eq!(handles.len(), BOUND);
+    assert_eq!(guest.opendir(made), Err(libc::EMFILE));
+    guest.release(handles[0]);
+    assert!(guest.opendir(made).is_ok());
 }
 
 // spec(SHARE): In a copy-on-write share, a file or a directory keeps its inode number, even once the agent changes or renames it.

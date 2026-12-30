@@ -287,7 +287,8 @@ struct Node {
     /// because a handle can still have it open and no record has its mode.
     mode: Option<u32>,
     /// What a directory was when the agent removed it, or renamed another
-    /// over it, because a process can still work in it or have it open.
+    /// over it, because a process can still work in it or have it open, and
+    /// what the agent changed since.
     removed: Option<Box<Removed>>,
 }
 
@@ -298,6 +299,32 @@ struct Removed {
     stat: libc::stat,
     /// The directory, held so that the host gives its inode to no other.
     _held: View,
+}
+
+impl Removed {
+    /// `SETATTR`, which changes only what the guest sees, because the
+    /// directory held can be yours. For a time that is now, the guest sends
+    /// its own, and the server's filter allows it no clock.
+    fn set(&mut self, body: &[u8]) -> Result<(), i32> {
+        let field = |at| u64_at(body, at).ok_or(libc::EINVAL);
+        let word = |at| u32_at(body, at).ok_or(libc::EINVAL);
+        let valid = word(0)?;
+        if valid & FATTR_SIZE != 0 {
+            return Err(libc::EISDIR);
+        }
+        if valid & FATTR_MODE != 0 {
+            self.stat.st_mode = libc::S_IFDIR | word(68)? & PERMISSIONS;
+        }
+        if valid & FATTR_ATIME != 0 {
+            self.stat.st_atime = field(32)? as i64;
+            self.stat.st_atime_nsec = word(56)?.into();
+        }
+        if valid & FATTR_MTIME != 0 {
+            self.stat.st_mtime = field(40)? as i64;
+            self.stat.st_mtime_nsec = word(60)?.into();
+        }
+        Ok(())
+    }
 }
 
 /// One entry of a directory listing.
@@ -323,6 +350,12 @@ enum Handle {
     },
     /// An open directory, listed when it opened.
     Dir { entries: Vec<Dirent> },
+}
+
+/// What an open directory counts towards [`MAX_OPEN_DIR_ENTRIES`], which is
+/// never nothing, though one that the agent removed has no entries.
+fn counted(entries: &[Dirent]) -> usize {
+    entries.len().max(1)
 }
 
 /// Where a share keeps the agent's changes: a pending directory, the tree
@@ -457,7 +490,7 @@ pub(super) struct Cow {
     handles: BTreeMap<u64, Handle>,
     /// Each open file, by its node and its handle.
     open_files: BTreeSet<(u64, u64)>,
-    /// The number of entries held across open `Handle::Dir` handles.
+    /// What the open `Handle::Dir` handles count, as [`counted`] says.
     open_dir_entries: usize,
     /// Each guest lock owner's POSIX locks on each file.
     locks: BTreeMap<LockKey, Locks>,
@@ -2428,8 +2461,7 @@ impl Cow {
                 Ok(attr_out(&self.numbered(stat)?, self.owner))
             }
             Err(libc::ENOENT) => {
-                let found = self.nodes.get(&node);
-                if let Some(removed) = found.and_then(|found| found.removed.as_ref()) {
+                if let Some(removed) = self.removed_dir(node) {
                     return Ok(attr_out(&removed.stat, self.owner));
                 }
                 let open = self.handles_on(node).find_map(|(_, handle)| match handle {
@@ -2443,6 +2475,11 @@ impl Cow {
         }
     }
 
+    /// The directory that `node` was when the agent removed it.
+    fn removed_dir(&self, node: u64) -> Option<&Removed> {
+        self.nodes.get(&node)?.removed.as_deref()
+    }
+
     fn add_handle(&mut self, handle: Handle) -> u64 {
         let id = self.next_handle;
         self.next_handle += 1;
@@ -2450,7 +2487,7 @@ impl Cow {
             Handle::File { node, .. } => {
                 self.open_files.insert((*node, id));
             }
-            Handle::Dir { entries } => self.open_dir_entries += entries.len(),
+            Handle::Dir { entries } => self.open_dir_entries += counted(entries),
         }
         self.handles.insert(id, handle);
         id
@@ -2462,7 +2499,7 @@ impl Cow {
             Some(Handle::File { node, .. }) => {
                 self.open_files.remove(&(node, handle));
             }
-            Some(Handle::Dir { entries }) => self.open_dir_entries -= entries.len(),
+            Some(Handle::Dir { entries }) => self.open_dir_entries -= counted(&entries),
             None => {}
         }
         Ok(Vec::new())
@@ -2590,15 +2627,27 @@ impl Cow {
         Ok(listed.into_values().collect())
     }
 
+    /// Opens a directory, and lists it. One that the agent removed lists
+    /// nothing, not even itself.
     fn opendir(&mut self, node: u64) -> Answer {
-        let path = self.path(node)?;
-        let view = self.view(&path)?;
-        if !view.is_dir()? {
-            return Err(libc::ENOTDIR);
-        }
+        let shown = match self.path(node) {
+            Err(libc::ENOENT) if self.removed_dir(node).is_some() => None,
+            path => {
+                let path = path?;
+                let view = self.view(&path)?;
+                if !view.is_dir()? {
+                    return Err(libc::ENOTDIR);
+                }
+                Some((path, view))
+            }
+        };
         if self.open_dir_entries >= MAX_OPEN_DIR_ENTRIES {
             return Err(libc::EMFILE);
         }
+        let Some((path, view)) = shown else {
+            let entries = Vec::new();
+            return Ok(open_out(self.add_handle(Handle::Dir { entries })));
+        };
         let dot = |name: &[u8], view: &View| -> Result<Dirent, i32> {
             Ok(Dirent {
                 ino: self.attributes(view)?.st_ino,
@@ -3224,7 +3273,14 @@ impl Cow {
             return Err(libc::EPERM);
         }
         let path = match self.path(node) {
-            Err(libc::ENOENT) => return self.setattr_open(node, body),
+            Err(libc::ENOENT) => {
+                let found = self.nodes.get_mut(&node);
+                let Some(removed) = found.and_then(|found| found.removed.as_mut()) else {
+                    return self.setattr_open(node, body);
+                };
+                removed.set(body)?;
+                return Ok(attr_out(&removed.stat, self.owner));
+            }
             path => path?,
         };
         self.copy_up(&path)?;

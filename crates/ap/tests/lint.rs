@@ -16,7 +16,7 @@ use std::str::FromStr;
 
 use common::linted::{
     HIDDEN, MAX_FILE, Scratch, cached, lines, numbered, padded, paragraph, printed, skill_md,
-    snapshot, unreadable_in_hidden,
+    snapshot, unreadable_by_link, unreadable_in_hidden,
 };
 use common::{stderr, stdout};
 
@@ -1548,6 +1548,13 @@ fn lint_escapes_control_characters_and_bidi_overrides_in_source_names() {
             r"Agentfile:2: warning: duplicate-text: line 3 of ./sys\u{1b}[31m\u{202e}tem.md repeats line 1"
         ]
     );
+}
+
+// spec(ap fmt): `ap fmt`, `ap lint`, and `ap check` escape the same characters in the Agentfile's path, and in the directory that you name.
+#[test]
+fn lint_escapes_the_path_that_an_agentfile_links_to() {
+    let scratch = Scratch::new("escape-link");
+    unreadable_by_link(&scratch.root, |dir| scratch.ap_in(dir, &["lint"]));
 }
 
 // spec(ap fmt): `ap fmt`, `ap lint`, and `ap check` escape the same characters in the Agentfile's path, and in the directory that you name.

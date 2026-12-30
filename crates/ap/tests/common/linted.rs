@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 use std::fs;
+use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
@@ -120,6 +121,41 @@ pub fn unreadable_in_hidden(scratch: &Scratch, args: &[&str]) -> PathBuf {
         "{error:?}"
     );
     dir
+}
+
+/// Checks that `ap` shows the directory [`HIDDEN`] in `root` escaped in each
+/// error that stops it from reading an Agentfile that links to a file there.
+/// `ap` runs one command in the directory that it is given, which holds the
+/// link. It returns that directory, and the path of the file as errors show it.
+pub fn unreadable_by_link(root: &Path, ap: impl Fn(&Path) -> Output) -> (PathBuf, String) {
+    let (name, shown) = HIDDEN;
+    let shown = format!("{}/{shown}", root.display());
+    let (link, dir) = (root.join("linked"), root.join(name));
+    let failed = || printed(&ap(&link), 1);
+    fs::create_dir(&link).unwrap();
+    fs::create_dir(&dir).unwrap();
+    fs::write(dir.join("notes"), "AGENT claude\nOS minimal\n").unwrap();
+    symlink(format!("../{name}/notes"), link.join("Agentfile")).unwrap();
+    assert_eq!(
+        failed(),
+        [format!(
+            "ap: Agentfile links to {shown}/notes, but {shown} has no Agentfile that leads there, so copy it instead"
+        )]
+    );
+    symlink("notes", dir.join("Agentfile")).unwrap();
+    fs::write(dir.join("Agentfile.lock"), "NOPE\n").unwrap();
+    let errors = failed();
+    let [error] = &errors[..] else {
+        panic!("{errors:?}");
+    };
+    assert!(
+        error.starts_with(&format!("{shown}/Agentfile.lock:1: ")),
+        "{error:?}"
+    );
+    assert!(!error.contains(['\x1b', '\u{202e}']), "{error:?}");
+    fs::write(dir.join("notes"), b"\xff").unwrap();
+    assert_eq!(failed(), [format!("ap: {shown}/notes isn't UTF-8 text")]);
+    (link, format!("{shown}/notes"))
 }
 
 /// `count` lines, each different, that start with `word`.

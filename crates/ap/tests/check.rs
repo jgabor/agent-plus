@@ -13,7 +13,7 @@ use std::str::FromStr;
 
 use common::linted::{
     HIDDEN, MAX_FILE, Scratch, cached, lines, numbered, padded, paragraph, printed, skill_md,
-    snapshot, unreadable_in_hidden,
+    snapshot, unreadable_by_link, unreadable_in_hidden,
 };
 use common::{mkfifo, open_once_read, stderr};
 
@@ -1430,6 +1430,13 @@ fn check_leaves_out_what_lint_found_among_thousands_of_findings_within_a_bound()
     assert_eq!(repeats, SKILLS * PARAGRAPHS - 1);
     assert!(lint[repeats].starts_with("Agentfile:2: warning: trigger-overlap: compares only "));
     assert_eq!(contract, warnings);
+}
+
+// spec(ap fmt): `ap fmt`, `ap lint`, and `ap check` escape the same characters in the Agentfile's path, and in the directory that you name.
+#[test]
+fn check_escapes_the_path_that_an_agentfile_links_to() {
+    let scratch = Scratch::new("escape-link");
+    unreadable_by_link(&scratch.root, |dir| scratch.ap_in(dir, &["check"]));
 }
 
 // spec(ap fmt): `ap fmt`, `ap lint`, and `ap check` escape the same characters in the Agentfile's path, and in the directory that you name.

@@ -3,7 +3,8 @@ set -eu
 
 # Runs step 12 under another harness (Codex by default, or another harness
 # when sourced with OTHER_HARNESS_HELPERS_ONLY=1). It reads step 12's own
-# text, so a later change to step 12 reaches each harness step too. In step
+# text, and that of `paid.sh`, which step 12 reads from its own directory, so
+# a later change to either reaches each harness step too. In step
 # 12's Agentfile, two lines change: `AGENT` names the harness, and `MODEL`
 # names the cheapest model that harness lists, because `MODEL` passes a name
 # through unchanged, and no name works across harnesses. Its grants change
@@ -24,19 +25,23 @@ run_prompt_for_harness() {
     *) granted=$harness ;;
   esac
   twelve="$(dirname "$0")/12-prompt.sh"
-  sed -e "s/^AGENT claude\$/AGENT $harness/" \
-    -e "s/^printf 'AGENT claude\\\\n/printf 'AGENT $granted\\\\n/" \
-    -e "s|^MODEL .*|MODEL $model|" \
-    -e "s/ANTHROPIC_API_KEY/$key_var/g" \
-    -e "s/Claude Code/$display/g" \
-    "$twelve" >step.sh
+  rewrite() {
+    sed -e "s/^AGENT claude\$/AGENT $harness/" \
+      -e "s/^printf 'AGENT claude\\\\n/printf 'AGENT $granted\\\\n/" \
+      -e "s|^MODEL .*|MODEL $model|" \
+      -e "s/ANTHROPIC_API_KEY/$key_var/g" \
+      -e "s/Claude Code/$display/g" \
+      "$1"
+  }
+  rewrite "$twelve" >step.sh
+  rewrite "$(dirname "$0")/paid.sh" >paid.sh
 
   # Fails unless step 12's text still has the shape the lines above change,
   # so this step can't quietly run Claude Code, a Claude model, or the
   # harness's default model.
   has() {
-    if [ "$(grep -c -e "$1" step.sh)" -ne "$2" ]; then
-      echo "$twelve has changed, so step $step_id can't build on it:" \
+    if [ "$(cat step.sh paid.sh | grep -c -e "$1")" -ne "$2" ]; then
+      echo "$twelve or paid.sh has changed, so step $step_id can't build on it:" \
         "expected $2 lines matching $1" >&2
       exit 1
     fi

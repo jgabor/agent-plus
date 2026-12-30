@@ -333,6 +333,28 @@ fn a_step_gets_a_clean_environment() {
     assert_journey(&root, "pass step 1\njourney 1 of 1\n");
 }
 
+// Only step 29 runs cargo on your host. The one it gets is a toolchain's own,
+// because rustup's finds no toolchain in the step's new home.
+#[cfg(target_os = "linux")]
+#[test]
+fn only_step_29_gets_the_cargo_that_runs_xtask() {
+    let without = "#!/bin/sh\n[ -z \"${CARGO-}\" ]\n";
+    let with = "#!/bin/sh\nset -eu\nPATH=\"${CARGO%/*}:$PATH\"\ncargo --version\nrustc --version\n[ ! -e \"$HOME/.rustup\" ]\n";
+    let root = workspace(
+        "cargo",
+        &format!(
+            "{}{}",
+            step(1, "", "harness/journey/without.sh"),
+            step(29, "1", "harness/journey/with.sh"),
+        ),
+        &[
+            ("harness/journey/without.sh", without),
+            ("harness/journey/with.sh", with),
+        ],
+    );
+    assert_journey(&root, "pass step 1\npass step 29\njourney 2 of 2\n");
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn each_run_starts_clean() {
@@ -1477,11 +1499,9 @@ fn step_23_names_its_opencode_model_without_a_key() {
 fn step_13_fails_when_its_agentfile_names_no_model() {
     let source = scripts();
     let scripts = new_dir("no-model-scripts");
-    fs::copy(
-        source.join("13-other-harness.sh"),
-        scripts.join("13-other-harness.sh"),
-    )
-    .unwrap();
+    for script in ["13-other-harness.sh", "paid.sh"] {
+        fs::copy(source.join(script), scripts.join(script)).unwrap();
+    }
     let twelve = fs::read_to_string(source.join("12-prompt.sh")).unwrap();
     let without: String = twelve
         .lines()

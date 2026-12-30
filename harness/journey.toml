@@ -286,14 +286,22 @@ script = "harness/journey/28-mcp.sh"
 
 [[step]]
 id = 29
-name = "Every other v0.1.0 host passes the steps above"
+name = "A real headless prompt fixes a failing test in this repository, and the fix lands on a branch"
 milestone = "Release"
-needs = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28]
-script = "harness/journey/29-hosts.sh"
+needs = [12]
+script = "harness/journey/29-this-repository.sh"
+spend = true
 
 [[step]]
 id = 30
+name = "Every other v0.1.0 host passes the steps above"
+milestone = "Release"
+needs = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29]
+script = "harness/journey/30-hosts.sh"
+
+[[step]]
+id = 31
 name = "Installed from a release, the README's quick start works as written"
 milestone = "Release"
-needs = [29]
-script = "harness/journey/30-quick-start.sh"
+needs = [30]
+script = "harness/journey/31-quick-start.sh"

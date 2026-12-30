@@ -18,6 +18,7 @@ use std::process::Command;
 
 pub mod adapter;
 pub mod add;
+pub mod app;
 pub mod approval;
 pub mod boot;
 pub mod fetch;

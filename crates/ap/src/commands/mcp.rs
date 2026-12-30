@@ -1,45 +1,21 @@
 //! `ap mcp`, from SPEC.md's `ap mcp` section. It serves MCP to the app that
-//! started it, on its standard input and output, with [`mcp`], as the
-//! guest's built-in MCP server serves it to the agent. Each tool that the
-//! app calls goes to the run's init, over a connection of its own to the
-//! run's socket, as [`ap::runs`] says, and the init carries it out beside
-//! the agent's own.
-//!
-//! One thread reads what the app sends, and answers all but the calls. Each
-//! call has a thread of its own, so none holds up the next message, and a
-//! cancelled one ends as soon as the app says so: `ap mcp` hangs up on its
-//! tool. The run then does nothing for a tool whose turn hadn't come, and
-//! goes on with one that it had started, so no key or button stays pressed.
-//! `ap mcp` reads a tool's whole answer before it writes any of it, so an
-//! app that doesn't read holds up only itself.
-//!
-//! What comes from the run is the guest's, so [`guest::mcp::app_answer`]
-//! reads it as strictly as the init reads its compositor. The first
-//! connection asks whether the run has a desktop at all, and its end is the
-//! run's.
+//! started it, on its standard input and output, as [`ap::app`] says. Each
+//! tool that the app calls goes to the run's init, over a connection of its
+//! own to the run's socket, as [`ap::runs`] says, and the init carries it out
+//! beside the agent's own. The first connection asks whether the run has a
+//! desktop at all, and its end is the run's.
 
 use std::ffi::OsString;
-use std::io::{self, Read, Write};
-use std::net::Shutdown;
-use std::os::unix::net::UnixStream;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::io;
 use std::thread;
 
-use acp::{Error, Id};
+use ap::app::{self, Call};
 use ap::output;
 use ap::runs::{self, End, FromRun};
-use guest::mcp::{app_answer, guest_tool, mcp_carried};
-use mcp::{Carried, Offered};
+use guest::mcp::Carried;
+use guest::protocol::Tool;
 
 use super::exec::connect;
-
-/// The tools that an app gets: those of the desktop.
-const OFFERED: Offered = Offered {
-    computer: true,
-    agents: false,
-};
-/// The most calls that `ap mcp` carries out at once.
-const MAX_CALLS: usize = 16;
 
 /// Reads `ap mcp`'s argument, the run's name.
 pub fn parse(args: &[OsString]) -> Option<String> {
@@ -54,11 +30,12 @@ pub fn parse(args: &[OsString]) -> Option<String> {
 pub fn run(name: &str) -> u8 {
     match attach(name) {
         Ok(()) => {
-            Server {
-                run: name,
-                calls: Mutex::new(Vec::new()),
-            }
-            .serve();
+            app::serve(
+                io::stdin().lock(),
+                output::stdout(),
+                &|call, tool| carry_out(name, call, tool),
+                |error| fail(&format!("can't write to standard output: {error}")),
+            );
             0
         }
         Err(message) => fail(&message),
@@ -90,164 +67,13 @@ fn attach(name: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// What `ap mcp` serves an app with.
-struct Server<'a> {
-    run: &'a str,
-    /// The calls under way.
-    calls: Mutex<Vec<Arc<Call>>>,
-}
-
-/// One of the app's calls.
-struct Call {
-    id: Id,
-    state: Mutex<State>,
-}
-
-#[derive(Default)]
-struct State {
-    cancelled: bool,
-    /// The connection to the run of the tool that it now waits for.
-    tool: Option<UnixStream>,
-}
-
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-impl Server<'_> {
-    /// Serves what comes on standard input, until it ends and each call has
-    /// been answered.
-    fn serve(&self) {
-        thread::scope(|scope| {
-            let mut input = io::stdin().lock();
-            while let Some(line) = control::read_line(&mut input) {
-                let line = match line {
-                    Ok(line) => line,
-                    Err(refusal) => {
-                        let why = format!("a line is longer than {} bytes", acp::MAX_MESSAGE);
-                        say(&mcp::error(&Id::Null, refusal.code(), &why));
-                        continue;
-                    }
-                };
-                match mcp::read_line(&line) {
-                    mcp::Message::Request(request) if request.calls_tool() => {
-                        match self.begin(request.id.clone()) {
-                            Some(call) => {
-                                scope.spawn(move || self.answer(&call, &request));
-                            }
-                            None => {
-                                let why = format!("{MAX_CALLS} calls are under way already");
-                                say(&mcp::error(&request.id, Error::INTERNAL, &why));
-                            }
-                        }
-                    }
-                    mcp::Message::Request(request) => {
-                        say(request.answer(OFFERED, &|_| Err(String::new())).json());
-                    }
-                    mcp::Message::Answered(answer) => say(answer.json()),
-                    mcp::Message::Cancelled(id) => self.cancel(&id),
-                    mcp::Message::Quiet => {}
-                }
-            }
-        });
+/// Has the run `name` carry out `tool` for `call`.
+fn carry_out(name: &str, call: &Call, tool: &Tool) -> Result<Carried, String> {
+    let failed = |error: io::Error| format!("can't ask run {name}: {error}");
+    let (_, mut stream) = connect(name)?;
+    if !call.waits_for(&stream).map_err(failed)? {
+        return Err("the call was cancelled".to_owned());
     }
-
-    /// Takes one more call, unless too many are under way.
-    fn begin(&self, id: Id) -> Option<Arc<Call>> {
-        let mut calls = lock(&self.calls);
-        (calls.len() < MAX_CALLS).then(|| {
-            let call = Arc::new(Call {
-                id,
-                state: Mutex::default(),
-            });
-            calls.push(Arc::clone(&call));
-            call
-        })
-    }
-
-    /// Answers `call`, which is `request`, unless the app cancels it first.
-    fn answer(&self, call: &Arc<Call>, request: &mcp::Request) {
-        let answer = request.answer(OFFERED, &|tool| self.carry_out(call, tool));
-        // The call counts as under way until its answer can be written, so
-        // an app that doesn't read has no more answers kept for it than
-        // calls. It stops counting before the app can have read the answer.
-        let stdout = output::stdout().lock();
-        lock(&self.calls).retain(|other| !Arc::ptr_eq(other, call));
-        if !lock(&call.state).cancelled {
-            say_on(stdout, answer.json());
-        }
-    }
-
-    /// Cancels the calls with this ID, if any is under way.
-    fn cancel(&self, id: &Id) {
-        for call in lock(&self.calls).iter().filter(|call| call.id == *id) {
-            let mut state = lock(&call.state);
-            state.cancelled = true;
-            if let Some(tool) = state.tool.take() {
-                let _ = tool.shutdown(Shutdown::Both);
-            }
-        }
-    }
-
-    /// Has the run carry out `tool` for `call`.
-    fn carry_out(&self, call: &Call, tool: &mcp::Tool) -> Result<Carried, String> {
-        let tool = guest_tool(tool);
-        let failed = |error: io::Error| format!("can't ask run {}: {error}", self.run);
-        let (_, mut stream) = connect(self.run)?;
-        {
-            let mut state = lock(&call.state);
-            if state.cancelled {
-                return Err("the call was cancelled".to_owned());
-            }
-            state.tool = Some(stream.try_clone().map_err(failed)?);
-        }
-        runs::send_tool(&mut stream, &tool).map_err(failed)?;
-        let mut answer = Answer {
-            stream,
-            part: io::Cursor::default(),
-        };
-        app_answer(&mut answer, &tool).map(mcp_carried)
-    }
-}
-
-/// Sends the app `message`, on a line of its own.
-fn say(message: &str) {
-    say_on(output::stdout().lock(), message);
-}
-
-/// Sends the app `message` on `stdout`, as [`say`] does. An app that takes no
-/// more ends `ap mcp`.
-fn say_on(mut stdout: io::StdoutLock, message: &str) {
-    let written = (stdout.write_all(message.as_bytes()))
-        .and_then(|()| stdout.write_all(b"\n"))
-        .and_then(|()| stdout.flush());
-    if let Err(error) = written {
-        fail(&format!("can't write to standard output: {error}"));
-    }
-}
-
-/// What the run answers a tool with, which comes as a command's output.
-struct Answer {
-    stream: UnixStream,
-    /// The last message of it, and how far it was read.
-    part: io::Cursor<Vec<u8>>,
-}
-
-impl Read for Answer {
-    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
-        if self.part.position() == self.part.get_ref().len() as u64 {
-            match runs::read_from_run(&mut self.stream)? {
-                Some(FromRun::Stdout(part)) if !part.is_empty() => {
-                    self.part = io::Cursor::new(part);
-                }
-                Some(FromRun::End(End::Exited(0))) => return Ok(0),
-                Some(FromRun::End(End::Failed(_, reason))) => {
-                    return Err(io::Error::other(reason));
-                }
-                None => return Err(io::Error::other("the run hung up")),
-                _ => return Err(io::ErrorKind::InvalidData.into()),
-            }
-        }
-        self.part.read(buffer)
-    }
+    runs::send_tool(&mut stream, tool).map_err(failed)?;
+    app::read_answer(stream, tool)
 }

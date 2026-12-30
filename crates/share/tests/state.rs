@@ -645,12 +645,14 @@ fn a_removed_file_that_is_open_shows_the_mode_the_other_server_gave_it() {
     let mut two = serve(&dir);
     let made = one.mkdir(1, b"dir").unwrap();
     let names = ["removed", "replaced", "mine", "over"];
-    let mut open: Vec<_> = (names.iter())
-        .map(|name| one.create(1, name.as_bytes(), 0).unwrap().0)
+    let files = names.map(|name| (1, name)).into_iter();
+    let open: Vec<_> = (files.chain([(made, "beneath")]))
+        .map(|(parent, name)| {
+            let (node, handle) = one.create(parent, name.as_bytes(), 0).unwrap();
+            one.write(handle, 0, name.as_bytes()).unwrap();
+            (node, one.inode(node), name.len() as u64)
+        })
         .collect();
-    open.push(one.create(made, b"beneath", 0).unwrap().0);
-    let open = open.into_iter().map(|node| (node, one.inode(node)));
-    let open: Vec<_> = open.collect();
     write_new(&mut one, 1, b"other", b"");
     write_new(&mut one, 1, b"last", b"");
     for path in names.into_iter().chain(["dir/beneath"]) {
@@ -669,9 +671,10 @@ fn a_removed_file_that_is_open_shows_the_mode_the_other_server_gave_it() {
     // This one takes these away itself.
     assert_eq!(one.remove(UNLINK, 1, b"mine"), 0);
     assert_eq!(one.rename(1, b"last", 1, b"over", 0), 0);
-    for (node, inode) in open {
-        let seen = (mode_of(&mut one, node), one.inode(node));
-        assert_eq!(seen, (S_IFREG | 0o600, inode), "{node}");
+    for (node, inode, size) in open {
+        assert_eq!(mode_of(&mut one, node), S_IFREG | 0o600, "{node}");
+        assert_eq!(one.inode(node), inode);
+        assert_eq!(size_of(&mut one, node, None), Ok(size));
     }
 }
 

@@ -940,18 +940,6 @@ fn a_reader_of_a_file_you_replaced_with_another_file_reads_the_file_it_opened() 
     assert_eq!(guest.lock(SETLK, reader, 10, F_RDLCK, 0).0, ENOENT);
 }
 
-/// The size the guest sees of `node`: by itself, as an `fstat` or a `stat`
-/// asks, or by `handle`, as the guest's kernel asks before a read.
-fn size_of(guest: &mut Guest, node: u64, handle: Option<u64>) -> Result<u64, i32> {
-    // `struct fuse_getattr_in`, with `FUSE_GETATTR_FH` for a handle.
-    let mut body = u64::from(handle.is_some()).to_le_bytes().to_vec();
-    body.extend(handle.unwrap_or(0).to_le_bytes());
-    match guest.call(GETATTR, node, &body) {
-        (0, attr) => Ok(u64::from_le_bytes(attr[24..32].try_into().unwrap())),
-        (error, _) => Err(error),
-    }
-}
-
 // spec(SHARE): In a copy-on-write share, when you remove a file that the agent has open for reading, the agent keeps reading the file it opened.
 // spec(SHARE): In a copy-on-write share, `fstat` on a file that the agent has open for reading, and hasn't written, describes the file it opened, after you replace or remove that file.
 // spec(SHARE): In a copy-on-write share, once you replace or remove a file that the agent has open for reading, and hasn't written, changing its mode or times through the open file fails.

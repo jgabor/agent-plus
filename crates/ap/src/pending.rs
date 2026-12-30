@@ -537,6 +537,41 @@ fn openat2(_directory: i32, _name: &CStr, _flags: i32, _resolve: u64) -> io::Res
     Err(crate::not_on_macos())
 }
 
+/// Opens `path` beneath `root` with `flags`, or `None` if nothing is there
+/// that a path with no symlink in it reaches. A name too long for the
+/// filesystem is no entry of it. A path too long for one call is opened in
+/// parts, so that what is there, or a symlink beyond the first part, is found
+/// too. A symlink at the end opens as itself, with [`O_PATH`].
+fn open_in(root: &OwnedFd, path: &[u8], flags: i32) -> io::Result<Option<OwnedFd>> {
+    let open = |dir: &OwnedFd, path: &[u8], flags: i32| {
+        let name = CString::new(path).map_err(io::Error::other)?;
+        match openat2(dir.as_raw_fd(), &name, flags | libc::O_NOFOLLOW, BENEATH) {
+            Ok(fd) => Ok(Some(fd)),
+            Err(error) => match error.raw_os_error() {
+                Some(
+                    libc::ENOENT | libc::ENOTDIR | libc::ELOOP | libc::EXDEV | libc::ENAMETOOLONG,
+                ) => Ok(None),
+                _ => Err(error),
+            },
+        }
+    };
+    let (mut above, mut path) = (None, path);
+    while path.len() >= PATH_MAX {
+        let (first, rest) = split(&path[..PATH_MAX]);
+        let dir = open(
+            above.as_ref().unwrap_or(root),
+            first,
+            O_PATH | libc::O_DIRECTORY,
+        )?;
+        if dir.is_none() {
+            return Ok(None);
+        }
+        above = dir;
+        path = &path[PATH_MAX - rest.len()..];
+    }
+    open(above.as_ref().unwrap_or(root), path, flags)
+}
+
 /// Your files in a share, each reached beneath the share's root and never
 /// through a symlink.
 #[derive(Default)]
@@ -577,45 +612,13 @@ impl Host {
         }
     }
 
-    /// Opens `path` with `flags`, or `None` if you have nothing there that
-    /// a path with no symlink in it reaches. A name too long for your
-    /// filesystem is no entry of yours. A path too long for one call is
-    /// opened in parts, so that a symlink beyond the first is found too.
+    /// Opens `path` with `flags`, or `None` if you have nothing there, as
+    /// [`open_in`] says.
     fn open(&self, path: &[u8], flags: i32) -> io::Result<Option<OwnedFd>> {
-        let Some(root) = &self.root else {
-            return Ok(None);
-        };
-        let open = |dir: &OwnedFd, path: &[u8], flags: i32| {
-            let name = CString::new(path).map_err(io::Error::other)?;
-            match openat2(dir.as_raw_fd(), &name, flags | libc::O_NOFOLLOW, BENEATH) {
-                Ok(fd) => Ok(Some(fd)),
-                Err(error) => match error.raw_os_error() {
-                    Some(
-                        libc::ENOENT
-                        | libc::ENOTDIR
-                        | libc::ELOOP
-                        | libc::EXDEV
-                        | libc::ENAMETOOLONG,
-                    ) => Ok(None),
-                    _ => Err(error),
-                },
-            }
-        };
-        let (mut above, mut path) = (None, path);
-        while path.len() >= PATH_MAX {
-            let (first, rest) = split(&path[..PATH_MAX]);
-            let dir = open(
-                above.as_ref().unwrap_or(root),
-                first,
-                O_PATH | libc::O_DIRECTORY,
-            )?;
-            if dir.is_none() {
-                return Ok(None);
-            }
-            above = dir;
-            path = &path[PATH_MAX - rest.len()..];
+        match &self.root {
+            Some(root) => open_in(root, path, flags),
+            None => Ok(None),
         }
-        open(above.as_ref().unwrap_or(root), path, flags)
     }
 
     /// Whether `path`, where the agent wrote a file or symlink, is too long

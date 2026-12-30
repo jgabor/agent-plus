@@ -368,23 +368,26 @@ fn a_whiteout_rename_leaves_a_whiteout_and_an_exchange_trades_places() {
     plain(&dir);
 }
 
+// spec(PERSIST): In persisted state, a run can give a file or a directory the owner it already has, which changes nothing, even after that run removes it or renames another over it while a process works in the directory or has the file open.
 #[test]
 fn a_file_takes_the_owner_it_has_and_no_other() {
     let dir = state("owner");
     let mut guest = serve(&dir);
-    let (file, _) = guest.create(1, b"file", 0).unwrap();
-    assert_eq!(chown(&mut guest, file, AGENT, AGENT), 0);
-    assert_eq!(chown(&mut guest, file, 0, AGENT), EPERM);
-    assert_eq!(chown(&mut guest, file, AGENT, 0), EPERM);
-}
-
-// spec(PERSIST): In persisted state, the agent can give a file or a directory the owner it already has, which changes nothing, even after it removes it or renames another over it while a process works in the directory or has the file open.
-#[test]
-fn a_removed_file_or_directory_in_use_takes_the_owner_it_has_and_no_other() {
-    let dir = state("removed-owner");
-    let mut guest = serve(&dir);
+    let check = |guest: &mut Guest, node| {
+        let before = guest.call(GETATTR, node, &[0; 16]);
+        assert_eq!(before.0, 0);
+        assert_eq!(chown(guest, node, AGENT, AGENT), 0);
+        assert_eq!(chown(guest, node, 0, AGENT), EPERM);
+        assert_eq!(chown(guest, node, AGENT, 0), EPERM);
+        assert_eq!(guest.call(GETATTR, node, &[0; 16]), before);
+    };
+    // The share's root, before anything in it has a record.
+    check(&mut guest, 1);
     let files = [b"file", b"over"].map(|name| guest.create(1, name, 0).unwrap().0);
     let dirs = [b"work", b"into"].map(|name| guest.mkdir(1, name).unwrap());
+    for node in files.into_iter().chain(dirs) {
+        check(&mut guest, node);
+    }
     write_new(&mut guest, 1, b"new", b"");
     guest.mkdir(1, b"sub").unwrap();
     assert_eq!(guest.remove(UNLINK, 1, b"file"), 0);
@@ -392,12 +395,7 @@ fn a_removed_file_or_directory_in_use_takes_the_owner_it_has_and_no_other() {
     assert_eq!(guest.rename(1, b"new", 1, b"over", 0), 0);
     assert_eq!(guest.rename(1, b"sub", 1, b"into", 0), 0);
     for node in files.into_iter().chain(dirs) {
-        let before = guest.call(GETATTR, node, &[0; 16]);
-        assert_eq!(before.0, 0);
-        assert_eq!(chown(&mut guest, node, AGENT, AGENT), 0);
-        assert_eq!(chown(&mut guest, node, 0, AGENT), EPERM);
-        assert_eq!(chown(&mut guest, node, AGENT, 0), EPERM);
-        assert_eq!(guest.call(GETATTR, node, &[0; 16]), before);
+        check(&mut guest, node);
     }
 }
 

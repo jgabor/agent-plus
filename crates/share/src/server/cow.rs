@@ -3271,8 +3271,14 @@ impl Cow {
         let field = |at| u64_at(body, at).ok_or(libc::EINVAL);
         let word = |at| u32_at(body, at).ok_or(libc::EINVAL);
         let valid = word(0)?;
-        if valid & (FATTR_UID | FATTR_GID) != 0 && !self.keeps_owner(node, valid, body)? {
-            return Err(libc::EPERM);
+        let times = FATTR_ATIME | FATTR_MTIME | FATTR_ATIME_NOW | FATTR_MTIME_NOW;
+        if valid & (FATTR_UID | FATTR_GID) != 0 {
+            if !self.keeps_owner(node, valid, body)? {
+                return Err(libc::EPERM);
+            }
+            if valid & (FATTR_SIZE | FATTR_MODE | times) == 0 {
+                return self.getattr(node);
+            }
         }
         let path = match self.path(node) {
             Err(libc::ENOENT) => {
@@ -3314,7 +3320,6 @@ impl Cow {
                 self.set(&path, changed)?;
             }
         }
-        let times = FATTR_ATIME | FATTR_MTIME | FATTR_ATIME_NOW | FATTR_MTIME_NOW;
         if valid & times != 0 {
             let access = time(valid, FATTR_ATIME, FATTR_ATIME_NOW, field(32)?, word(56)?);
             let modify = time(valid, FATTR_MTIME, FATTR_MTIME_NOW, field(40)?, word(60)?);

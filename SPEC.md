@@ -722,7 +722,11 @@ directory) and writes an image into the local store.
   sets on rxvt-unicode could make that question unreadable. Any OSC 7770 or
   7777 is removed too, except the queries `7770;?` and `7777;?` that BEL or
   `ESC \` ends, because the font size it sets on mintty could make that question
-  unreadable. Any OSC 720 or 721 is removed too, because the scrolling it does
+  unreadable. Any OSC 60 is removed too, except the query that BEL or `ESC \`
+  ends right after the `60`, because the font and size it sets on Contour could
+  make that question unreadable. An OSC that starts with a character past ASCII
+  is removed too, because Contour can read that character as the OSC's number,
+  such as 60. Any OSC 720 or 721 is removed too, because the scrolling it does
   on rxvt-unicode could move that question out of view. Any OSC from 5379 to
   5383 is removed too, because mlterm takes its own commands from them, such as
   one that scrolls that question out of view. DECDMAC is removed too, because

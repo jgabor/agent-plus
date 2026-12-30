@@ -12,11 +12,13 @@
 //! It keeps the terminal in UTF-8, by removing every `ESC %` sequence except
 //! `ESC % G`, because some of them select another coding system, and every OSC
 //! 701 except a query that BEL or `ESC \` ends, because mintty and rxvt-unicode
-//! take a locale from it. It removes every OSC 50, 710, 7770, and 7777 but such
-//! a query too, because xterm and rxvt-unicode take a font from the first two,
-//! and mintty a font size from the others, which could hide a question of
-//! `ap`'s. So could the scrolling that OSC 720 and 721 do on rxvt-unicode, so it
-//! removes both, and OSC 5379 to 5383, which mlterm takes its own commands from.
+//! take a locale from it. It removes every OSC 50, 60, 710, 7770, and 7777 but
+//! such a query too, because xterm and rxvt-unicode take a font from 50 and 710,
+//! Contour a font and its size from 60, and mintty a font size from the others,
+//! which could hide a question of `ap`'s. So could the scrolling that OSC 720
+//! and 721 do on rxvt-unicode, so it removes both, and OSC 5379 to 5383, which
+//! mlterm takes its own commands from. It removes any OSC that starts with a
+//! character past ASCII, which Contour can read as one of these codes.
 //! It removes DECDMAC, because a macro can hold any of these in hexadecimal.
 //! It removes ENQ, CSI 1337 n, and DCS 1000 p and 2000 p, which some terminals
 //! reply to with text that no sequence frames, so that it looks typed, and
@@ -217,7 +219,7 @@ impl Filter {
         if byte == ESC {
             if matches!(self.state, State::Removing) {
                 self.state = State::RemovingEscape;
-            } else if (self.state == State::Query && self.held.ends_with(b"?"))
+            } else if (matches!(self.state, State::Osc | State::Query) && is_query(&self.held))
                 || (self.state == State::Image && names_nothing(&self.held))
                 || matches!(self.state, State::Payload | State::DcsBody)
             {
@@ -338,7 +340,10 @@ impl Filter {
             }
             return;
         }
-        if byte.is_ascii_digit() && is_interrupted(&self.held) {
+        // Contour takes the code of an OSC with no digits from its first byte, as
+        // a signed number that it negates, so 0xC4 is 60 and 0xCC is 52.
+        let starts_past_ascii = !byte.is_ascii() && is_empty_osc(&self.held);
+        if starts_past_ascii || (byte.is_ascii_digit() && is_interrupted(&self.held)) {
             self.remove(out);
             return;
         }
@@ -350,7 +355,7 @@ impl Filter {
         }
         if is_removed(&self.held) {
             self.remove_from(byte, out);
-        } else if matches!(code(&self.held), 50 | 701 | 710 | 7770 | 7777) {
+        } else if matches!(code(&self.held), 50 | 60 | 701 | 710 | 7770 | 7777) {
             self.state = State::Query;
             self.query(byte, out);
         } else if byte == b';' && code(&self.held) == 1337 {
@@ -381,14 +386,15 @@ impl Filter {
     }
 
     /// Passes only a query, once BEL or `ESC \` ends it, because more after the
-    /// `?` could set what it asks for. mintty reads on past an 8-bit ST.
+    /// query could set what it asks for. mintty reads on past an 8-bit ST.
     fn query(&mut self, byte: u8, out: &mut Vec<u8>) {
         match (self.held.last(), byte) {
-            (Some(b'0'..=b'9'), b';') | (Some(b';'), b'?') => self.held.push(byte),
-            (Some(b'?'), BEL) => {
+            (_, BEL) if is_query(&self.held) => {
                 self.held.push(byte);
                 self.pass(out);
             }
+            (Some(b'0'..=b'9'), b';') if code(&self.held) != 60 => self.held.push(byte),
+            (Some(b';'), b'?') => self.held.push(byte),
             _ => self.remove_from(byte, out),
         }
     }
@@ -570,6 +576,16 @@ fn is_removed(held: &[u8]) -> bool {
     padded || matches!(code(held), 21 | 52 | 720 | 721 | 5379..=5383 | 5522)
 }
 
+/// Whether a whole query is held, but for its end. Every one ends in `?` but
+/// OSC 60, which Contour and xterm take as a query when nothing follows it.
+fn is_query(held: &[u8]) -> bool {
+    match held.last() {
+        Some(b'?') => true,
+        Some(b'0'..=b'9') => code(held) == 60 && !is_removed(held),
+        _ => false,
+    }
+}
+
 /// Whether `byte` goes on with the code. st reads the code with `atoi`, which
 /// takes spaces and then one sign before the digits.
 fn is_in_code(held: &[u8], byte: u8) -> bool {
@@ -588,12 +604,13 @@ fn is_interrupted(held: &[u8]) -> bool {
         .any(|byte| !byte.is_ascii_digit())
 }
 
-/// The code as a terminal's 32-bit integer holds it, which wraps when the
-/// digits are too many, and so can be a removed code after all.
-fn code(held: &[u8]) -> u32 {
+/// The code as a terminal's integer holds it, which wraps when the digits are
+/// too many, and so can be a removed code after all. Contour 0.8.0 and older
+/// keep 16 bits of it, and what wraps at 32 bits is the same in those.
+fn code(held: &[u8]) -> u16 {
     let digits = held.iter().filter(|byte| byte.is_ascii_digit());
-    let code = digits.fold(0u32, |code, digit| {
-        code.wrapping_mul(10).wrapping_add(u32::from(digit - b'0'))
+    let code = digits.fold(0u16, |code, digit| {
+        code.wrapping_mul(10).wrapping_add(u16::from(digit - b'0'))
     });
     if held.contains(&b'-') {
         code.wrapping_neg()

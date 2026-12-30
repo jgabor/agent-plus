@@ -757,7 +757,10 @@ directory) and writes an image into the local store.
   too, because kitty 0.48.2 and older can answer it with text that the guest
   chose, such as a command for your shell. Any OSC 20 is removed too, because
   mlterm and rxvt-unicode take a background picture from it, and would open the
-  file or pipe that it names on your machine. An image for kitty (an APC that
+  file or pipe that it names on your machine. Any CSI that ends in `i` is
+  removed too, because it can save your screen to a new file on mlterm and
+  xterm, and can make rxvt-unicode send that question to a print command instead
+  of showing it. An image for kitty (an APC that
   starts with `G`) is removed if its `t` key has any value but `d`, because
   your terminal would open the file or shared memory that the image names on
   your machine, and could delete it. An image is removed too if a key isn't one

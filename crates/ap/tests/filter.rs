@@ -1057,6 +1057,21 @@ fn a_background_picture_is_removed() {
     assert_passes(b"\x1b]2;/tmp/pipe\x07\x1b]200;/tmp/pipe\x07\x1b]120;/tmp/pipe\x07");
 }
 
+// spec(Run): Any CSI that ends in `i` is removed too, because it can save your screen to a new file on mlterm and xterm, and can make rxvt-unicode send that question to a print command instead of showing it.
+#[test]
+fn a_command_to_print_is_removed() {
+    // rxvt-unicode ignores what is between the parameters and the `i`.
+    for body in [
+        "", "0", "1", "4", "5", "05", "10", "11", "5;1", "?", "?1", "?4", "?5", "?10", "?11", ">5",
+        "5 ", "5$", "5\n", "\x7f5",
+    ] {
+        for introducer in ["\x1b[", "\u{9b}"] {
+            assert_filters(format!("a{introducer}{body}ib").as_bytes(), b"ab");
+        }
+    }
+    assert_passes(b"\x1b[5I\x1b[5mi\x1b[?5h\x1bi");
+}
+
 // spec(Run): ENQ (0x05), `CSI 1337 n`, `DCS 1000 p`, and `DCS 2000 p` are removed, because some terminals, such as PuTTY and iTerm2, reply to them with text that looks typed, which could answer that question.
 #[test]
 fn a_query_whose_reply_looks_typed_is_removed_wherever_it_is() {
@@ -1421,7 +1436,8 @@ fn sixel_graphics_and_other_lookalikes_pass() {
 }
 
 /// What the filter removes after an 8-bit introducer. A CSI ends by itself.
-const REMOVED: [(u8, &str); 30] = [
+const REMOVED: [(u8, &str); 31] = [
+    (0x9b, "5i"),
     (0x9b, "?38h"),
     (0x9b, "20t"),
     (0x9b, "21t"),

@@ -910,6 +910,166 @@ fn an_antigravity_plugin_s_hook_after_a_tool_runs_after_one_that_failed() {
     }
 }
 
+// spec(PLUGIN across harnesses): The matcher of a `PreToolUse`, `PermissionRequest`, or `PostToolUse` hook from a Claude Code plugin keeps what it has for Codex, and gets Codex's names for the tools that it matches in Claude Code, unless it matches them already.
+// spec(PLUGIN across harnesses): They are `apply_patch` for `Edit`, `Write`, and `MultiEdit`, `spawn_agent` and `collaborationspawn_agent` for `Agent` and `Task`, and `webrun` for `WebFetch` and `WebSearch`.
+// spec(PLUGIN across harnesses): For Claude Code, the matcher of a Codex plugin's hook on one of those events gets `Edit` and `Write` for `apply_patch`, `Agent` for `spawn_agent` and `collaborationspawn_agent`, and `WebFetch` and `WebSearch` for `webrun` in the same way.
+// spec(PLUGIN across harnesses): So `Bash`, `Edit|Write`, and a matcher for the tools of MCP servers, which have one name in both, stay as written with no build warning.
+// spec(PLUGIN across harnesses): Each other tool or part that such a matcher names, and that `ap` knows no tool for in the harness, stays in it and gets a build warning that names it, such as `Read` for Codex, which reads files with commands, or `update_plan` for Claude Code, because a hook for it may never run.
+// spec(PLUGIN across harnesses): Such a matcher for `Glob`, `Grep`, or `webrun` gets the same build warning as one from an Antigravity plugin.
+// spec(PLUGIN across harnesses): Where one harness reads such a matcher as a list of whole names and the other as a regular expression, `ap` writes it so that it matches the same names, such as `Bash|Read` for `Bash, Read`, which Codex reads as a regular expression.
+#[test]
+fn a_hook_on_a_tool_that_the_other_harness_names_differently_is_not_lost_in_silence() {
+    // Each matcher, the one it becomes, and the tools that get a warning.
+    type Case<'a> = (&'a str, &'a str, &'a [&'a str]);
+    let to_codex: &[Case] = &[
+        ("Read", "Read", &["Read"]),
+        ("Glob|Grep", "Glob|Grep", &["Glob", "Grep"]),
+        ("NotebookEdit", "NotebookEdit", &["NotebookEdit"]),
+        ("Skill", "Skill", &["Skill"]),
+        ("Bash|Read", "Bash|Read", &["Read"]),
+        // What works in both stays as written.
+        ("Bash", "Bash", &[]),
+        ("^Bash$", "^Bash$", &[]),
+        ("Edit|Write", "Edit|Write", &[]),
+        ("^(Edit|Write)$", "^(Edit|Write)$", &[]),
+        ("apply_patch", "apply_patch", &[]),
+        ("", "", &[]),
+        ("*", "*", &[]),
+        (".*", ".*", &[]),
+        ("Read|.*", "Read|.*", &[]),
+        ("mcp__github__get", "mcp__github__get", &[]),
+        ("^mcp__.*__(get|put)", "^mcp__.*__(get|put)", &[]),
+        ("mcp.*", "mcp.*", &[]),
+        // Codex's names for the same tools.
+        ("MultiEdit", "MultiEdit|apply_patch", &[]),
+        ("Edit|MultiEdit", "Edit|MultiEdit", &[]),
+        ("Agent", "Agent|collaborationspawn_agent", &[]),
+        ("Task", "Task|spawn_agent|collaborationspawn_agent", &[]),
+        (
+            "WebFetch|WebSearch",
+            "WebFetch|WebSearch|webrun",
+            &["webrun"],
+        ),
+        ("Web.*", "Web.*|^(webrun)$", &["webrun"]),
+        // Codex reads a list with a comma as a regular expression.
+        ("Bash, Read", "Bash|Read", &["Read"]),
+        ("Bash,Agent", "Bash|Agent|collaborationspawn_agent", &[]),
+        // A part that `ap` can't read may still match a tool of Codex's.
+        (
+            "Web(Fetch|Search)",
+            "Web(Fetch|Search)",
+            &["Web(Fetch|Search)"],
+        ),
+    ];
+    let to_claude: &[Case] = &[
+        ("apply_patch", "apply_patch|Edit|Write", &[]),
+        ("^apply_patch$", "^apply_patch$|^(Edit|Write)$", &[]),
+        ("Bash|apply_patch", "Bash|apply_patch|Edit|Write", &[]),
+        // Codex runs a hook on either name for every `apply_patch`.
+        ("Edit", "Edit|Write", &[]),
+        ("spawn_agent", "spawn_agent|Agent", &[]),
+        (
+            "collaborationspawn_agent",
+            "collaborationspawn_agent|Agent",
+            &[],
+        ),
+        ("webrun", "webrun|WebFetch|WebSearch", &[]),
+        ("update_plan", "update_plan", &["update_plan"]),
+        ("Bash", "Bash", &[]),
+        ("Edit|Write", "Edit|Write", &[]),
+        ("Bash|Read", "Bash|Read", &[]),
+        ("Grep", "Grep", &["Grep"]),
+        ("Agent", "Agent", &[]),
+        ("", "", &[]),
+        ("*", "*", &[]),
+        ("mcp__github__.*", "mcp__github__.*", &[]),
+        // Claude Code reads this as one whole name, and Codex doesn't.
+        ("mcp__my-server", "(mcp__my-server)", &[]),
+    ];
+    let [claude, codex] = hook_folders();
+    let directions = [
+        (".claude-plugin", codex, to_codex),
+        (".codex-plugin", claude, to_claude),
+    ];
+    for (manifest, (agent, harness, at, _), cases) in directions {
+        let scratch = Scratch::new(&format!("plugin-tool-names{manifest}"));
+        let line = "PLUGIN ./tools";
+        let dir = scratch.project("notes", &format!("AGENT {agent}\nOS minimal\n{line}\n"));
+        let tools = dir.join("tools");
+        for folder in [manifest, "hooks"] {
+            fs::create_dir_all(tools.join(folder)).unwrap();
+        }
+        let manifest = tools.join(manifest).join("plugin.json");
+        fs::write(manifest, "{\"name\": \"tools\"}\n").unwrap();
+        let hooks = |matchers: &[&str]| {
+            let groups: Vec<String> = (matchers.iter())
+                .map(|matcher| {
+                    format!(
+                        "{{\"matcher\": \"{matcher}\", \"hooks\": [{{\"type\": \"command\", \
+                         \"command\": \"true\"}}]}}"
+                    )
+                })
+                .collect();
+            let groups = groups.join(", ");
+            let events = [
+                "PreToolUse",
+                "PermissionRequest",
+                "PostToolUse",
+                "SessionStart",
+            ]
+            .map(|event| format!("\"{event}\": [{groups}]"));
+            format!("{{\"hooks\": {{{}}}}}", events.join(", "))
+        };
+        let written: Vec<&str> = cases.iter().map(|(matcher, ..)| *matcher).collect();
+        fs::write(tools.join("hooks/hooks.json"), hooks(&written)).unwrap();
+
+        let output = scratch.ap(&dir, &["build"]);
+        assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+        // One warning for each tool and event, though two matchers have it.
+        // None for `SessionStart`, whose matcher names no tool.
+        let mut warned: Vec<&str> = Vec::new();
+        for tool in cases.iter().flat_map(|(.., tools)| *tools) {
+            if !warned.contains(tool) {
+                warned.push(tool);
+            }
+        }
+        let expected: String = ["PreToolUse", "PermissionRequest", "PostToolUse"]
+            .iter()
+            .flat_map(|event| warned.iter().map(move |tool| (event, *tool)))
+            .map(|(event, tool)| {
+                let when = match (harness, tool) {
+                    ("Codex", "webrun") => "with some models",
+                    ("Claude Code", "Grep") => "in an agent or subagent without `Bash`",
+                    _ => {
+                        return format!(
+                            "Agentfile:3: warning: `ap` knows no {harness} tool for `{tool}`, so \
+                             the plugin `tools`'s `{event}` hooks for it may never run\n"
+                        );
+                    }
+                };
+                format!(
+                    "Agentfile:3: warning: {harness} has the tool `{tool}` only {when}, so the \
+                     plugin `tools`'s `{event}` hooks for it run only there\n"
+                )
+            })
+            .collect();
+        assert_eq!(stderr(&output), expected, "{agent}");
+        let found = plugin_files(&scratch, "notes", line, &at);
+        let found = extensions::json::parse(&file_text(&found, "hooks/hooks.json")).unwrap();
+        let matchers = |event: &str| -> Vec<&str> {
+            let groups = found.get("hooks").and_then(|events| events.get(event));
+            (groups.unwrap().as_array().unwrap().iter())
+                .map(|group| group.get("matcher").unwrap().as_str().unwrap())
+                .collect()
+        };
+        let becomes: Vec<&str> = cases.iter().map(|(_, to, _)| *to).collect();
+        for event in ["PreToolUse", "PermissionRequest", "PostToolUse"] {
+            assert_eq!(matchers(event), becomes, "{agent}, {event}");
+        }
+        assert_eq!(matchers("SessionStart"), written, "{agent}");
+    }
+}
+
 /// Claude Code and Codex, each with its name in a warning, the folder of the
 /// plugin `tools` from an Agentfile's first `PLUGIN`, and what `ap` writes
 /// before the command of a hook from an Antigravity plugin.

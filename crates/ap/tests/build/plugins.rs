@@ -1,6 +1,8 @@
 use super::antigravity_plugins::{ANTIGRAVITY_PLUGINS, antigravity_plugin};
 use super::hooks::plugin_hooks;
-use super::mcp::{CLAUDE_MCP, CODEX_MCP, NOTES_MCP, NOTES_PLUGINS_MCP, json_server, mcp_source};
+use super::mcp::{
+    CLAUDE_MCP, CODEX_MCP, NOTES_MCP, NOTES_PLUGINS_MCP, OPENCODE_MCP, json_server, mcp_source,
+};
 use super::remote_plugins::listing;
 use super::skills::skill;
 use super::*;
@@ -1433,6 +1435,69 @@ fn a_codex_plugin_with_a_hook_gets_its_directories_in_its_servers() {
              }}\n  }}\n}}\n"
         )
     );
+}
+
+// spec(PLUGIN): When `ap` renders a plugin, it leaves out an MCP server that the plugin turns off, which a plugin read from `.codex-plugin/plugin.json` does with `enabled` set to false, and an Antigravity plugin with `disabled` set to true.
+#[test]
+fn a_server_that_a_plugin_turns_off_is_left_out() {
+    let scratch = Scratch::new("plugin-server-off");
+    let dir = scratch.project("notes", "AGENT claude\n");
+    let codex = dir.join("codex");
+    fs::create_dir_all(codex.join(".codex-plugin")).unwrap();
+    fs::write(
+        codex.join(".codex-plugin/plugin.json"),
+        "{\"name\": \"codex\"}\n",
+    )
+    .unwrap();
+    let servers = r#"{"mcpServers": {
+        "codex-on": {"command": "cat", "enabled": true},
+        "codex-off": {"command": "cat", "enabled": false}
+    }}"#;
+    fs::write(codex.join(".mcp.json"), servers).unwrap();
+    let gemini = dir.join("gemini");
+    antigravity_plugin(&gemini, "gemini");
+    fs::remove_dir_all(gemini.join("agents")).unwrap();
+    let servers = r#"{"mcpServers": {
+        "gemini-on": {"command": "cat", "disabled": false},
+        "gemini-off": {"command": "cat", "disabled": true}
+    }}"#;
+    fs::write(gemini.join("mcp_config.json"), servers).unwrap();
+
+    let build = |agent: &str| {
+        let lines = "OS minimal\nPLUGIN ./codex\nPLUGIN ./gemini\n";
+        scratch.write_agentfile(&dir, &format!("AGENT {agent}\n{lines}"));
+        let output = scratch.ap(&dir, &["build", "--strict"]);
+        assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    };
+    let installed = |plugin: &str, at: &str, file: &str| {
+        let found = plugin_files(&scratch, "notes", &format!("PLUGIN ./{plugin}"), at);
+        file_text(&found, file)
+    };
+    let only_on = |plugin: &str, text: &str| {
+        assert!(text.contains(&format!("\"{plugin}-on\"")), "{text}");
+        assert!(!text.contains(&format!("{plugin}-off")), "{text}");
+    };
+
+    build("claude");
+    for (plugin, id) in [("codex", 1), ("gemini", 2)] {
+        let at = format!("{CLAUDE_PLUGINS}/{id}");
+        only_on(plugin, &installed(plugin, &at, ".mcp.json"));
+    }
+    build("codex:0.171.0");
+    for plugin in ["codex", "gemini"] {
+        let at = format!("{CODEX_PLUGINS}/{plugin}/local");
+        only_on(plugin, &installed(plugin, &at, "mcp.json"));
+    }
+    build("opencode:2.5.1");
+    let text = configured(&scratch, "notes", OPENCODE_MCP).unwrap();
+    only_on("codex", &text);
+    only_on("gemini", &text);
+    build("antigravity:1.5.30");
+    let at = format!("{ANTIGRAVITY_PLUGINS}/codex");
+    only_on("codex", &installed("codex", &at, "mcp_config.json"));
+    // Antigravity gets its own plugin as it is, and reads `disabled` itself.
+    let at = format!("{ANTIGRAVITY_PLUGINS}/gemini");
+    assert_eq!(installed("gemini", &at, "mcp_config.json"), servers);
 }
 
 // spec(PLUGIN under Codex): A plugin rendered for Codex whose name a root `plugin.json` can't have is an error that names it.

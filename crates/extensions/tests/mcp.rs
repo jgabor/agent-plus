@@ -5,7 +5,9 @@
 use std::collections::BTreeMap;
 use std::io;
 
+use agentfile::Harness;
 use extensions::mcp::{self, Error, Format, MAX_FILE, Problem, Server, Transport};
+use extensions::plugin;
 
 const SCHEMA: &str = "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json";
 
@@ -326,6 +328,83 @@ fn codex_reads_a_command_as_stdio_and_a_url_as_http() {
     assert_eq!(
         servers(Format::Codex, r#"{"s": {"command": "c"}}"#).unwrap(),
         [server("s", stdio("c", &[], &[], None))]
+    );
+}
+
+#[test]
+fn a_server_that_its_plugin_turns_off_is_left_out() {
+    // Codex 0.171.0 reads `enabled` as an `Option<bool>`, in
+    // `codex-rs/config/src/mcp_types.rs`. Antigravity 1.5.30's
+    // `agy plugin validate` takes a `disabled` of `null`, and says that it
+    // skips a server whose `disabled` is text or a number.
+    for (format, manifest, key, off, on) in [
+        (Format::Codex, plugin::CODEX, "enabled", "false", "true"),
+        (
+            Format::Antigravity,
+            plugin::ANTIGRAVITY,
+            "disabled",
+            "true",
+            "false",
+        ),
+    ] {
+        let read = |servers: String| {
+            let text = format!(r#"{{"mcpServers": {{{servers}}}}}"#);
+            let paths = [manifest, format.file()];
+            plugin::read("source", paths, Harness::Claude, |path| {
+                let manifest = r#"{"name": "tools"}"#;
+                let text = if path == format.file() {
+                    &text
+                } else {
+                    manifest
+                };
+                Ok(io::Cursor::new(text.as_bytes().to_vec()))
+            })
+        };
+        let plugin = read(format!(
+            r#""off": {{"command": "a", "{key}": {off}}},
+               "on": {{"command": "b", "{key}": {on}}},
+               "null": {{"command": "c", "{key}": null}},
+               "unset": {{"command": "d"}}"#
+        ))
+        .unwrap();
+        let names: Vec<&str> = (plugin.servers.iter())
+            .map(|server| server.name.as_str())
+            .collect();
+        assert_eq!(names, ["on", "null", "unset"], "{format:?}");
+
+        // One that is off still has to be a server, and can't share its name.
+        for (servers, expected) in [
+            (
+                format!(r#""s": {{"command": "a", "{key}": "{off}"}}"#),
+                Problem::Kind(key),
+            ),
+            (
+                format!(r#""s": {{"command": 1, "{key}": {off}}}"#),
+                Problem::Kind("command"),
+            ),
+            (
+                format!(r#""s": {{"command": "a", "{key}": {off}}}, "s": {{"command": "b"}}"#),
+                Problem::Twice,
+            ),
+        ] {
+            match read(servers) {
+                Err(plugin::Error::Mcp(Error::Invalid {
+                    path,
+                    server,
+                    problem,
+                })) => {
+                    assert_eq!(path, format.file());
+                    assert_eq!((server.as_deref(), problem), (Some("s"), expected));
+                }
+                other => panic!("expected {expected:?}, got {other:?}"),
+            }
+        }
+    }
+    // Claude Code has neither key.
+    let text = r#"{"s": {"command": "a", "enabled": false, "disabled": true}}"#;
+    assert_eq!(
+        servers(Format::ClaudeCode, text).unwrap(),
+        [server("s", stdio("a", &[], &[], None))]
     );
 }
 
@@ -1084,6 +1163,14 @@ fn each_problem_reads_as_a_sentence() {
         (
             Problem::Kind("mcpServers"),
             "`mcpServers` must be an object".to_string(),
+        ),
+        (
+            Problem::Kind("enabled"),
+            "`enabled` must be true or false".to_string(),
+        ),
+        (
+            Problem::Kind("disabled"),
+            "`disabled` must be true or false".to_string(),
         ),
         (
             Problem::Kind("command"),

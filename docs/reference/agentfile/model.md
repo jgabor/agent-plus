@@ -116,8 +116,8 @@ again, is another one until you build the agent again.
 
 A lockfile holds one `MODEL` line at most, and a build records no model.
 
-- The line is part of no layer's key, so a build after a session adds it
-  builds nothing again.
+- A build after a session adds the line builds a layer again only when the
+  layer captures the lockfile, such as one from `ADD .`.
 - A build keeps the line while its name is the one the Agentfile's
   `MODEL` gives, or `-` for none, and while the lockfile's harness is the
   one `AGENT` names, at any version. Otherwise, the build drops it.

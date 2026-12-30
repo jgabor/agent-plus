@@ -1,4 +1,5 @@
 use super::harness::{Settling, anthropic, listed};
+use super::lockfile::holds_the_lockfile;
 use super::*;
 use agentfile::Harness;
 use ap::session::ModelRecorder;
@@ -172,9 +173,9 @@ fn build_records_no_model_and_refuses_second_or_bad_model_line() {
 }
 
 // spec(Build): The `MODEL` line that a session adds (see [MODEL](#model)), such as `MODEL opus claude-opus-5-5`, holds the name that the Agentfile's `MODEL` gives, or `-` for an Agentfile with none, and then the model that the agent's harness reported.
-// spec(Build): The line is part of no layer's key, so a build after a session adds it builds no layer again.
+// spec(Build): The line is part of the key only of a layer that captures the lockfile, such as one from `ADD .`, so a build after a session adds it builds that layer again, and no other.
 #[test]
-fn a_session_model_line_is_part_of_no_layer_key() {
+fn a_session_model_line_rebuilds_no_layer_without_the_lockfile() {
     let scratch = Scratch::new("model-line-noop");
     for (name, agentfile, model_line) in [
         (
@@ -209,6 +210,32 @@ fn a_session_model_line_is_part_of_no_layer_key() {
             "{name}"
         );
     }
+}
+
+// spec(Build): The line is part of the key only of a layer that captures the lockfile, such as one from `ADD .`, so a build after a session adds it builds that layer again, and no other.
+#[test]
+fn a_session_model_line_rebuilds_only_a_layer_with_the_lockfile() {
+    let scratch = Scratch::new("model-line-add");
+    let dir = scratch.project(
+        "notes",
+        "AGENT claude:2.1.3\nOS minimal\nMODEL opus\nADD .\n",
+    );
+    scratch.build(&dir, &[]);
+    holds_the_lockfile(&scratch, &dir);
+
+    let path = dir.join("Agentfile.lock");
+    let lock = fs::read_to_string(&path).unwrap();
+    let with_model = format!("{lock}MODEL opus claude-opus-5-5\n");
+    fs::write(&path, &with_model).unwrap();
+    let out = scratch.build(&dir, &[]);
+    let lines = layer_lines(&out);
+    assert!(lines.len() > 1, "{out}");
+    for (status, label) in lines {
+        let expected = if label == "ADD ." { "built" } else { "hit" };
+        assert_eq!(status, expected, "{label}: {out}");
+    }
+    assert_eq!(fs::read_to_string(&path).unwrap(), with_model);
+    holds_the_lockfile(&scratch, &dir);
 }
 
 // spec(Build): A build keeps the line while its name is the one that the Agentfile's `MODEL` gives, or `-` for none, and while the lockfile's harness is the one that `AGENT` names, at any version.

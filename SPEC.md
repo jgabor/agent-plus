@@ -527,10 +527,10 @@ directory) and writes an image into the local store.
   the oldest one `ap` builds with, and says to run `ap update`. `ap build` and
   `ap update` refuse an `Agentfile.lock` that is, or links to, something other
   than a regular file. Unless it is killed, a build or an update that fails
-  keeps the OS image that the lockfile recorded. Builds reuse locked resolutions; `ap update`
-  resolves them again and rebuilds the agent. An `AGENT` that names an exact
-  version keeps the digest the lockfile records for it. The `MODEL` line that a
-  session adds (see
+  keeps the OS image that the lockfile recorded. Builds reuse locked
+  resolutions; `ap update` resolves them again and rebuilds the agent. An
+  `AGENT` that names an exact version keeps the digest the lockfile records for
+  it. The `MODEL` line that a session adds (see
   [MODEL](#model)), such as `MODEL opus claude-opus-5-5`, holds the name that
   the Agentfile's `MODEL` gives, or `-` for an Agentfile with none, and then the
   model that the agent's harness reported. A lockfile holds one `MODEL` line at

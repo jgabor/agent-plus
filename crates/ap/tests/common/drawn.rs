@@ -14,14 +14,14 @@ pub const NO_WRAP: &str = "\x1b[?7l";
 
 /// What `ap` writes to a terminal before it says something after a guest's
 /// output.
-pub const RESET: &str =
-    "\x1b\\\x1b[?2026l\x1b7\x1b[?6l\x1b[r\x1b8\x1b[?7h\x1b[0;10m\x1b(B\x0f\x1b[J";
-/// Starts white on black, in exact colors.
-pub const EXACT_COLORS: &str = "\x1b[38;2;255;255;255;48;2;0;0;0m";
+pub const RESET: &str = "\x1b\\\x1b[?2026l\x1b7\x1b[?6l\x1b[r\x1b8\x1b[?7h\x1b[0;10m\x1b(B\x0f";
+/// What starts each line after that. It clears the screen from the cursor on,
+/// and starts white on black, in exact colors.
+pub const LINE: &str = "\x1b[J\x1b[38;2;255;255;255;48;2;0;0;0m";
 
 /// `line`, as `ap` then writes it to a terminal.
 pub fn in_exact_colors(line: &str) -> String {
-    format!("{EXACT_COLORS}{line}\x1b[0m\r\n")
+    format!("{LINE}{line}\x1b[0m\r\n")
 }
 
 /// Fails unless a terminal of `size` that was sent `sent` shows each of

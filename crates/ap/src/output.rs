@@ -38,17 +38,18 @@ pub const REGION_OFF: &str = "\x1b7\x1b[?6l\x1b[r\x1b8";
 /// `text`, which `ap` says on standard error after a guest's output, as it
 /// writes it there. On a `terminal`, nothing in that output hides it. A file
 /// or a pipe shows it all, so there it is as it was. Autowrap goes on after
-/// [`REGION_OFF`], because some terminals restore it with the cursor. Then
-/// the screen is cleared from the cursor on, because text that the guest drew
-/// there would run on from these lines. If the output ended at the right edge
-/// with no newline, a terminal can lose its last character. Each line ends in
-/// your terminal's own colors, because a terminal can fill a row that it
-/// scrolls in with the color behind the text.
+/// [`REGION_OFF`], because some terminals restore it with the cursor. Each
+/// line first clears the screen from the cursor on, because text that the
+/// guest drew there would run on from it. A newline that `text` starts with
+/// comes before that, because output that ended at the right edge can lose
+/// its last character to it. Each line ends in your terminal's own colors,
+/// because a terminal can fill a row that it scrolls in with the color behind
+/// the text.
 pub fn after_guest(text: &[u8], terminal: bool) -> Vec<u8> {
     if !terminal || text.is_empty() {
         return text.to_vec();
     }
-    let mut shown = [END_OPEN, REGION_OFF, "\x1b[?7h", PLAIN, "\x1b[J"]
+    let mut shown = [END_OPEN, REGION_OFF, "\x1b[?7h", PLAIN]
         .concat()
         .into_bytes();
     for line in text.split_inclusive(|&byte| byte == b'\n') {
@@ -57,6 +58,7 @@ pub fn after_guest(text: &[u8], terminal: bool) -> Vec<u8> {
             None => (line, &b""[..]),
         };
         if !words.is_empty() {
+            shown.extend(b"\x1b[J");
             shown.extend([EXACT_COLORS.as_bytes(), words, b"\x1b[0m"].concat());
         }
         shown.extend(newline);
@@ -144,14 +146,14 @@ mod tests {
 
     #[test]
     fn what_follows_a_guest_s_output_is_reset_once_and_each_line_colored() {
-        let text = b"one\n\ntwo";
+        let text = b"\none\n\ntwo";
         assert_eq!(after_guest(text, false), text);
         assert_eq!(after_guest(b"", true), b"");
-        let colored = |line| format!("\x1b[38;2;255;255;255;48;2;0;0;0m{line}\x1b[0m");
-        let reset = "\x1b\\\x1b[?2026l\x1b7\x1b[?6l\x1b[r\x1b8\x1b[?7h\x1b[0;10m\x1b(B\x0f\x1b[J";
+        let colored = |line| format!("\x1b[J\x1b[38;2;255;255;255;48;2;0;0;0m{line}\x1b[0m");
+        let reset = "\x1b\\\x1b[?2026l\x1b7\x1b[?6l\x1b[r\x1b8\x1b[?7h\x1b[0;10m\x1b(B\x0f";
         assert_eq!(
             String::from_utf8(after_guest(text, true)).unwrap(),
-            format!("{reset}{}\n\n{}", colored("one"), colored("two"))
+            format!("{reset}\n{}\n\n{}", colored("one"), colored("two"))
         );
     }
 

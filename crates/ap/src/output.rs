@@ -35,22 +35,20 @@ pub const EXACT_COLORS: &str = "\x1b[38;2;255;255;255;48;2;0;0;0m";
 /// origin mode was on, that turns it on again.
 pub const REGION_OFF: &str = "\x1b7\x1b[?6l\x1b[r\x1b8";
 
-/// Clears the screen from the cursor on. A terminal whose cursor waits past
-/// its last column would clear the character there too, so this first writes
-/// a space, which goes on the next row then, and moves the cursor back after.
-const CLEAR_REST: &str = "\x1b7 \x1b[J\x1b8";
-
 /// `text`, which `ap` says on standard error after a guest's output, as it
 /// writes it there. On a `terminal`, nothing in that output hides it. A file
 /// or a pipe shows it all, so there it is as it was. Autowrap goes on after
-/// [`REGION_OFF`], because some terminals restore it with the cursor. Each
-/// line ends in your terminal's own colors, because a terminal can fill a row
-/// that it scrolls in with the color behind the text.
+/// [`REGION_OFF`], because some terminals restore it with the cursor. Then
+/// the screen is cleared from the cursor on, because text that the guest drew
+/// there would run on from these lines. If the output ended at the right edge
+/// with no newline, a terminal can lose its last character. Each line ends in
+/// your terminal's own colors, because a terminal can fill a row that it
+/// scrolls in with the color behind the text.
 pub fn after_guest(text: &[u8], terminal: bool) -> Vec<u8> {
     if !terminal || text.is_empty() {
         return text.to_vec();
     }
-    let mut shown = [END_OPEN, REGION_OFF, "\x1b[?7h", PLAIN, CLEAR_REST]
+    let mut shown = [END_OPEN, REGION_OFF, "\x1b[?7h", PLAIN, "\x1b[J"]
         .concat()
         .into_bytes();
     for line in text.split_inclusive(|&byte| byte == b'\n') {
@@ -150,29 +148,11 @@ mod tests {
         assert_eq!(after_guest(text, false), text);
         assert_eq!(after_guest(b"", true), b"");
         let colored = |line| format!("\x1b[38;2;255;255;255;48;2;0;0;0m{line}\x1b[0m");
-        let reset = "\x1b\\\x1b[?2026l\x1b7\x1b[?6l\x1b[r\x1b8\x1b[?7h\x1b[0;10m\x1b(B\x0f\
-                     \x1b7 \x1b[J\x1b8";
+        let reset = "\x1b\\\x1b[?2026l\x1b7\x1b[?6l\x1b[r\x1b8\x1b[?7h\x1b[0;10m\x1b(B\x0f\x1b[J";
         assert_eq!(
             String::from_utf8(after_guest(text, true)).unwrap(),
             format!("{reset}{}\n\n{}", colored("one"), colored("two"))
         );
-    }
-
-    #[test]
-    fn what_follows_a_guest_s_output_takes_no_character_from_it() {
-        // Output that ends before, in, and at the end of the last column, on
-        // a row in the middle and on the last one.
-        for (row, columns) in [2, 5]
-            .into_iter()
-            .flat_map(|row| [78, 79, 80].map(|at| (row, at)))
-        {
-            let output = "x".repeat(columns);
-            let mut terminal = avt::Terminal::new(80, 5).unwrap();
-            terminal.feed(format!("\x1b[{row};1H{output}"));
-            terminal.feed(String::from_utf8(after_guest(b"said", true)).unwrap());
-            let shown = terminal.screen().text().join("");
-            assert_eq!(shown.trim_end(), output + "said", "{row}, {columns}");
-        }
     }
 
     #[test]

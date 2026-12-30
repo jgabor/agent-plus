@@ -33,7 +33,7 @@ mod symlinks;
 pub use branch::{Import, land};
 use branch::{commits_line, or_why};
 pub use kept::{keeps, settle};
-pub use symlinks::Symlinks;
+pub use symlinks::{Symlinks, image_symlink};
 
 /// How much of a file git reads to decide whether it is binary.
 const BINARY_PROBE: usize = 8000;

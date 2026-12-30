@@ -160,7 +160,7 @@ use ap::filter::Filter;
 use ap::network::{Hidden, Injection, same_host};
 use ap::output::{self, Leaving};
 use ap::paths::{self, HostPath, NewFile};
-use ap::pending::Symlinks;
+use ap::pending::{Symlinks, image_symlink};
 use ap::runs::{self, End, FromRun, LayerName};
 use ap::session::{FromClient, ModelRecorder, Question, SessionTranscript, ToClient, Transcript};
 use ap::store::{Image, called};
@@ -3553,11 +3553,10 @@ fn start_image(
             }
         })
         .collect();
-    // Only the symlinks in shares count here, as SPEC.md's PERSIST across
-    // harnesses says.
-    let real_directory = resolves_to(&directory, &mounts);
-    // Only a `-` rule follows the symlinks in persisted state.
-    let follows = files.permissions.iter().any(|rule| !rule.allow);
+    let finds_session = args.resume && ap::adapter::session_resume(harness) == SessionResume::Host;
+    // Only a `-` rule and the working directory of the session to resume
+    // follow the symlinks in persisted state.
+    let follows = finds_session || files.permissions.iter().any(|rule| !rule.allow);
     let kept: Vec<Option<Symlinks>> = (shares.iter().zip(&roots))
         .map(|(path, opened)| {
             if !(follows && opened.mode.keeps()) {
@@ -3579,6 +3578,20 @@ fn start_image(
     for (mount, kept) in mounts.iter_mut().zip(&kept) {
         mount.shows = mount.shows.or(kept.as_ref().map(Shows::Kept));
     }
+    // Each guest path at which the session to resume can have run.
+    let looks_in = finds_session
+        .then(|| {
+            let store = ::store::Layers::new(root);
+            let image = (record.layers.iter())
+                .map(|layer| store.open(&layer.digest))
+                .collect::<io::Result<Vec<File>>>()
+                .map_err(|error| fail(format!("can't read the agent's layers: {error}")))?;
+            let resolves = |path: &str| resolves_to(path, &mounts, &image);
+            let guest = started_in.as_ref().map(|(_, guest)| resolves(guest));
+            let directory = resolves(&directory);
+            Ok(at_each(&directory, guest.as_deref(), &shown_at))
+        })
+        .transpose()?;
     let placed = place_rules(&files.permissions, &[&directory, &own_directory], &mounts)
         .map_err(unreadable)?;
     for (opened, mut rules) in roots.iter_mut().zip(placed) {
@@ -3616,21 +3629,19 @@ fn start_image(
             (SessionLock::Shared, false) => unreachable!("a shared lock never blocks"),
         });
     }
-    let resumed = match (args.resume, ap::adapter::session_resume(harness), &history) {
-        (false, _, _) | (true, SessionResume::Guest, _) => None,
-        (true, SessionResume::Host, Some(history)) => {
-            let guest = started_in.as_ref().map(|(_, guest)| guest.as_str());
-            let directories = at_each(&real_directory, guest, &shown_at);
+    let resumed = match (&looks_in, &history) {
+        (None, _) => None,
+        (Some(directories), Some(history)) => {
             let latest = ap::pending::keeps(history)
                 .and_then(|keeps| {
                     let tree = history.join("tree");
-                    ap::adapter::latest_session(harness, &tree, &keeps, &directories)
+                    ap::adapter::latest_session(harness, &tree, &keeps, directories)
                 })
                 .map_err(|error| fail(format!("can't read the agent's sessions: {error}")))?
                 .ok_or_else(|| fail(format!("{agent} has no session in {directory} to resume")))?;
             Some(latest)
         }
-        (true, SessionResume::Host, None) => unreachable!("a run that resumes keeps sessions"),
+        (Some(_), None) => unreachable!("a run that resumes keeps sessions"),
     };
     let active = Active {
         history: active.flatten(),
@@ -4063,6 +4074,7 @@ fn in_upper(path: &CStr) -> CString {
 
 /// A place in the guest that a `PERMISSIONS` rule can cover: the guest path
 /// of a share or of persisted state, and whether it is a directory.
+#[derive(Clone, Copy)]
 pub(super) struct Mount<'a> {
     pub path: &'a str,
     pub directory: bool,
@@ -4136,7 +4148,7 @@ fn symlink_at(path: &Path, mounts: &[Mount]) -> Option<PathBuf> {
     mounts[index].shows?.symlink_at(rest)
 }
 
-/// What [`symlink_at`] found at each guest path it looked at, so that the
+/// What [`leads_to`] found at each guest path it looked at, so that the
 /// thousands of symlinks a directory can hold look at the way to each other
 /// once.
 type Targets = HashMap<PathBuf, Option<PathBuf>>;
@@ -4156,15 +4168,19 @@ fn through(path: &Path, left: &Path) -> Option<PathBuf> {
     Some(path)
 }
 
-/// The guest paths that the guest path `path` leads to through the
-/// symlinks that [`symlink_at`] finds, as the guest's kernel follows them:
-/// the path after each symlink on the way, as it stands at the next
+/// The guest paths that the guest path `path` leads to, as the guest's kernel
+/// follows the symlinks on the way, of which `symlink_at` gives the target of
+/// one at a guest path: the path after each symlink, as it stands at the next
 /// symlink, unless [`through`] can't name it, and last, the path with no
 /// symlink left in it. A `..` goes up from whatever is there, even a missing
 /// entry or a file, because the agent could make it a directory. A path
 /// leads nowhere past [`MOST_SYMLINKS`], so then it leads only to the path
 /// after each symlink on the way.
-fn leads_to(path: &Path, mounts: &[Mount], targets: &mut Targets) -> Vec<PathBuf> {
+fn leads_to(
+    path: &Path,
+    symlink_at: impl Fn(&Path) -> Option<PathBuf>,
+    targets: &mut Targets,
+) -> Vec<PathBuf> {
     let mut reached: Vec<PathBuf> = Vec::new();
     let add = |reached: &mut Vec<PathBuf>, next: PathBuf| {
         if next != path && !reached.contains(&next) {
@@ -4187,7 +4203,7 @@ fn leads_to(path: &Path, mounts: &[Mount], targets: &mut Targets) -> Vec<PathBuf
         }
         left = names.as_path().to_owned();
         if !targets.contains_key(&real) {
-            targets.insert(real.clone(), symlink_at(&real, mounts));
+            targets.insert(real.clone(), symlink_at(&real));
         }
         let Some(target) = &targets[&real] else {
             continue;
@@ -4211,17 +4227,47 @@ fn leads_to(path: &Path, mounts: &[Mount], targets: &mut Targets) -> Vec<PathBuf
 }
 
 /// The path by which the harness knows its working directory, the guest path
-/// `directory`: the one its kernel resolves, with each symlink that
-/// [`leads_to`] finds followed. A program that reads a name that isn't UTF-8
-/// as text has U+FFFD in it too. A path that leads nowhere fails the run in
-/// the guest, whatever this gives for it.
-fn resolves_to(directory: &str, mounts: &[Mount]) -> String {
-    leads_to(Path::new(directory), mounts, &mut Targets::new())
-        .pop()
-        .map_or_else(
-            || directory.to_owned(),
-            |real| real.to_string_lossy().into_owned(),
-        )
+/// `directory`: the one its kernel resolves, with each symlink followed that
+/// one of `mounts` shows, or that the image holds where nothing is mounted.
+/// `image` is its layers, from the bottom up. A program that reads a name that
+/// isn't UTF-8 as text has U+FFFD in it too. A path that leads nowhere fails
+/// the run in the guest, whatever this gives for it.
+fn resolves_to(directory: &str, mounts: &[Mount], image: &[File]) -> String {
+    let follow = |path: &str, mounts: &[Mount]| {
+        let look = |at: &Path| match serving(at, mounts) {
+            Some(_) => symlink_at(at, mounts),
+            // The guest can't start on a layer that can't be read.
+            None => image_symlink(image.iter(), at).ok()?,
+        };
+        leads_to(Path::new(path), look, &mut Targets::new())
+            .pop()
+            .map_or_else(
+                || path.to_owned(),
+                |real| real.to_string_lossy().into_owned(),
+            )
+    };
+    // What the guest's init mounts hides what the image has there.
+    let mounts: Vec<Mount> = (guest::MOUNTS.iter())
+        .filter_map(|mount| mount.target.to_str().ok())
+        .map(|path| Mount {
+            path,
+            directory: true,
+            shows: None,
+        })
+        .chain(mounts.iter().copied())
+        .collect();
+    // A symlink on the way to a share's destination takes the share to where
+    // it leads.
+    let places: Vec<String> = (0..mounts.len())
+        .map(|index| {
+            let others = [&mounts[..index], &mounts[index + 1..]].concat();
+            follow(mounts[index].path, &others)
+        })
+        .collect();
+    let mounts: Vec<Mount> = (mounts.into_iter().zip(&places))
+        .map(|(mount, path)| Mount { path, ..mount })
+        .collect();
+    follow(directory, &mounts)
 }
 
 /// The guest paths that the working directory `directory`, from
@@ -4283,7 +4329,7 @@ fn beneath_leads_to(
             let symlinks = (shows.symlinks_beneath(rest, looks_at))
                 .map_err(|(rest, error)| (guest(&rest), error))?;
             for symlink in symlinks {
-                for to in leads_to(&guest(&symlink), mounts, targets) {
+                for to in leads_to(&guest(&symlink), |at| symlink_at(at, mounts), targets) {
                     if !to.ancestors().any(|above| known.contains(above)) && !opened(&to) {
                         known.insert(to.clone());
                         reached.push(to);
@@ -4522,7 +4568,7 @@ fn place_rule(
     for path in &paths {
         let reached = match rule.allow {
             true => Vec::new(),
-            false => leads_to(path, mounts, targets),
+            false => leads_to(path, |at| symlink_at(at, mounts), targets),
         };
         for path in std::iter::once(path).chain(&reached) {
             let ranked = rank(path);
@@ -6727,8 +6773,42 @@ mod tests {
         assert_eq!(each("/home/agent", None), ["/home/agent"]);
     }
 
+    /// An image's layer that holds each of `links`, a symlink's path to its
+    /// target, as an open file.
+    fn layer(links: &[(&str, &str)]) -> File {
+        let dir = || erofs::Dir {
+            mode: 0o755,
+            entries: BTreeMap::new(),
+        };
+        let mut root = dir();
+        for (path, target) in links {
+            let mut names: Vec<&str> = path.split('/').skip(1).collect();
+            let name = names.pop().unwrap();
+            let into = names.into_iter().fold(&mut root, |into, name| {
+                let next =
+                    (into.entries.entry(name.into())).or_insert_with(|| erofs::Node::Dir(dir()));
+                let erofs::Node::Dir(next) = next else {
+                    panic!("{path} is beneath a symlink");
+                };
+                next
+            });
+            let link = erofs::Symlink {
+                mode: 0o777,
+                target: target.as_bytes().to_vec(),
+            };
+            into.entries.insert(name.into(), erofs::Node::Symlink(link));
+        }
+        let path = std::env::temp_dir().join(format!("ap-run-layer-{}", std::process::id()));
+        let mut file = (File::options().read(true).write(true).create_new(true))
+            .open(&path)
+            .unwrap();
+        fs::remove_file(&path).unwrap();
+        erofs::write(root, &mut file).unwrap();
+        file
+    }
+
     #[test]
-    fn a_working_directory_resolves_through_the_symlinks_in_shares() {
+    fn a_working_directory_resolves_through_the_symlinks_in_shares_and_the_image() {
         let root = std::env::temp_dir().join(format!("ap-run-resolves-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(root.join("repos/app")).unwrap();
@@ -6740,10 +6820,26 @@ mod tests {
             std::os::unix::fs::symlink(target, root.join(link)).unwrap();
         }
         let work = File::open(&root).unwrap();
-        let mounts = [Mount {
-            shows: Some(Shows::Host(&work)),
-            ..mount("/home/agent/work", true)
-        }];
+        let image = [layer(&[
+            ("/link", "/data"),
+            ("/home/agent/app/current", "packages/web"),
+            ("/home/agent/into", "work/current"),
+            ("/srv/www", "/var/www"),
+            // Where something is mounted, the guest sees none of these.
+            ("/home/agent/work/repos", "hidden"),
+            ("/tmp/link", "/hidden"),
+        ])];
+        let mounts = [
+            // A symlink of the image's leads to where the guest mounts it.
+            Mount {
+                shows: Some(Shows::Host(&work)),
+                ..mount("/link/moved", true)
+            },
+            Mount {
+                shows: Some(Shows::Host(&work)),
+                ..mount("/home/agent/work", true)
+            },
+        ];
         for (directory, real) in [
             ("/home/agent", "/home/agent"),
             ("/home/agent/work/repos/app", "/home/agent/work/repos/app"),
@@ -6752,9 +6848,18 @@ mod tests {
                 "/home/agent/work/again/src",
                 "/home/agent/work/repos/app/src",
             ),
-            ("/home/agent/work/outside/www", "/srv/www"),
+            ("/home/agent/work/outside/www", "/var/www"),
+            ("/home/agent/work/outside/ftp", "/srv/ftp"),
+            (
+                "/home/agent/app/current/src",
+                "/home/agent/app/packages/web/src",
+            ),
+            ("/home/agent/into", "/home/agent/work/repos/app"),
+            ("/link/moved", "/data/moved"),
+            ("/link/moved/current", "/data/moved/repos/app"),
+            ("/tmp/link", "/tmp/link"),
         ] {
-            assert_eq!(resolves_to(directory, &mounts), real);
+            assert_eq!(resolves_to(directory, &mounts, &image), real);
         }
         fs::remove_dir_all(&root).unwrap();
     }

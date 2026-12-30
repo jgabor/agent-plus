@@ -29,10 +29,10 @@ use t1::started::Started;
 
 mod common;
 use common::{
-    Interactive, LATE, MCP_SERVER, NATIVE_HOOKED, NATIVE_SUBAGENT_HOOKED, NEVER, SERVER_SCRIPT,
-    Scratch, TracedTurn, UPSTREAM_LINES, extensions, late_servers, listed, native_hook,
-    native_tool_call, next_run, padded_system, pin, plugin, prompt_end_turn, rendered, requests,
-    run_with_upstream, start_proxy_upstream, start_upstream,
+    Interactive, LATE, MCP_SERVER, NATIVE_AFTER_HOOKED, NATIVE_HOOKED, NATIVE_SUBAGENT_HOOKED,
+    NEVER, SERVER_SCRIPT, Scratch, TracedTurn, UPSTREAM_LINES, extensions, late_servers, listed,
+    native_hook, native_tool_call, next_run, padded_system, pin, plugin, prompt_end_turn, rendered,
+    requests, run_with_upstream, start_proxy_upstream, start_upstream,
 };
 
 // spec(AGENT under Codex): A Codex release that publishes a code-mode host, which Codex runs its tools through, has it installed beside Codex, and the lockfile records its digest.
@@ -714,6 +714,7 @@ const ANSWERS_WITHIN: Duration = Duration::from_secs(600);
 // spec(PLUGIN across harnesses): The matcher of a `PreToolUse` or `PostToolUse` hook from an Antigravity plugin gets the harness's names for the tools that it matches in Antigravity, where it is a regular expression for a whole name.
 // spec(MODE): Hooks, MCP servers, and other code that runs outside those tools aren't bound by it.
 // spec(PLUGIN across harnesses): A plugin in Antigravity's format that keeps a hook on `PreToolUse` or `PostToolUse` under Claude Code or Codex gets a build warning that names the event, because a script written only for Antigravity can't read the call, which it gets in `tool_name` and `tool_input` and not in `toolCall`, and can't deny it with a `decision` of `deny`.
+// spec(PLUGIN across harnesses): Codex runs such a hook after a command that fails, but not after any other tool that fails, such as a patch that doesn't apply, so one on more than `run_command` gets a build warning that says so.
 #[test]
 fn codex_runs_a_hook_from_a_share_and_a_plugin_outside_its_sandbox() {
     let scratch = Scratch::new("codex-hooks");
@@ -808,6 +809,26 @@ fn codex_runs_a_hook_from_a_share_and_a_plugin_outside_its_sandbox() {
     // Its hook on `run_command` got the model's commands in Codex's form, and
     // its answer in Antigravity's stopped none of them.
     native_tool_call(&scratch, &name);
+    // Its `PostToolUse` hook runs after a command that fails, but not after
+    // another tool that does, here the patch that Codex reads from a command.
+    let patch = "apply_patch <<'EOF'\n*** Begin Patch\n*** Update File: missing\n@@\n-a\n+b\n\
+                 *** End Patch\nEOF";
+    for (command, output, code) in [
+        ("exit 3", "\\\"exit_code\\\":3", 0),
+        (patch, "apply_patch verification failed", 1),
+    ] {
+        let removed = scratch.ap(&["exec", &name, "rm", "-f", NATIVE_AFTER_HOOKED]);
+        assert_eq!(removed.status.code(), Some(0), "{removed:?}");
+        fs::write(upstream.join("command"), command).unwrap();
+        forget_requests(&upstream);
+        let version = pin("codex").version;
+        let arguments = ap::adapter::codex::arguments(version, None, None, Mode::Edit, false);
+        let shown = exec_codex(&scratch, &name, port, arguments);
+        let outputs = tool_outputs(&upstream).concat();
+        assert!(outputs.contains(output), "{command}: {outputs}{shown}");
+        let hooked = scratch.ap(&["exec", &name, "test", "-e", NATIVE_AFTER_HOOKED]);
+        assert_eq!(hooked.status.code(), Some(code), "{command}: {shown}");
+    }
 }
 
 /// Starts `codex app-server` in the run `name`, with the `-c` overrides the

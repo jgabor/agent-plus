@@ -701,12 +701,18 @@ fn a_manifest_made_of_files_within_the_limit_is_read_however_long_it_is() {
     );
 }
 
-// spec(PLUGIN): An entry is an error when its `commands` make `ap` list the files in the plugin's folders of commands one by one, and their paths take more than 256 KiB in all.
+// spec(PLUGIN): An entry whose `commands` or `agents` make `ap` name each file in the plugin's own folders of them is an error when the paths of those files take more than 256 KiB in all.
 #[test]
-fn the_commands_an_entry_makes_ap_list_have_a_limit() {
+fn the_files_an_entry_makes_ap_list_have_a_limit() {
     let command = r#""commands": {"x": {"source": "./x.md"}}"#;
+    let agent = r#""agents": "./x.md""#;
     let own = (CLAUDE_CODE, r#"{"name": "own", "commands": "./more"}"#);
-    for (folder, manifest) in [("commands", None), ("more", Some(own))] {
+    for (key, keys, folder, manifest) in [
+        ("commands", command, "commands", None),
+        ("commands", command, "more", Some(own)),
+        ("agents", agent, "agents", None),
+        ("agents", agent, "agents", Some(MANIFEST)),
+    ] {
         let list = |total: usize| {
             let count = total / 128;
             let mut paths: Vec<String> = (0..count)
@@ -717,23 +723,47 @@ fn the_commands_an_entry_makes_ap_list_have_a_limit() {
             assert_eq!(paths.iter().map(String::len).sum::<usize>(), total);
             let files = paths.iter().map(|path| (path.as_str(), ""));
             let files: Vec<_> = files.chain([("x.md", "")]).chain(manifest).collect();
-            // Paths stay paths, which name no file one by one.
+            // Paths to commands stay paths, which name no file in a folder.
             let plain = merge("./p", r#""commands": "./x.md""#, &files);
             assert!(plain.is_ok(), "{folder}: {plain:?}");
-            merge("./p", command, &files).map(|merged| (count, merged))
+            merge("./p", keys, &files).map(|merged| (count, merged))
         };
         let (count, merged) = list(MAX_FILE).unwrap_or_else(|error| panic!("{folder}: {error}"));
         let manifest = json::object(&merged.unwrap().manifest, usize::MAX).unwrap();
-        let commands = manifest.get("commands").and_then(json::Value::as_object);
-        assert_eq!(commands.map(<[_]>::len), Some(count + 1), "{folder}");
+        let named = match manifest.get(key) {
+            Some(json::Value::Array(values)) => values.len(),
+            Some(json::Value::Object(members)) => members.len(),
+            other => panic!("{folder}: {other:?}"),
+        };
+        assert_eq!(named, count + 1, "{folder}");
+        let error = list(MAX_FILE + 1).unwrap_err();
         assert!(
             matches!(
-                list(MAX_FILE + 1),
-                Err(plugin::Error::Invalid { path, problem: plugin::Problem::Listed })
-                    if path == CLAUDE_CODE
+                &error,
+                plugin::Error::Invalid { path, problem: plugin::Problem::Listed(found) }
+                    if path == CLAUDE_CODE && *found == key
             ),
-            "{folder}"
+            "{folder}: {error}"
         );
+    }
+}
+
+/// An entry can name the manifest that is made of it, which isn't one of the
+/// plugin's files, as its file of MCP servers.
+#[test]
+fn a_made_manifest_that_names_itself_is_read_from_no_file() {
+    for (format, target, file) in [
+        (Format::ClaudeCode, Harness::Claude, CLAUDE_CODE),
+        (Format::Codex, Harness::Codex, plugin::CODEX),
+    ] {
+        let keys = format!(r#""mcpServers": "./{file}""#);
+        let merged = merge_for(format, target, "./p", &keys, &[])
+            .unwrap()
+            .unwrap();
+        let read = merged.read("p", [], target, |path| -> io::Result<&[u8]> {
+            panic!("{path} is opened")
+        });
+        assert!(matches!(read, Err(plugin::Error::Mcp(_))), "{read:?}");
     }
 }
 

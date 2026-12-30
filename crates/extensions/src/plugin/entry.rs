@@ -146,8 +146,7 @@ impl Components {
     /// components. `None` if they change nothing.
     ///
     /// The manifest is about as long as what publishers wrote, whose files
-    /// each have a limit, and the commands it lists from folders, whose paths
-    /// have one of [`mcp::MAX_FILE`] together.
+    /// each have a limit, and what [`listed`] bounds.
     pub fn merge<'a, R: io::Read>(
         &self,
         target: Harness,
@@ -250,6 +249,16 @@ fn set(manifest: &mut Value, key: &str, to: Value) {
     }
 }
 
+/// Fails when `files`, which the manifest has to list for its `key`, have
+/// paths that take more than [`mcp::MAX_FILE`] in all. A folder holds them, so
+/// a short entry can make the list very long.
+fn listed<'a>(key: &'static str, files: impl Iterator<Item = &'a String>) -> Result<(), Problem> {
+    match files.map(String::len).sum::<usize>() > mcp::MAX_FILE {
+        true => Err(Problem::Listed(key)),
+        false => Ok(()),
+    }
+}
+
 /// `path`, relative to the plugin's root, as a manifest names it.
 fn dotted(path: &str) -> Value {
     Value::String(format!("./{path}"))
@@ -284,6 +293,7 @@ impl<'a, R: io::Read, O: FnMut(&str) -> io::Result<R>> Source<'a, O> {
                 if agents.iter().any(|(folders, _)| !folders.is_empty()) {
                     return Err(Problem::Folders);
                 }
+                listed("agents", agents.iter().map(|(_, file)| file))?;
                 agents.iter().map(|(_, file)| dotted(file)).collect()
             }
             (None, "outputStyles") => folder("output-styles"),
@@ -375,12 +385,8 @@ impl<'a, R: io::Read, O: FnMut(&str) -> io::Result<R>> Source<'a, O> {
             }
         }
         files.extend(self.take_commands(&folders));
-        // The folders name these, so their number is up to the plugin, and
-        // not to the length of what a publisher wrote.
-        let listed = files.iter().filter(|(name, _)| name.is_some());
-        if listed.map(|(_, file)| file.len()).sum::<usize>() > mcp::MAX_FILE {
-            return Err(at(Problem::Listed));
-        }
+        let in_folders = files.iter().filter(|(name, _)| name.is_some());
+        listed("commands", in_folders.map(|(_, file)| file)).map_err(at)?;
         let mut by_file = BTreeMap::new();
         let mut inline = Vec::new();
         for (name, command) in said {

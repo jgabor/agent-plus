@@ -9,11 +9,6 @@
 //! relay writes the harness's output there, after [`crate::filter`] has
 //! filtered it.
 
-#![expect(
-    clippy::print_stdout,
-    reason = "this is the module that writes to your terminal"
-)]
-
 use std::fmt::{self, Display};
 use std::io::{self, IsTerminal, Write};
 
@@ -53,16 +48,6 @@ impl<T: Display> Display for Chosen<T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.pad(&agentfile::printable(&self.0.to_string()))
     }
-}
-
-/// Writes `text` to standard output, as `print!` does.
-pub fn print(text: impl Display) {
-    print!("{text}");
-}
-
-/// Writes `text` and a newline to standard output, as `println!` does.
-pub fn println(text: impl Display) {
-    println!("{text}");
 }
 
 /// Writes `bytes` to standard output, or says why it can't. A reader that

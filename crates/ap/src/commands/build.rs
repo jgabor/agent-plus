@@ -172,16 +172,15 @@ pub fn parse_update(args: &[OsString]) -> Option<Args> {
 
 /// Builds the agent, and returns the exit status. What each layer did, and
 /// the hosts its servers name, go to standard output, and warnings and
-/// errors to standard error.
+/// errors to standard error. The agent is stored before any of it is written,
+/// so a write that fails is an error that keeps the agent.
 pub fn run(args: &Args) -> u8 {
-    match build(args) {
-        Ok((name, lines)) => {
-            for line in lines {
-                output::println(line);
-            }
-            output::println(format_args!("agent {name}"));
-            0
-        }
+    let printed = build(args).and_then(|(name, mut lines)| {
+        lines.push(format!("agent {name}\n"));
+        output::write(lines.join("\n")).map_err(|error| format!("ap: {error}"))
+    });
+    match printed {
+        Ok(()) => 0,
         Err(message) => {
             output::eprintln(message);
             1

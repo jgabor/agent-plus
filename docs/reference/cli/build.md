@@ -203,6 +203,7 @@ digest is 64 lowercase hexadecimal digits, and `ap reset` takes it.
 |---|---|
 | 0 | It built the image |
 | other than 0 | It failed, such as on an error in the Agentfile, a warning under `--strict`, a missing share source, a grant that you didn't approve, or a file in the way of `--exe` |
+| 1 | It built the agent and kept it, but couldn't write its output. It says so on standard error |
 
 ## Examples
 

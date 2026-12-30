@@ -105,8 +105,8 @@ pub fn run(args: &Args) -> u8 {
         Ok(Some(located)) => located,
         Ok(None) => {
             if args.cost {
-                let table = lint::cost::table(&[lint::cost::Row::not_checked(1, &shown)], None);
-                output::print(table);
+                let row = lint::cost::Row::not_checked(1, &shown);
+                return print_table(&lint::cost::table(&[row], None));
             }
             return u8::from(args.strict);
         }
@@ -130,16 +130,24 @@ pub fn run(args: &Args) -> u8 {
     if args.cost {
         let (findings, table) = cost(reading);
         print_findings(&shown, &findings);
-        if let Some(table) = table {
-            output::print(table);
-            return 0;
-        }
-        return 1;
+        return table.map_or(1, |table| print_table(&table));
     }
     let findings = find(reading);
     print_findings(&shown, &findings);
     let error = findings.iter().any(|finding| finding.level == Level::Error);
     u8::from(error || (args.strict && !findings.is_empty()))
+}
+
+/// Prints the token-cost table, and returns the exit status: 1 if it can't
+/// write the table, and otherwise 0.
+fn print_table(table: &str) -> u8 {
+    match output::write(table) {
+        Ok(()) => 0,
+        Err(error) => {
+            output::eprintln(format_args!("ap: {error}"));
+            1
+        }
+    }
 }
 
 fn cost_mode(loading: Loading) -> lint::cost::Mode {

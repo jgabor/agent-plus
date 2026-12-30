@@ -899,7 +899,9 @@ fn an_antigravity_plugin_s_hook_after_a_tool_runs_after_one_that_failed() {
             assert_eq!(failed, (!codex).then_some(after), "{matcher}");
             if !codex {
                 let group = &after.as_array().unwrap()[0];
-                let matcher = group.get("matcher").and_then(Value::as_str);
+                let matcher = group
+                    .get("matcher")
+                    .and_then(extensions::json::Value::as_str);
                 assert_eq!(matcher, Some(to));
             }
         }

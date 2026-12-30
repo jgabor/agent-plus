@@ -191,9 +191,11 @@ harness's configuration, use `PLUGIN`, `SKILL`, `MCP`,
 
 An image's lowest layers are those of its tier's OS image. Above them,
 `AGENT` makes one layer, and so does each `ADD`, `REPO`, `SKILL`, `PLUGIN`,
-and `MCP <source>`. A layer's key is its instruction, its arguments, and what
-they resolved to, such as a commit or a file's hash. `SYSTEM`, `PROMPT`,
-`MODEL`, `EFFORT`, `MODE`, and `COMPRESSION` make no layer of their own.
+and `MCP <source>`. A harness or OS layer is keyed by its name and the digests
+of what `ap` downloads for it. Any other layer is keyed by its instruction, its
+arguments, and what they resolved to, such as a commit or a file's hash.
+`SYSTEM`, `PROMPT`, `MODEL`, `EFFORT`, `MODE`, and `COMPRESSION` make no layer
+of their own.
 
 One last, small layer holds the harness's configuration. The adapter writes
 it from `SYSTEM`, `PROMPT`, and `MCP`, and from other instructions where the

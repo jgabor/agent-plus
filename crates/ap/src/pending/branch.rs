@@ -597,36 +597,15 @@ fn check_kind(id: &Id, named: Kind, kind: Kind) -> Result<(), git::Error> {
 /// The regular file or symlink at `path` beneath `dir`, reached with no
 /// symlink on the way from `dir`, or `None` if there is neither there. A file
 /// longer than `MAX_OBJECT` is refused, as `read_at_most` says.
-fn read_beneath(dir: &Path, path: &str) -> io::Result<Option<Content>> {
+pub(super) fn read_beneath(dir: &Path, path: &str) -> io::Result<Option<Content>> {
     let Some(dir) = open_dir(dir)? else {
         return Ok(None);
     };
-    let Some(fd) = open_in(&dir, path.as_bytes(), O_PATH)? else {
-        return Ok(None);
-    };
-    let metadata = File::from(fd.try_clone()?).metadata()?;
-    if metadata.is_symlink() {
-        let mut target = vec![0; PATH_MAX];
-        // SAFETY: the empty name is NUL-terminated, and `target` has room
-        // for the length passed.
-        let len = unsafe {
-            libc::readlinkat(
-                fd.as_raw_fd(),
-                c"".as_ptr(),
-                target.as_mut_ptr().cast(),
-                target.len(),
-            )
-        };
-        let len = usize::try_from(len).map_err(|_| io::Error::last_os_error())?;
-        target.truncate(len);
-        return Ok(Some(Content::Link(target)));
-    }
-    if !metadata.is_file() {
-        return Ok(None);
-    }
-    // The descriptor reads nothing, so the file opens again through it.
-    let file = File::open(format!("/proc/self/fd/{}", fd.as_raw_fd()))?;
-    Ok(Some(Content::File(read_at_most(file)?)))
+    Ok(match look_in(&dir, path.as_bytes())? {
+        Looked::Symlink(target) => Some(Content::Link(target)),
+        Looked::File { file, .. } => Some(Content::File(read_at_most(file)?)),
+        Looked::None | Looked::Dir | Looked::Special => None,
+    })
 }
 
 /// What `file` holds, unless it is longer than `MAX_OBJECT`.

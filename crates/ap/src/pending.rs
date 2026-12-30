@@ -77,16 +77,16 @@ pub struct Base {
 }
 
 impl Base {
-    /// Your file as `metadata` describes it.
-    fn of(metadata: &fs::Metadata) -> Base {
+    /// Your file as `stat` describes it.
+    fn of(stat: &Stat) -> Base {
         let nanoseconds = |seconds: i64, nanoseconds: i64| {
             i128::from(seconds) * 1_000_000_000 + i128::from(nanoseconds)
         };
         Base {
-            ino: metadata.ino(),
-            size: metadata.size(),
-            mtime: nanoseconds(metadata.mtime(), metadata.mtime_nsec()),
-            ctime: nanoseconds(metadata.ctime(), metadata.ctime_nsec()),
+            ino: stat.ino(),
+            size: stat.size(),
+            mtime: nanoseconds(stat.0.st_mtime, stat.0.st_mtime_nsec),
+            ctime: nanoseconds(stat.0.st_ctime, stat.0.st_ctime_nsec),
         }
     }
 }
@@ -502,17 +502,136 @@ const NAME_MAX: usize = 255;
 
 /// `RESOLVE_NO_SYMLINKS` and `RESOLVE_NO_MAGICLINKS`, from
 /// `<linux/openat2.h>`.
+#[cfg(target_os = "linux")]
 const NO_SYMLINKS: u64 = 0x04 | 0x02;
 /// Those, and `RESOLVE_BENEATH`.
+#[cfg(target_os = "linux")]
 const BENEATH: u64 = NO_SYMLINKS | 0x08;
 
 /// `O_PATH`, which opens a file to stat it, or to read it if it is a
 /// symlink, and not to read or write its content.
 #[cfg(target_os = "linux")]
 const O_PATH: i32 = libc::O_PATH;
-/// macOS has no `O_PATH`, and [`openat2`] fails there before it matters.
+/// Flag that opens a directory to traverse or operate on its entries without
+/// requiring read permission (`O_PATH` on Linux, `O_SEARCH` on macOS).
+#[cfg(target_os = "linux")]
+const DIR_SEARCH: i32 = libc::O_PATH;
 #[cfg(target_os = "macos")]
-const O_PATH: i32 = 0;
+const DIR_SEARCH: i32 = libc::O_SEARCH;
+
+/// Metadata of an entry, from `fstat` or `fstatat`.
+struct Stat(libc::stat);
+
+impl Stat {
+    fn is_dir(&self) -> bool {
+        self.0.st_mode & libc::S_IFMT == libc::S_IFDIR
+    }
+
+    fn is_file(&self) -> bool {
+        self.0.st_mode & libc::S_IFMT == libc::S_IFREG
+    }
+
+    fn is_symlink(&self) -> bool {
+        self.0.st_mode & libc::S_IFMT == libc::S_IFLNK
+    }
+
+    fn mode(&self) -> u32 {
+        #[cfg(target_os = "linux")]
+        {
+            self.0.st_mode
+        }
+        #[cfg(target_os = "macos")]
+        {
+            u32::from(self.0.st_mode)
+        }
+    }
+
+    fn ino(&self) -> u64 {
+        self.0.st_ino
+    }
+
+    fn dev(&self) -> u64 {
+        #[cfg(target_os = "linux")]
+        {
+            self.0.st_dev
+        }
+        #[cfg(target_os = "macos")]
+        {
+            self.0.st_dev as u64
+        }
+    }
+
+    fn size(&self) -> u64 {
+        self.0.st_size as u64
+    }
+}
+
+/// What [`look_in`] found at a path beneath a root directory.
+enum Looked {
+    None,
+    Dir,
+    Special,
+    Symlink(Vec<u8>),
+    File { mode: u32, file: File },
+}
+
+/// Whether `error` means no non-symlink entry exists at the looked-up path
+/// beneath a root directory.
+fn is_absent(error: &io::Error) -> bool {
+    matches!(
+        error.raw_os_error(),
+        Some(libc::ENOENT | libc::ENOTDIR | libc::ELOOP | libc::EXDEV | libc::ENAMETOOLONG)
+    )
+}
+
+/// Stats the single entry `name` in `dir`, never following a symlink.
+fn stat_at(dir: &OwnedFd, name: &CStr) -> io::Result<Stat> {
+    let mut stat = std::mem::MaybeUninit::<libc::stat>::uninit();
+    // SAFETY: `name` is NUL-terminated and `stat` has room for the result.
+    if unsafe {
+        libc::fstatat(
+            dir.as_raw_fd(),
+            name.as_ptr(),
+            stat.as_mut_ptr(),
+            libc::AT_SYMLINK_NOFOLLOW,
+        )
+    } != 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: `fstatat` succeeded, so it initialized `stat`.
+    Ok(Stat(unsafe { stat.assume_init() }))
+}
+
+#[cfg(target_os = "linux")]
+fn fstat_fd(fd: &OwnedFd) -> io::Result<Stat> {
+    let mut stat = std::mem::MaybeUninit::<libc::stat>::uninit();
+    // SAFETY: `fd` is open and `stat` has room for the result.
+    if unsafe { libc::fstat(fd.as_raw_fd(), stat.as_mut_ptr()) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: `fstat` succeeded, so it initialized `stat`.
+    Ok(Stat(unsafe { stat.assume_init() }))
+}
+
+/// Reads the target of the symlink `name` in `dir` (or of `dir` itself when
+/// `name` is empty on Linux with an `O_PATH` descriptor).
+fn readlink_at(dir: &OwnedFd, name: &CStr) -> io::Result<Vec<u8>> {
+    let mut target = vec![0; PATH_MAX];
+    // SAFETY: `name` is NUL-terminated, and `target` has room for the length
+    // passed.
+    let len = unsafe {
+        libc::readlinkat(
+            dir.as_raw_fd(),
+            name.as_ptr(),
+            target.as_mut_ptr().cast(),
+            target.len(),
+        )
+    };
+    let len = usize::try_from(len).map_err(|_| io::Error::last_os_error())?;
+    target.truncate(len);
+    Ok(target)
+}
 
 /// `struct open_how`.
 #[cfg(target_os = "linux")]
@@ -550,21 +669,89 @@ fn openat2(directory: i32, name: &CStr, flags: i32, resolve: u64) -> io::Result<
     Ok(unsafe { OwnedFd::from_raw_fd(fd as i32) })
 }
 
-/// macOS has no `openat2`, and no stand-in for it yet.
+/// Opens the single component `name` in `dir` with `flags`, staying beneath
+/// `dir` and following no symlink.
+#[cfg(target_os = "linux")]
+fn open_step(dir: &OwnedFd, name: &CStr, flags: i32) -> io::Result<OwnedFd> {
+    openat2(dir.as_raw_fd(), name, flags, BENEATH)
+}
+
+/// Opens the single component `name` in `dir` with `flags`.
 #[cfg(target_os = "macos")]
-fn openat2(_directory: i32, _name: &CStr, _flags: i32, _resolve: u64) -> io::Result<OwnedFd> {
-    Err(crate::not_on_macos())
+fn open_step(dir: &OwnedFd, name: &CStr, flags: i32) -> io::Result<OwnedFd> {
+    // SAFETY: `name` is NUL-terminated and outlives the call, which returns
+    // a new descriptor or -1.
+    let fd = unsafe { libc::openat(dir.as_raw_fd(), name.as_ptr(), flags | libc::O_CLOEXEC) };
+    if fd < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: the descriptor is new, and nothing else owns it.
+    Ok(unsafe { OwnedFd::from_raw_fd(fd) })
 }
 
 /// Opens the directory `dir`, or `None` if nothing is there. Its path is the
 /// store's, which may go through a symlink of yours.
 fn open_dir(dir: &Path) -> io::Result<Option<OwnedFd>> {
     let name = CString::new(dir.as_os_str().as_bytes()).map_err(io::Error::other)?;
-    match openat2(libc::AT_FDCWD, &name, libc::O_DIRECTORY, 0) {
-        Ok(dir) => Ok(Some(dir)),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(error),
+    let flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC;
+    // SAFETY: `name` is NUL-terminated and outlives the call, which returns
+    // a new descriptor or -1.
+    let fd = unsafe { libc::openat(libc::AT_FDCWD, name.as_ptr(), flags) };
+    if fd >= 0 {
+        // SAFETY: the descriptor is new, and nothing else owns it.
+        return Ok(Some(unsafe { OwnedFd::from_raw_fd(fd) }));
     }
+    match io::Error::last_os_error() {
+        error if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        error => Err(error),
+    }
+}
+
+/// Walks each intermediate directory of `path` beneath `root` one component at
+/// a time without following symlinks, returning the parent directory (if not
+/// `root` itself) and the final component. Handles paths longer than `PATH_MAX`
+/// and rejects absolute paths or `..`.
+#[cfg(target_os = "macos")]
+fn resolve_parent(root: &OwnedFd, path: &[u8]) -> io::Result<Option<(Option<OwnedFd>, CString)>> {
+    if path.is_empty() || path.starts_with(b"/") {
+        return Ok(None);
+    }
+    if path.contains(&0) {
+        return Err(io::Error::other("path contains a NUL byte"));
+    }
+    let trailing = path.ends_with(b"/").then_some(&b"."[..]);
+    let mut parts = path
+        .split(|&byte| byte == b'/')
+        .filter(|part| !part.is_empty())
+        .chain(trailing);
+    let Some(mut last) = parts.next() else {
+        return Ok(None);
+    };
+    if last == b".." {
+        return Ok(None);
+    }
+    let mut above: Option<OwnedFd> = None;
+    for next in parts {
+        if next == b".." {
+            return Ok(None);
+        }
+        if last != b"." {
+            let name = CString::new(last).map_err(io::Error::other)?;
+            let from = above.as_ref().unwrap_or(root);
+            match open_step(
+                from,
+                &name,
+                DIR_SEARCH | libc::O_DIRECTORY | libc::O_NOFOLLOW,
+            ) {
+                Ok(dir) => above = Some(dir),
+                Err(error) if is_absent(&error) => return Ok(None),
+                Err(error) => return Err(error),
+            }
+        }
+        last = next;
+    }
+    let last = CString::new(last).map_err(io::Error::other)?;
+    Ok(Some((above, last)))
 }
 
 /// Opens `path` beneath `root` with `flags`, or `None` if nothing is there
@@ -572,17 +759,14 @@ fn open_dir(dir: &Path) -> io::Result<Option<OwnedFd>> {
 /// filesystem is no entry of it. A path too long for one call is opened in
 /// parts, so that what is there, or a symlink beyond the first part, is found
 /// too. A symlink at the end opens as itself, with [`O_PATH`].
+#[cfg(target_os = "linux")]
 fn open_in(root: &OwnedFd, path: &[u8], flags: i32) -> io::Result<Option<OwnedFd>> {
     let open = |dir: &OwnedFd, path: &[u8], flags: i32| {
         let name = CString::new(path).map_err(io::Error::other)?;
         match openat2(dir.as_raw_fd(), &name, flags | libc::O_NOFOLLOW, BENEATH) {
             Ok(fd) => Ok(Some(fd)),
-            Err(error) => match error.raw_os_error() {
-                Some(
-                    libc::ENOENT | libc::ENOTDIR | libc::ELOOP | libc::EXDEV | libc::ENAMETOOLONG,
-                ) => Ok(None),
-                _ => Err(error),
-            },
+            Err(error) if is_absent(&error) => Ok(None),
+            Err(error) => Err(error),
         }
     };
     let (mut above, mut path) = (None, path);
@@ -602,11 +786,176 @@ fn open_in(root: &OwnedFd, path: &[u8], flags: i32) -> io::Result<Option<OwnedFd
     open(above.as_ref().unwrap_or(root), path, flags)
 }
 
+/// Opens `path` beneath `root` with `flags`, walking one component at a time
+/// without following symlinks, or `None` if nothing is there.
+#[cfg(target_os = "macos")]
+fn open_in(root: &OwnedFd, path: &[u8], flags: i32) -> io::Result<Option<OwnedFd>> {
+    let Some((above, last)) = resolve_parent(root, path)? else {
+        return Ok(None);
+    };
+    let dir = above.as_ref().unwrap_or(root);
+    match open_step(dir, &last, flags | libc::O_NOFOLLOW) {
+        Ok(fd) => Ok(Some(fd)),
+        Err(error) if is_absent(&error) => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+/// Stats `path` beneath `root`, as itself if it is a symlink, or `None` if
+/// nothing is there that a path with no symlink in it reaches.
+#[cfg(target_os = "linux")]
+fn stat_in(root: &OwnedFd, path: &[u8]) -> io::Result<Option<Stat>> {
+    match open_in(root, path, O_PATH)? {
+        Some(fd) => Ok(Some(fstat_fd(&fd)?)),
+        None => Ok(None),
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn stat_in(root: &OwnedFd, path: &[u8]) -> io::Result<Option<Stat>> {
+    let Some((above, last)) = resolve_parent(root, path)? else {
+        return Ok(None);
+    };
+    let dir = above.as_ref().unwrap_or(root);
+    match stat_at(dir, &last) {
+        Ok(stat) => Ok(Some(stat)),
+        Err(error) if is_absent(&error) => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+/// Looks up `path` beneath `root` without following symlinks: reads a
+/// symlink's target, opens a regular file for reading without blocking, or
+/// reports a directory, special file, or missing entry.
+#[cfg(target_os = "linux")]
+fn look_in(root: &OwnedFd, path: &[u8]) -> io::Result<Looked> {
+    let Some(fd) = open_in(root, path, O_PATH)? else {
+        return Ok(Looked::None);
+    };
+    let stat = fstat_fd(&fd)?;
+    if stat.is_symlink() {
+        return Ok(Looked::Symlink(readlink_at(&fd, c"")?));
+    }
+    if stat.is_dir() {
+        return Ok(Looked::Dir);
+    }
+    if !stat.is_file() {
+        return Ok(Looked::Special);
+    }
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(format!("/proc/self/fd/{}", fd.as_raw_fd()))?;
+    Ok(Looked::File {
+        mode: stat.mode(),
+        file,
+    })
+}
+
+#[cfg(target_os = "macos")]
+fn look_in(root: &OwnedFd, path: &[u8]) -> io::Result<Looked> {
+    let Some((above, last)) = resolve_parent(root, path)? else {
+        return Ok(Looked::None);
+    };
+    let dir = above.as_ref().unwrap_or(root);
+    let stat = match stat_at(dir, &last) {
+        Ok(stat) => stat,
+        Err(error) if is_absent(&error) => return Ok(Looked::None),
+        Err(error) => return Err(error),
+    };
+    if stat.is_symlink() {
+        return match readlink_at(dir, &last) {
+            Ok(target) => Ok(Looked::Symlink(target)),
+            Err(error) if is_absent(&error) => Ok(Looked::None),
+            Err(error) => Err(error),
+        };
+    }
+    if stat.is_dir() {
+        return Ok(Looked::Dir);
+    }
+    if !stat.is_file() {
+        return Ok(Looked::Special);
+    }
+    let file = match open_step(
+        dir,
+        &last,
+        libc::O_RDONLY | libc::O_NONBLOCK | libc::O_NOFOLLOW,
+    ) {
+        Ok(fd) => File::from(fd),
+        Err(error) if is_absent(&error) => return Ok(Looked::None),
+        Err(error) => return Err(error),
+    };
+    let metadata = file.metadata()?;
+    if metadata.is_dir() {
+        return Ok(Looked::Dir);
+    }
+    if !metadata.is_file() {
+        return Ok(Looked::Special);
+    }
+    Ok(Looked::File {
+        mode: metadata.mode(),
+        file,
+    })
+}
+
+/// Opens `root` with no symlink on the way, returning `None` if it doesn't
+/// exist.
+#[cfg(target_os = "macos")]
+fn open_root_no_symlinks(root: &Path) -> io::Result<Option<OwnedFd>> {
+    let bytes = root.as_os_str().as_bytes();
+    if bytes.is_empty() {
+        return Ok(None);
+    }
+    if bytes.contains(&0) {
+        return Err(io::Error::other("path contains a NUL byte"));
+    }
+    let start = if bytes.starts_with(b"/") { c"/" } else { c"." };
+    // SAFETY: `start` is a static C string; `openat` returns a new fd or -1.
+    let fd = unsafe {
+        libc::openat(
+            libc::AT_FDCWD,
+            start.as_ptr(),
+            DIR_SEARCH | libc::O_DIRECTORY | libc::O_CLOEXEC,
+        )
+    };
+    if fd < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: the descriptor is new, and nothing else owns it.
+    let mut dir = unsafe { OwnedFd::from_raw_fd(fd) };
+    for part in bytes.split(|&byte| byte == b'/').filter(|p| !p.is_empty()) {
+        if part == b"." {
+            continue;
+        }
+        let name = CString::new(part).map_err(io::Error::other)?;
+        let flags = DIR_SEARCH | libc::O_DIRECTORY | libc::O_NOFOLLOW;
+        dir = match open_step(&dir, &name, flags) {
+            Ok(next) => next,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) if error.raw_os_error() == Some(libc::ELOOP) => {
+                return Err(io::Error::other(
+                    "the share's directory is now reached through a symlink",
+                ));
+            }
+            Err(error) if error.raw_os_error() == Some(libc::ENOTDIR) => {
+                if stat_at(&dir, &name).is_ok_and(|stat| stat.is_symlink()) {
+                    return Err(io::Error::other(
+                        "the share's directory is now reached through a symlink",
+                    ));
+                }
+                return Err(error);
+            }
+            Err(error) => return Err(error),
+        };
+    }
+    Ok(Some(dir))
+}
+
 /// Your files in a share, each reached beneath the share's root and never
 /// through a symlink.
 #[derive(Default)]
 struct Host {
-    /// Opened with [`O_PATH`], because you may be able to search it and not
+    /// Opened with [`DIR_SEARCH`], because you may be able to search it and not
     /// list it.
     root: Option<OwnedFd>,
     /// How long the path of `root` is.
@@ -623,23 +972,29 @@ impl Host {
     /// Your files beneath `root`, which is reached with no symlink on the
     /// way, as the run that recorded it found it.
     fn new(root: &Path) -> io::Result<Host> {
-        let name = CString::new(root.as_os_str().as_bytes()).map_err(io::Error::other)?;
-        let flags = O_PATH | libc::O_DIRECTORY;
         let host = Host {
             len: root.as_os_str().len(),
             ..Host::default()
         };
-        match openat2(libc::AT_FDCWD, &name, flags, NO_SYMLINKS) {
-            Ok(root) => Ok(Host {
-                root: Some(root),
-                ..host
-            }),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(host),
-            Err(error) if error.raw_os_error() == Some(libc::ELOOP) => Err(io::Error::other(
-                "the share's directory is now reached through a symlink",
-            )),
-            Err(error) => Err(error),
-        }
+        #[cfg(target_os = "linux")]
+        let opened = {
+            let name = CString::new(root.as_os_str().as_bytes()).map_err(io::Error::other)?;
+            let flags = O_PATH | libc::O_DIRECTORY;
+            match openat2(libc::AT_FDCWD, &name, flags, NO_SYMLINKS) {
+                Ok(root) => Ok(Some(root)),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+                Err(error) if error.raw_os_error() == Some(libc::ELOOP) => Err(io::Error::other(
+                    "the share's directory is now reached through a symlink",
+                )),
+                Err(error) => Err(error),
+            }
+        };
+        #[cfg(target_os = "macos")]
+        let opened = open_root_no_symlinks(root);
+        Ok(Host {
+            root: opened?,
+            ..host
+        })
     }
 
     /// Opens `path` with `flags`, or `None` if you have nothing there, as
@@ -661,37 +1016,50 @@ impl Host {
     }
 
     /// What you have at `path`, as itself if it is a symlink.
-    fn stat(&self, path: &[u8]) -> io::Result<Option<fs::Metadata>> {
-        match self.open(path, O_PATH)? {
-            Some(fd) => Ok(Some(File::from(fd).metadata()?)),
+    fn stat(&self, path: &[u8]) -> io::Result<Option<Stat>> {
+        match &self.root {
+            Some(root) => stat_in(root, path),
             None => Ok(None),
         }
     }
 
     /// Whether the entry at `path` is a `.git`, by a name that matches it
     /// folded, or by a second name that your filesystem gives yours, as vfat
-    /// gives it `GIT~1`. Both stay open while they are compared, because vfat
-    /// can number a file anew once nothing holds it.
+    /// gives it `GIT~1`. Both stay open while they are compared on Linux,
+    /// because vfat can number a file anew once nothing holds it.
     fn is_git(&self, path: &[u8]) -> io::Result<bool> {
         let (dir, name) = split(path);
         if is_dot_git(name) {
             return Ok(true);
         }
-        let Some(dir) = self.dir(dir, O_PATH)? else {
+        let Some(dir) = self.dir(dir, DIR_SEARCH)? else {
             return Ok(false);
         };
-        let dir = Host {
-            root: Some(dir),
-            ..Host::default()
-        };
-        let Some(git) = dir.open(b".git", O_PATH)?.map(File::from) else {
-            return Ok(false);
-        };
-        let Some(entry) = dir.open(name, O_PATH)?.map(File::from) else {
-            return Ok(false);
-        };
-        let (yours, found) = (git.metadata()?, entry.metadata()?);
-        Ok((yours.dev(), yours.ino()) == (found.dev(), found.ino()))
+        #[cfg(target_os = "linux")]
+        {
+            let dir = Host {
+                root: Some(dir),
+                ..Host::default()
+            };
+            let Some(git) = dir.open(b".git", O_PATH)? else {
+                return Ok(false);
+            };
+            let Some(entry) = dir.open(name, O_PATH)? else {
+                return Ok(false);
+            };
+            let (yours, found) = (fstat_fd(&git)?, fstat_fd(&entry)?);
+            Ok((yours.dev(), yours.ino()) == (found.dev(), found.ino()))
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let Some(yours) = stat_in(&dir, b".git")? else {
+                return Ok(false);
+            };
+            let Some(found) = stat_in(&dir, name)? else {
+                return Ok(false);
+            };
+            Ok((yours.dev(), yours.ino()) == (found.dev(), found.ino()))
+        }
     }
 
     /// Whether `path` is a `.git` or beneath one, as [`Host::is_git`] says.
@@ -715,45 +1083,21 @@ impl Host {
 
     /// Your file at `path` now.
     fn yours(&self, path: &[u8]) -> io::Result<Yours> {
-        let Some(fd) = self.open(path, O_PATH)? else {
+        let Some(root) = &self.root else {
             return Ok(Yours::None);
         };
-        let metadata = File::from(fd.try_clone()?).metadata()?;
-        if metadata.is_symlink() {
-            let mut target = vec![0; PATH_MAX];
-            // SAFETY: the empty name is NUL-terminated, and `target` has
-            // room for the length passed.
-            let len = unsafe {
-                libc::readlinkat(
-                    fd.as_raw_fd(),
-                    c"".as_ptr(),
-                    target.as_mut_ptr().cast(),
-                    target.len(),
-                )
-            };
-            if len < 0 {
-                return Err(io::Error::last_os_error());
+        Ok(match look_in(root, path)? {
+            Looked::None | Looked::Dir => Yours::None,
+            Looked::Special => Yours::Special,
+            Looked::Symlink(target) => Yours::Symlink(target),
+            Looked::File { mode, file } => {
+                let data = match branch::read_at_most(file) {
+                    Ok(data) => Some(data),
+                    Err(error) if error.kind() == io::ErrorKind::FileTooLarge => None,
+                    Err(error) => return Err(error),
+                };
+                Yours::File { mode, data }
             }
-            target.truncate(len as usize);
-            return Ok(Yours::Symlink(target));
-        }
-        if metadata.is_dir() {
-            return Ok(Yours::None);
-        }
-        if !metadata.is_file() {
-            return Ok(Yours::Special);
-        }
-        let Some(file) = self.open(path, libc::O_RDONLY | libc::O_NONBLOCK)? else {
-            return Ok(Yours::None);
-        };
-        let data = match branch::read_at_most(File::from(file)) {
-            Ok(data) => Some(data),
-            Err(error) if error.kind() == io::ErrorKind::FileTooLarge => None,
-            Err(error) => return Err(error),
-        };
-        Ok(Yours::File {
-            mode: metadata.mode(),
-            data,
         })
     }
 
@@ -762,13 +1106,10 @@ impl Host {
         let Some(dir) = self.open(path, libc::O_RDONLY | libc::O_DIRECTORY)? else {
             return Ok(Vec::new());
         };
-        // The descriptor is the directory, opened with no symlink followed.
-        let mut names = Vec::new();
-        for entry in fs::read_dir(format!("/proc/self/fd/{}", dir.as_raw_fd()))? {
-            names.push(entry?.file_name().as_bytes().to_vec());
-        }
-        names.sort();
-        Ok(names)
+        Ok(crate::add::list(&File::from(dir))?
+            .into_iter()
+            .map(CString::into_bytes)
+            .collect())
     }
 
     /// Calls `found` with each of your files and directories at or beneath
@@ -790,7 +1131,7 @@ impl Host {
     }
 
     /// Your directory at `path`, if a path with no symlink in it reaches
-    /// one. It is opened with `access`: [`O_PATH`] is enough to change what
+    /// one. It is opened with `access`: [`DIR_SEARCH`] is enough to change what
     /// it holds, and `O_RDONLY` is for its own mode, or to sync it.
     fn dir(&self, path: &[u8], access: i32) -> io::Result<Option<OwnedFd>> {
         let path = if path.is_empty() { b"." } else { path };
@@ -805,14 +1146,14 @@ impl Host {
         if path.is_empty() {
             return Ok(dir);
         }
-        let flags = O_PATH | libc::O_DIRECTORY | libc::O_NOFOLLOW;
+        let flags = DIR_SEARCH | libc::O_DIRECTORY | libc::O_NOFOLLOW;
         let mut end = 0;
         for name in path.split(|&byte| byte == b'/') {
             end += name.len();
             let at = &path[..end];
             end += 1;
             let name = CString::new(name).map_err(io::Error::other)?;
-            dir = match openat2(dir.as_raw_fd(), &name, flags, BENEATH) {
+            dir = match open_step(&dir, &name, flags) {
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {
                     // You can write in it until what goes in it is written,
                     // and [`Host::seal`] gives it the agent's mode.
@@ -830,7 +1171,7 @@ impl Host {
                             return Err(error);
                         }
                     }
-                    let opened = openat2(dir.as_raw_fd(), &name, flags, BENEATH)?;
+                    let opened = open_step(&dir, &name, flags)?;
                     if made {
                         self.touch(split(at).0);
                         self.note(at);
@@ -839,9 +1180,8 @@ impl Host {
                 }
                 // A symlink there is never followed, and says so.
                 Err(error) if error.raw_os_error() == Some(libc::ENOTDIR) => {
-                    let found = openat2(dir.as_raw_fd(), &name, O_PATH | libc::O_NOFOLLOW, BENEATH);
-                    return match found.and_then(|fd| File::from(fd).metadata()) {
-                        Ok(metadata) if metadata.is_symlink() => {
+                    return match stat_at(&dir, &name) {
+                        Ok(stat) if stat.is_symlink() => {
                             Err(io::Error::from_raw_os_error(libc::ELOOP))
                         }
                         _ => Err(error),
@@ -857,7 +1197,7 @@ impl Host {
     /// one.
     fn remove(&self, path: &[u8]) -> io::Result<()> {
         let (parent, name) = split(path);
-        let Some(dir) = self.dir(parent, O_PATH)? else {
+        let Some(dir) = self.dir(parent, DIR_SEARCH)? else {
             return Ok(());
         };
         self.touch(parent);
@@ -888,7 +1228,7 @@ impl Host {
     fn prune(&self, going: &BTreeSet<Vec<u8>>) {
         for path in going.iter().rev() {
             let (parent, name) = split(path);
-            if let Ok(Some(dir)) = self.dir(parent, O_PATH)
+            if let Ok(Some(dir)) = self.dir(parent, DIR_SEARCH)
                 && unlink(&dir, name, libc::AT_REMOVEDIR).is_ok()
             {
                 self.touch(parent);
@@ -1032,12 +1372,18 @@ impl Host {
 
     /// Syncs each directory of yours in `dirs`, so that a crash can't undo
     /// what `ap apply` changed there. One that is gone went with a change to
-    /// the directory above it. One you can't list can't be opened to sync it,
-    /// so then every filesystem is synced.
+    /// the directory above it. On macOS, `O_SEARCH` opens an unlistable
+    /// directory and accepts `F_FULLFSYNC`/`fsync` directly (unlike `libc::sync`,
+    /// which returns before flushing); on Linux, an unlistable directory can't
+    /// be opened with `O_RDONLY`, so every filesystem is synced.
     fn sync(&self, dirs: &BTreeSet<Vec<u8>>) -> io::Result<()> {
+        #[cfg(target_os = "linux")]
+        let access = libc::O_RDONLY;
+        #[cfg(target_os = "macos")]
+        let access = DIR_SEARCH;
         let mut unlisted = false;
         for path in dirs {
-            match self.dir(path, libc::O_RDONLY) {
+            match self.dir(path, access) {
                 Ok(Some(dir)) => sync(&File::from(dir))?,
                 Ok(None) => {}
                 Err(error) if error.kind() == io::ErrorKind::PermissionDenied => unlisted = true,
@@ -1092,7 +1438,7 @@ impl Host {
             let View::Agent(Entry::Dir { mode, .. }) = records.view(path) else {
                 continue;
             };
-            let made = |metadata: &fs::Metadata| matches!(landed.get(path), Some(Some(base)) if base.ino == metadata.ino());
+            let made = |stat: &Stat| matches!(landed.get(path), Some(Some(base)) if base.ino == stat.ino());
             if kept.keys().any(|other| beneath(other, path))
                 || !matches!(self.stat(path), Ok(Some(m)) if m.is_dir() && made(&m))
             {
@@ -2727,7 +3073,6 @@ mod tests {
     /// The end of a run syncs each file that `ap apply` can land, which goes
     /// by the `.gitignore` files that `Gitignore::load` reads: none through
     /// a symlink of yours, and none beside a share of one file.
-    #[cfg(target_os = "linux")]
     #[test]
     fn the_end_of_a_run_leaves_out_only_what_apply_ignores() {
         // `Host` opens no share that it reaches through a symlink.
@@ -2979,5 +3324,103 @@ mod tests {
         assert_eq!(quoted(b"tab\there"), "\"a/tab\\there\"");
         assert_eq!(quoted("é".as_bytes()), "\"a/\\303\\251\"");
         assert_eq!(quoted(b"q\"\\"), "\"a/q\\\"\\\\\"");
+    }
+
+    #[test]
+    fn host_rejects_symlinks_on_root_and_beneath_and_reads_deep_paths() {
+        let temp = std::env::temp_dir().canonicalize().unwrap();
+        let scratch = temp.join(format!("ap-host-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&scratch);
+        let root = scratch.join("root");
+        let outside = scratch.join("outside");
+        fs::create_dir_all(root.join("sub")).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(outside.join("secret"), "secret").unwrap();
+        fs::write(root.join("sub/file"), "hello").unwrap();
+        std::os::unix::fs::symlink(&root, scratch.join("link-root")).unwrap();
+        std::os::unix::fs::symlink(&outside, root.join("escape")).unwrap();
+        std::os::unix::fs::symlink("sub/file", root.join("sym")).unwrap();
+
+        // `Host::new` rejects a symlink at the root or along the way to it.
+        let expected = "the share's directory is now reached through a symlink";
+        for bad in [scratch.join("link-root"), scratch.join("link-root/sub")] {
+            assert_eq!(Host::new(&bad).err().unwrap().to_string(), expected);
+        }
+        assert!(Host::new(&scratch.join("missing")).unwrap().root.is_none());
+
+        let host = Host::new(&root).unwrap();
+        // Traversal refuses `..`, absolute paths, and symlinks on the way.
+        assert!(host.stat(b"../outside/secret").unwrap().is_none());
+        assert!(host.stat(b"sub/../../outside/secret").unwrap().is_none());
+        assert!(host.stat(b"/etc/hosts").unwrap().is_none());
+        assert!(host.stat(b"escape/secret").unwrap().is_none());
+        assert!(host.stat(b"escape").unwrap().unwrap().is_symlink());
+        assert!(matches!(host.yours(b"escape/secret").unwrap(), Yours::None));
+        assert!(matches!(
+            host.yours(b"sym").unwrap(),
+            Yours::Symlink(target) if target == b"sub/file"
+        ));
+        assert!(matches!(
+            host.yours(b"sub/file").unwrap(),
+            Yours::File { data: Some(data), .. } if data == b"hello"
+        ));
+        assert_eq!(host.names(b"sub").unwrap(), vec![b"file".to_vec()]);
+
+        // Case-folded `.git`, nested `.git`, and filesystem inode-alias checks
+        // (hard link to a `.git` file bypasses `is_dot_git` and hits `(dev, ino)`).
+        fs::create_dir(root.join(".git")).unwrap();
+        assert!(host.is_git(b".git").unwrap());
+        assert!(host.is_git(b".GIT").unwrap());
+        assert!(host.in_git(b".Git/config").unwrap());
+        assert!(!host.in_git(b"sub/file").unwrap());
+        let wt = root.join("wt");
+        fs::create_dir(&wt).unwrap();
+        fs::write(wt.join(".git"), "gitdir: ../.git\n").unwrap();
+        fs::hard_link(wt.join(".git"), wt.join("alias")).unwrap();
+        assert!(host.is_git(b"wt/alias").unwrap());
+        assert!(host.in_git(b"wt/alias/config").unwrap());
+
+        // `Host::sync` syncs an unlistable (`0o311`) directory directly on macOS
+        // via `O_SEARCH`, and falls back to `libc::sync` on Linux.
+        let unlistable = root.join("unlistable");
+        fs::create_dir(&unlistable).unwrap();
+        fs::set_permissions(&unlistable, fs::Permissions::from_mode(0o311)).unwrap();
+        let synced = host.sync(&BTreeSet::from([b"unlistable".to_vec()]));
+        fs::set_permissions(&unlistable, fs::Permissions::from_mode(0o755)).unwrap();
+        synced.unwrap();
+
+        // Paths longer than `PATH_MAX` are walked in parts by `Host::yours`
+        // and `branch::read_beneath`.
+        let half = PATH_MAX / 400 + 1;
+        let [above, below] = ["a", "b"].map(|name| vec![name.repeat(200); half].join("/"));
+        fs::create_dir_all(root.join(&above)).unwrap();
+        fs::create_dir_all(root.join(&below)).unwrap();
+        fs::write(root.join(&below).join("leaf"), "deep").unwrap();
+        std::os::unix::fs::symlink("leaf", root.join(&below).join("link")).unwrap();
+        let first = below.split('/').next().unwrap();
+        fs::rename(root.join(first), root.join(&above).join(first)).unwrap();
+        let deep_file = format!("{above}/{below}/leaf");
+        let deep_link = format!("{above}/{below}/link");
+        assert!(deep_file.len() > PATH_MAX);
+        assert!(matches!(
+            host.yours(deep_file.as_bytes()).unwrap(),
+            Yours::File { data: Some(data), .. } if data == b"deep"
+        ));
+        assert!(matches!(
+            host.yours(deep_link.as_bytes()).unwrap(),
+            Yours::Symlink(target) if target == b"leaf"
+        ));
+        assert!(matches!(
+            branch::read_beneath(&root, &deep_file).unwrap(),
+            Some(git::Content::File(data)) if data == b"deep"
+        ));
+        assert!(matches!(
+            branch::read_beneath(&root, &deep_link).unwrap(),
+            Some(git::Content::Link(target)) if target == b"leaf"
+        ));
+
+        // Move the deep subtree back up so `remove_dir_all` can delete it.
+        fs::rename(root.join(&above).join(first), root.join(first)).unwrap();
+        fs::remove_dir_all(&scratch).unwrap();
     }
 }

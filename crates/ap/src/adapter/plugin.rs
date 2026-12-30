@@ -694,6 +694,9 @@ pub fn translate(harness: Harness, plugin: &Plugin) -> Result<Rendering, String>
             hook_warnings.push(warning);
         }
     };
+    // Whether the hooks go from another harness's form to Antigravity's, or
+    // the other way around.
+    let changes_form = harness == Harness::Antigravity || plugin.format == Format::Antigravity;
     let mut events: Vec<(&str, Vec<Value>)> = Vec::new();
     for hook in &plugin.hooks {
         let event = hook.event.as_str();
@@ -716,7 +719,7 @@ pub fn translate(harness: Harness, plugin: &Plugin) -> Result<Rendering, String>
             ));
             continue;
         }
-        if (harness == Harness::Antigravity || plugin.format == Format::Antigravity)
+        if changes_form
             && plugin::ANTIGRAVITY_GROUPED.contains(&event)
             && let Some(Value::String(matcher)) = member(&mut group, "matcher")
         {
@@ -800,13 +803,16 @@ pub fn translate(harness: Harness, plugin: &Plugin) -> Result<Rendering, String>
     // Claude Code and Codex write a tool's hook `tool_name` and `tool_input`,
     // and take a denial as `permissionDecision` or exit code 2. Antigravity
     // 1.5.30 writes it `toolCall`, and denies a call only for an answer in
-    // its own form, as the hooks guide it carries says. They also give the
-    // model a `SessionStart` hook's plain output or `additionalContext`, and
-    // Antigravity only the `injectSteps` of its own form.
-    if harness == Harness::Antigravity {
+    // its own form, `decision`, as the hooks guide it carries says. They also
+    // give the model a `SessionStart` hook's plain output or
+    // `additionalContext`, and Antigravity only the `injectSteps` of its own
+    // form.
+    if changes_form {
         for (event, _) in &events {
             let (own, cant) = match *event {
-                "SessionStart" => ("answer", "give the model context"),
+                "SessionStart" if harness == Harness::Antigravity => {
+                    ("answer", "give the model context")
+                }
                 event if plugin::ANTIGRAVITY_GROUPED.contains(&event) => {
                     ("tool call and answer", "read or deny the call")
                 }

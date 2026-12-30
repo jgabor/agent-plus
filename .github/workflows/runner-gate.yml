@@ -80,8 +80,8 @@ jobs:
       # image costs one cold build.
       #
       # The key for each job's downloads names their pins. The guest's leaves
-      # out the compositor's pin, and its cache leaves out that small layer,
-      # because the pin changes several times a day, and each change would
+      # out the compositor's pins, and its cache leaves out that small layer,
+      # because the pins change several times a day, and each change would
       # replace the cache of the large layers.
       - &keys
         name: Read cache keys
@@ -91,7 +91,7 @@ jobs:
           echo "image=$ImageVersion" >> "$GITHUB_OUTPUT"
           guest=$({
             cat guest/kernel/pin.toml &&
-              awk '/^\[/ { skip = $0 == "[compositor]" } !skip' guest/os/pin.toml
+              awk '/^\[/ { skip = /^\[compositor/ } !skip' guest/os/pin.toml
           } | sha256sum | cut -c1-64)
           echo "guest=$guest" >> "$GITHUB_OUTPUT"
           t2=$({

@@ -135,8 +135,7 @@ fn a_server_that_hasnt_started_is_killed_with_what_it_started_at_the_limit() {
         r#"{"mcpServers": {
             "notes": {"command": "./server.sh", "args": ["notes"]},
             "stuck": {"command": "./server.sh", "args": ["stuck"], "env": {"NAME": "stuck"}},
-            "replaced": {"command": "./replaced.sh"},
-            "off": {"command": "./server.sh", "args": ["off"], "disabled": true}
+            "replaced": {"command": "./replaced.sh"}
         }}"#,
     );
     run.write(
@@ -157,12 +156,30 @@ fn a_server_that_hasnt_started_is_killed_with_what_it_started_at_the_limit() {
                 "NAME=stuck sh ./server.sh stuck",
                 "sh ./server.sh jot",
                 "sh ./server.sh proj",
-                // Antigravity waits for one that is off too.
-                "sh ./server.sh off",
                 REPLACED,
             ],
         );
     }
+}
+
+// A session's wait leaves such a server out, but a headless Antigravity 1.5.30
+// holds its own turn for it.
+#[test]
+fn a_server_that_is_off_is_ended_at_the_limit_too() {
+    let run = Run::new("off");
+    run.write(
+        "config/mcp_config.json",
+        r#"{"mcpServers": {
+            "notes": {"command": "./server.sh", "args": ["notes"]},
+            "off": {"command": "./server.sh", "args": ["off"], "disabled": true}
+        }}"#,
+    );
+    fs::create_dir_all(run.0.join("started/notes")).unwrap();
+    run.ends_only(
+        LIMITS[0],
+        &["sh ./server.sh notes"],
+        &["sh ./server.sh off"],
+    );
 }
 
 // spec(MCP): In a headless run and in a session, the first prompt sees each MCP server that starts within 15 seconds of the harness starting its servers, whatever the harness, unless the harness's section under [Harnesses](#harnesses) says otherwise.

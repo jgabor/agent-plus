@@ -239,7 +239,7 @@ fn each_effort_reaches_the_harness_with_a_model_ap_doesnt_know() {
             let settings = agentfile::Settings::read(&instructions).unwrap();
             let headless = Taking::Headless;
             let run = (&settings, None, false);
-            let arguments = adapter::run_arguments(run, version, headless, (false, 0), &[], None);
+            let arguments = adapter::run_arguments(run, version, headless, (false, &[]), &[], None);
             let given = arguments.windows(2).any(|pair| pair == given);
             assert!(given, "{agent} {level}: {arguments:?}");
         }
@@ -398,7 +398,7 @@ fn claude_code_gets_its_mode_and_nothing_that_overrides_a_projects_settings() {
         let instructions = agentfile::parse(&source).unwrap();
         let settings = agentfile::Settings::read(&instructions).unwrap();
         let given = (&settings, None, false);
-        adapter::run_arguments(given, version, taking, (false, 0), &[], None)
+        adapter::run_arguments(given, version, taking, (false, &[]), &[], None)
     };
     for (mode, value) in [
         (Mode::Read, "plan"),
@@ -3899,7 +3899,7 @@ fn each_harness_has_an_adapter() {
         assert_eq!(settings.agent.harness, harness);
         let start = |taking| {
             let given = (&settings, None, false);
-            adapter::run_arguments(given, "2.1.323", taking, (false, 0), &[], None)
+            adapter::run_arguments(given, "2.1.323", taking, (false, &[]), &[], None)
         };
         // The prompt follows a headless start, and `--` or the flag that
         // takes it comes last, so no prompt reads as a flag.

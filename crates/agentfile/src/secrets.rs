@@ -113,6 +113,26 @@ pub struct Reserved<'a> {
     pub providers: Vec<&'a str>,
 }
 
+impl<'a> Reserved<'a> {
+    /// What every harness keeps, for an Agentfile whose `AGENT` names none
+    /// that can be read: the names that `adapter` gives as set for each one.
+    /// Sign-in, keys, and hosts depend on the harness, so it has none.
+    pub(crate) fn by_every(adapter: impl Fn(Harness, Option<&str>) -> Reserved<'a>) -> Self {
+        let mut each = Harness::ALL.iter().map(|&harness| adapter(harness, None));
+        let first = each.next().unwrap_or_default();
+        let set = each.fold(first.set, |mut set, other| {
+            set.retain(|name| other.set.contains(name));
+            set
+        });
+        Reserved {
+            harness: "every harness",
+            set,
+            desktop: first.desktop,
+            ..Reserved::default()
+        }
+    }
+}
+
 /// The errors from an `ENV` that sets a key in `reserved`, or that reads
 /// the key `AUTH key` hides, from a `SECRET` or `SEAL` that uses one of
 /// those names or binds one of the harness's hosts, and from `NETWORK` rules

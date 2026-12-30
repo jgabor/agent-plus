@@ -1095,6 +1095,31 @@ fn parse_for_checks_the_agents_own_harness() {
     assert!(parsed.is_ok(), "{parsed:?}");
 }
 
+#[test]
+fn a_name_every_harness_keeps_needs_no_agent_that_can_be_read() {
+    let adapter = |harness: Harness, _: Option<&str>| Reserved {
+        harness: harness.name(),
+        set: vec![harness.name(), "KEPT_BY_ALL"],
+        desktop: &["SET_IN_DESKTOP"],
+        ..Reserved::default()
+    };
+    let every_own_name: String = (Harness::ALL.iter())
+        .map(|harness| format!("ENV {} x\n", harness.name()))
+        .collect();
+    // Each line in place of `AGENT`, which has an error of its own.
+    for first in ["AGENT bogus", "AGENT \"codex", "AGENT codex 0.50.0", ""] {
+        let source = format!(
+            "{first}\nOS desktop\nENV KEPT_BY_ALL x\nSECRET SET_IN_DESKTOP visible\n{every_own_name}"
+        );
+        let errors = parse_for(&source, adapter).unwrap_err();
+        let missing = usize::from(first.is_empty());
+        assert_eq!(lines_of(&errors), [1 + missing, 3, 4], "{errors:?}");
+        for error in &errors[1..] {
+            assert!(error.message.contains("for every harness"), "{error:?}");
+        }
+    }
+}
+
 /// The errors in `lines`, after an `AGENT opencode` line, with an adapter
 /// that knows the key of the provider `known` alone.
 fn opencode_errors(lines: &str) -> Vec<Error> {

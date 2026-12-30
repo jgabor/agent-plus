@@ -183,7 +183,8 @@ fn the_start_of_a_chain_that_copies_too_many_parts_is_refused() {
     for n in 1..=100 {
         entries.push((id(n), ref_delta(&id(n - 1), &one)));
     }
-    entries.push((id(101), ref_delta(&id(8), &many)));
+    // The longest chain that Git makes by default has 50 deltas.
+    entries.push((id(101), ref_delta(&id(49), &many)));
     entries.push((id(102), ref_delta(&id(100), &many)));
     plant_pack(&root, &entries);
     let repo = Repository::at(root.join(".git"));

@@ -6126,11 +6126,8 @@ fn a_symlink_through_one_of_yours_past_the_longest_path_is_skipped() {
 /// a `.gitignore` in it that names a file the agent deleted there. The agent's
 /// ordinary change lands, in a plain share and a repository, and your file
 /// stays.
-///
-/// `Gitignore::load` uses Linux `/proc/self/fd` past `PATH_MAX` (#4081).
 // spec(SHARE): Git-ignored files are neither shown nor applied.
 // spec(SHARE): Your `.gitignore` files in the share decide which files are git-ignored, and ones the agent wrote don't.
-#[cfg(target_os = "linux")]
 #[test]
 fn a_directory_of_yours_past_the_longest_path_doesn_t_stop_the_apply() {
     let applied = |share: &Path, pending: &Path, apply: &dyn Fn() -> Output| {
@@ -6143,7 +6140,8 @@ fn a_directory_of_yours_past_the_longest_path_doesn_t_stop_the_apply() {
         assert_eq!(stderr(&output), "");
         assert_eq!(stdout(&output), "skipped 1 git-ignored file\n");
         // Its lower half moves up, to where one call can open the file.
-        let (above, below) = log.split_at(10 * 201);
+        let half = libc::PATH_MAX as usize / 400;
+        let (above, below) = log.split_at(half * 201);
         fs::rename(share.join(above).join(&below[..200]), share.join("lower")).unwrap();
         let log = share.join("lower").join(&below[201..]);
         assert_eq!(fs::read_to_string(log).unwrap(), "mine\n");

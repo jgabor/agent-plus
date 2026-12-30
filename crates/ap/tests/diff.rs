@@ -2921,10 +2921,7 @@ fn names_and_paths_too_long_for_your_host_don_t_stop_the_diff() {
 /// From #3888: a directory of yours is at a path longer than `PATH_MAX`, with
 /// a `.gitignore` in it that names a file the agent deleted there. The agent's
 /// ordinary change shows, in a plain share and a repository.
-///
-/// `Gitignore::load` uses Linux `/proc/self/fd` past `PATH_MAX` (#4081).
 // spec(SHARE): Your `.gitignore` files in the share decide which files are git-ignored, and ones the agent wrote don't.
-#[cfg(target_os = "linux")]
 #[test]
 fn a_directory_of_yours_past_the_longest_path_doesn_t_stop_the_diff() {
     for repository in [false, true] {

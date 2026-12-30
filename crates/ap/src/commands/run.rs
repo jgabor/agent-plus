@@ -6533,6 +6533,24 @@ mod tests {
     }
 
     #[test]
+    fn a_working_directory_is_looked_for_at_each_path_that_its_share_had() {
+        let had = ["/home/agent/a", "/work", "/home/agent/b"].map(str::to_owned);
+        let each = |directory, guest| at_each(directory, guest, &had);
+        let share = Some("/home/agent/b");
+        assert_eq!(
+            each("/home/agent/b", share),
+            ["/home/agent/b", "/home/agent/a", "/work"]
+        );
+        assert_eq!(
+            each("/home/agent/b/in/it", share),
+            ["/home/agent/b/in/it", "/home/agent/a/in/it", "/work/in/it"]
+        );
+        // A symlink can lead out of the share, and a run can have no share.
+        assert_eq!(each("/home/agent/bin", share), ["/home/agent/bin"]);
+        assert_eq!(each("/home/agent", None), ["/home/agent"]);
+    }
+
+    #[test]
     fn a_working_directory_resolves_through_the_symlinks_in_shares() {
         let root = std::env::temp_dir().join(format!("ap-run-resolves-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);

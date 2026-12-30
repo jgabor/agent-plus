@@ -605,8 +605,8 @@ const WAL_HEADER: u64 = 32;
 /// SPEC.md's `PERSIST`. The first is the run's working directory, and the
 /// others are paths that the same host directory had in earlier runs. None
 /// has a symlink in it, because a harness records the path that the guest's
-/// kernel resolves. `history` is the host directory that holds what the guest sees
-/// at the path that [`persisted`] gives the sessions, and `keeps` says
+/// kernel resolves. `history` is the host directory that holds what the guest
+/// sees at the path that [`persisted`] gives the sessions, and `keeps` says
 /// whether the guest still sees a file there, by its path in `history`, as
 /// [`crate::pending::keeps`] does. The latest is the one whose file changed
 /// last, as the harness appends to a session in place.

@@ -911,8 +911,13 @@ fn a_symlink_in_a_project_lists_a_server_only_from_a_file_in_the_workspace() {
     let file = Path::new(&servers.config).join("mcp_config.json");
     let before = fs::read(&file).unwrap();
     let agents = dir.join("repo/sub/.agents");
-    // The second one is a symlink to `share`, which no repository holds.
-    let workspace = [dir.join("repo/sub"), dir.join("repo/shared")];
+    // The second one is a symlink to `share`, which no repository holds. The
+    // third is below one to `passed`, which is neither in the workspace nor
+    // the top of a repository.
+    let workspace = ["repo/sub", "repo/shared", "repo/way/below"].map(|name| dir.join(name));
+    fs::create_dir_all(dir.join("passed/below")).unwrap();
+    let passed = dir.join("passed/.agents/mcp_config.json");
+    write_at(passed, &naming("x", &["passed"]));
     write_at(dir.join("repo/.git/HEAD"), "");
     // `repo-2` only starts with the repository's name.
     for place in ["repo/sub", "repo", "share", "outside", "repo-2"] {
@@ -925,6 +930,7 @@ fn a_symlink_in_a_project_lists_a_server_only_from_a_file_in_the_workspace() {
     // Only where a symlink leads in the end counts.
     for (link, target) in [
         ("repo/shared", "share"),
+        ("repo/way", "passed"),
         ("back/kept", "repo/sub/kept"),
         ("repo/away/kept", "outside/kept"),
     ] {
@@ -987,6 +993,7 @@ fn only_a_git_that_antigravity_counts_ends_the_search_for_a_project_s_servers() 
         ("link", true),
         ("empty", false),
         ("headless", false),
+        ("dangling", false),
         ("nowhere", false),
     ] {
         let dir = fresh_root(&format!("servers-git-{form}"));
@@ -1004,6 +1011,10 @@ fn only_a_git_that_antigravity_counts_ends_the_search_for_a_project_s_servers() 
             "link" => std::os::unix::fs::symlink("../.git", git).unwrap(),
             "empty" => fs::create_dir(git).unwrap(),
             "headless" => write_at(git.join("config"), ""),
+            "dangling" => {
+                fs::create_dir(&git).unwrap();
+                std::os::unix::fs::symlink("nowhere", git.join("HEAD")).unwrap();
+            }
             _ => std::os::unix::fs::symlink("nowhere", git).unwrap(),
         }
         let added = agent::add_project_servers(&servers, slice::from_ref(&project)).unwrap();
@@ -1015,9 +1026,13 @@ fn only_a_git_that_antigravity_counts_ends_the_search_for_a_project_s_servers() 
 }
 
 // spec(MCP under Antigravity): Of the project's plugins whose manifests give the same name, Antigravity loads only the first in that order, so `ap` lists no server of the others.
+// spec(MCP under Antigravity): In an Antigravity session, the manifest of a project's plugin is the first that is there of `.antigravity-plugin/plugin.json`, `.gemini-plugin/plugin.json`, and `plugin.json`.
+// spec(MCP under Antigravity): When Antigravity can't read that one, it loads no other, so `ap` lists none of the plugin's servers.
+// spec(MCP under Antigravity): The same goes for one with the `$schema` of an Agent Plugins version other than 1.0.0, and a `$schema` of any other kind changes nothing.
 #[test]
 fn a_project_s_plugin_hides_a_later_one_only_when_antigravity_loads_it() {
     use extensions::plugin::{ANTIGRAVITY, GEMINI, ROOT, SCHEMA};
+    const NOWHERE: &str = "nowhere";
     let dir = fresh_root("servers-hidden-plugin");
     let servers = servers_in(&dir);
     let project = dir.join("project");
@@ -1036,13 +1051,19 @@ fn a_project_s_plugin_hides_a_later_one_only_when_antigravity_loads_it() {
         (&[(GEMINI, &*agent_plugins)], &[]),
         (&[(ROOT, &*newer)], &["late_jot"]),
         (&[(ROOT, &*unknown)], &["early_jot"]),
-        // The first manifest that is there decides, even one that is no JSON.
-        (&[(ANTIGRAVITY, "{"), (ROOT, &*unknown)], &["late_jot"]),
+        // The first manifest that is there decides, even one that is no JSON,
+        // or a symlink that leads nowhere.
+        (&[(ANTIGRAVITY, "{"), (GEMINI, &*unknown)], &["late_jot"]),
+        (&[(GEMINI, NOWHERE), (ROOT, &*unknown)], &["late_jot"]),
     ] {
         let early = plugins.join("early");
         write_at(early.join("mcp_config.json"), &naming("x", &["jot"]));
         for (manifest, contents) in manifests {
             write_at(early.join(manifest), contents);
+            if *contents == NOWHERE {
+                fs::remove_file(early.join(manifest)).unwrap();
+                std::os::unix::fs::symlink(NOWHERE, early.join(manifest)).unwrap();
+            }
         }
         let added = agent::add_project_servers(&servers, slice::from_ref(&project)).unwrap();
         let file = fs::read(Path::new(&servers.config).join("mcp_config.json")).unwrap();

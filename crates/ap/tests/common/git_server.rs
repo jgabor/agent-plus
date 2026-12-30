@@ -48,7 +48,7 @@ pub struct GitServer {
     pub port: u16,
     /// What each request sent, in order.
     requests: Arc<Mutex<Vec<Sent>>>,
-    /// Whether a client took a whole list of [`Access::ManyRefs`].
+    /// Whether a client took every ref that [`Access::ManyRefs`] adds.
     listed: Arc<AtomicBool>,
 }
 
@@ -90,7 +90,7 @@ impl GitServer {
         format!("https://localhost:{}/{name}", self.port)
     }
 
-    /// Whether a client took a whole list of [`Access::ManyRefs`] so far.
+    /// Whether a client took every ref that [`Access::ManyRefs`] adds so far.
     pub fn listed(&self) -> bool {
         self.listed.load(Ordering::Relaxed)
     }
@@ -127,7 +127,8 @@ fn runs(body: &[u8], command: &str) -> bool {
 /// hex digits, a commit in 40, and ` refs/changes/<8 digits>/1` and a newline.
 const REF_LENGTH: usize = 69;
 
-/// Writes `refs` refs that name `commit`, as a git server lists them.
+/// Writes `refs` refs, at most 100 million, that name `commit`, as a git
+/// server lists them.
 pub fn write_refs(out: &mut impl Write, commit: &str, refs: u32) -> io::Result<()> {
     for change in 0..refs {
         writeln!(out, "{REF_LENGTH:04x}{commit} refs/changes/{change:08}/1")?;
@@ -240,12 +241,13 @@ fn serve(
             // which comes after the length of that ref's packet.
             let commit = String::from_utf8_lossy(&content[4..44]);
             write_refs(&mut out, &commit, more)?;
+            out.flush()?;
+            // The client can't be done before it has the content too, so a
+            // test that waits for it always sees this.
+            listed.store(true, Ordering::Relaxed);
         }
         out.write_all(&content)?;
         out.flush()?;
-        if more > 0 {
-            listed.store(true, Ordering::Relaxed);
-        }
     }
 }
 

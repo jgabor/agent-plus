@@ -13,6 +13,7 @@ ap = { path = "../ap" }
 av1 = { path = "../av1" }
 bpe-openai = { version = "0.3.3", default-features = false }
 control = { path = "../control" }
+counting-alloc = { path = "../counting-alloc" }
 extensions = { path = "../extensions" }
 git = { path = "../git" }
 guest = { path = "../guest" }

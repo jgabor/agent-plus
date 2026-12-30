@@ -1265,6 +1265,7 @@ dependencies = [
  "bpe-openai",
  "compositor",
  "control",
+ "counting-alloc",
  "extensions",
  "git",
  "guest",

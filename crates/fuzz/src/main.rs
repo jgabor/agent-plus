@@ -9,6 +9,7 @@
 
 #![forbid(unsafe_code)]
 
+use ap::runs::{End, FromRun};
 use ap::terminal::Terminal;
 use guest::mcp::{Calls, Carried, Client, Offered, Tool};
 use guest::protocol::{
@@ -20,7 +21,7 @@ use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::env;
 use std::fs::{self, File};
-use std::io::{ErrorKind, Read, Write};
+use std::io::{BufRead, ErrorKind, Read, Write};
 use std::num::NonZeroU16;
 use std::os::fd::OwnedFd;
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
@@ -50,6 +51,10 @@ mod planted;
 
 #[path = "../../acp/tests/theirs/mod.rs"]
 mod theirs;
+
+/// Counts what a target holds, for one that has a limit on it.
+#[global_allocator]
+static COUNTING: counting_alloc::Counting = counting_alloc::Counting;
 
 const USAGE: &str = "usage: fuzz <seconds> [seed]";
 /// Inputs between looks at the clock.
@@ -134,7 +139,46 @@ macro_rules! longest_data {
     };
 }
 
-const TARGETS: [Target; 57] = [
+/// Stands for [`RUN`] spaces in what [`wire`] reads, so that a short input
+/// can pass a limit of megabytes.
+macro_rules! run {
+    () => {
+        "\u{e000}"
+    };
+}
+
+/// The compositor's answer of a window with no title and no app.
+macro_rules! window {
+    () => {
+        "\x17\0\0\0\x19\x02\0\0\0\0\0\0\0\0\0\0\0\x01\0\0\0\x01\0\0\0\0\0"
+    };
+}
+
+/// As many windows as a list holds, 1024.
+macro_rules! most_windows {
+    () => {
+        four!(four!(four!(four!(four!(window!())))))
+    };
+}
+
+/// As many bytes as a PNG holds, 8 MiB.
+macro_rules! longest_png {
+    () => {
+        four!(four!(four!(four!(concat!("\x01\u{80}\0\0\x12", run!())))))
+    };
+}
+
+/// The `_meta` with which a request says that it is of `2026-07-28`.
+macro_rules! modern {
+    () => {
+        concat!(
+            r#""_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","#,
+            r#""io.modelcontextprotocol/clientCapabilities":{}}"#,
+        )
+    };
+}
+
+const TARGETS: [Target; 59] = [
     Target {
         name: "agentfile",
         check: |input| {
@@ -3927,6 +3971,157 @@ const TARGETS: [Target; 57] = [
             "\"method\":\"item/completed\",",
         ],
     },
+    Target {
+        name: "ap-mcp",
+        check: |input| {
+            app_input(input);
+        },
+        corpus: &[
+            "",
+            concat!(
+                r#"{"jsonrpc":"2.0","id":1,"method":"server/discover","params":{"#,
+                modern!(),
+                "}}\n",
+                r#"{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{"#,
+                modern!(),
+                "}}\n",
+                r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"click","arguments":{"x":1,"y":2},"#,
+                modern!(),
+                "}}\n",
+            ),
+            concat!(
+                r#"{"jsonrpc":"2.0","id":"i","method":"initialize","params":{"protocolVersion":"2025-11-25"}}"#,
+                "\n",
+                r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
+                "\n",
+                r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"screenshot"}}"#,
+                "\n",
+                r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"windows"}}"#,
+                "\n",
+            ),
+            concat!(
+                r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}"#,
+                "\n",
+                r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"ui_tree","arguments":{"window":1}}}"#,
+                "\n",
+                r#"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":2}}"#,
+                "\n",
+                r#"{"jsonrpc":"2.0","id":2,"method":"ping"}"#,
+            ),
+            // A batch, one that a step stops, and one that calls an agent.
+            concat!(
+                r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"batch","arguments":{"steps":[{"name":"click","arguments":{"x":1,"y":2}},{"name":"type","arguments":{"text":"h"}},{"name":"screenshot"}]}}}"#,
+                "\n",
+                r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"batch","arguments":{"steps":[{"name":"pointer_move","arguments":{"x":1280,"y":2}},{"name":"windows"}]}}}"#,
+                "\n",
+                r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"batch","arguments":{"steps":[{"name":"list_agents"}]}}}"#,
+                "\n",
+            ),
+            // The tools that call agents, which an app doesn't get.
+            concat!(
+                r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"list_agents"}}"#,
+                "\n",
+                r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"start_agent","arguments":{"agent":"a","prompt":"p"}}}"#,
+                "\n",
+            ),
+            // Not JSON, not UTF-8, empty, and no message.
+            "{\n\u{ff}\n\n[]\n{\"jsonrpc\":\"2.0\",\"id\":null,\"method\":\"ping\"}\n",
+            // A line just past 4 MiB, and the next, which is served.
+            concat!(
+                r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#,
+                four!(four!(four!(concat!(run!(), run!())))),
+                "\n",
+                r#"{"jsonrpc":"2.0","id":2,"method":"ping"}"#,
+                "\n",
+            ),
+            // An app's answer, an unknown method, and an unknown version.
+            concat!(
+                r#"{"jsonrpc":"2.0","id":1,"result":{}}"#,
+                "\n",
+                r#"{"jsonrpc":"2.0","id":2,"method":"resources/list"}"#,
+                "\n",
+                r#"{"jsonrpc":"2.0","id":3,"method":"ping","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"1"}}}"#,
+                "\n",
+            ),
+        ],
+        words: &[
+            "\n",
+            run!(),
+            "{",
+            "}",
+            "[",
+            "]",
+            ",",
+            "\u{ff}",
+            "\"jsonrpc\":\"2.0\",",
+            "\"id\":1,",
+            "\"id\":\"1\",",
+            "\"id\":null,",
+            "\"method\":\"tools/call\",",
+            "\"method\":\"ping\",",
+            "\"params\":",
+            "\"arguments\":",
+            "\"steps\":",
+            "{\"name\":\"screenshot\"}",
+            "{\"name\":\"stop_agent\",\"arguments\":{\"run\":\"r\"}}",
+            concat!(modern!(), ","),
+            "2025-11-25",
+            "2025-06-18",
+            "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{\"name\":\"screenshot\"}}\n",
+            "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/cancelled\",\"params\":{\"requestId\":1}}\n",
+            "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/cancelled\",\"params\":{\"requestId\":4}}\n",
+        ],
+    },
+    Target {
+        name: "ap-mcp-answer",
+        check: |input| {
+            answer_input(input);
+        },
+        corpus: &[
+            "",
+            "\x01\0\0\0\x13",
+            "\x01\0\0\0\x16",
+            // A window, a capture, a UI tree, and the window of a launch.
+            concat!(
+                "\x19\0\0\0\x19\x01\0\0\0\u{ff}\u{ff}\u{ff}\u{ff}\x02\0\0\0",
+                "\u{80}\x02\0\0\u{c8}\0\0\0\x01t\0a",
+                "\x01\0\0\0\x13",
+            ),
+            "\x05\0\0\0\x12\u{89}PNG\x03\0\0\0\x12\r\n\x01\0\0\0\x13",
+            "\x03\0\0\0\x21{}\x01\0\0\0\x13",
+            "\x05\0\0\0\x1e\x03\0\0\0\x01\0\0\0\x13",
+            // The guest's refusal.
+            "\x0f\0\0\0\x14no window here",
+            // The longest PNG, and one that is a byte longer.
+            concat!(longest_png!(), "\x01\0\0\0\x13"),
+            concat!(longest_png!(), "\x02\0\0\0\x12a\x01\0\0\0\x13"),
+            // The most windows, and one more.
+            concat!(most_windows!(), "\x01\0\0\0\x13"),
+            concat!(most_windows!(), window!(), "\x01\0\0\0\x13"),
+            // A change, a command that fails, and a run that does, as they
+            // come from the run.
+            "\x03\x05\0\0\0\x01\0\0\0\x13\x05\x01\0\0\0\0",
+            "\x05\x01\0\0\0\x01",
+            "\x06\x04\0\0\0\x7dwhy",
+        ],
+        words: &[
+            "\0\0\0",
+            "\x01\0\0\0\x13",
+            "\x01\0\0\0\x16",
+            "\x02\0\0\0\x12a",
+            "\x02\0\0\0\x21a",
+            "\x05\0\0\0\x1e\x03\0\0\0",
+            "\x0f\0\0\0\x14no window here",
+            concat!("\x01\u{80}\0\0\x21", run!()),
+            window!(),
+            run!(),
+            "\x03\x05\0\0\0",
+            "\x05\x01\0\0\0\0",
+            "\x18\0\0@\0",
+            "\u{ff}\u{ff}\u{ff}\u{ff}",
+            "\u{80}",
+        ],
+    },
 ];
 
 /// The files beside the manifest in the plugin check's source, which the
@@ -6925,6 +7120,49 @@ impl Write for McpConnection {
     }
 }
 
+/// What a target's host makes of `tool`.
+fn carried_out(tool: &Tool) -> Result<Carried, String> {
+    match tool {
+        Tool::Host(Computer::Screenshot) | Tool::Compositor(ToCompositor::Capture(_)) => {
+            Ok(Carried::Png(b"\x89PNG".to_vec()))
+        }
+        Tool::Host(Computer::Type(_)) => Ok(Carried::Unsettled),
+        // A refusal, which stops a batch.
+        Tool::Host(Computer::PointerMove(at)) if at.x >= 1280 => Err("off the screen".into()),
+        Tool::Compositor(ToCompositor::Windows) => Ok(Carried::Windows(Vec::new())),
+        Tool::Compositor(ToCompositor::UiTree(_)) => Ok(Carried::Tree("{}".to_owned())),
+        Tool::Host(_) | Tool::Compositor(_) => Ok(Carried::Settled),
+        Tool::Launch(_) => Ok(Carried::Opened {
+            window: 1,
+            settled: true,
+        }),
+        Tool::Call(Call::List) => Ok(Carried::Agents(vec!["b".to_owned(), "a".to_owned()])),
+        Tool::Call(Call::Stop { .. }) => Ok(Carried::Stopped),
+        Tool::Call(_) => Ok(Carried::Turn {
+            run: "r".to_owned(),
+            stop: None,
+            text: "\"\u{0}é".to_owned(),
+        }),
+    }
+}
+
+/// Checks that the protocol can carry `tool`, which a server asks for.
+fn carriable(tool: &Tool) {
+    let written = match tool {
+        Tool::Host(request) => ToHost::Computer(request.clone()).write(&mut Vec::new()),
+        Tool::Compositor(request) => request.write(&mut Vec::new()),
+        // What a program's arguments can carry.
+        Tool::Launch(command) => {
+            match (command.iter()).all(|arg| arg.len() <= MAX_TEXT && !arg.contains('\0')) {
+                true if !command.is_empty() => Ok(()),
+                _ => Err(ProtocolError::Malformed),
+            }
+        }
+        Tool::Call(call) => ToHost::Call(call.clone()).write(&mut Vec::new()),
+    };
+    written.unwrap_or_else(|error| panic!("{tool:?}: {error:?}"));
+}
+
 /// Serves `input` as what a program in the guest sends the built-in MCP
 /// server. httparse reads every answer whole, with the body its length
 /// gives, serde_json reads every JSON body as a JSON-RPC 2.0 message, and
@@ -6936,52 +7174,15 @@ fn server_input(input: &str) -> bool {
         sent: std::io::Cursor::new(input.as_bytes().to_vec()),
         answered: Vec::new(),
     };
-    let asked = std::cell::RefCell::new(Vec::new());
     let offered = Offered {
         computer: true,
         agents: true,
     };
     let host = |tool: &Tool, _: Client| {
-        asked.borrow_mut().push(tool.clone());
-        match tool {
-            Tool::Host(Computer::Screenshot) | Tool::Compositor(ToCompositor::Capture(_)) => {
-                Ok(Carried::Png(b"\x89PNG".to_vec()))
-            }
-            Tool::Host(Computer::Type(_)) => Ok(Carried::Unsettled),
-            // A refusal, which stops a batch.
-            Tool::Host(Computer::PointerMove(at)) if at.x >= 1280 => Err("off the screen".into()),
-            Tool::Compositor(ToCompositor::Windows) => Ok(Carried::Windows(Vec::new())),
-            Tool::Compositor(ToCompositor::UiTree(_)) => Ok(Carried::Tree("{}".to_owned())),
-            Tool::Host(_) | Tool::Compositor(_) => Ok(Carried::Settled),
-            Tool::Launch(_) => Ok(Carried::Opened {
-                window: 1,
-                settled: true,
-            }),
-            Tool::Call(Call::List) => Ok(Carried::Agents(vec!["b".to_owned(), "a".to_owned()])),
-            Tool::Call(Call::Stop { .. }) => Ok(Carried::Stopped),
-            Tool::Call(_) => Ok(Carried::Turn {
-                run: "r".to_owned(),
-                stop: None,
-                text: "\"\u{0}é".to_owned(),
-            }),
-        }
+        carriable(tool);
+        carried_out(tool)
     };
     guest::mcp::serve(&mut connection, None, &Calls::default(), offered, &host);
-    for tool in asked.into_inner() {
-        let written = match &tool {
-            Tool::Host(request) => ToHost::Computer(request.clone()).write(&mut Vec::new()),
-            Tool::Compositor(request) => request.write(&mut Vec::new()),
-            // What a program's arguments can carry.
-            Tool::Launch(command) => {
-                match (command.iter()).all(|arg| arg.len() <= MAX_TEXT && !arg.contains('\0')) {
-                    true if !command.is_empty() => Ok(()),
-                    _ => Err(ProtocolError::Malformed),
-                }
-            }
-            Tool::Call(call) => ToHost::Call(call.clone()).write(&mut Vec::new()),
-        };
-        written.unwrap_or_else(|error| panic!("{tool:?}: {error:?}"));
-    }
     let mut answered = &connection.answered[..];
     let mut results = false;
     while !answered.is_empty() {
@@ -7010,6 +7211,216 @@ fn server_input(input: &str) -> bool {
         }
     }
     results
+}
+
+const RUN: usize = 32 * 1024;
+/// The most bytes that [`wire`] makes, past the limits that the targets reach.
+const MAX_WIRE: usize = 20 << 20;
+
+/// The bytes that `input` stands for: one for each character up to U+00FF,
+/// a run of spaces for each [`run`], and the UTF-8 of any other.
+fn wire(input: &str) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    for character in input.chars() {
+        match u8::try_from(character) {
+            Ok(byte) => bytes.push(byte),
+            Err(_) if run!().contains(character) => bytes.resize(bytes.len() + RUN, b' '),
+            Err(_) => bytes.extend(character.encode_utf8(&mut [0; 4]).as_bytes()),
+        }
+        if bytes.len() >= MAX_WIRE {
+            break;
+        }
+    }
+    bytes
+}
+
+/// Bytes that come in pieces of 1 byte to 8 KiB, as they do from a pipe.
+struct Pieces<'a>(&'a [u8]);
+
+impl<'a> Pieces<'a> {
+    /// The next piece, which is empty once there are no more.
+    fn piece(&self) -> &'a [u8] {
+        let mixed = self.0.len() + usize::from(self.0.first().copied().unwrap_or_default());
+        &self.0[..self.0.len().min(1 << (mixed % 14))]
+    }
+}
+
+impl Read for Pieces<'_> {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        let read = self.piece().read(buffer)?;
+        self.consume(read);
+        Ok(read)
+    }
+}
+
+impl BufRead for Pieces<'_> {
+    fn fill_buf(&mut self) -> std::io::Result<&[u8]> {
+        Ok(self.piece())
+    }
+
+    fn consume(&mut self, amount: usize) {
+        self.0 = &self.0[amount..];
+    }
+}
+
+/// Serves `input`, as [`wire`] reads it, as what an app sends `ap mcp`. Each
+/// answer is one line that serde_json reads as a JSON-RPC 2.0 response. Each
+/// request, and each line that is no message, gets one answer, but for a
+/// request that the app cancels, which gets one at most, and nothing else
+/// gets any. No tool that calls an agent is asked for. Returns how many
+/// results and how many errors the app got.
+fn app_input(input: &str) -> (usize, usize) {
+    let sent = wire(input);
+    let mut answered = Vec::new();
+    ap::app::serve(
+        Pieces(&sent),
+        &mut answered,
+        &|_, tool| {
+            assert!(!matches!(tool, Tool::Call(_)), "an app called an agent");
+            carriable(tool);
+            carried_out(tool)
+        },
+        |error| panic!("an app that reads everything is gone: {error}"),
+    );
+    let (mut results, mut errors) = (0, 0);
+    let mut answers = BTreeMap::new();
+    for line in lines(&answered) {
+        let message: serde_json::Value =
+            serde_json::from_slice(line).unwrap_or_else(|error| panic!("{error}: {line:?}"));
+        assert_eq!(message["jsonrpc"], "2.0", "{message}");
+        match (message.get("result"), message.get("error")) {
+            (Some(_), None) => results += 1,
+            (None, Some(_)) => errors += 1,
+            _ => panic!("{message} is no response"),
+        }
+        let id = match &message["id"] {
+            serde_json::Value::String(id) => acp::Id::String(id.clone()),
+            serde_json::Value::Number(id) => acp::Id::Number(id.as_i64().unwrap()),
+            id => {
+                assert!(id.is_null() && message.get("id").is_some(), "{message}");
+                acp::Id::Null
+            }
+        };
+        *answers.entry(format!("{id:?}")).or_insert(0) += 1;
+    }
+    assert!(answered.is_empty() || answered.ends_with(b"\n"));
+    let (mut owed, mut cancelled) = (BTreeMap::new(), BTreeSet::new());
+    for line in lines(&sent) {
+        match app_line(line) {
+            AppLine::Owed(id) => *owed.entry(format!("{id:?}")).or_insert(0) += 1,
+            AppLine::Cancels(id) => {
+                cancelled.insert(format!("{id:?}"));
+            }
+            AppLine::Quiet => {}
+        }
+    }
+    for (id, count) in &answers {
+        assert!(Some(count) <= owed.get(id), "{id} got {count} answers");
+    }
+    for (id, count) in &owed {
+        assert!(
+            answers.get(id) == Some(count) || cancelled.contains(id),
+            "{id} got {:?} of {count} answers",
+            answers.get(id)
+        );
+    }
+    (results, errors)
+}
+
+/// The lines of `bytes`, the last of which may lack its line feed.
+fn lines(bytes: &[u8]) -> impl Iterator<Item = &[u8]> {
+    bytes
+        .split_inclusive(|byte| *byte == b'\n')
+        .map(|line| line.strip_suffix(b"\n").unwrap_or(line))
+}
+
+/// What a line from an app is to `ap mcp`.
+enum AppLine {
+    /// It gets one answer, with this ID.
+    Owed(acp::Id),
+    /// It cancels the request with this ID.
+    Cancels(acp::Id),
+    Quiet,
+}
+
+/// Reads `line` as MCP says: an ID is never null, and only a request, or
+/// what is no message, gets an answer.
+fn app_line(line: &[u8]) -> AppLine {
+    use acp::{Envelope, Id, Value};
+    let message = (line.len() <= acp::MAX_MESSAGE)
+        .then(|| std::str::from_utf8(line).ok())
+        .flatten()
+        .and_then(extensions::json::parse);
+    match message.map(Envelope::read) {
+        Some(Ok(Envelope::Request { id, .. })) => AppLine::Owed(id),
+        Some(Ok(Envelope::Notification { method, params })) => {
+            let named = (params.as_ref()).and_then(|params| params.get("requestId"));
+            match named {
+                Some(Value::String(id)) if method == "notifications/cancelled" => {
+                    AppLine::Cancels(Id::String(id.clone()))
+                }
+                Some(Value::Number(id)) if method == "notifications/cancelled" => id
+                    .parse()
+                    .map_or(AppLine::Quiet, |id| AppLine::Cancels(Id::Number(id))),
+                _ => AppLine::Quiet,
+            }
+        }
+        Some(Ok(Envelope::Response { id, .. })) if id != Id::Null => AppLine::Quiet,
+        _ => AppLine::Owed(Id::Null),
+    }
+}
+
+/// The most that the host may hold while it reads a tool's answer: twice the
+/// longest answer, because a vector that grows can double, and the message
+/// of the run that it reads from.
+const MAX_HELD: usize = 2 * guest::mcp::MAX_PNG + (4 << 20);
+
+/// Reads `input`, as [`wire`] reads it, as what a guest answers an app's
+/// tool with: as the output of the run, in pieces of varying length, and as
+/// all that comes from the run. The host takes only what the tool asks for,
+/// within its limits, and holds no more than [`MAX_HELD`] meanwhile. Returns
+/// whether it takes a capture, a list of windows, a UI tree, a launch's
+/// window, and a change.
+fn answer_input(input: &str) -> [bool; 5] {
+    let bytes = wire(input);
+    let mut output = Vec::new();
+    let mut rest = Pieces(&bytes);
+    while !rest.piece().is_empty() {
+        let piece = rest.piece();
+        ap::runs::send_to_exec(&mut output, &FromRun::Stdout(piece.to_vec())).unwrap();
+        rest.consume(piece.len());
+    }
+    ap::runs::send_to_exec(&mut output, &FromRun::End(End::Exited(0))).unwrap();
+    [
+        Tool::Compositor(ToCompositor::Capture(1)),
+        Tool::Compositor(ToCompositor::Windows),
+        Tool::Compositor(ToCompositor::UiTree(1)),
+        Tool::Launch(vec!["x".to_owned()]),
+        Tool::Host(Computer::Key("a".to_owned())),
+    ]
+    .map(|tool| {
+        [&output, &bytes].into_iter().any(|stream| {
+            let (answer, held) =
+                counting_alloc::peak(|| ap::app::read_answer(Pieces(stream), &tool));
+            assert!(held <= MAX_HELD, "{tool:?} held {held} bytes");
+            match (&tool, answer) {
+                (_, Err(_)) => return false,
+                (Tool::Compositor(ToCompositor::Capture(_)), Ok(Carried::Png(png))) => {
+                    assert!(!png.is_empty() && png.len() <= guest::mcp::MAX_PNG);
+                }
+                (Tool::Compositor(ToCompositor::Windows), Ok(Carried::Windows(windows))) => {
+                    assert!(windows.len() <= guest::mcp::MAX_WINDOWS);
+                }
+                (Tool::Compositor(ToCompositor::UiTree(_)), Ok(Carried::Tree(tree))) => {
+                    assert!(!tree.is_empty() && tree.len() <= guest::mcp::MAX_TREE);
+                }
+                (Tool::Launch(_), Ok(Carried::Opened { .. }))
+                | (Tool::Host(_), Ok(Carried::Settled | Carried::Unsettled)) => {}
+                (_, Ok(other)) => panic!("{tool:?} got {other:?}"),
+            }
+            true
+        })
+    })
 }
 
 /// Whether the host carries out `request`. Every report it would send fits
@@ -10889,6 +11300,62 @@ mod tests {
         let target = TARGETS.iter().find(|t| t.name == "mcp-server").unwrap();
         let results: Vec<bool> = target.corpus.iter().map(|i| server_input(i)).collect();
         assert_eq!(results, [false, true, true, true, false, true, true]);
+    }
+
+    #[test]
+    fn the_ap_mcp_corpus_gets_both_results_and_errors() {
+        let target = TARGETS.iter().find(|t| t.name == "ap-mcp").unwrap();
+        let mut got: Vec<(usize, usize)> = target.corpus.iter().map(|i| app_input(i)).collect();
+        // The call that is cancelled may get its result first.
+        let (results, errors) = got.remove(3);
+        assert!(
+            (2..=3).contains(&results) && errors == 0,
+            "{results}, {errors}"
+        );
+        assert_eq!(
+            got,
+            [
+                (0, 0),
+                (3, 0),
+                (3, 0),
+                (3, 0),
+                (0, 2),
+                (0, 5),
+                (1, 1),
+                (0, 2)
+            ]
+        );
+    }
+
+    #[test]
+    fn the_ap_mcp_answer_corpus_reaches_each_answer_and_each_limit() {
+        let target = TARGETS.iter().find(|t| t.name == "ap-mcp-answer");
+        let took: Vec<[bool; 5]> = (target.unwrap().corpus.iter())
+            .map(|input| answer_input(input))
+            .collect();
+        let none = [false; 5];
+        let only = |at: usize| std::array::from_fn(|tool| tool == at);
+        assert_eq!(
+            took,
+            [
+                none,
+                // An empty list of windows is one.
+                [false, true, false, false, true],
+                only(4),
+                only(1),
+                only(0),
+                only(2),
+                only(3),
+                none,
+                only(0),
+                none,
+                only(1),
+                none,
+                [false, true, false, false, true],
+                none,
+                none,
+            ]
+        );
     }
 
     #[test]

@@ -1489,13 +1489,14 @@ impl<'a, R: io::Read, O: FnMut(&str) -> io::Result<R>> Source<'a, O> {
         })
     }
 
-    /// The JSON object in the file at `path`.
+    /// The JSON object in the file at `path`. A file that a publisher wrote
+    /// has a limit, and [`Components::merge`] bounds the one it makes.
     fn json(&mut self, path: &str) -> Result<Value, Error> {
         let object = |bytes: &[u8], max| {
             json::object(bytes, max).map_err(|refusal| invalid(path, refusal.into()))
         };
         if let Some(merged) = self.merged.filter(|merged| merged.file == path) {
-            return object(&merged.manifest, mcp::MAX_FILE);
+            return object(&merged.manifest, usize::MAX);
         }
         object(&self.bytes(path, mcp::MAX_FILE)?, mcp::MAX_FILE)
     }

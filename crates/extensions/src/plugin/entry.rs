@@ -39,6 +39,7 @@ use super::{
     invalid, once, path, paths, read_from, stem,
 };
 use crate::json::{self, Layout, Value};
+use crate::mcp;
 
 /// The keys that add to the components a plugin has.
 const ADDED: [&str; 6] = [
@@ -89,8 +90,8 @@ pub struct Merged {
 
 impl Merged {
     /// Reads the plugin that this makes of the one whose files are `paths`,
-    /// as [`super::read`] reads any other. `open` isn't asked for the
-    /// manifest.
+    /// as [`super::read`] reads any other. The manifest can be longer than
+    /// [`mcp::MAX_FILE`], and `open` isn't asked for it.
     pub fn read<'a, R: io::Read>(
         &'a self,
         directory: &'a str,
@@ -143,6 +144,10 @@ impl Components {
     /// The plugin whose files are `paths`, relative to its root, and are
     /// opened as [`super::read`] opens them for `target`, with these
     /// components. `None` if they change nothing.
+    ///
+    /// The manifest is about as long as what publishers wrote, whose files
+    /// each have a limit, and the commands it lists from folders, whose paths
+    /// have one of [`mcp::MAX_FILE`] together.
     pub fn merge<'a, R: io::Read>(
         &self,
         target: Harness,
@@ -208,8 +213,6 @@ impl Components {
     }
 }
 
-/// The manifest is compact, because the reader's limit counts its spaces, and
-/// the publisher wrote none of them.
 fn merged(file: &'static str, manifest: &Value, removed: Vec<String>) -> Merged {
     let mut manifest = json::text(manifest, Layout::Compact);
     manifest.push('\n');
@@ -372,6 +375,12 @@ impl<'a, R: io::Read, O: FnMut(&str) -> io::Result<R>> Source<'a, O> {
             }
         }
         files.extend(self.take_commands(&folders));
+        // The folders name these, so their number is up to the plugin, and
+        // not to the length of what a publisher wrote.
+        let listed = files.iter().filter(|(name, _)| name.is_some());
+        if listed.map(|(_, file)| file.len()).sum::<usize>() > mcp::MAX_FILE {
+            return Err(at(Problem::Listed));
+        }
         let mut by_file = BTreeMap::new();
         let mut inline = Vec::new();
         for (name, command) in said {

@@ -921,7 +921,7 @@ fn place_plugin(
     };
     let paths = (files.keys()).filter_map(|path| path.strip_prefix(prefix.as_str()));
     let linked = |path: &&str| symlink_at(&tree, path, 0).is_some();
-    let mut paths: BTreeSet<&str> = paths.chain(MANIFESTS.into_iter().filter(linked)).collect();
+    let paths: BTreeSet<&str> = paths.chain(MANIFESTS.into_iter().filter(linked)).collect();
     // A manifest that is the plugin's own and its entry's has both names.
     let shown_at = |path: &str, merged: Option<&str>| match merged == Some(path) {
         true => format!("{}, with its marketplace entry", at(&inside(path))),
@@ -940,21 +940,23 @@ fn place_plugin(
     if let Some(merged) = &merged {
         for path in &merged.removed {
             clear(&mut tree, path);
-            paths.remove(path.as_str());
         }
         let manifest = Data::Read(merged.manifest.clone());
         put(&mut tree, merged.file, Entry::File(0o644, manifest));
-        paths.insert(merged.file);
     }
     let merged_file = merged.as_ref().map(|merged| merged.file);
     let bytes = |path: &str, allow_past_size| match &merged {
         Some(merged) if path == merged.file => Ok(Cow::Borrowed(merged.manifest.as_slice())),
         _ => reader.bytes(&inside(path), allow_past_size),
     };
-    let mut plugin = extensions::plugin::read(name, paths, harness, |path| {
+    let open = |path: &str| {
         let is_skill = extensions::skill::holder(&inside(path)).is_some();
         bytes(path, is_skill).map(Cursor::new)
-    })
+    };
+    let mut plugin = match &merged {
+        Some(merged) => merged.read(name, paths, harness, open),
+        None => extensions::plugin::read(name, paths, harness, open),
+    }
     .map_err(|error| plugin_error(error, |path| shown_at(path, merged_file), &shown))?;
     let within = |one: &extensions::skill::Skill| {
         !reader.past_size(&inside(&extensions::skill::skill_md(&one.directory)))

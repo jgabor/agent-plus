@@ -688,6 +688,17 @@ fn a_manifest_made_of_files_within_the_limit_is_read_however_long_it_is() {
         let read = read.unwrap_or_else(|error| panic!("{format:?}, {count}: {error}"));
         assert_eq!(read.hooks.len(), count, "{format:?}");
     }
+    // The plugin's own manifest still has the limit.
+    let long = format!(r#"{{"name": "own", "x": "{}"}}"#, "x".repeat(MAX_FILE));
+    let merged = merge("./p", r#""skills": "./s""#, &[(CLAUDE_CODE, &long)]);
+    assert!(
+        matches!(
+            &merged,
+            Err(plugin::Error::Invalid { path, problem: plugin::Problem::TooLong })
+                if path == CLAUDE_CODE
+        ),
+        "{merged:?}"
+    );
 }
 
 // spec(PLUGIN): An entry is an error when its `commands` make `ap` list the files in the plugin's folders of commands one by one, and their paths take more than 256 KiB in all.

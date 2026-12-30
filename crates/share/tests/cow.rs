@@ -1134,7 +1134,7 @@ fn a_directory_in_use_is_still_described_once_the_agent_removes_or_replaces_it()
     assert_eq!(guest.size(made, None), Err(ESTALE));
 }
 
-// spec(SHARE): In a copy-on-write share, once the agent removes a directory that a process works in or has open, or renames another over it, the directory lists nothing, and the agent can still change its mode and times.
+// spec(SHARE): In a copy-on-write share, once the agent removes a directory that a process works in or has open, or renames another over it, the directory lists nothing, and the agent can still change its mode, and its access and modification times, but its change time stays the same.
 #[test]
 fn a_directory_in_use_lists_nothing_and_still_changes_once_the_agent_removes_or_replaces_it() {
     let tree = Tree::new("cow-removed-dir-changes");
@@ -1153,27 +1153,50 @@ fn a_directory_in_use_lists_nothing_and_still_changes_once_the_agent_removes_or_
     guest.create(other, b"file", 0).unwrap();
     let again = guest.mkdir(1, b"yours").unwrap();
     guest.create(again, b"file", 0).unwrap();
-    let seen = |guest: &mut Guest, node| (mode_of(guest, node), mtime_of(guest, node));
+    // The seconds of the access, modification, and change times, then their
+    // nanoseconds, and the mode.
+    let seen = |guest: &mut Guest, node| {
+        let (error, attr) = guest.call(GETATTR, node, &[0; 16]);
+        assert_eq!(error, 0);
+        let long = |at: usize| u64::from_le_bytes(attr[at..at + 8].try_into().unwrap());
+        let word = |at: usize| u32::from_le_bytes(attr[at..at + 4].try_into().unwrap());
+        let seconds = [40, 48, 56].map(long);
+        (seconds, [64, 68, 72].map(word), word(76))
+    };
     let kept = [other, again].map(|node| seen(&mut guest, node));
     let host = ["yours", "replaced"].map(|name| tree.root.join(name));
     let before = host.clone().map(|path| fs::metadata(path).unwrap());
 
-    // As `utimensat` asks for the time that it is, which the guest sends.
-    const FATTR_MTIME_NOW: u32 = 1 << 8;
-    let mut now = (FATTR_MTIME | FATTR_MTIME_NOW).to_le_bytes().to_vec();
-    now.resize(40, 0);
-    now.extend(77u64.to_le_bytes());
-    now.resize(88, 0);
+    // As the guest asks for both times. For the time that it is, it sends
+    // that too.
+    const FATTR_ATIME: u32 = 1 << 4;
+    const NOW: u32 = 1 << 7 | 1 << 8;
+    let times = |valid: u32, seconds: [u64; 2], nanoseconds: [u32; 2]| {
+        let mut body = valid.to_le_bytes().to_vec();
+        body.resize(32, 0);
+        body.extend(seconds.map(u64::to_le_bytes).concat());
+        body.resize(56, 0);
+        body.extend(nanoseconds.map(u32::to_le_bytes).concat());
+        body.resize(88, 0);
+        body
+    };
     for node in [made, yours, replaced] {
         assert_eq!(guest.list(node), BTreeSet::new());
-        let (mode, mtime) = seen(&mut guest, node);
-        assert!(mode != S_IFDIR | 0o700 && mtime != 0);
-        assert_eq!(guest.setattr(node, FATTR_MODE, 0, 0o700), 0);
-        assert_eq!(seen(&mut guest, node), (S_IFDIR | 0o700, mtime));
-        assert_eq!(guest.setattr(node, FATTR_MTIME, 0, 0), 0);
-        assert_eq!(seen(&mut guest, node), (S_IFDIR | 0o700, 0));
-        assert_eq!(guest.call(SETATTR, node, &now).0, 0);
-        assert_eq!(seen(&mut guest, node), (S_IFDIR | 0o700, 77));
+        let ([a, m, c], [an, mn, cn], old) = seen(&mut guest, node);
+        let mode = S_IFDIR | 0o711;
+        assert_ne!(old, mode);
+        assert_eq!(guest.setattr(node, FATTR_MODE, 0, 0o711), 0);
+        assert_eq!(seen(&mut guest, node), ([a, m, c], [an, mn, cn], mode));
+        // One of them alone, then both.
+        let body = times(FATTR_ATIME, [1, 2], [3, 4]);
+        assert_eq!(guest.call(SETATTR, node, &body).0, 0);
+        assert_eq!(seen(&mut guest, node), ([1, m, c], [3, mn, cn], mode));
+        let body = times(FATTR_MTIME, [5, 6], [7, 8]);
+        assert_eq!(guest.call(SETATTR, node, &body).0, 0);
+        assert_eq!(seen(&mut guest, node), ([1, 6, c], [3, 8, cn], mode));
+        let body = times(FATTR_ATIME | FATTR_MTIME | NOW, [77, 78], [79, 80]);
+        assert_eq!(guest.call(SETATTR, node, &body).0, 0);
+        assert_eq!(seen(&mut guest, node), ([77, 78, c], [79, 80, cn], mode));
         assert_eq!(links_of(&mut guest, node), 0);
         assert_eq!(guest.setattr(node, FATTR_SIZE, 0, 0), EISDIR);
     }

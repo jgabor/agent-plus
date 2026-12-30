@@ -232,7 +232,7 @@ fn an_error_that_depends_on_another_file_is_not_reported() {
     scratch.write(&[
         (
             "Agentfile",
-            "agent claude\nSYSTEM ./missing.md\nADD ./missing /opt/missing\nSKILL ./broken\n",
+            "agent codex:0.171.0\nSYSTEM ./missing.md\nADD ./missing /opt/missing\nSKILL ./broken\n",
         ),
         ("broken/SKILL.md", "# No front matter\n"),
     ]);
@@ -244,7 +244,7 @@ fn an_error_that_depends_on_another_file_is_not_reported() {
     assert_eq!(printed(&scratch.ap(&["fmt"]), 0), Vec::<String>::new());
     assert_eq!(
         fs::read_to_string(scratch.agent().join("Agentfile")).unwrap(),
-        "AGENT claude\nSYSTEM ./missing.md\nADD ./missing /opt/missing\nSKILL ./broken\n"
+        "AGENT codex:0.171.0\nSYSTEM ./missing.md\nADD ./missing /opt/missing\nSKILL ./broken\n"
     );
 }
 

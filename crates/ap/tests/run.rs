@@ -963,7 +963,7 @@ fn a_run_with_persist_home_removes_the_login_files_a_killed_run_left() {
     let left = home.join("tree/upper/.claude/.credentials.json");
     fs::create_dir_all(left.parent().unwrap()).unwrap();
     fs::write(&left, "token\n").unwrap();
-    let record = "FILE \"upper/.claude/.credentials.json\"\n";
+    let record = "FILE \"upper/.claude/.credentials.json\" 600\n";
     fs::write(home.join("records"), record).unwrap();
     // `--resume` fails after the run holds the home, and before it starts,
     // so `ap run` has no run to clean up after.
@@ -995,7 +995,7 @@ fn a_run_with_persist_home_removes_the_login_files_a_killed_run_left() {
         let left = agy_home.join("tree/upper").join(rel);
         fs::create_dir_all(left.parent().unwrap()).unwrap();
         fs::write(&left, "token\n").unwrap();
-        agy_records.push_str(&format!("FILE \"upper/{rel}\"\n"));
+        agy_records.push_str(&format!("FILE \"upper/{rel}\" 600\n"));
     }
     fs::write(agy_home.join("records"), &agy_records).unwrap();
     refused(

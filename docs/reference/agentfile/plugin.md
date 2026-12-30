@@ -149,6 +149,13 @@ from an Antigravity plugin also goes on `PostToolUseFailure` for Claude Code.
 Codex runs one after a command that fails, but not after any other tool that
 fails, so one kept on any tool but `run_command` gets a warning.
 
+Claude Code and Codex name some tools differently. So for Codex, `ap` adds
+Codex's names to the matcher of a Claude Code plugin's hook, such as
+`spawn_agent` for `Task`. For Claude Code, it adds `Edit` and `Write` to a
+Codex plugin's hook on `apply_patch`. A hook on a tool that `ap` knows no
+name for in the harness, such as `Read` for Codex, may never run, and gets a
+warning that names the tool.
+
 With OpenCode:
 
 - The plugin's other files stay in a directory of the plugin's own. An MCP

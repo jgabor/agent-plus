@@ -4578,6 +4578,27 @@ Each component of a `PLUGIN` goes where this table says:
   Antigravity. Codex runs such a hook after a command that fails, but not after
   any other tool that fails, such as a subagent that doesn't start, so one kept
   on any tool but `run_command` gets a build warning that says so.
+- The matcher of a `PreToolUse`, `PermissionRequest`, or `PostToolUse` hook
+  from a Claude Code plugin keeps what it has for Codex, and gets Codex's names
+  for the tools that it matches in Claude Code, unless it matches them already.
+  They are `apply_patch` for `Edit`, `Write`, and `MultiEdit`, `spawn_agent`
+  and `collaborationspawn_agent` for `Agent` and `Task`, and `webrun` for
+  `WebFetch` and `WebSearch`.
+- For Claude Code, the matcher of a Codex plugin's hook on one of those events
+  gets `Edit` and `Write` for `apply_patch`, `Agent` for `spawn_agent` and
+  `collaborationspawn_agent`, and `WebFetch` and `WebSearch` for `webrun` in
+  the same way. So `Bash`, `Edit|Write`, and a matcher for the tools of MCP
+  servers, which have one name in both, stay as written with no build warning.
+- Each other tool or part that such a matcher names, and that `ap` knows no
+  tool for in the harness, stays in it and gets a build warning that names it,
+  such as `Read` for Codex, which reads files with commands, or `update_plan`
+  for Claude Code, because a hook for it may never run. Such a matcher for
+  `Glob`, `Grep`, or `webrun` gets the same build warning as one from an
+  Antigravity plugin.
+- Where one harness reads such a matcher as a list of whole names and the other
+  as a regular expression, `ap` writes it so that it matches the same names,
+  such as `Bash|Read` for `Bash, Read`, which Codex reads as a regular
+  expression.
 
 ### MCP across harnesses
 

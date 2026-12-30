@@ -254,6 +254,19 @@ const MCP_TOOLS: &str = "mcp__.*";
 /// the name with nothing between them.
 const CODEX_SPAWN: &str = "spawn_agent|collaborationspawn_agent";
 
+/// The names that a hook's matcher can have for a tool of Codex 0.171.0 besides
+/// its own, each with the tool's own, as `codex-rs/core/src/tools/hook_names.rs`
+/// says at tag `rust-v0.171.0`.
+const CODEX_ALIASES: [(&str, &str); 3] = [
+    ("Agent", "spawn_agent"),
+    ("Edit", "apply_patch"),
+    ("Write", "apply_patch"),
+];
+
+/// The events that both Claude Code and Codex fire for a tool, whose matchers
+/// name one.
+const TOOL_EVENTS: [&str; 3] = ["PreToolUse", "PermissionRequest", "PostToolUse"];
+
 /// The names in [`ANTIGRAVITY_OWN_TOOLS`] of tools that their harness has only
 /// at times, each with when. Claude Code's release for Linux has `Glob` and
 /// `Grep` only where `Bash` isn't. Codex has `webrun` only with a model whose
@@ -699,6 +712,8 @@ pub fn translate(harness: Harness, plugin: &Plugin) -> Result<Rendering, String>
     // Whether the hooks go from another harness's form to Antigravity's, or
     // the other way around.
     let changes_form = harness == Harness::Antigravity || plugin.format == Format::Antigravity;
+    // Whether the hooks' matchers already name the harness's own tools.
+    let own_names = (harness, plugin.format) == (Harness::Codex, Format::Codex);
     let mut events: Vec<(&str, Vec<Value>)> = Vec::new();
     for hook in &plugin.hooks {
         let event = hook.event.as_str();
@@ -721,17 +736,30 @@ pub fn translate(harness: Harness, plugin: &Plugin) -> Result<Rendering, String>
             ));
             continue;
         }
-        if changes_form
-            && plugin::ANTIGRAVITY_GROUPED.contains(&event)
-            && let Some(Value::String(matcher)) = member(&mut group, "matcher")
-        {
-            let (tools, unknown) = tool_matcher(matcher, harness);
-            for (other, part) in unknown {
-                warn(format!(
-                    "`ap` knows no {other} tool for `{part}`, so it leaves out the plugin \
-                     `{name}`'s `{event}` hooks for it"
-                ));
-            }
+        let on_tool = match changes_form {
+            true => plugin::ANTIGRAVITY_GROUPED.contains(&event),
+            false => !own_names && TOOL_EVENTS.contains(&event),
+        };
+        if on_tool && let Some(Value::String(matcher)) = member(&mut group, "matcher") {
+            let tools = if changes_form {
+                let (tools, unknown) = tool_matcher(matcher, harness);
+                for (other, part) in unknown {
+                    warn(format!(
+                        "`ap` knows no {other} tool for `{part}`, so it leaves out the plugin \
+                         `{name}`'s `{event}` hooks for it"
+                    ));
+                }
+                tools
+            } else {
+                let (tools, unknown) = widened_matcher(matcher, harness);
+                for part in unknown {
+                    warn(format!(
+                        "`ap` knows no {shown} tool for `{part}`, so the plugin `{name}`'s \
+                         `{event}` hooks for it may never run"
+                    ));
+                }
+                Some(tools)
+            };
             let Some(tools) = tools else {
                 continue;
             };
@@ -1429,7 +1457,7 @@ fn at_startup(matcher: &Value) -> bool {
         Value::Null => true,
         Value::String(matcher) => {
             matches!(matcher.as_str(), "" | "*")
-                || parts(matcher).iter().any(|part| part.covers("startup"))
+                || (parts(matcher, Harness::Claude).iter()).any(|part| part.covers("startup"))
         }
         _ => false,
     }
@@ -1487,7 +1515,7 @@ fn tool_matcher(matcher: &str, harness: Harness) -> (Option<String>, Vec<(&'stat
     }
     let to_antigravity = harness == Harness::Antigravity;
     let written = if to_antigravity {
-        parts(matcher)
+        parts(matcher, Harness::Claude)
     } else {
         let mut found = Vec::new();
         matches_in(matcher, [true, true], 0, &mut found);
@@ -1541,14 +1569,83 @@ fn tool_matcher(matcher: &str, harness: Harness) -> (Option<String>, Vec<(&'stat
     ((!tools.is_empty()).then_some(names), unknown)
 }
 
+/// `matcher`, from a hook on a tool of a Claude Code plugin for Codex, or of a
+/// Codex plugin for Claude Code, with `harness`'s names for the tools that it
+/// matches added. With it comes each tool or part of the matcher that `ap`
+/// knows no tool for in `harness`. Those stay too, because the two share the
+/// names of MCP servers' tools, and a part that `ap` can't read may match one.
+fn widened_matcher(matcher: &str, harness: Harness) -> (String, Vec<&str>) {
+    let to_codex = harness == Harness::Codex;
+    let from = match to_codex {
+        true => Harness::Claude,
+        false => Harness::Codex,
+    };
+    let written = parts(matcher, from);
+    let all = |part: &Match| part.name.is_empty() && !(part.start && part.end);
+    if matcher == "*" || written.is_empty() || written.iter().any(all) {
+        return (matcher.to_string(), Vec::new());
+    }
+    let covers = |part: &Match, harness: Harness, tool: &str| {
+        let alias = |(alias, of): &(&str, &str)| *of == tool && part.covers(alias);
+        part.covers(tool) || (harness == Harness::Codex && CODEX_ALIASES.iter().any(alias))
+    };
+    let mut names: Vec<&str> = Vec::new();
+    let mut unknown = Vec::new();
+    for part in &written {
+        let mut known = part.name.contains("mcp__") || part.every_mcp_tool();
+        for (tool, claude, codex) in claude_tools() {
+            let codex = codex.into_iter().flat_map(|names| names.split('|'));
+            let in_claude = part.covers(tool);
+            let in_codex = (codex.clone()).any(|name| covers(part, Harness::Codex, name));
+            known |= in_claude || in_codex;
+            if to_codex && in_claude {
+                if codex.clone().next().is_none() {
+                    unknown.push(tool);
+                }
+                names.extend(codex);
+            } else if !to_codex && in_codex {
+                names.extend(claude);
+            }
+        }
+        if !known {
+            unknown.push(part.written);
+        }
+    }
+    let listed = whole_names(matcher, from);
+    let mut widened = match (listed, whole_names(matcher, harness)) {
+        (true, false) => {
+            let parts: Vec<&str> = written.iter().map(|part| part.name).collect();
+            parts.join("|")
+        }
+        (false, true) => format!("({matcher})"),
+        _ => matcher.to_string(),
+    };
+    names.retain(|name| !written.iter().any(|part| covers(part, harness, name)));
+    let names = once_each(names).join("|");
+    if !names.is_empty() {
+        widened += &match listed {
+            true => format!("|{names}"),
+            false => format!("|^({names})$"),
+        };
+    }
+    (widened, unknown)
+}
+
+/// Each name that a Claude Code plugin's matcher can have for a tool, with what
+/// a matcher names the same tool by in Claude Code 2.1.323 and in Codex 0.171.0,
+/// as [`ANTIGRAVITY_OWN_TOOLS`] has them.
+fn claude_tools() -> impl Iterator<Item = (&'static str, Option<&'static str>, Option<&'static str>)>
+{
+    ANTIGRAVITY_MATCHES.into_iter().flat_map(|(name, tools)| {
+        (ANTIGRAVITY_OWN_TOOLS.into_iter())
+            .filter(|(tool, ..)| tools.contains(tool))
+            .map(move |(_, claude, codex)| (name, claude, codex))
+    })
+}
+
 /// Antigravity's names for the tools that `part` of a matcher matches in
 /// Claude Code, and for a tool of its own that `part` names.
 fn antigravity_tools(part: &Match) -> Vec<&'static str> {
-    let every_mcp_tool = !part.end
-        && match part.start {
-            true => "mcp__".starts_with(part.name),
-            false => "mcp__".contains(part.name),
-        };
     (ANTIGRAVITY_MATCHES.iter())
         .filter(|(tool, _)| part.covers(tool))
         .flat_map(|(_, tools)| tools.iter().copied())
@@ -1557,18 +1654,18 @@ fn antigravity_tools(part: &Match) -> Vec<&'static str> {
                 .map(|(tool, ..)| *tool)
                 .filter(|tool| part.name == *tool),
         )
-        .chain(ANTIGRAVITY_MCP_TOOLS.into_iter().filter(|_| every_mcp_tool))
+        .chain((ANTIGRAVITY_MCP_TOOLS.into_iter()).filter(|_| part.every_mcp_tool()))
         .collect()
 }
 
 /// The alternatives of `matcher`, from a hook of a plugin written for another
-/// harness, as Claude Code 2.1.323 reads it. It compares whole names when the
-/// matcher holds only names, and otherwise looks for a regular expression
-/// anywhere in the name, which is a tool's, or for `SessionStart`, what
-/// started the session.
-fn parts(matcher: &str) -> Vec<Match<'_>> {
+/// harness, as `harness`, Claude Code 2.1.323 or Codex 0.171.0, reads it. It
+/// compares whole names when the matcher holds only names, and otherwise looks
+/// for a regular expression anywhere in the name, which is a tool's, or for
+/// `SessionStart`, what started the session.
+fn parts(matcher: &str, harness: Harness) -> Vec<Match<'_>> {
     let mut parts = Vec::new();
-    if (matcher.chars()).all(|c| c.is_ascii_alphanumeric() || "_-|, ".contains(c)) {
+    if whole_names(matcher, harness) {
         let names = matcher.split(['|', ',']).map(str::trim);
         parts.extend(names.filter(|name| !name.is_empty()).map(|name| Match {
             written: name,
@@ -1582,6 +1679,17 @@ fn parts(matcher: &str) -> Vec<Match<'_>> {
     parts
 }
 
+/// Whether `harness`, Claude Code 2.1.323 or Codex 0.171.0, reads `matcher` as a
+/// list of whole names, and not as a regular expression. Codex's rule is in
+/// `codex-rs/hooks/src/engine/matcher.rs` at tag `rust-v0.171.0`.
+fn whole_names(matcher: &str, harness: Harness) -> bool {
+    let others = match harness {
+        Harness::Codex => "_|",
+        _ => "_-|, ",
+    };
+    (matcher.chars()).all(|c| c.is_ascii_alphanumeric() || others.contains(c))
+}
+
 /// One alternative of a matcher: the text it looks for in a name, and
 /// whether the name has to start and end with it. A text that is more of a
 /// regular expression than that is in no name.
@@ -1593,6 +1701,15 @@ struct Match<'a> {
 }
 
 impl Match<'_> {
+    /// Whether it matches every MCP server's tool in Claude Code and Codex.
+    fn every_mcp_tool(&self) -> bool {
+        !self.end
+            && match self.start {
+                true => "mcp__".starts_with(self.name),
+                false => "mcp__".contains(self.name),
+            }
+    }
+
     fn covers(&self, name: &str) -> bool {
         match (self.start, self.end) {
             (true, true) => name == self.name,

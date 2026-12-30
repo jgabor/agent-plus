@@ -940,6 +940,8 @@ fn a_hook_on_a_tool_that_the_other_harness_names_differently_is_not_lost_in_sile
         ("mcp__github__get", "mcp__github__get", &[]),
         ("^mcp__.*__(get|put)", "^mcp__.*__(get|put)", &[]),
         ("mcp.*", "mcp.*", &[]),
+        // This matches `NotebookEdit` in Claude Code too.
+        ("Edit|mcp__.*", "Edit|mcp__.*", &["NotebookEdit"]),
         // Codex's names for the same tools.
         ("MultiEdit", "MultiEdit|apply_patch", &[]),
         ("Edit|MultiEdit", "Edit|MultiEdit", &[]),
@@ -954,6 +956,7 @@ fn a_hook_on_a_tool_that_the_other_harness_names_differently_is_not_lost_in_sile
         // Codex reads a list with a comma as a regular expression.
         ("Bash, Read", "Bash|Read", &["Read"]),
         ("Bash,Agent", "Bash|Agent|collaborationspawn_agent", &[]),
+        (",", ",", &[]),
         // A part that `ap` can't read may still match a tool of Codex's.
         (
             "Web(Fetch|Search)",
@@ -962,9 +965,9 @@ fn a_hook_on_a_tool_that_the_other_harness_names_differently_is_not_lost_in_sile
         ),
     ];
     let to_claude: &[Case] = &[
-        ("apply_patch", "apply_patch|Edit|Write", &[]),
-        ("^apply_patch$", "^apply_patch$|^(Edit|Write)$", &[]),
-        ("Bash|apply_patch", "Bash|apply_patch|Edit|Write", &[]),
+        ("apply_patch", "apply_patch|Write|Edit", &[]),
+        ("^apply_patch$", "^apply_patch$|^(Write|Edit)$", &[]),
+        ("Bash|apply_patch", "Bash|apply_patch|Write|Edit", &[]),
         // Codex runs a hook on either name for every `apply_patch`.
         ("Edit", "Edit|Write", &[]),
         ("spawn_agent", "spawn_agent|Agent", &[]),

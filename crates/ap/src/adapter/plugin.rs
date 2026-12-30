@@ -772,8 +772,8 @@ pub fn translate(harness: Harness, plugin: &Plugin) -> Result<Rendering, String>
                 continue;
             };
             for (has, tool, when) in SOMETIMES {
-                let mut names = tools.split(['^', '(', '|', ')', '$']);
-                if has == harness && names.any(|name| name == tool) {
+                let names = |part: &Match| !part.name.is_empty() && part.covers(tool);
+                if has == harness && parts(&tools, harness).iter().any(names) {
                     warn(format!(
                         "{shown} has the tool `{tool}` only {when}, so the plugin `{name}`'s \
                          `{event}` hooks for it run only there"
@@ -1587,9 +1587,11 @@ fn widened_matcher(matcher: &str, harness: Harness) -> (String, Vec<&str>) {
         false => Harness::Codex,
     };
     let written = parts(matcher, from);
-    let all = |part: &Match| part.name.is_empty() && !(part.start && part.end);
-    if matcher == "*" || written.is_empty() || written.iter().any(all) {
+    if matches!(matcher, "*" | ".*") || written.is_empty() {
         return (matcher.to_string(), Vec::new());
+    }
+    if (written.iter()).any(|part| part.name.is_empty() && !(part.start && part.end)) {
+        return ("*".to_string(), Vec::new());
     }
     let covers = |part: &Match, harness: Harness, tool: &str| {
         let alias = |(alias, of): &(&str, &str)| *of == tool && part.covers(alias);
@@ -1601,7 +1603,10 @@ fn widened_matcher(matcher: &str, harness: Harness) -> (String, Vec<&str>) {
         let mut known = part.name.contains("mcp__") || part.every_mcp_tool();
         for (tool, claude, codex) in claude_tools() {
             let codex = codex.into_iter().flat_map(|names| names.split('|'));
-            let in_claude = part.covers(tool);
+            let in_claude = match to_codex {
+                true => part.covers(tool),
+                false => claude.is_some_and(|name| part.covers(name)),
+            };
             let in_codex = (codex.clone()).any(|name| covers(part, Harness::Codex, name));
             known |= in_claude || in_codex;
             if to_codex && in_claude {
@@ -1634,6 +1639,9 @@ fn widened_matcher(matcher: &str, harness: Harness) -> (String, Vec<&str>) {
             false => format!("|^({names})$"),
         };
     }
+    if listed && !whole_names(&widened, harness) {
+        widened = format!("^({widened})$");
+    }
     (widened, unknown)
 }
 
@@ -1642,10 +1650,9 @@ fn widened_matcher(matcher: &str, harness: Harness) -> (String, Vec<&str>) {
 /// as [`ANTIGRAVITY_OWN_TOOLS`] has them.
 fn claude_tools() -> impl Iterator<Item = (&'static str, Option<&'static str>, Option<&'static str>)>
 {
-    ANTIGRAVITY_MATCHES.into_iter().flat_map(|(name, tools)| {
-        (ANTIGRAVITY_OWN_TOOLS.into_iter())
-            .filter(|(tool, ..)| tools.contains(tool))
-            .map(move |(_, claude, codex)| (name, claude, codex))
+    ANTIGRAVITY_MATCHES.into_iter().filter_map(|(name, tools)| {
+        let own = (ANTIGRAVITY_OWN_TOOLS.into_iter()).find(|(tool, ..)| tools.contains(tool));
+        own.map(|(_, claude, codex)| (name, claude, codex))
     })
 }
 

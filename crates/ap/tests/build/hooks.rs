@@ -913,10 +913,13 @@ fn an_antigravity_plugin_s_hook_after_a_tool_runs_after_one_that_failed() {
 // spec(PLUGIN across harnesses): The matcher of a `PreToolUse`, `PermissionRequest`, or `PostToolUse` hook from a Claude Code plugin keeps what it has for Codex, and gets Codex's names for the tools that it matches in Claude Code, unless it matches them already.
 // spec(PLUGIN across harnesses): They are `apply_patch` for `Edit`, `Write`, and `MultiEdit`, `spawn_agent` and `collaborationspawn_agent` for `Agent` and `Task`, and `webrun` for `WebFetch` and `WebSearch`.
 // spec(PLUGIN across harnesses): For Claude Code, the matcher of a Codex plugin's hook on one of those events gets `Edit` and `Write` for `apply_patch`, `Agent` for `spawn_agent` and `collaborationspawn_agent`, and `WebFetch` and `WebSearch` for `webrun` in the same way.
-// spec(PLUGIN across harnesses): So `Bash`, `Edit|Write`, and a matcher for the tools of MCP servers, which have one name in both, stay as written with no build warning.
+// spec(PLUGIN across harnesses): So `Edit` alone becomes `Edit|Write` there, because Codex takes either name for `apply_patch`.
+// spec(PLUGIN across harnesses): What works in both, such as `Bash`, `Edit|Write`, or `mcp__github__.*`, stays as written with no build warning.
+// spec(PLUGIN across harnesses): Such a matcher that is empty, `*`, or `.*` stays as written too, and one with a part that is nothing but `.*`, such as `Read|.*`, becomes `*`.
+// spec(PLUGIN across harnesses): `ap` splits any other that is a regular expression into parts as it does for Antigravity (see [PLUGIN under Antigravity](#plugin-under-antigravity)).
 // spec(PLUGIN across harnesses): Each other tool or part that such a matcher names, and that `ap` knows no tool for in the harness, stays in it and gets a build warning that names it, such as `Read` for Codex, which reads files with commands, or `update_plan` for Claude Code, because a hook for it may never run.
 // spec(PLUGIN across harnesses): Such a matcher for `Glob`, `Grep`, or `webrun` gets the same build warning as one from an Antigravity plugin.
-// spec(PLUGIN across harnesses): Where one harness reads such a matcher as a list of whole names and the other as a regular expression, `ap` writes it so that it matches the same names, such as `Bash|Read` for `Bash, Read`, which Codex reads as a regular expression.
+// spec(PLUGIN across harnesses): Where one harness reads such a matcher as a list of whole names and the other as a regular expression, `ap` writes it so that it matches the same names, such as `Bash|Read` for `Bash, Read`, or `^(mcp__my-server__get)$` for `mcp__my-server__get`, which Codex reads as regular expressions.
 #[test]
 fn a_hook_on_a_tool_that_the_other_harness_names_differently_is_not_lost_in_silence() {
     // Each matcher, the one it becomes, and the tools that get a warning.
@@ -936,7 +939,7 @@ fn a_hook_on_a_tool_that_the_other_harness_names_differently_is_not_lost_in_sile
         ("", "", &[]),
         ("*", "*", &[]),
         (".*", ".*", &[]),
-        ("Read|.*", "Read|.*", &[]),
+        ("Read|.*", "*", &[]),
         ("mcp__github__get", "mcp__github__get", &[]),
         ("^mcp__.*__(get|put)", "^mcp__.*__(get|put)", &[]),
         ("mcp.*", "mcp.*", &[]),
@@ -957,6 +960,15 @@ fn a_hook_on_a_tool_that_the_other_harness_names_differently_is_not_lost_in_sile
         ("Bash, Read", "Bash|Read", &["Read"]),
         ("Bash,Agent", "Bash|Agent|collaborationspawn_agent", &[]),
         (",", ",", &[]),
+        // It reads one with a `-` so too.
+        ("mcp__my-server__get", "^(mcp__my-server__get)$", &[]),
+        (
+            "Task|mcp__my-server__get",
+            "^(Task|mcp__my-server__get|spawn_agent|collaborationspawn_agent)$",
+            &[],
+        ),
+        ("web.*", "web.*", &["webrun"]),
+        ("a(webrun)", "a(webrun)", &["a(webrun)"]),
         // A part that `ap` can't read may still match a tool of Codex's.
         (
             "Web(Fetch|Search)",
@@ -988,6 +1000,10 @@ fn a_hook_on_a_tool_that_the_other_harness_names_differently_is_not_lost_in_sile
         ("mcp__github__.*", "mcp__github__.*", &[]),
         // Claude Code reads this as one whole name, and Codex doesn't.
         ("mcp__my-server", "(mcp__my-server)", &[]),
+        ("mcp__my-server|", "*", &[]),
+        ("(?:Glob)", "(?:Glob)", &["Glob"]),
+        // Claude Code has neither any more.
+        ("LS|MultiEdit", "LS|MultiEdit", &["LS", "MultiEdit"]),
     ];
     let [claude, codex] = hook_folders();
     let directions = [
@@ -1042,7 +1058,7 @@ fn a_hook_on_a_tool_that_the_other_harness_names_differently_is_not_lost_in_sile
             .map(|(event, tool)| {
                 let when = match (harness, tool) {
                     ("Codex", "webrun") => "with some models",
-                    ("Claude Code", "Grep") => "in an agent or subagent without `Bash`",
+                    ("Claude Code", "Glob" | "Grep") => "in an agent or subagent without `Bash`",
                     _ => {
                         return format!(
                             "Agentfile:3: warning: `ap` knows no {harness} tool for `{tool}`, so \

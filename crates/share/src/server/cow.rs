@@ -284,9 +284,17 @@ struct Node {
     /// the new name shows another number.
     number: Option<u64>,
     /// What a directory was when the agent removed it, or renamed another
-    /// over it, because a process can still work in it or have it open. Its
-    /// inode is held, so no other directory gets its number.
-    removed: Option<View>,
+    /// over it, because a process can still work in it or have it open.
+    removed: Option<Box<Removed>>,
+}
+
+/// A directory that the agent removed.
+struct Removed {
+    /// Its attributes, as the guest sees them. Yours can still change on the
+    /// host.
+    stat: libc::stat,
+    /// The directory, held so that the host gives its inode to no other.
+    _held: View,
 }
 
 /// One entry of a directory listing.
@@ -2403,11 +2411,8 @@ impl Cow {
             }
             Err(libc::ENOENT) => {
                 let found = self.nodes.get(&node);
-                if let Some(view) = found.and_then(|found| found.removed.as_ref()) {
-                    let mut stat = view.stat()?;
-                    // Yours still has its name on the host.
-                    stat.st_nlink = 0;
-                    return Ok(attr_out(&self.numbered(stat)?, self.owner));
+                if let Some(removed) = found.and_then(|found| found.removed.as_ref()) {
+                    return Ok(attr_out(&removed.stat, self.owner));
                 }
                 let open = self.handles_on(node).find_map(|(_, handle)| match handle {
                     Handle::File { fd, mode, .. } => Some((fd, *mode)),
@@ -2817,13 +2822,18 @@ impl Cow {
     }
 
     /// Takes the nodes at `path` and beneath it away from their paths, once
-    /// the agent removed or replaced what the guest saw there, which is
-    /// `was`. The node of a directory keeps it.
-    fn remove_nodes(&mut self, path: &[u8], was: Option<View>) {
+    /// the agent removed or replaced what was there. If that was a directory,
+    /// which `dir` shows, its node keeps what it was.
+    fn remove_nodes(&mut self, path: &[u8], dir: Option<View>) {
         let node = self.paths.get(path).copied();
         self.move_nodes(path, None);
+        let removed = dir.and_then(|held| {
+            let mut stat = self.attributes(&held).ok()?;
+            stat.st_nlink = 0;
+            Some(Box::new(Removed { stat, _held: held }))
+        });
         if let Some(found) = node.and_then(|node| self.nodes.get_mut(&node)) {
-            found.removed = was.filter(|was| was.is_dir() == Ok(true));
+            found.removed = removed;
         }
     }
 
@@ -2867,7 +2877,7 @@ impl Cow {
         step();
         self.clear(&path);
         self.entries.insert(path.clone(), Entry::Deleted);
-        self.remove_nodes(&path, Some(view));
+        self.remove_nodes(&path, dir.then_some(view));
         Ok(Vec::new())
     }
 
@@ -2992,7 +3002,7 @@ impl Cow {
             self.create_upper(&from, libc::O_WRONLY)?;
             step();
         }
-        self.remove_nodes(&into, target);
+        self.remove_nodes(&into, target.filter(|_| source_dir));
         self.move_nodes(&from, Some(&into));
         Ok(Vec::new())
     }

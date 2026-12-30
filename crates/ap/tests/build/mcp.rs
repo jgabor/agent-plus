@@ -5,11 +5,18 @@ use super::remote_plugins::{add_submodule, plain_modes, plugin_remote};
 use super::repo::with_repo;
 use super::*;
 
-/// Where `ap build` captures an `MCP` line's `source`: a local one as
-/// written, or a remote one's directory, a line break, and its ref.
+/// Where `ap build` captures the `MCP` source `source`: a local one as
+/// written, or what [`remote_mcp`] gives for a remote one.
 fn mcp_dir(source: &str) -> String {
     let id = &store::sha256(source.as_bytes())[..16];
     format!("/usr/local/lib/ap/mcp/{id}")
+}
+
+/// A remote `MCP` source, as the text that names where it is captured.
+fn remote_mcp(repository: &str, subdirectory: &str, reference: &str) -> String {
+    [repository, subdirectory, reference]
+        .map(|part| format!("{}:{part}", part.len()))
+        .concat()
 }
 
 /// Writes an MCP source at `dir`: `file`, holding `manifest`, and a server
@@ -1138,7 +1145,7 @@ fn a_remote_mcp_source_registers_its_servers_at_the_locked_commit() {
     );
     let locked = |commit: &str| [format!("SOURCE {url} HEAD refs/heads/main {commit}")];
     assert_eq!(source_lines(&dir), locked(remote.head()));
-    let at = mcp_dir(&format!("{url}\nHEAD"));
+    let at = mcp_dir(&remote_mcp(&url, "", "HEAD"));
     let captured = || {
         let image = layer_image(&scratch, "notes", &label);
         under(&image, &format!("{at}/"))
@@ -1234,7 +1241,7 @@ fn a_remote_mcp_source_with_a_subdirectory_and_a_ref_captures_only_its_files() {
         let output = build(&dir);
         assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
         assert!(source_lines(&dir).contains(&locked), "{locked}");
-        let at = mcp_dir(&format!("{github}/external/notes\n{reference}"));
+        let at = mcp_dir(&remote_mcp(github, "external/notes", reference));
         let found = under(&layer_image(&scratch, "notes", line), &format!("{at}/"));
         let paths: Vec<&str> = found.keys().map(String::as_str).collect();
         assert_eq!(paths, [".mcp.json", "server.sh"]);
@@ -1259,7 +1266,7 @@ fn a_remote_mcp_source_with_a_subdirectory_and_a_ref_captures_only_its_files() {
 
 /// The same directory from a local and a remote source is the same layer,
 /// byte for byte, under every harness, and configures its servers the same
-/// way, but for the name of its plugin data directory.
+/// way, but for the names of the directories of its files and plugin data.
 // spec(MCP): A source with both files is read from `.mcp.json` for `claude`, and from `mcp.json`, Agent Plugins 1.0's file, for any other harness.
 // spec(MCP): A stdio server's `command` with a `/` that starts with neither `/` nor `$` names a file in it, and a bare name is looked up on `PATH`, as the harness does.
 // spec(MCP): `${CLAUDE_PLUGIN_ROOT}` in a stdio server's `command`, `args`, or `env` names the source's directory on every harness, as it names a plugin's directory in Claude Code.
@@ -1316,10 +1323,10 @@ fn a_remote_mcp_source_is_read_as_a_local_one_is() {
             // ref, and its data directory without it.
             let renamed = |text: &str| {
                 sources.iter().fold(text.to_string(), |text, source| {
-                    let remote = format!("https://github.com/served/three/{source}");
+                    let github = "https://github.com/served/three";
                     let local = id(format!("./{source}"));
-                    text.replace(&id(format!("{remote}\nHEAD")), &local)
-                        .replace(&id(remote), &local)
+                    text.replace(&id(remote_mcp(github, source, "HEAD")), &local)
+                        .replace(&id(format!("{github}/{source}")), &local)
                 })
             };
             let layers: Vec<_> = (lines.iter())

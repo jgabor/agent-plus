@@ -1717,15 +1717,18 @@ fn remote_directory(remote: &agentfile::Remote) -> String {
     }
 }
 
-/// The source of an `MCP` line, with a remote one's ref, so that no two that
-/// can hold different files give the same text. A repository, a subdirectory,
-/// and a ref can each have an `@`, and a ref has no line break.
+/// The source of an `MCP` line, as text that no two different ones share: a
+/// local one as written, or a remote one's repository, subdirectory, and ref,
+/// each after its length, because each can hold any separator.
 fn whole_source(source: &Source) -> String {
     match source {
         Source::Local(path) => path.clone(),
         Source::Remote(remote) => {
+            let subdirectory = remote.subdirectory.as_deref().unwrap_or_default();
             let reference = remote.reference.as_deref().unwrap_or(source::DEFAULT);
-            format!("{}\n{reference}", remote_directory(remote))
+            [&remote.repository, subdirectory, reference]
+                .map(|part| format!("{}:{part}", part.len()))
+                .concat()
         }
     }
 }
@@ -3968,6 +3971,39 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         dir.canonicalize().unwrap()
+    }
+
+    // Each pair joins to one URL and ref, and names two directories.
+    #[test]
+    fn two_mcp_sources_never_share_the_directory_of_their_files() {
+        let commit = "0123456789abcdef0123456789abcdef01234567";
+        let of_commit = [
+            format!("https://git.example.com/a/b/src/commit/{commit}/c"),
+            format!("https://git.example.com/a/b/c@{commit}"),
+        ];
+        let pairs = [
+            [
+                "https://git.example.com/a/b/c/src/branch/main/d",
+                "https://git.example.com/a/b/src/branch/main/c/d",
+            ],
+            [&of_commit[0], &of_commit[1]],
+            ["a/b/c@v1", "a/b/c@v2"],
+            [
+                "https://git.example.com/a/b/src/commit/y/x%0Ac",
+                "https://git.example.com/a/b/src/commit/c%0Ay/x",
+            ],
+        ];
+        for pair in pairs {
+            let ids = pair.map(|source| {
+                let instructions = agentfile::parse(&format!("AGENT claude\nMCP {source}\n"));
+                let sources = Sources::read(&instructions.unwrap()).unwrap();
+                match &sources.mcp[..] {
+                    [Mcp::Declared { source, .. }] => source_id(&whole_source(source)),
+                    other => panic!("{source}: {other:?}"),
+                }
+            });
+            assert_ne!(ids[0], ids[1], "{pair:?}");
+        }
     }
 
     /// What [`read`] returns for the agent in `root/agent`, whose Agentfile is

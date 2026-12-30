@@ -268,14 +268,22 @@ const CODEX_ALIASES: [(&str, &str); 3] = [
 const TOOL_EVENTS: [&str; 3] = ["PreToolUse", "PermissionRequest", "PostToolUse"];
 
 /// The names in [`ANTIGRAVITY_OWN_TOOLS`] of tools that their harness has only
-/// at times, each with when. Claude Code's release for Linux has `Glob` and
+/// at times, each with that harness and when. Claude Code's release for Linux has `Glob` and
 /// `Grep` only where `Bash` isn't. Codex has `webrun` only with a model whose
 /// `use_responses_lite` is set, and any other one searches the web on the
 /// vendor's servers, where no hook runs.
-const SOMETIMES: [(&str, &str); 3] = [
-    ("Glob", "in an agent or subagent without `Bash`"),
-    ("Grep", "in an agent or subagent without `Bash`"),
-    ("webrun", "with some models"),
+const SOMETIMES: [(Harness, &str, &str); 3] = [
+    (
+        Harness::Claude,
+        "Glob",
+        "in an agent or subagent without `Bash`",
+    ),
+    (
+        Harness::Claude,
+        "Grep",
+        "in an agent or subagent without `Bash`",
+    ),
+    (Harness::Codex, "webrun", "with some models"),
 ];
 
 /// The names Antigravity 1.5.30 keeps for subagents of its own, as
@@ -763,11 +771,9 @@ pub fn translate(harness: Harness, plugin: &Plugin) -> Result<Rendering, String>
             let Some(tools) = tools else {
                 continue;
             };
-            for (tool, when) in SOMETIMES {
-                if tools
-                    .split(['^', '(', '|', ')', '$'])
-                    .any(|name| name == tool)
-                {
+            for (has, tool, when) in SOMETIMES {
+                let mut names = tools.split(['^', '(', '|', ')', '$']);
+                if has == harness && names.any(|name| name == tool) {
                     warn(format!(
                         "{shown} has the tool `{tool}` only {when}, so the plugin `{name}`'s \
                          `{event}` hooks for it run only there"

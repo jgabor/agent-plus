@@ -947,6 +947,32 @@ fn mlterms_commands_are_removed() {
     assert_passes(b"\x1b]5378;a\x07\x1b]5384;a\x07\x1b]537;a\x07\x1b]53790;a\x07");
 }
 
+// spec(Run): Any OSC 20 is removed too, because mlterm and rxvt-unicode take a background picture from it, and would open the file or pipe that it names on your machine.
+#[test]
+fn a_background_picture_that_names_a_file_is_removed() {
+    // rxvt-unicode reads the scale after a `;`, and mlterm also ends the path at
+    // a `:`. A path with no `/` first is relative to the terminal's directory.
+    for picture in [
+        ";/tmp/pipe",
+        ";/tmp/a.png;100x100+50+50:op=tile",
+        ";/tmp/a.png:op=tile",
+        ";a.png",
+        // mlterm needs no `;` after the code, and has no query.
+        "/tmp/pipe",
+        ";?",
+        // Changes only the scale.
+        ";;50x50",
+        "",
+    ] {
+        for (start, end) in [("\x1b]", "\x07"), ("\x1b]", "\x1b\\"), ("\u{9d}", "\u{9c}")] {
+            assert_filters(format!("a{start}20{picture}{end}b").as_bytes(), b"ab");
+        }
+    }
+    // 2^32 + 20, which wraps at 32 bits.
+    assert_filters(b"a\x1b]4294967316;/tmp/pipe\x07b", b"ab");
+    assert_passes(b"\x1b]2;/tmp/pipe\x07\x1b]200;/tmp/pipe\x07\x1b]120;/tmp/pipe\x07");
+}
+
 // spec(Run): DECDMAC is removed too, because the macro it defines can hold any sequence in hexadecimal, such as one of those commands, for your terminal to read later.
 #[test]
 fn a_macro_that_could_hide_a_sequence_is_removed() {

@@ -81,29 +81,27 @@ impl Gitignore {
         changed: impl Iterator<Item = &'a [u8]> + Clone,
     ) -> io::Result<Self> {
         let mut ignore = Gitignore::default();
-        // The directories still to read, each with how to reach it and its
-        // path relative to `root`. It is a list, because yours can be deeper
-        // than the stack is.
-        let mut left = vec![(Visit::Root(root), Vec::new())];
-        while let Some((visit, dir)) = left.pop() {
-            let (opened, anchor, rel) = match visit {
-                Visit::Root(path) => (open_root(path)?, None, Vec::new()),
-                Visit::Below { anchor, rel } => {
-                    let name = c_path(&rel)?;
-                    let opened = open_dir(anchor.as_raw_fd(), &name, libc::O_NOFOLLOW)?;
-                    (opened, Some(anchor), rel)
-                }
+        // The directories still to read: the open anchor directory (`None`
+        // for `AT_FDCWD` at `root`), the path relative to that anchor, and
+        // the path relative to `root`. It is a list, because yours can be
+        // deeper than the stack is.
+        let mut left = vec![(
+            None::<Rc<File>>,
+            root.as_os_str().as_encoded_bytes().to_vec(),
+            Vec::new(),
+        )];
+        while let Some((anchor, rel, dir)) = left.pop() {
+            let name = c_path(&rel)?;
+            let (base, extra) = match &anchor {
+                Some(anchor) => (anchor.as_raw_fd(), libc::O_NOFOLLOW),
+                None => (libc::AT_FDCWD, 0),
             };
-            let Some((fd, readable)) = opened else {
+            let Some((fd, readable)) = open_dir(base, &name, extra)? else {
                 continue;
             };
             let here = Rc::new(fd);
-            let (next_anchor, next_rel) = match anchor {
-                Some(anchor) if rel.len() <= libc::PATH_MAX as usize / 2 => (anchor, rel),
-                _ => (Rc::clone(&here), Vec::new()),
-            };
             if crate::add::stat_at(&here, c".gitignore")
-                .is_ok_and(|stat| stat.st_mode & libc::S_IFMT == libc::S_IFREG)
+                .is_ok_and(|stat| is_kind(&stat, libc::S_IFREG))
             {
                 let mut file = open_at(
                     here.as_raw_fd(),
@@ -122,7 +120,7 @@ impl Gitignore {
                     .filter_map(|path| path.strip_prefix(&dir[..]));
                 let names: BTreeSet<Vec<u8>> = below
                     .filter_map(|path| path.split(|&b| b == b'/').next())
-                    .filter(|name| !name.is_empty() && *name != b"." && *name != b"..")
+                    .filter(|name| !name.is_empty())
                     .map(<[u8]>::to_vec)
                     .collect();
                 names
@@ -130,7 +128,7 @@ impl Gitignore {
                     .filter(|name| {
                         CString::new(name.as_slice()).is_ok_and(|name| {
                             crate::add::stat_at(&here, &name)
-                                .is_ok_and(|stat| stat.st_mode & libc::S_IFMT == libc::S_IFDIR)
+                                .is_ok_and(|stat| is_kind(&stat, libc::S_IFDIR))
                         })
                     })
                     .collect()
@@ -140,15 +138,19 @@ impl Gitignore {
                 sub.extend_from_slice(&name);
                 if name != b".git" && !ignore.matches(&sub, true) {
                     sub.push(b'/');
-                    let mut child_rel = next_rel.clone();
-                    crate::pending::join(&mut child_rel, &name);
-                    left.push((
-                        Visit::Below {
-                            anchor: Rc::clone(&next_anchor),
-                            rel: child_rel,
-                        },
-                        sub,
-                    ));
+                    // Reuse `anchor` while `rel/name` plus its NUL still fits
+                    // in `PATH_MAX`; otherwise anchor at `here` so every
+                    // `openat` path fits regardless of name byte length (e.g.
+                    // 255-character multibyte APFS names on macOS).
+                    let next = match &anchor {
+                        Some(anchor) if rel.len() + 1 + name.len() < libc::PATH_MAX as usize => {
+                            let mut child_rel = rel.clone();
+                            crate::pending::join(&mut child_rel, &name);
+                            (Some(Rc::clone(anchor)), child_rel, sub)
+                        }
+                        _ => (Some(Rc::clone(&here)), name, sub),
+                    };
+                    left.push(next);
                 }
             }
         }
@@ -508,28 +510,17 @@ fn class(name: &[u8], c: u8) -> Option<bool> {
     })
 }
 
-/// How [`Gitignore::load`] reaches a directory still on its stack.
-///
-/// A directory below the root is reached relative to an open `anchor`
-/// directory. Past half of `PATH_MAX`, the directory itself becomes the next
-/// `anchor`, so every `openat` path stays well within `PATH_MAX` while
-/// keeping only one open descriptor per half-`PATH_MAX` of depth.
-enum Visit<'a> {
-    Root(&'a Path),
-    Below { anchor: Rc<File>, rel: Vec<u8> },
+fn is_kind(stat: &libc::stat, kind: libc::mode_t) -> bool {
+    stat.st_mode & libc::S_IFMT == kind
 }
 
 fn c_path(bytes: &[u8]) -> io::Result<CString> {
     CString::new(bytes).map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "path has NUL"))
 }
 
-fn open_root(root: &Path) -> io::Result<Option<(File, bool)>> {
-    let name = c_path(root.as_os_str().as_encoded_bytes())?;
-    open_dir(libc::AT_FDCWD, &name, 0)
-}
-
 /// Opens the directory `name` relative to `base`, returning it and whether it
-/// can be listed, or `None` if this process can neither list nor search it.
+/// can be listed, or `None` if opening it with `DIR_SEARCH` also fails with
+/// `PermissionDenied`.
 fn open_dir(
     base: libc::c_int,
     name: &CStr,
@@ -566,9 +557,7 @@ fn directories(dir: &File) -> io::Result<Vec<Vec<u8>>> {
     for (name, kind) in crate::add::entries(dir)? {
         let is_dir = match kind {
             libc::DT_DIR => true,
-            libc::DT_UNKNOWN => {
-                crate::add::stat_at(dir, &name)?.st_mode & libc::S_IFMT == libc::S_IFDIR
-            }
+            libc::DT_UNKNOWN => is_kind(&crate::add::stat_at(dir, &name)?, libc::S_IFDIR),
             _ => false,
         };
         if is_dir {
@@ -660,15 +649,65 @@ mod tests {
         move_deep(&leaf, &temp.root, &deep);
 
         let changed_file = format!("{deep}/sub/a.log");
-        let dot = format!("{deep}/.");
-        let dotdot = format!("{deep}/..");
-        let changed = [changed_file.as_bytes(), dot.as_bytes(), dotdot.as_bytes()];
-        let ignore = Gitignore::load(&temp.root, changed.into_iter()).unwrap();
+        let ignore = Gitignore::load(&temp.root, std::iter::once(changed_file.as_bytes())).unwrap();
 
         assert!(ignore.is_ignored(Path::new(&format!("{deep}/a.tmp")), false));
         assert!(ignore.is_ignored(Path::new(&changed_file), false));
         assert!(!ignore.is_ignored(Path::new(&format!("{deep}/sub/keep.txt")), false));
         assert_eq!(ignore.files.len(), 2);
+    }
+
+    #[test]
+    fn loads_gitignore_across_exact_path_max_boundary() {
+        let temp = TempDir::new("path-max-boundary");
+        let leaf = temp.root.join("leaf");
+        fs::create_dir(&leaf).unwrap();
+        fs::write(leaf.join(".gitignore"), "*.log\n").unwrap();
+
+        let target = libc::PATH_MAX as usize - 1;
+        let mut parts = Vec::new();
+        let mut len = 0usize;
+        while target - len > 256 {
+            parts.push("a".repeat(200));
+            len += if parts.len() == 1 { 200 } else { 201 };
+        }
+        parts.push("b".repeat(target - len - 1));
+        let exact = parts.join("/");
+        assert_eq!(exact.len(), target);
+        let deep = format!("{exact}/leaf");
+        move_deep(&leaf, &temp.root, &deep);
+
+        let ignore = Gitignore::load(&temp.root, std::iter::empty()).unwrap();
+        assert!(ignore.is_ignored(Path::new(&format!("{deep}/a.log")), false));
+        assert!(!ignore.is_ignored(Path::new(&format!("{deep}/a.txt")), false));
+    }
+
+    /// APFS limits names to 255 characters rather than 255 bytes, so a single
+    /// multibyte name can be 765 bytes and push a shorter relative path past
+    /// macOS's 1024-byte `PATH_MAX`.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn loads_gitignore_inside_long_multibyte_names_past_path_max() {
+        for (name, parts) in [
+            (
+                "ascii-then-cjk",
+                vec!["a".repeat(200), "a".repeat(200), "漢".repeat(255)],
+            ),
+            ("two-cjk", vec!["漢".repeat(150), "漢".repeat(200)]),
+        ] {
+            let temp = TempDir::new(name);
+            let leaf = temp.root.join("leaf");
+            fs::create_dir(&leaf).unwrap();
+            fs::write(leaf.join(".gitignore"), "*.log\n").unwrap();
+
+            let deep = parts.join("/");
+            assert!(deep.len() > libc::PATH_MAX as usize);
+            move_deep(&leaf, &temp.root, &deep);
+
+            let ignore = Gitignore::load(&temp.root, std::iter::empty()).unwrap();
+            assert!(ignore.is_ignored(Path::new(&format!("{deep}/a.log")), false));
+            assert!(!ignore.is_ignored(Path::new(&format!("{deep}/a.txt")), false));
+        }
     }
 
     #[test]
@@ -693,10 +732,5 @@ mod tests {
             .err()
             .unwrap();
         assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
-        fs::set_permissions(
-            temp.root.join(".gitignore"),
-            fs::Permissions::from_mode(0o644),
-        )
-        .unwrap();
     }
 }

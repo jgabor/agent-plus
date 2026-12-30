@@ -46,9 +46,9 @@ desktop_arm64 = "02d20f4d545bc538d0cbf189d80ff83e0902385306b9e671edbbf0af49dcd42
 compositor = "e1d8117cd24eab015c2043ac51978c80d65542de6c43c58b0911e9c1bb10fdb9"
 
 [compositor]
-version = "13-ap.286"
-url = "https://github.com/jgabor/agent-plus-guest/releases/download/os-compositor-13-ap.286/compositor.erofs"
-sha256 = "fdfc289384c2a59d4f6c05dc02d05abe472d45514979e1ea38b48d36f53fa091"
+version = "13-ap.287"
+url = "https://github.com/jgabor/agent-plus-guest/releases/download/os-compositor-13-ap.287/compositor.erofs"
+sha256 = "bade45844fa7eb6c6a5d1e48e4743e52f01e928fa7f8bf86745373f2adae9fff"
 # The SHA-256 of what the compositor is built from, at the Agent+ commit that
 # the release's source.txt names, as crates/erofs/tests/round_trip.rs reads it.
-sources = "a11d05ec0290556cc2c9c8062673e2e9baade8f519adc39d5623ce2fe9785de8"
+sources = "7af1fefde4680a4f145effc8edbb437cc7e99fced8949b0cf6258549a2460caa"

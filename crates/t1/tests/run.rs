@@ -31,6 +31,8 @@ use t1::scratch::{Run, Scratch, opened_once};
 use t1::started::{Started, descendants, stopped, wait_until};
 use t1::{guest_binary, os, reserve, running, server, sha256, upstream};
 
+#[path = "../../ap/tests/common/drawn.rs"]
+mod drawn;
 #[expect(dead_code, reason = "a push needs only some of this module")]
 #[path = "../../ap/tests/common/git_server.rs"]
 mod git_server;
@@ -1921,6 +1923,55 @@ fn what_the_guest_left_open_hides_no_blocked_host_on_a_terminal() {
         guest.is_some_and(|guest| !guest.contains("\x1b\\")),
         "{screen:?}"
     );
+}
+
+// spec(Run): Before the list, it also resets the scroll region and turns on autowrap, and the list is white on black, in exact colors that output from the guest can't change.
+#[test]
+fn the_guest_s_colors_hide_no_blocked_host_on_a_terminal() {
+    hides_no_blocked_host("blocked-colors", drawn::ONE_COLOR);
+}
+
+// spec(Run): Before the list, it also resets the scroll region and turns on autowrap, and the list is white on black, in exact colors that output from the guest can't change.
+#[test]
+fn the_guest_s_scroll_region_hides_no_blocked_host_on_a_terminal() {
+    hides_no_blocked_host("blocked-region", drawn::TWO_ROWS);
+}
+
+// spec(Run): Before the list, it also resets the scroll region and turns on autowrap, and the list is white on black, in exact colors that output from the guest can't change.
+#[test]
+fn the_guest_s_autowrap_mode_hides_no_blocked_host_on_a_terminal() {
+    hides_no_blocked_host("blocked-autowrap", drawn::NO_WRAP);
+}
+
+/// Fails if a guest that writes `set` hides any of the hosts that `ap run`
+/// says it blocked.
+#[track_caller]
+fn hides_no_blocked_host(test: &str, set: &str) {
+    let scratch = scratch(test);
+    scratch.build("notes", &fake(""));
+    let screen = size(24, 80);
+    let mut run = Interactive::start(&scratch, &["notes"], screen);
+    run.wait_for_report();
+    // Each line of the list is wider than the terminal, and there are more
+    // than the scroll region has rows.
+    let hosts: Vec<String> = (0..5)
+        .map(|host| format!("blocked{host}.{}.example", "x".repeat(40)))
+        .collect();
+    let connect = "for host; do (exec 3<>/dev/tcp/$host/443); done; true";
+    let mut connecting = vec!["bash", "-c", connect, "bash"];
+    connecting.extend(hosts.iter().map(String::as_str));
+    let connected = scratch.exec(&only_run(&scratch), &connecting, b"");
+    assert_eq!(connected.status.code(), Some(0), "{connected:?}");
+
+    run.type_line(set);
+    run.wait_for(&format!("typed {set}"));
+    run.type_line("exit");
+    assert_eq!(run.exit_status().code(), Some(STATUS));
+    let shown = run.wait_for(&format!("  NETWORK +{}", hosts[4]));
+    let says = "ap: NETWORK blocked 5 hosts. The rule beside each would allow it:";
+    let mut lines = vec![says.to_owned()];
+    lines.extend((hosts.iter()).map(|host| format!("  {host}  NETWORK +{host}")));
+    drawn::shows_in_exact_colors(&shown, screen, &lines);
 }
 
 /// An MCP server that writes a line to standard error, in red, and opens a

@@ -15,6 +15,9 @@ use guest::linux::open_terminal;
 use guest::protocol::Size;
 use store::Runs;
 
+#[cfg(target_os = "linux")]
+#[path = "common/drawn.rs"]
+mod drawn;
 #[path = "common/outputs.rs"]
 mod outputs;
 
@@ -71,7 +74,28 @@ impl Scratch {
         write(&mut runs.create_log(&run.name).unwrap());
         run.name
     }
+
+    /// What `ap logs` writes to a terminal for `run`.
+    #[cfg(target_os = "linux")]
+    fn logs_on_a_terminal(&self, run: &str) -> String {
+        let (mut controller, terminal) = open_terminal(SIZE).unwrap();
+        let stdout = terminal.try_clone().unwrap();
+        let status = self.ap_writing_to(&["logs", run], stdout.into(), terminal.into());
+        assert_eq!(status.status.code(), Some(0), "{status:?}");
+        // With nothing left that holds the terminal, a read fails once it has
+        // returned all that was written.
+        let mut shown = Vec::new();
+        let _ = controller.read_to_end(&mut shown);
+        String::from_utf8(shown).unwrap()
+    }
 }
+
+/// The size of the terminal of [`Scratch::logs_on_a_terminal`].
+#[cfg(target_os = "linux")]
+const SIZE: Size = Size {
+    rows: 24,
+    columns: 80,
+};
 
 /// Writes output on both streams to `log`, and a decision.
 fn both_streams(log: &mut File) {
@@ -205,20 +229,9 @@ fn what_the_output_left_open_hides_no_decision_on_a_terminal() {
             runs::write_log(log, false, output.as_bytes()).unwrap();
             decision(log);
         });
-        let size = Size {
-            rows: 24,
-            columns: 80,
-        };
-        let (mut controller, terminal) = open_terminal(size).unwrap();
-        let stdout = terminal.try_clone().unwrap();
-        let status = scratch.ap_writing_to(&["logs", &run], stdout.into(), terminal.into());
-        assert_eq!(status.status.code(), Some(0), "{status:?}");
-        // With nothing left that holds the terminal, a read fails once it has
-        // returned all that was written.
-        let mut shown = Vec::new();
-        let _ = controller.read_to_end(&mut shown);
+        let shown = scratch.logs_on_a_terminal(&run);
         assert_eq!(
-            String::from_utf8(shown).unwrap(),
+            shown,
             format!("{output}\x1b\\\x1b[?2026l\x1b[0;10m\x1b(B\x0f\r\n{decided}\r\n")
         );
 
@@ -228,4 +241,57 @@ fn what_the_output_left_open_hides_no_decision_on_a_terminal() {
         let stderr = String::from_utf8(piped.stderr).unwrap();
         assert_eq!(stderr, format!("\n{decided}\n"));
     }
+}
+
+// spec(ap logs): On a terminal, it first ends and resets what the output left, as `ap run` does before it lists the hosts it blocked (see [Run](#run)).
+#[cfg(target_os = "linux")]
+#[test]
+fn the_output_s_colors_hide_no_decision_on_a_terminal() {
+    hides_no_decision("colors", drawn::ONE_COLOR);
+}
+
+// spec(ap logs): On a terminal, it first ends and resets what the output left, as `ap run` does before it lists the hosts it blocked (see [Run](#run)).
+#[cfg(target_os = "linux")]
+#[test]
+fn the_output_s_scroll_region_hides_no_decision_on_a_terminal() {
+    hides_no_decision("region", drawn::TWO_ROWS);
+}
+
+// spec(ap logs): On a terminal, it first ends and resets what the output left, as `ap run` does before it lists the hosts it blocked (see [Run](#run)).
+#[cfg(target_os = "linux")]
+#[test]
+fn the_output_s_autowrap_mode_hides_no_decision_on_a_terminal() {
+    hides_no_decision("autowrap", drawn::NO_WRAP);
+}
+
+/// Fails if output that holds `set` hides any of the decisions after it on a
+/// terminal, or changes them in a pipe.
+#[cfg(target_os = "linux")]
+#[track_caller]
+fn hides_no_decision(name: &str, set: &str) {
+    let scratch = Scratch::new(name);
+    // Each is wider than the terminal, and there are more than the scroll
+    // region has rows.
+    let decided: Vec<String> = (0..5)
+        .map(|host| {
+            let long = "x".repeat(60);
+            format!("deny   denied{host}.{long}.example  the default")
+        })
+        .collect();
+    let output = format!("out{set}\n");
+    let run = scratch.logged_run(|log| {
+        runs::write_log(log, false, output.as_bytes()).unwrap();
+        for line in &decided {
+            runs::write_decision(log, 0, line).unwrap();
+        }
+    });
+    let lines: Vec<String> = (decided.iter())
+        .map(|line| format!("1970-01-01T00:00:00Z  {line}"))
+        .collect();
+    drawn::shows_in_exact_colors(&scratch.logs_on_a_terminal(&run), SIZE, &lines);
+
+    let piped = scratch.ap(&["logs", &run]);
+    assert_eq!(String::from_utf8(piped.stdout).unwrap(), output);
+    let stderr = String::from_utf8(piped.stderr).unwrap();
+    assert_eq!(stderr, lines.join("\n") + "\n");
 }

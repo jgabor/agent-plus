@@ -190,7 +190,8 @@ pub fn project_plugin_servers(
 pub fn plugin_name(file: &str, manifest: &[u8], folder: &str) -> Option<String> {
     let manifest = json::object(manifest, usize::MAX).ok()?;
     let schema = manifest.get("$schema").and_then(Value::as_str);
-    let loads = matches!(manifest.get("disabled"), None | Some(Value::Bool(false)))
+    let disabled = manifest.get("disabled");
+    let loads = matches!(disabled, None | Some(Value::Null | Value::Bool(false)))
         && (file != ROOT || schema.is_none_or(|schema| schema == ANTIGRAVITY_SCHEMA));
     let name = match manifest.get("name") {
         None | Some(Value::Null) => "",

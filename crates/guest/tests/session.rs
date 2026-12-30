@@ -1161,6 +1161,7 @@ fn antigravity_loads_a_plugin_whose_manifest_it_reads_and_that_is_not_disabled()
             (r#"{"name": null}"#, Some("folder")),
             (r#"{"name": 5}"#, None),
             (r#"{"disabled": false}"#, Some("folder")),
+            (r#"{"disabled": null}"#, Some("folder")),
             (r#"{"disabled": true}"#, None),
             ("[]", None),
             ("{", None),
@@ -1369,8 +1370,9 @@ mod harness {
                 command.env(key, value);
             }
             let cwd = directory.as_os_str().as_encoded_bytes().to_vec();
+            let projects = [directory.to_owned()];
             let guest = thread::spawn(move || {
-                agent::session(command, &cwd, &[], driver, &mut Guest(guest), None)
+                agent::session(command, &cwd, &projects, driver, &mut Guest(guest), None)
             });
             let mut reader = channel.try_clone().unwrap();
             let (sender, reports) = mpsc::channel();

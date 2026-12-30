@@ -5,12 +5,14 @@
 use ap::boot;
 #[cfg(target_os = "macos")]
 use ap::fetch;
+#[cfg(target_os = "macos")]
+use std::env;
 use std::ffi::OsStr;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 #[cfg(target_os = "macos")]
 use std::os::unix::process::CommandExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 #[cfg(target_os = "macos")]
 use std::process::Stdio;
 use std::process::{Command, Output};
@@ -123,16 +125,44 @@ fn unpack_guest_accepts_a_raw_static_arm64_elf() {
     }
 }
 
+/// The workspace's target directory, which `CARGO_TARGET_DIR` can move.
+fn target_dir(root: &Path, moved: Option<&OsStr>) -> PathBuf {
+    let moved = moved.filter(|moved| !moved.is_empty());
+    root.join(moved.unwrap_or_else(|| OsStr::new("target")))
+}
+
+#[test]
+fn target_dir_follows_cargo_target_dir() {
+    let root = Path::new("/workspace");
+    assert_eq!(target_dir(root, None), Path::new("/workspace/target"));
+    assert_eq!(
+        target_dir(root, Some(OsStr::new(""))),
+        Path::new("/workspace/target")
+    );
+    assert_eq!(
+        target_dir(root, Some(OsStr::new("other-target"))),
+        Path::new("/workspace/other-target")
+    );
+    assert_eq!(
+        target_dir(root, Some(OsStr::new("/tmp/other-target"))),
+        Path::new("/tmp/other-target")
+    );
+}
+
 /// An `ap` built without `AP_GUEST` fails at boot before touching
 /// Hypervisor.framework or fetching the kernel, and names the missing guest
 /// build step.
 #[cfg(target_os = "macos")]
 #[test]
 fn an_ap_without_a_guest_fails_before_hypervisor_or_fetch() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let target = root.join("target/t1-guest/no-guest");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .ancestors()
+        .nth(2)
+        .unwrap();
+    let target =
+        target_dir(root, env::var_os("CARGO_TARGET_DIR").as_deref()).join("t1-guest/no-guest");
     let status = Command::new(env!("CARGO"))
-        .current_dir(&root)
+        .current_dir(root)
         .env_remove("AP_GUEST")
         .args([
             "build",

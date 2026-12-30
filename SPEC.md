@@ -676,7 +676,11 @@ directory) and writes an image into the local store.
   it, the question closes as a no. What your terminal sends on its own, such as
   the reply to a guest's query or a report of the focus or the mouse, doesn't
   answer the question, and is dropped while it is open. What you type in the
-  form of one, such as F3 with a modifier on some terminals, counts as one. One
+  form of one, such as F3 with a modifier on some terminals, counts as one. When
+  the harness makes your terminal send keys as sequences of the kitty keyboard
+  protocol or modifyOtherKeys, `y` and `Y` still say yes, and `y` with Ctrl or
+  Alt still says no. Neither the release or repeat of a key that such a sequence
+  reports, nor a modifier or a lock key pressed alone, answers the question. One
   question is open at a time, and a request that arrives while one is open is
   dropped. A program in the guest that starts to ask to open a URL, and hasn't
   finished asking 5 seconds later, is refused, so it blocks other requests to

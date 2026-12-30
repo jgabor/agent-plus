@@ -1164,8 +1164,9 @@ It runs three parts, in this order:
 - It also checks each `ADD` and `SHARE` path as `ap build` does. One outside
   the build context that the stored approval doesn't cover gets a
   `not checked` warning in place of what `ap build` says about it.
-- A file past the size that `ap lint` reads gets what `ap lint` gives it,
-  and no contract finding.
+- A file past the size that `ap lint` reads gets what `ap lint` gives it, and
+  no contract finding, except `ap build`'s warning of a skill that the harness
+  never loads because its `SKILL.md` is too long.
 - It never does what `ap lint` never does, and never reads what `ap lint`
   never reads, such as a secret's value.
 

@@ -579,7 +579,7 @@ fn every_part_uses_one_reading_of_the_approval() {
     );
 }
 
-// spec(ap check): A file past the size that `ap lint` reads gets what `ap lint` gives it, and no contract finding.
+// spec(ap check): A file past the size that `ap lint` reads gets what `ap lint` gives it, and no contract finding, except `ap build`'s warning of a skill that the harness never loads because its `SKILL.md` is too long.
 #[test]
 fn files_past_the_size_get_lint_findings_and_no_contract_finding() {
     let scratch = Scratch::new("past");
@@ -654,33 +654,7 @@ fn files_past_the_size_get_lint_findings_and_no_contract_finding() {
         ]
     );
 
-    // 3. So does an oversized `SKILL.md` that breaks the Agent Skills
-    // specification, from a plugin or a `SKILL`, which is nothing under Claude
-    // Code, because it never loads the skill.
-    let scratch = Scratch::new("past-plugin");
-    let big_broken = padded(
-        "---\nname: big\ndescription: d\nallowed-tools: [Read]\n---\n".to_string(),
-        MAX_FILE + 1,
-    );
-    scratch.write(&[
-        ("Agentfile", "AGENT claude\nPLUGIN ./tools\n"),
-        (
-            "tools/.claude-plugin/plugin.json",
-            "{\"name\": \"tools\"}\n",
-        ),
-        ("tools/skills/big/SKILL.md", &big_broken),
-    ]);
-    let check_nothing = || {
-        for command in ["lint", "check"] {
-            let found = printed(&scratch.ap(&[command]), 0);
-            assert_eq!(found, Vec::<String>::new(), "{command}");
-        }
-    };
-    check_nothing();
-    scratch.write(&[("Agentfile", "AGENT claude\nSKILL ./tools/skills\n")]);
-    check_nothing();
-
-    // 4. Under Codex, an oversized `.mcp.json` with an SSE server gets only
+    // 3. Under Codex, an oversized `.mcp.json` with an SSE server gets only
     // `not checked`, and no Codex SSE contract warning.
     let scratch = Scratch::new("past-codex");
     let big_sse = padded(
@@ -703,7 +677,7 @@ fn files_past_the_size_get_lint_findings_and_no_contract_finding() {
         )]
     );
 
-    // 5. Oversized `SKILL.md` files that would trigger contract findings
+    // 4. Oversized `SKILL.md` files that would trigger contract findings
     // (`name: synced` under Claude Code, and duplicate skill names across
     // `SKILL` lines) get only what `ap lint` gives them, and no contract
     // finding, while `ap build` still reports those contract findings.
@@ -750,6 +724,91 @@ fn files_past_the_size_get_lint_findings_and_no_contract_finding() {
         stderr(&strict).contains("Agentfile:2: Claude Code keeps the skill name `synced`"),
         "{strict:?}"
     );
+}
+
+/// Claude Code loads a `SKILL.md` of up to 1,000,000 bytes from `SKILL`, and of
+/// up to 1 MiB from a plugin. Each longer one also allows a tool of a server
+/// that no line registers, and `loose` breaks the Agent Skills specification,
+/// and neither gets a warning of its own.
+// spec(ap check): A file past the size that `ap lint` reads gets what `ap lint` gives it, and no contract finding, except `ap build`'s warning of a skill that the harness never loads because its `SKILL.md` is too long.
+#[test]
+fn a_skill_past_the_size_that_claude_code_never_loads_gets_the_build_s_warning() {
+    let scratch = Scratch::new("never-loaded");
+    let of = |name: &str, len: usize| {
+        let tool = "allowed-tools: mcp__gone__list";
+        let text = format!("---\nname: {name}\ndescription: d\n{tool}\n---\n");
+        padded(text, len)
+    };
+    let fits = |len| padded(skill_md("fits", ""), len);
+    let files = [
+        ("skills/fits/SKILL.md", fits(1_000_000)),
+        ("skills/long/SKILL.md", of("long", 1_000_001)),
+        ("skills/longer/SKILL.md", of("longer", MAX_FILE + 1)),
+        ("skills/loose/SKILL.md", of("Moved Here", MAX_FILE + 1)),
+        (
+            "tools/.claude-plugin/plugin.json",
+            "{\"name\":\"tools\"}\n".to_string(),
+        ),
+        ("tools/skills/fits/SKILL.md", fits(MAX_FILE)),
+        ("tools/skills/longer/SKILL.md", of("longer", MAX_FILE + 1)),
+        (
+            "tools/skills/loose/SKILL.md",
+            of("Moved Here", MAX_FILE + 1),
+        ),
+    ];
+    let files = files.each_ref().map(|(path, text)| (*path, text.as_str()));
+    scratch.write(&files);
+    let url = "https://github.com/skillful/long";
+    let commit = &cached(&scratch, url, &[&files], false)[0];
+    let lock = format!("LOCK 1\nSOURCE {url} main refs/heads/main {commit}\n");
+    scratch.write(&[("Agentfile.lock", &lock)]);
+
+    let here = format!("{}/", scratch.agent().display());
+    let (skill, plugin) = (["long", "longer", "loose"], ["longer", "loose"]);
+    for (line, at, names, most, of) in [
+        ("SKILL ./skills", &*here, &skill[..], 1_000_000, ""),
+        ("SKILL skillful/long/skills@main", "", &skill, 1_000_000, ""),
+        (
+            "PLUGIN ./tools",
+            &here,
+            &plugin,
+            MAX_FILE,
+            " of the plugin `tools`",
+        ),
+        (
+            "PLUGIN skillful/long/tools@main",
+            "",
+            &plugin,
+            MAX_FILE,
+            " of the plugin `tools`",
+        ),
+    ] {
+        scratch.write(&[("Agentfile", &format!("AGENT claude\n\n{line}\n"))]);
+        let skills = match of {
+            "" => "skills",
+            _ => "tools/skills",
+        };
+        let mut warnings: Vec<String> = (names.iter())
+            .map(|name| {
+                format!(
+                    "{at}{skills}/{name}/SKILL.md: it is over {most} bytes, so Claude Code never \
+                     loads the skill `{name}`{of}"
+                )
+            })
+            .collect();
+        warnings.sort();
+        let shown = |level: &str| -> Vec<String> {
+            let shown = |warning| format!("Agentfile:3: {level}{warning}");
+            warnings.iter().map(shown).collect()
+        };
+        let lint = printed(&scratch.ap(&["lint"]), 0);
+        let check = printed(&scratch.ap(&["check"]), 0);
+        assert_eq!(check, [lint, shown("warning: ")].concat(), "{line}");
+        printed(&scratch.ap(&["check", "--strict"]), 1);
+        let mut build = printed(&scratch.ap(&["build", "--strict"]), 1);
+        build.sort();
+        assert_eq!(build, shown(""), "{line}");
+    }
 }
 
 // spec(ap check): It never does what `ap lint` never does, and never reads what `ap lint` never reads, such as a secret's value.

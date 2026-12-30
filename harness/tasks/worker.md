@@ -10,9 +10,23 @@ search to load any T3 Code tool below that isn't already available.
 
 1. Call T3 Code's `t3_thread_configure` tool with no arguments to learn this
    thread's id.
-2. Run `cargo xtask claim <issue> --thread <id>`. It prints the id of your
-   status comment, and `replaced`, the thread that held the issue before, if
-   there was one. Go on only if it exits 0. Otherwise stop and start no work.
+2. Claim the issue with the `xtask` of `main`, from the top of your worktree.
+   The branch may be older than the rules that offered you the issue, and its
+   own `xtask` would then refuse the claim. This builds `main` in `target/`,
+   and changes neither the branch nor a file that git tracks:
+
+   ```sh
+   rm -rf target/claim && mkdir -p target/claim &&
+     git fetch origin main &&
+     git archive -o target/claim/main.tar origin/main &&
+     tar -xf target/claim/main.tar -C target/claim &&
+     (cd target/claim && cargo build --quiet --package xtask) &&
+     target/claim/target/debug/xtask claim <issue> --thread <id>
+   ```
+
+   It prints the id of your status comment, and `replaced`, the thread that
+   held the issue before, if there was one. Go on only if it exits 0. Otherwise
+   stop and start no work.
    Before you stop, if your first message says this checkout is new, remove it
    as in the last step. Never remove a checkout it doesn't call new, or one
    whose branch the issue's status comment names, because another worker was

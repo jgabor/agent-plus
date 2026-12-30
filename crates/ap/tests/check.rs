@@ -802,8 +802,9 @@ fn a_skill_past_the_size_that_claude_code_never_loads_gets_the_build_s_warning()
             warnings.iter().map(shown).collect()
         };
         let lint = printed(&scratch.ap(&["lint"]), 0);
+        assert_eq!(lint, Vec::<String>::new(), "{line}");
         let check = printed(&scratch.ap(&["check"]), 0);
-        assert_eq!(check, [lint, shown("warning: ")].concat(), "{line}");
+        assert_eq!(check, shown("warning: "), "{line}");
         printed(&scratch.ap(&["check", "--strict"]), 1);
         let mut build = printed(&scratch.ap(&["build", "--strict"]), 1);
         build.sort();

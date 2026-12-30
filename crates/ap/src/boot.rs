@@ -51,8 +51,9 @@ use crate::targz::GzipReader;
 
 /// The guest's `ap`, as a gzip file or a raw static arm64 ELF, because a Linux
 /// guest can't run a Mac's. `cargo xtask run` builds and packs it first, and
-/// names it in `AP_GUEST`. In any other build, `.cargo/config.toml` names an
-/// empty file.
+/// names it in `AP_GUEST`, and so do `cargo xtask journey` and each command
+/// that builds `ap` as it does. In any other build, `.cargo/config.toml` names
+/// an empty file.
 #[cfg(target_os = "macos")]
 pub static GUEST: &[u8] = include_bytes!(env!(
     "AP_GUEST",

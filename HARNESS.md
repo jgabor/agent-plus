@@ -1342,7 +1342,7 @@ which `sha256sum --check` reads, and `install.sh`. It takes a
 [place](#check-tiers) while it builds. The archive holds one directory, with
 the archive's name before `.tar.gz`, and these files in it:
 
-- `ap`, the static build that the journey uses, with nothing added
+- `ap`, the static build that the journey uses on Linux, with nothing added
 - `LICENSE`, this repository's
 - `NOTICES`, with the license text of each crate in `ap`, and of what Rust
   links into every program: its standard library, LLVM's libunwind, and musl

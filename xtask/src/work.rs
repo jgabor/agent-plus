@@ -151,7 +151,11 @@ impl Status {
                 _ => {}
             }
         }
-        status.parked = state.eq_ignore_ascii_case("parked");
+        // A worker may say why after the word, as in `parked, until #34 closes`.
+        status.parked = state
+            .split(|c: char| !c.is_alphanumeric())
+            .next()
+            .is_some_and(|word| word.eq_ignore_ascii_case("parked"));
         if !state.eq_ignore_ascii_case(HANDED_OVER) {
             status.handed_over = None;
         }

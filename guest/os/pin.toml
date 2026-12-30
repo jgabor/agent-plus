@@ -2,53 +2,60 @@
 # each table but `[scripts]` pins a layer above it, in the order the guest
 # stacks them.
 # `<layer>_arm64` pins that layer for an arm64 guest, at the same version.
-version = "13-ap.5"
-url = "https://github.com/jgabor/agent-plus-guest/releases/download/os-minimal-13-ap.5/minimal.erofs"
+version = "13-ap.6"
+url = "https://github.com/jgabor/agent-plus-guest/releases/download/os-minimal-13-ap.6/minimal.erofs"
 sha256 = "92bc91d0540c500b92d2054b9f315ed426c500ec068445b79e94978c8aa5efdc"
 
 [minimal_arm64]
-version = "13-ap.5"
-url = "https://github.com/jgabor/agent-plus-guest/releases/download/os-minimal-arm64-13-ap.5/minimal.erofs"
+version = "13-ap.6"
+url = "https://github.com/jgabor/agent-plus-guest/releases/download/os-minimal-arm64-13-ap.6/minimal.erofs"
 sha256 = "64a77f9ff0856a5e81002f099b7787ce0becbca3b177c27de19cd585896f52e0"
 
 [standard]
-version = "13-ap.8"
-url = "https://github.com/jgabor/agent-plus-guest/releases/download/os-standard-13-ap.8/standard.erofs"
+version = "13-ap.9"
+url = "https://github.com/jgabor/agent-plus-guest/releases/download/os-standard-13-ap.9/standard.erofs"
 sha256 = "ead7e739db0fb4fc8cb026c9ffc097d8750ee403d6a1b8ed9d9f86c6121e8ed8"
 
 [standard_arm64]
-version = "13-ap.8"
-url = "https://github.com/jgabor/agent-plus-guest/releases/download/os-standard-arm64-13-ap.8/standard.erofs"
+version = "13-ap.9"
+url = "https://github.com/jgabor/agent-plus-guest/releases/download/os-standard-arm64-13-ap.9/standard.erofs"
 sha256 = "789c1b31cc6198ef310bd57b922d6f73dd207259638ab626ee776a5a2703751a"
 
 # `crates/vmm/src/us.xkb` is the US keymap of the `xkb-data` that this layer
 # and its arm64 one hold, so write it again when that changes.
 [desktop]
-version = "13-ap.10"
-url = "https://github.com/jgabor/agent-plus-guest/releases/download/os-desktop-13-ap.10/desktop.erofs"
+version = "13-ap.11"
+url = "https://github.com/jgabor/agent-plus-guest/releases/download/os-desktop-13-ap.11/desktop.erofs"
 sha256 = "50e81a9fa870595cbd8d98eda6c786596c2bd6efa3e4a454d508e489864fcc72"
 
 [desktop_arm64]
-version = "13-ap.10"
-url = "https://github.com/jgabor/agent-plus-guest/releases/download/os-desktop-arm64-13-ap.10/desktop.erofs"
+version = "13-ap.11"
+url = "https://github.com/jgabor/agent-plus-guest/releases/download/os-desktop-arm64-13-ap.11/desktop.erofs"
 sha256 = "257a7d2ce412448b77f16ce3e8b7b1d2a8a9e2b73835b1fdc3c7ac27d3b7c674"
 
 # The SHA-256 of the scripts that built each layer, which its release holds, as
 # crates/erofs/tests/round_trip.rs reads them. A merge can replace all of the
-# compositor's table, so these are apart from it.
+# compositor's tables, so these are apart from them.
 [scripts]
-minimal = "ad27796d3f6fc833ca8e46efc1d17a96e0d4ee38602d871f7a04f5480a66e556"
-minimal_arm64 = "ad27796d3f6fc833ca8e46efc1d17a96e0d4ee38602d871f7a04f5480a66e556"
-standard = "02d20f4d545bc538d0cbf189d80ff83e0902385306b9e671edbbf0af49dcd428"
-standard_arm64 = "02d20f4d545bc538d0cbf189d80ff83e0902385306b9e671edbbf0af49dcd428"
-desktop = "02d20f4d545bc538d0cbf189d80ff83e0902385306b9e671edbbf0af49dcd428"
-desktop_arm64 = "02d20f4d545bc538d0cbf189d80ff83e0902385306b9e671edbbf0af49dcd428"
-compositor = "e1d8117cd24eab015c2043ac51978c80d65542de6c43c58b0911e9c1bb10fdb9"
+minimal = "106f3c6bb51f1f854c061ca8732ba761c227058ee2cec30a752a6dc18087b3d4"
+minimal_arm64 = "106f3c6bb51f1f854c061ca8732ba761c227058ee2cec30a752a6dc18087b3d4"
+standard = "68b4c482a6931609459c140b0a855ab4950793bf0a3cc71289494ffd6e40dcab"
+standard_arm64 = "68b4c482a6931609459c140b0a855ab4950793bf0a3cc71289494ffd6e40dcab"
+desktop = "68b4c482a6931609459c140b0a855ab4950793bf0a3cc71289494ffd6e40dcab"
+desktop_arm64 = "68b4c482a6931609459c140b0a855ab4950793bf0a3cc71289494ffd6e40dcab"
+compositor = "c542d2c365e76b9e8372be2fdfaa506ad0369a0326390561b3e3d4fc1dade91d"
+compositor_arm64 = "c542d2c365e76b9e8372be2fdfaa506ad0369a0326390561b3e3d4fc1dade91d"
 
 [compositor]
-version = "13-ap.287"
-url = "https://github.com/jgabor/agent-plus-guest/releases/download/os-compositor-13-ap.287/compositor.erofs"
+version = "13-ap.288"
+url = "https://github.com/jgabor/agent-plus-guest/releases/download/os-compositor-13-ap.288/compositor.erofs"
 sha256 = "bade45844fa7eb6c6a5d1e48e4743e52f01e928fa7f8bf86745373f2adae9fff"
 # The SHA-256 of what the compositor is built from, at the Agent+ commit that
 # the release's source.txt names, as crates/erofs/tests/round_trip.rs reads it.
-sources = "7af1fefde4680a4f145effc8edbb437cc7e99fced8949b0cf6258549a2460caa"
+sources = "31f57728e3e629da9dd25de3ccff58abd3719cdcaf109cb166d884e1bae1b31f"
+
+[compositor_arm64]
+version = "13-ap.288"
+url = "https://github.com/jgabor/agent-plus-guest/releases/download/os-compositor-arm64-13-ap.288/compositor.erofs"
+sha256 = "ce6c286470e99348011537a093682995ddca6679c2b66be6131a043072d7a4d6"
+sources = "31f57728e3e629da9dd25de3ccff58abd3719cdcaf109cb166d884e1bae1b31f"

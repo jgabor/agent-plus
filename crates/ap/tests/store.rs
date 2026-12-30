@@ -644,7 +644,7 @@ fn the_pins_name_each_os_layer_in_pin_toml() {
     for mut image in ap::lock::pinned(Os::Desktop) {
         let name = image.layer.name();
         let release = |arch: Arch, version: &str| {
-            // A layer that is built for arm64 has a release of its own there.
+            // Each layer has a release of its own for arm64.
             let arch = match arch {
                 Arch::X86_64 => "",
                 Arch::Arm64 => "arm64-",
@@ -655,10 +655,7 @@ fn the_pins_name_each_os_layer_in_pin_toml() {
             )
         };
         for arch in Arch::ALL {
-            let pin = fetch::os_on(arch, name);
-            let built = arch == Arch::X86_64 || toml.contains(&format!("[{name}_arm64]"));
-            assert_eq!(pin.is_some(), built, "{name}");
-            let Some(pin) = pin else { continue };
+            let pin = fetch::os_on(arch, name).expect(name);
             assert_eq!(pin.url, release(arch, fetch::os_version(name)));
             assert_eq!(image.url(arch), pin.url);
             assert!(toml.contains(&format!("sha256 = \"{}\"", pin.sha256)));

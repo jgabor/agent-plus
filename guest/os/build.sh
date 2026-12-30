@@ -3,13 +3,12 @@
 # desktop tier, Debian's and the compositor's, from Debian 13 at one
 # snapshot.debian.org timestamp, and prints the SHA-256 of each image. Its
 # first argument is the guest's architecture, `x86_64` or `arm64`, and x86_64
-# without one. arm64 has no compositor's layer yet. Run it through `cargo
-# xtask run`, on a host of that architecture, because it runs the guest's own
-# programs.
+# without one. Run it through `cargo xtask run`, on a host of that
+# architecture, because it runs the guest's own programs.
 #
-# `build.sh x86_64 compositor` builds only the compositor's layer, which needs
-# none of the others. Each of the others holds what differs from the one below
-# it, so they are built together.
+# With `compositor` after the architecture, it builds only the compositor's
+# layer, which needs none of the others. Each of the others holds what differs
+# from the one below it, so they are built together.
 #
 # Debian's tools run in a container, so nothing is installed on this machine,
 # and our EROFS writer makes the image, so no C tool does. The container
@@ -38,10 +37,10 @@ case $arch in
     exit 2
     ;;
 esac
-case $arch/$only in
-  x86_64/ | arm64/ | x86_64/compositor) ;;
+case $only in
+  "" | compositor) ;;
   *)
-    echo "build.sh: can't build $only alone for $arch, only compositor for x86_64" >&2
+    echo "build.sh: can't build $only alone, only compositor" >&2
     exit 2
     ;;
 esac
@@ -106,7 +105,8 @@ packages() {
 # desktop tier's Debian layer, which holds the libraries it links.
 compositor() {
   root compositor
-  image compositor "" the_compositor_layer_holds_only_the_compositor
+  image compositor "" \
+    "the_os_layer_holds_programs_of_its_architecture the_compositor_layer_holds_only_the_compositor"
 }
 
 if [ "$only" = compositor ]; then
@@ -136,9 +136,6 @@ image desktop "minimal standard" \
 packages desktop | grep -vxFf "$out/packages.txt" |
   grep -vxFf "$out/standard-packages.txt" > "$out/desktop-packages.txt"
 
-set -- "$out/minimal.erofs" "$out/standard.erofs" "$out/desktop.erofs"
-if [ "$arch" = x86_64 ]; then
-  compositor
-  set -- "$@" "$out/compositor.erofs"
-fi
-sha256sum "$@"
+compositor
+sha256sum "$out/minimal.erofs" "$out/standard.erofs" "$out/desktop.erofs" \
+  "$out/compositor.erofs"

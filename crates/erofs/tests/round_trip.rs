@@ -1605,26 +1605,30 @@ fn each_pinned_os_layer_was_built_by_the_scripts_here() {
 }
 
 /// The guest runs the compositor from its own OS layer, not the one this
-/// workspace builds. The layer's `sources` in `guest/os/pin.toml` is what
-/// `compositor_sources` gives at the Agent+ commit that the layer's
-/// `source.txt` names, so a change to what the compositor is built from fails
-/// here until the layer is published again with it. It runs only on x86-64
-/// Linux, where the layer is built, because Cargo picks the packages that
-/// build scripts and proc macros use for the machine it runs on.
+/// workspace builds. The `sources` of the layer for each architecture in
+/// `guest/os/pin.toml` is what `compositor_sources` gives at the Agent+ commit
+/// that the layer's `source.txt` names, so a change to what the compositor is
+/// built from fails here until both layers are published again with it, at one
+/// version. It runs only on x86-64 Linux, because Cargo picks the packages
+/// that build scripts and proc macros use for the machine it runs on.
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #[test]
 fn the_pinned_compositor_layer_holds_the_compositor_built_here() {
     let root = workspace();
-    let table = &os_pins(&root)["compositor"];
+    let pins = os_pins(&root);
     let here = compositor_sources(&root);
-    let version = pinned(table, "version");
-    assert!(
-        here == pinned(table, "sources"),
-        "the compositor, a package it is built from, or a script in guest/os/ differs \
-         from what the OS layer os-compositor-{version} was built from. Publish the \
-         compositor's layer again from a commit that has this change, with its scripts, \
-         and pin it in guest/os/pin.toml, with `sources = \"{here}\"`"
-    );
+    let version = pinned(&pins["compositor"], "version");
+    for layer in ["compositor", "compositor_arm64"] {
+        let table = &pins[layer];
+        assert!(
+            here == pinned(table, "sources") && version == pinned(table, "version"),
+            "the compositor, a package it is built from, or a script in guest/os/ differs \
+             from what the OS layer that [{layer}] pins was built from, or the two \
+             architectures' versions differ. Publish the compositor's layer again for \
+             both, at one version, from a commit that has this change, with its scripts, \
+             and pin them in guest/os/pin.toml, with `sources = \"{here}\"`"
+        );
+    }
 }
 
 /// A change to any crate here that the compositor is built from makes a merge
@@ -1714,12 +1718,9 @@ fn compositor_packages(root: &Path) -> (BTreeSet<String>, BTreeSet<PathBuf>) {
     let tree = Command::new(var("CARGO"))
         .current_dir(root)
         .args(["tree", "--frozen", "--package", "compositor"])
-        .args([
-            "--edges",
-            "normal,build",
-            "--target",
-            "x86_64-unknown-linux-gnu",
-        ])
+        .args(["--edges", "normal,build"])
+        .args(["--target", "x86_64-unknown-linux-gnu"])
+        .args(["--target", "aarch64-unknown-linux-gnu"])
         .args(["--prefix", "none", "--format", "{p} [{f}]"])
         .output()
         .expect("run cargo tree");
@@ -1732,7 +1733,9 @@ fn compositor_packages(root: &Path) -> (BTreeSet<String>, BTreeSet<PathBuf>) {
     let ours = format!(" ({}/", root.display());
     let mut packages = BTreeSet::new();
     let mut dirs = BTreeSet::new();
-    for line in String::from_utf8_lossy(&tree.stdout).lines() {
+    let text = String::from_utf8_lossy(&tree.stdout);
+    // An empty line is between the two architectures' trees.
+    for line in text.lines().filter(|line| !line.is_empty()) {
         let line = line.trim_end_matches(" (*)").replace(" (proc-macro)", "");
         match line.split_once(&ours) {
             Some((package, rest)) => {

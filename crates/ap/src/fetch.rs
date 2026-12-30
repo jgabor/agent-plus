@@ -587,19 +587,14 @@ fn bad_response(what: &str) -> io::Error {
 mod tests {
     use super::{Arch, OS_PIN, find, os_on, os_version};
 
-    /// Each layer that is built for arm64 has a release of its own there, with
-    /// the version that x86_64's has, because one line of a lockfile names the
-    /// version for both.
+    /// Each layer has a release of its own for arm64, with the version that
+    /// x86_64's has, because one line of a lockfile names the version for both.
     #[test]
     fn an_arm64_guest_gets_each_layer_that_is_built_for_it() {
         for name in ["minimal", "standard", "desktop", "compositor"] {
             let x86_64 = os_on(Arch::X86_64, name).unwrap();
             let table = format!("{name}_arm64");
-            let Some(arm64) = os_on(Arch::Arm64, name) else {
-                assert_eq!(name, "compositor", "only that isn't built for arm64");
-                assert!(!OS_PIN.contains(&format!("\n[{table}]\n")), "{name}");
-                continue;
-            };
+            let arm64 = os_on(Arch::Arm64, name).expect(name);
             let version = os_version(name);
             assert_eq!(find(OS_PIN, Some(&table), "version"), Some(version));
             assert_eq!(

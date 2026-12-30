@@ -757,7 +757,7 @@ pub fn boot_bare(timeout: Duration, command: &[Vec<u8>]) -> Result<u8, Error> {
         desktop: None,
         calls: false,
     };
-    relayed(timeout, devices, request, None, reports(print))
+    relayed(timeout, devices, request, None, reports(print), || {})
 }
 
 /// What `ap boot` asks of the init: to run `command`, if there is one.
@@ -811,7 +811,9 @@ pub(crate) fn request((start, driver): (Start, Option<Driver>)) -> ToGuest {
 /// may call an agent if `calls`, with its harness started as `start` says,
 /// in a session that `driver` runs if it has one, and sent `input` while it
 /// runs. It hands what the guest sends to `output`, the harness's output
-/// unfiltered, on a thread of its own, and returns the harness's status.
+/// unfiltered, on a thread of its own, and returns the harness's status. It
+/// calls `off` once the VM is off, before it waits for `output` to take the
+/// rest.
 #[expect(clippy::too_many_arguments, reason = "each is one part of the run")]
 pub(crate) fn boot_agent(
     timeout: Duration,
@@ -822,6 +824,7 @@ pub(crate) fn boot_agent(
     (start, driver): (Start, Option<Driver>),
     input: Option<&Input>,
     output: impl FnMut(FromGuest) + Send + 'static,
+    off: impl FnOnce(),
 ) -> Result<u8, Error> {
     let request = Some(request((start, driver)));
     let devices = Devices {
@@ -831,7 +834,7 @@ pub(crate) fn boot_agent(
         desktop,
         calls,
     };
-    relayed(timeout, devices, request, input, output)
+    relayed(timeout, devices, request, input, output, off)
 }
 
 /// A run's desktop, which shares its screen through `shared`, if it has
@@ -851,13 +854,14 @@ struct Devices {
 }
 
 /// Boots the pinned kernel with [`guest_init`], and relays what the guest
-/// reports to `output`.
+/// reports to `output`. It calls `off` as [`boot_agent`] does.
 fn relayed(
     timeout: Duration,
     devices: Devices,
     request: Option<ToGuest>,
     input: Option<&Input>,
     output: impl FnMut(FromGuest) + Send + 'static,
+    off: impl FnOnce(),
 ) -> Result<u8, Error> {
     let init = guest_init()?;
     check_host()?;
@@ -907,6 +911,7 @@ fn relayed(
             FromGuest::Model(model) => relay.send(Piece::Model(model.to_vec())),
         },
     );
+    off();
     relay.finish();
     result.map(|status| status.unwrap_or(0))
 }

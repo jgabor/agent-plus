@@ -144,25 +144,25 @@ pub fn stderr() -> io::Stderr {
 /// Whether a [`Leaving`] gives up on a reader that takes nothing.
 static GIVING_UP: AtomicBool = AtomicBool::new(false);
 
-/// How long a reader may take nothing before a [`Leaving`] gives up on it.
+/// How long a write may block before a [`Leaving`] gives up on the reader.
 const STALLED: Duration = Duration::from_secs(1);
 
-/// The most that a [`Leaving`] writes at a time. A reader that takes this much
-/// in [`STALLED`] isn't given up on.
-const PIECE: usize = 16 << 10;
+/// The most that a [`Leaving`] writes at a time: a page, which is what a full
+/// pipe has room for again first. So a slow reader isn't given up on while it
+/// reads that much in [`STALLED`].
+const PIECE: usize = 4096;
 
-/// From here on, each [`Leaving`] in this process gives up on a reader that
-/// takes nothing for [`STALLED`].
+/// From here on, each [`Leaving`] in this process gives up on a reader once a
+/// write blocks for [`STALLED`].
 pub fn give_up_on_readers() {
     GIVING_UP.store(true, Ordering::SeqCst);
 }
 
 /// A writer that can leave a write that blocks, because a thread of its own
 /// makes it. Each write returns once it is made, as one straight to the
-/// output does, and fails as it does. After [`give_up_on_readers`], a reader
-/// that takes nothing for [`STALLED`] gets nothing more. Then the thread keeps
-/// the write that it is in, and every later write goes nowhere at once.
-/// Clones write to the same output, in turn.
+/// output does, and fails as it does. After [`give_up_on_readers`], a write
+/// that blocks for [`STALLED`] is the last. The thread keeps it, and every
+/// later write goes nowhere at once. Clones write to the same output, in turn.
 #[derive(Clone)]
 pub struct Leaving(Arc<Mutex<Option<Pieces>>>);
 
@@ -237,6 +237,12 @@ mod tests {
         reader.read_exact(&mut first).unwrap();
         assert_eq!(&first, b"first");
 
+        // One that went away fails the write, as it would any other.
+        let (gone, to) = io::pipe().unwrap();
+        drop(gone);
+        let error = Leaving::new(to).write_all(b"lost").unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::BrokenPipe);
+
         // More than a pipe holds, from two writers.
         let (done, wrote) = mpsc::channel();
         for _ in 0..2 {
@@ -244,7 +250,8 @@ mod tests {
             thread::spawn(move || done.send(leaving.write_all(&vec![b'x'; 1 << 20])));
         }
         assert!(wrote.recv_timeout(STALLED * 2).is_err());
-        // This stays set in this test binary, where nothing else reads it.
+        // This stays set in this test binary, where no other test writes
+        // through a `Leaving` and looks at what comes of it.
         give_up_on_readers();
         for _ in 0..2 {
             // A guard against a hang.
@@ -260,14 +267,6 @@ mod tests {
         reader.read_to_end(&mut rest).unwrap();
         assert!(rest.len() < 1 << 20, "{} bytes", rest.len());
         assert!(rest.iter().all(|byte| *byte == b'x'));
-    }
-
-    #[test]
-    fn a_reader_that_went_away_fails_a_write() {
-        let (reader, to) = io::pipe().unwrap();
-        drop(reader);
-        let error = Leaving::new(to).write_all(b"lost").unwrap_err();
-        assert_eq!(error.kind(), io::ErrorKind::BrokenPipe);
     }
 
     #[test]

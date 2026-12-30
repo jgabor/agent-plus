@@ -47,10 +47,10 @@
 //! `ap run` sends the layers and how to start the harness. For a harness in
 //! a terminal, it then sends what you type and the terminal's new sizes, on
 //! the other pair. The run process sends the harness's output, unfiltered,
-//! and once the VM is off, it sends how the run ended back on the other pair,
-//! where no output that `ap run` hasn't read yet can hold it back. Each
-//! message is a tag byte, a body length as a little-endian `u32`, and the
-//! body.
+//! then how the run ended. Each message is a tag byte, a body length as a
+//! little-endian `u32`, and the body. Once the VM is off, the run process
+//! also writes a byte back on the other pair, where no output that `ap run`
+//! hasn't read yet can hold it back.
 //!
 //! A session's run starts the same way, from the session process that
 //! [`crate::session`] describes, in place of `ap run`. It sends the
@@ -90,10 +90,11 @@
 //! resumes `ap run` alone, so `ap run` resumes the run's other processes,
 //! every [`RESUME_EVERY`] while it holds the connection: a thread of `ap
 //! run` that found job control not yet ignored can still suspend its whole
-//! job after the first time. Once the run process has exited, `ap run` also
-//! gives up on what reads its output, if that takes nothing for a second, as
+//! job after the first time. Once the VM is off, `ap run` also gives up on
+//! what reads its output, if a write there blocks for a second, as
 //! [`output::give_up_on_readers`] says, so that a reader that is paused, or
-//! hangs, doesn't hold back its exit.
+//! hangs, doesn't hold back its exit. The run process then hands over the
+//! rest of the output, for the run's log, and how the run ended.
 //!
 //! `ap attach` connects too, and asks to attach. `ap run` sends it what it
 //! shows of the run's output from then on, and passes its keys to the
@@ -997,6 +998,8 @@ pub struct Execs {
     interface: Option<Interface>,
     /// What each `ap attach --gui` gets of the run's screen.
     screens: ShareScreen,
+    /// Readable once the VM is off, or the run process has exited.
+    vm_off: UnixStream,
     /// Why no `ap mcp` can drive the run's desktop, if none can.
     driven: Result<(), String>,
     /// Each `ap attach` that still gets the run's output. Output reaches the
@@ -1120,12 +1123,14 @@ impl Execs {
     /// own, for as long as this process lives. An interactive run passes
     /// the stream for its `keys`, which an `ap attach`'s keys go to as well,
     /// and the size of your terminal, which the harness's screen starts at.
-    /// Each `ap attach --gui` gets what `screens` shares, and each `ap mcp`
-    /// drives the desktop, unless `driven` says why it can't.
+    /// The run process writes to `vm_off`, which is the pair for the keys too,
+    /// once the VM is off. Each `ap attach --gui` gets what `screens` shares,
+    /// and each `ap mcp` drives the desktop, unless `driven` says why it can't.
     pub fn serve(
         listener: UnixListener,
         to_run: Arc<Mutex<UnixStream>>,
         keys: Option<(Arc<Mutex<UnixStream>>, Size)>,
+        vm_off: UnixStream,
         screens: ShareScreen,
         driven: Result<(), String>,
     ) -> Arc<Execs> {
@@ -1135,6 +1140,7 @@ impl Execs {
             clients: Mutex::new(BTreeMap::new()),
             next: AtomicU32::new(1),
             interface: keys.map(|(keys, size)| Interface::new(keys, size)),
+            vm_off,
             screens,
             driven,
             attached: Mutex::new(Vec::new()),
@@ -1397,11 +1403,12 @@ impl Execs {
             }
             (Ok(Some(FromExec::Stop)), _) => {
                 ignore_job_control();
-                if self.send_whole(STOP, &[]).is_ok() {
-                    self.give_up_once_stopped();
-                    // Held until `ap stop` hangs up, or this process exits.
-                    let _ = hold_resuming(&stream, resume_paused);
-                }
+                // It fails only once the run process has exited, and this
+                // process is ending too.
+                let _ = self.send_whole(STOP, &[]);
+                self.give_up_once_off();
+                // Held until `ap stop` hangs up, or this process exits.
+                let _ = hold_resuming(&stream, resume_paused);
                 return;
             }
             (Ok(Some(FromExec::Attach(gui))), _) => return self.attach(stream, gui),
@@ -1449,16 +1456,14 @@ impl Execs {
     }
 
     /// Has `ap run` give up on a reader that takes none of its output, once
-    /// the run process has exited, and the VM with it. It waits for that on a
-    /// thread of its own, because `ap stop` can hang up first.
-    fn give_up_once_stopped(&self) {
-        let to_run = self.to_run.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Ok(to_run) = to_run.try_clone() {
-            thread::spawn(move || {
-                wait_for(&to_run, 0);
-                output::give_up_on_readers();
-            });
-        }
+    /// the VM is off. It waits for that on a thread of its own, because `ap
+    /// stop` can hang up first.
+    fn give_up_once_off(self: &Arc<Execs>) {
+        let execs = Arc::clone(self);
+        thread::spawn(move || {
+            wait_for(&execs.vm_off, libc::POLLIN);
+            output::give_up_on_readers();
+        });
     }
 
     /// Gives a new command an id and a window, and sends the run process
@@ -1840,10 +1845,10 @@ pub fn run_process(args: &[OsString]) -> u8 {
         return 125;
     };
     let keys = File::from(keys);
-    let Ok(ends) = keys.try_clone() else {
+    let Ok(vm_off) = keys.try_clone() else {
         return 125;
     };
-    let output = Arc::new(ToRun::new(output, ends));
+    let output = Arc::new(ToRun::new(output, vm_off));
     let end = match serve(
         &stream,
         keys,
@@ -1869,13 +1874,15 @@ pub fn run_process(args: &[OsString]) -> u8 {
         End::Exited(status) => status,
         End::Failed(status, _) => status,
     };
-    if !output.end(&message) {
+    // It may never have started a VM.
+    if !output.off() {
         // `ap stop` is powering the VM off, and this process exits as it
         // does.
         loop {
             thread::park();
         }
     }
+    output.end(&message);
     status
 }
 
@@ -1961,6 +1968,7 @@ fn serve(
         (served, asked) if served == asked => Some(shares),
         _ => return Err(lost(bad_message())),
     };
+    let off = || drop(output.off());
     let output = Arc::clone(output);
     let report = move |from_guest: FromGuest| {
         let mut message = Vec::new();
@@ -2043,17 +2051,19 @@ fn serve(
         (start, driver),
         Some(&input),
         report,
+        off,
     )
 }
 
 /// What the run process writes to `ap run`: what the run does, then how it
-/// ended. Only the first end is written, and nothing after it. How far the
-/// run has come has a lock of its own, so a write that waits for `ap run`
-/// holds back no stop. The end goes to a file of its own, so that it never
-/// waits for `ap run` to read what came before it.
+/// ended, and nothing after it. How far the run has come has a lock of its
+/// own, so a write that waits for `ap run` holds back no stop.
 struct ToRun {
-    file: Mutex<File>,
-    ends: File,
+    /// `None` once how the run ended has been written.
+    file: Mutex<Option<File>>,
+    /// Where `ap run` hears that the VM is off, though it reads none of what
+    /// is in `file`.
+    vm_off: File,
     progress: Mutex<Progress>,
     changed: Condvar,
 }
@@ -2063,13 +2073,23 @@ struct ToRun {
 struct Progress {
     /// When the guest was up, from when it gets what the host sends it.
     up: Option<Instant>,
-    ended: bool,
+    vm: Vm,
+}
+
+#[derive(Clone, Copy, Default, PartialEq)]
+enum Vm {
+    #[default]
+    On,
+    /// It powered off, or never started. A stop has nothing left to do.
+    Off,
+    /// A stop is powering it off.
+    Killed,
 }
 
 impl Progress {
-    /// When a stop that came at `stopped` powers the VM off, unless the run
-    /// has ended by then. The harness's [`GRACE`] counts from when the guest
-    /// could get the stop, so a slow boot takes none of it.
+    /// When a stop that came at `stopped` powers the VM off, unless it is off
+    /// by then. The harness's [`GRACE`] counts from when the guest could get
+    /// the stop, so a slow boot takes none of it.
     fn powers_off_at(&self, stopped: Instant) -> Instant {
         match self.up {
             Some(up) => up.max(stopped) + GRACE,
@@ -2079,10 +2099,10 @@ impl Progress {
 }
 
 impl ToRun {
-    fn new(file: File, ends: File) -> ToRun {
+    fn new(file: File, vm_off: File) -> ToRun {
         ToRun {
-            file: Mutex::new(file),
-            ends,
+            file: Mutex::new(Some(file)),
+            vm_off,
             progress: Mutex::default(),
             changed: Condvar::new(),
         }
@@ -2100,46 +2120,45 @@ impl ToRun {
 
     /// Writes a message about the run, unless it has ended.
     fn send(&self, message: &[u8]) {
-        let mut file = self.file.lock().unwrap_or_else(PoisonError::into_inner);
-        if !self.progress().ended {
+        let file = self.file.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(mut file) = file.as_ref() {
             // If `ap run` is gone, so is this process, any moment now.
             let _ = file.write_all(message);
         }
     }
 
-    /// Marks the run ended, unless it was already. Returns whether this call
-    /// did.
-    fn claim_end(&self) -> bool {
+    /// Marks the VM off, and tells `ap run`, unless it knows. Returns false
+    /// if a stop is powering it off instead.
+    fn off(&self) -> bool {
         let mut progress = self.progress();
-        if progress.ended {
-            return false;
+        if progress.vm == Vm::On {
+            progress.vm = Vm::Off;
+            self.changed.notify_all();
+            let _ = (&self.vm_off).write_all(&[0]);
         }
-        progress.ended = true;
-        self.changed.notify_all();
-        true
+        progress.vm == Vm::Off
     }
 
-    /// Writes how the run ended, unless an end was claimed already. Returns
-    /// whether this call did.
-    fn end(&self, message: &[u8]) -> bool {
-        if !self.claim_end() {
-            return false;
+    /// Writes how the run ended.
+    fn end(&self, message: &[u8]) {
+        let mut file = self.file.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(mut file) = file.take() {
+            // A write fails only if `ap run` is gone, and then nobody is left
+            // to tell.
+            let _ = file.write_all(message);
         }
-        // A write fails only if `ap run` is gone, and then nobody is left to
-        // tell.
-        let _ = (&self.ends).write_all(message);
-        true
     }
 
-    /// Waits for the run to end, until a stop that came at `stopped` powers
-    /// the VM off. Returns whether the run ended.
-    fn wait_for_end(&self, stopped: Instant) -> bool {
+    /// Waits for the VM to be off, until a stop that came at `stopped` powers
+    /// it off. Returns whether the stop has to.
+    fn outlasts(&self, stopped: Instant) -> bool {
         let mut progress = self.progress();
-        while !progress.ended {
+        while progress.vm == Vm::On {
             let off = progress.powers_off_at(stopped);
             let left = off.saturating_duration_since(Instant::now());
             if left.is_zero() {
-                return false;
+                progress.vm = Vm::Killed;
+                return true;
             }
             progress = self
                 .changed
@@ -2147,7 +2166,7 @@ impl ToRun {
                 .unwrap_or_else(PoisonError::into_inner)
                 .0;
         }
-        true
+        false
     }
 }
 
@@ -2401,17 +2420,16 @@ fn wait_without_reaping(pid: u32, flags: libc::c_int) -> io::Result<()> {
 }
 
 /// Stops the run, as `ap stop` asked: the harness gets `SIGTERM`, and if the
-/// run hasn't ended by [`Progress::powers_off_at`], this process exits with
+/// VM isn't off by [`Progress::powers_off_at`], this process exits with
 /// [`KILLED`], and the VM goes with it.
 fn stop(input: &Input, output: &ToRun) {
     let stopped = Instant::now();
     // Without the guest, nothing reaches the harness, and the time runs out.
     let _ = input.terminate();
-    if output.wait_for_end(stopped) || !output.claim_end() {
-        return;
+    if output.outlasts(stopped) {
+        // SAFETY: `_exit` ends the process at once, which is what's wanted.
+        unsafe { libc::_exit(KILLED.into()) };
     }
-    // SAFETY: `_exit` ends the process at once, which is what's wanted.
-    unsafe { libc::_exit(KILLED.into()) };
 }
 
 /// Passes what `ap run` sends from `source` on to the guest, until it sends
@@ -3516,28 +3534,51 @@ mod tests {
         assert_eq!(read(), None);
     }
 
-    // spec(ap stop): `ap stop` returns once the VM has stopped.
+    // spec(ap stop): If the harness exits after `SIGTERM`, the run's `ap run` exits with the harness's status.
     #[test]
-    fn the_run_process_says_how_the_run_ended_while_ap_run_reads_no_output() {
-        let (mut full, _unread) = UnixStream::pair().unwrap();
+    fn ap_run_hears_that_the_vm_is_off_while_it_reads_no_output() {
+        let (mut full, mut ap_run) = UnixStream::pair().unwrap();
         full.set_nonblocking(true).unwrap();
         while full.write(&[b'x'; 4096]).is_ok() {}
         full.set_nonblocking(false).unwrap();
-        let (ends, mut ap_run) = UnixStream::pair().unwrap();
+        let (vm_off, hears) = UnixStream::pair().unwrap();
         let file = |stream| File::from(OwnedFd::from(stream));
-        let output = ToRun::new(file(full), file(ends));
-        let (done, ended) = mpsc::channel();
-        thread::spawn(move || {
-            let mut message = Vec::new();
-            push_frame(&mut message, EXITED, &[3]);
-            done.send(output.end(&message))
-        });
+        let output = Arc::new(ToRun::new(file(full), file(vm_off)));
+        output.up();
+        let stopped = Instant::now().checked_sub(GRACE * 2).unwrap();
+        let sending = Arc::clone(&output);
+        let sent = thread::spawn(move || sending.send(b"rest"));
+        assert!(output.off());
         // A guard against a hang.
-        assert_eq!(ended.recv_timeout(Duration::from_secs(60)), Ok(true));
-        assert_eq!(
-            read_from_run(&mut ap_run).unwrap(),
-            Some(FromRun::End(End::Exited(3)))
-        );
+        hears
+            .set_read_timeout(Some(Duration::from_secs(60)))
+            .unwrap();
+        assert_eq!((&hears).read(&mut [0; 2]).unwrap(), 1);
+        // A stop leaves the run process to hand over the rest, however long
+        // `ap run` takes to read it.
+        assert!(!output.outlasts(stopped));
+
+        let ended = thread::spawn(move || {
+            sent.join().unwrap();
+            output.end(b"end");
+            output.send(b"nothing");
+        });
+        let mut read = Vec::new();
+        ap_run.read_to_end(&mut read).unwrap();
+        ended.join().unwrap();
+        assert!(read.ends_with(b"xrestend"), "{} bytes", read.len());
+    }
+
+    // spec(ap stop): It sends the harness `SIGTERM`, and powers the VM off if the harness hasn't exited 10 seconds later.
+    #[test]
+    fn a_stop_that_powers_the_vm_off_leaves_no_end_to_report() {
+        let file = |stream| File::from(OwnedFd::from(stream));
+        let ((stream, _to_run), (vm_off, _hears)) =
+            (UnixStream::pair().unwrap(), UnixStream::pair().unwrap());
+        let output = ToRun::new(file(stream), file(vm_off));
+        let stopped = Instant::now().checked_sub(BOOT * 2).unwrap();
+        assert!(output.outlasts(stopped));
+        assert!(!output.off());
     }
 
     // spec(Run): **Terminal output.** Bytes from the guest are filtered before they reach your terminal.
@@ -3799,6 +3840,7 @@ mod tests {
         let (writing, written) = mpsc::channel();
         let execs = Arc::new(Execs {
             to_run: Arc::new(Mutex::new(to_run)),
+            vm_off: UnixStream::pair().unwrap().0,
             clients: Mutex::new(BTreeMap::new()),
             next: AtomicU32::new(1),
             interface: keys.map(|keys| Interface::new(Arc::new(Mutex::new(keys)), SIZE)),

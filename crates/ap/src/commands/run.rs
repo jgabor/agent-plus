@@ -901,9 +901,10 @@ fn run_agent(
         .map_err(fail("can't start the network process"))?;
     drop(network_link);
     // Your keys have a pair of their own, so a harness that doesn't read
-    // them holds back nothing else. How the run ended comes back on it.
+    // them holds back nothing else. The run process says on it that the VM is
+    // off.
     let (keys, keys_end) = UnixStream::pair().map_err(fail("can't start the run"))?;
-    let mut ends = keys.try_clone().map_err(fail("can't start the run"))?;
+    let vm_off = keys.try_clone().map_err(fail("can't start the run"))?;
     let their_keys =
         share::inheritable(&mut command, keys_end.as_fd()).map_err(fail("can't start the run"))?;
     drop(keys_end);
@@ -1004,6 +1005,7 @@ fn run_agent(
         listener,
         Arc::clone(&writer),
         terminal.map(|size| (Arc::clone(&keys), size)),
+        vm_off,
         share_with_attach(name, os, screens),
         has_desktop("ap mcp", name, os),
     );
@@ -1100,7 +1102,7 @@ fn run_agent(
         chain: None,
     };
     let end = relay(
-        (&mut stream, &mut ends),
+        &mut stream,
         &execs,
         &mut log,
         asking.as_deref(),
@@ -2184,11 +2186,10 @@ fn session_model_recorder(args: &Args, run: &str, model_lock: ModelLock) -> Opti
 /// which asks you about each URL the guest asks to open. Each message of the
 /// run's `turns` goes where [`Turns`] says, and a session's client is asked
 /// about each URL, as [`AskingClient`] says. Each call of an agent goes where
-/// `calls` says. How the run ended comes on `ends`, once `stream` has ended.
-/// Write errors are ignored: a reader that went away, or a full disk,
-/// shouldn't change what the harness does or how it ends.
+/// `calls` says. Write errors are ignored: a reader that went away, or a full
+/// disk, shouldn't change what the harness does or how it ends.
 fn relay<W: Write>(
-    (stream, ends): (&mut UnixStream, &mut UnixStream),
+    stream: &mut UnixStream,
     execs: &runs::Execs,
     log: &mut runs::Log,
     asking: Option<&Asking>,
@@ -2204,13 +2205,9 @@ fn relay<W: Write>(
     };
     let mut stdout_filter = Filter::default();
     let mut stderr_filter = Filter::default();
+    let (mut stdout, mut errors) = output::run_streams();
     loop {
-        let message = match runs::read_from_run(stream) {
-            // How a stream ends that the run process left something unread in.
-            Err(error) if error.kind() == io::ErrorKind::ConnectionReset => None,
-            message => message?,
-        };
-        let (stderr, shown) = match message {
+        let (stderr, shown) = match runs::read_from_run(stream)? {
             Some(FromRun::Stdout(bytes)) => (false, stdout_filter.push(&bytes)),
             Some(FromRun::Stderr(bytes)) => (true, stderr_filter.push(&bytes)),
             Some(FromRun::Open(url)) => {
@@ -2261,18 +2258,14 @@ fn relay<W: Write>(
                 }
                 continue;
             }
-            // The end comes on `ends`, and only `ap attach` reads the other,
-            // from `ap run`.
-            Some(FromRun::End(_) | FromRun::Attached(_)) => return Err(malformed()),
+            Some(FromRun::End(end)) => return Ok(end),
+            // Only `ap attach` reads this, from `ap run`.
+            Some(FromRun::Attached(_)) => return Err(malformed()),
             None => {
-                return match runs::read_from_run(ends) {
-                    Ok(Some(FromRun::End(end))) => Ok(end),
-                    Ok(Some(_)) => Err(malformed()),
-                    Ok(None) | Err(_) => Err(io::Error::new(
-                        io::ErrorKind::UnexpectedEof,
-                        "the run process ended before the run did",
-                    )),
-                };
+                return Err(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    "the run process ended before the run did",
+                ));
             }
         };
         execs.show(stderr, &shown);
@@ -2281,8 +2274,8 @@ fn relay<W: Write>(
                 let _ = runs::write_log(log, stderr, &shown);
                 asking.show(stderr, &shown);
             }
-            (None, false) => show(log, false, &shown, &mut output::run_streams().0),
-            (None, true) => show(log, true, &shown, &mut output::run_streams().1),
+            (None, false) => show(log, false, &shown, &mut stdout),
+            (None, true) => show(log, true, &shown, &mut errors),
         }
     }
 }
@@ -6934,6 +6927,7 @@ mod tests {
             listener.unwrap(),
             Arc::new(Mutex::new(to_run)),
             None,
+            UnixStream::pair().unwrap().0,
             share_with_attach("helper", Os::Minimal, None),
             has_desktop("ap mcp", "helper", Os::Minimal),
         )
@@ -7057,7 +7051,7 @@ mod tests {
             chain: Some((queue, thread::spawn(|| {}))),
         };
         runs::send_to_exec(&mut run_end, &FromRun::Call(0, Some(Call::List))).unwrap();
-        let (mut ends, _) = UnixStream::pair().unwrap();
+        runs::send_to_exec(&mut run_end, &FromRun::End(End::Exited(0))).unwrap();
         let execs = serve_execs(&root);
         let mut log = runs::Log::new(File::create(root.join("run.log")).unwrap()).unwrap();
         let transcript = SessionTranscript::new(
@@ -7069,7 +7063,7 @@ mod tests {
         );
         let mut turns: Turns<Sent> = Turns::File(transcript, None);
         let error = relay(
-            (&mut host_end, &mut ends),
+            &mut host_end,
             &execs,
             &mut log,
             None,
@@ -7080,44 +7074,6 @@ mod tests {
         .unwrap_err();
         assert_eq!(error.to_string(), "a message from the run is malformed");
         calls.end();
-        fs::remove_dir_all(&root).unwrap();
-    }
-
-    #[test]
-    fn a_run_process_that_leaves_messages_unread_still_says_how_the_run_ended() {
-        let root = std::env::temp_dir().join(format!("ap-run-ends-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&root);
-        fs::create_dir_all(&root).unwrap();
-        let (mut host_end, mut run_end) = UnixStream::pair().unwrap();
-        let (mut ends, mut ends_end) = UnixStream::pair().unwrap();
-        runs::send_stop(&mut host_end).unwrap();
-        runs::send_input(&mut ends, b"keys").unwrap();
-        runs::send_to_exec(&mut run_end, &FromRun::Model(b"m".to_vec())).unwrap();
-        runs::send_to_exec(&mut ends_end, &FromRun::End(End::Exited(3))).unwrap();
-        drop((run_end, ends_end));
-        let execs = serve_execs(&root);
-        let mut log = runs::Log::new(File::create(root.join("run.log")).unwrap()).unwrap();
-        let transcript = File::create(root.join("transcript")).unwrap();
-        let transcript = SessionTranscript::new(
-            "helper-1".to_owned(),
-            "helper".to_owned(),
-            Vec::new(),
-            transcript,
-            || {},
-        );
-        let end = relay(
-            (&mut host_end, &mut ends),
-            &execs,
-            &mut log,
-            None,
-            &mut Turns::<Sent>::File(transcript, None),
-            &mut Calls {
-                first: None,
-                chain: None,
-            },
-            |_| {},
-        );
-        assert_eq!(end.unwrap(), End::Exited(3));
         fs::remove_dir_all(&root).unwrap();
     }
 
@@ -7140,15 +7096,10 @@ mod tests {
         let run_relay =
             |args: &Args, lock_dir: &Path, frames: &[FromRun]| -> (End, Vec<String>, Vec<u8>) {
                 let (mut host_end, mut run_end) = UnixStream::pair().unwrap();
-                let (mut ends, mut ends_end) = UnixStream::pair().unwrap();
                 for frame in frames {
-                    let to = match frame {
-                        FromRun::End(_) => &mut ends_end,
-                        _ => &mut run_end,
-                    };
-                    runs::send_to_exec(to, frame).unwrap();
+                    runs::send_to_exec(&mut run_end, frame).unwrap();
                 }
-                drop((run_end, ends_end));
+                drop(run_end);
                 let execs = serve_execs(&root);
                 let log_file = File::options()
                     .create(true)
@@ -7197,7 +7148,7 @@ mod tests {
                 };
                 let mut model_lines = Vec::new();
                 let end = relay(
-                    (&mut host_end, &mut ends),
+                    &mut host_end,
                     &execs,
                     &mut run_log,
                     None,

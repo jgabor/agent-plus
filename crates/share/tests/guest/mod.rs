@@ -473,6 +473,13 @@ pub fn named(name: &[u8]) -> Vec<u8> {
     body
 }
 
+/// The type and mode the guest sees of `node`.
+pub fn mode_of(guest: &mut Guest, node: u64) -> u32 {
+    let (error, attr) = guest.call(GETATTR, node, &[0; 16]);
+    assert_eq!(error, 0);
+    u32::from_le_bytes(attr[16 + 60..16 + 64].try_into().unwrap())
+}
+
 pub fn node_of(entry: &[u8]) -> u64 {
     u64::from_le_bytes(entry[..8].try_into().unwrap())
 }

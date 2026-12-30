@@ -733,13 +733,6 @@ fn a_rename_over_a_directory_records_what_it_replaced() {
     assert!(cleared < last(r#"DIR "target" 755"#), "{records:#?}");
 }
 
-/// The type and mode the guest sees of `node`.
-fn mode_of(guest: &mut Guest, node: u64) -> u32 {
-    let (error, attr) = guest.call(GETATTR, node, &[0; 16]);
-    assert_eq!(error, 0);
-    u32::from_le_bytes(attr[16 + 60..16 + 64].try_into().unwrap())
-}
-
 /// How many names the guest sees `node` have.
 fn links_of(guest: &mut Guest, node: u64) -> u32 {
     let (error, attr) = guest.call(GETATTR, node, &[0; 16]);

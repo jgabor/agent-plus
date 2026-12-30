@@ -637,6 +637,42 @@ fn a_rename_through_the_other_server_gives_a_new_inode_number() {
     );
 }
 
+// spec(PERSIST): `fstat` on a file in persisted state that a run has open still describes that file, after any run of the agent removes it or renames another over it.
+#[test]
+fn a_removed_file_that_is_open_shows_the_mode_the_other_server_gave_it() {
+    let dir = state("removed-modes");
+    let mut one = serve(&dir);
+    let mut two = serve(&dir);
+    let made = one.mkdir(1, b"dir").unwrap();
+    let names = ["removed", "replaced", "mine", "over"];
+    let mut open: Vec<_> = (names.iter())
+        .map(|name| one.create(1, name.as_bytes(), 0).unwrap().0)
+        .collect();
+    open.push(one.create(made, b"beneath", 0).unwrap().0);
+    write_new(&mut one, 1, b"other", b"");
+    write_new(&mut one, 1, b"last", b"");
+    for path in names.into_iter().chain(["dir/beneath"]) {
+        let node = two.walk(path).unwrap();
+        assert_eq!(two.setattr(node, FATTR_MODE, 0, 0o600), 0);
+    }
+
+    // The other server takes these away before this one reads the new modes,
+    // and what it makes at the name afterwards is another file.
+    assert_eq!(two.remove(UNLINK, 1, b"removed"), 0);
+    let (again, _) = two.create(1, b"removed", 0).unwrap();
+    assert_eq!(two.setattr(again, FATTR_MODE, 0, 0o640), 0);
+    assert_eq!(two.remove(UNLINK, 1, b"removed"), 0);
+    assert_eq!(two.rename(1, b"other", 1, b"replaced", 0), 0);
+    assert_eq!(two.rename(1, b"dir", 1, b"moved", 0), 0);
+    // This one takes these away itself.
+    assert_eq!(one.remove(UNLINK, 1, b"mine"), 0);
+    assert_eq!(one.rename(1, b"last", 1, b"over", 0), 0);
+    let modes: Vec<_> = (open.into_iter())
+        .map(|node| mode_of(&mut one, node))
+        .collect();
+    assert_eq!(modes, [S_IFREG | 0o600; 5]);
+}
+
 /// Writes, changes, and renames files and directories in a share, and checks
 /// that each keeps its inode number, though the guest forgets it each time.
 fn keeps_inode_numbers(guest: &mut Guest) {

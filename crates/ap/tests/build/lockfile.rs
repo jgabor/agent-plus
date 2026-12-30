@@ -984,6 +984,50 @@ fn an_update_that_fails_as_it_makes_a_layer_keeps_the_locked_os_image() {
     );
 }
 
+// spec(Build): When something else, such as a `git pull`, changes the lockfile after a build or an update wrote it, the build or update leaves that change in place if it fails.
+#[test]
+fn an_update_that_fails_keeps_a_lockfile_that_changed_meanwhile() {
+    let scratch = Scratch::new("lock-changed-meanwhile");
+    let agentfile = "AGENT claude:2.1.3\nOS minimal\n";
+    scratch.build(&scratch.project("other", agentfile), &[]);
+    let dir = scratch.project("notes", agentfile);
+    let path = dir.join("Agentfile.lock");
+    let pinned = ap::fetch::os("minimal").sha256;
+    let locked = |image: &str| {
+        let lock = fs::read_to_string(&path).unwrap();
+        fs::write(&path, lock.replace(pinned, image)).unwrap();
+    };
+    locked(&common::digest(b"an older OS image"));
+
+    // The update waits for this once it has made its layers, to keep them.
+    let store = scratch.store().join("zstd-layers");
+    let layers = fs::File::open(&store).unwrap();
+    layers.lock().unwrap();
+    let mut update = scratch.command(&dir, &["update"], &[], "");
+    update.stdout(std::process::Stdio::piped());
+    update.stderr(std::process::Stdio::piped());
+    let mut update = update.spawn().unwrap();
+    common::wait_until("ap update", || {
+        update.try_wait().unwrap().is_some() || common::waits_for_a_lock(update.id(), Some(&store))
+    });
+    let written = fs::read_to_string(&path).unwrap();
+    assert!(written.contains(pinned), "{written}");
+    locked(&common::digest(b"a newer OS image"));
+    let newer = fs::read_to_string(&path).unwrap();
+    assert_ne!(newer, written);
+    // Another directory's agent takes the name, so the update fails.
+    let mut taken = scratch.agent("other");
+    taken.name = "notes".to_string();
+    scratch.agents().record(&taken, false).unwrap();
+    drop(layers);
+
+    let output = update.wait_with_output().unwrap();
+    assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
+    let message = stderr(&output);
+    assert!(message.contains("agent notes was built from"), "{message}");
+    assert_eq!(fs::read_to_string(&path).unwrap(), newer);
+}
+
 // spec(Build): A build refuses a lockfile that records an OS image older than the oldest one `ap` builds with, and says to run `ap update`.
 #[test]
 fn a_locked_os_image_older_than_ap_builds_with_fails() {

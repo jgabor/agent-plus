@@ -3981,6 +3981,36 @@ mod tests {
         }
     }
 
+    /// A build that fails puts back what was there before it wrote, or what
+    /// something else put there between two of its writes.
+    #[test]
+    fn a_failed_build_puts_back_what_its_last_change_replaced() {
+        let root = scratch("lockfile-back");
+        let path = root.join("Agentfile.lock");
+        for changed in [None, Some("pulled")] {
+            fs::write(&path, "before").unwrap();
+            let mut lockfile = Lockfile {
+                path: &path,
+                before: None,
+            };
+            let mut lock = Lock::default();
+            lockfile.write(&lock).unwrap();
+            if let Some(text) = changed {
+                fs::write(&path, text).unwrap();
+            }
+            lock.model = Some(lock::Model {
+                name: None,
+                resolved: "claude-opus-5-5".to_string(),
+            });
+            lockfile.write(&lock).unwrap();
+            assert_eq!(fs::read_to_string(&path).unwrap(), lock.text());
+            drop(lockfile);
+            let left = fs::read_to_string(&path).unwrap();
+            assert_eq!(left, changed.unwrap_or("before"));
+        }
+        fs::remove_dir_all(&root).unwrap();
+    }
+
     const COMMIT: &str = "5f0c6e1b2a3d4c5b6a7f8e9d0c1b2a3f4e5d6c7b";
 
     /// Two lines that name one source that the lockfile doesn't pin give

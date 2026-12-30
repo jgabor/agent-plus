@@ -527,7 +527,9 @@ directory) and writes an image into the local store.
   the oldest one `ap` builds with, and says to run `ap update`. `ap build` and
   `ap update` refuse an `Agentfile.lock` that is, or links to, something other
   than a regular file. Unless it is killed, a build or an update that fails
-  keeps the OS image that the lockfile recorded. Builds reuse locked
+  keeps the OS image that the lockfile recorded. When something else, such as a
+  `git pull`, changes the lockfile after a build or an update wrote it, the
+  build or update leaves that change in place if it fails. Builds reuse locked
   resolutions; `ap update` resolves them again and rebuilds the agent. An
   `AGENT` that names an exact version keeps the digest the lockfile records for
   it. The `MODEL` line that a session adds (see

@@ -312,7 +312,7 @@ mod tests {
         // busy guest does.
         let pages: Vec<Vec<u8>> = (0..1024).map(|_| vec![1; 4096]).collect();
         std::hint::black_box(&pages);
-        crate::output::println(VERIFIED);
+        crate::output::write(VERIFIED).unwrap();
         0
     }
 

@@ -6,6 +6,8 @@
 #![cfg(target_os = "linux")]
 
 mod common;
+#[path = "common/outputs.rs"]
+mod outputs;
 
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, Read, Write};
@@ -16,6 +18,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 
 use extensions::json::{self, Value};
+use outputs::{full, unread};
 use store::{Held, Runs};
 
 /// A second, in the nanoseconds a run's record keeps.
@@ -435,6 +438,45 @@ fn an_ap_api_that_can_t_serve_says_why_and_fails_with_status_125() {
         String::from_utf8(failed.stderr).unwrap(),
         "ap: HOME isn't an absolute path, so there's no place for the store\n"
     );
+}
+
+// spec(The socket): If `ap api` can't write the path, it says so on standard error, removes its socket, and exits with status 125.
+#[test]
+fn an_ap_api_that_can_t_write_its_path_removes_its_socket_and_fails() {
+    let scratch = Scratch::new("full", true);
+    let output = scratch.command(&["api"]).stdout(full()).output().unwrap();
+    assert_eq!(
+        String::from_utf8(output.stderr).unwrap(),
+        "ap: can't write to standard output: No space left on device (os error 28)\n"
+    );
+    assert_eq!(output.status.code(), Some(125));
+    // The directory is there, so `ap api` got as far as its socket.
+    assert!(scratch.runtime().is_dir());
+    assert!(!scratch.runtime().join("ap-api.sock").exists());
+}
+
+// spec(The socket): If what reads the path goes away, it says nothing about it and goes on serving.
+#[test]
+fn an_ap_api_whose_path_nothing_reads_serves() {
+    let scratch = Scratch::new("path-unread", true);
+    let mut command = scratch.command(&["api"]);
+    command.stdout(unread()).stderr(Stdio::piped());
+    let mut api = Api {
+        process: command.spawn().unwrap(),
+        socket: scratch.runtime().join("ap-api.sock"),
+    };
+    common::wait_until("ap api's socket", || {
+        let ended = api.process.try_wait().unwrap();
+        assert!(ended.is_none(), "{ended:?}");
+        UnixStream::connect(&api.socket).is_ok()
+    });
+    // It serves a client only after it wrote the path.
+    drop(api.connect());
+    api.terminate();
+    let mut errors = String::new();
+    let mut stderr = api.process.stderr.take().unwrap();
+    stderr.read_to_string(&mut errors).unwrap();
+    assert_eq!(errors, "");
 }
 
 // spec(The socket): A socket that no running `ap api` holds, as after a crash, is replaced.

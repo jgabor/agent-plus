@@ -102,7 +102,10 @@ fn serve() -> Result<libc::c_int, String> {
     }
     let short = runs::short_path(&opened, SOCKET);
     let listener = Arc::new(bind(&short).map_err(at(&socket))?);
-    output::println(socket.display());
+    if let Err(error) = output::write(format!("{}\n", socket.display())) {
+        let _ = fs::remove_file(&socket);
+        return Err(error);
+    }
 
     let serving = Arc::new(Mutex::new(Serving::default()));
     let (signals, stopped) = (serving.clone(), listener.clone());

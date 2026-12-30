@@ -4,6 +4,8 @@
 
 #[path = "../common/mod.rs"]
 mod common;
+#[path = "../common/outputs.rs"]
+mod outputs;
 
 mod antigravity_plugins;
 mod command;

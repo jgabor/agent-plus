@@ -206,7 +206,7 @@ none of them.
 | Status | When |
 |---|---|
 | 125 | Another `ap api` is running. The message names its process ID |
-| 125 | `ap api` can't serve for any other reason. The message says why |
+| 125 | `ap api` can't serve for any other reason, such as when it can't write the socket's path. The message says why |
 
 ## Examples
 

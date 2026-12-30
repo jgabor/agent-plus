@@ -3204,7 +3204,7 @@ mod tests {
                 "fit" => {
                     let mut held = vec![1u8; 8 << 20];
                     std::hint::black_box(&mut held);
-                    crate::output::println("ok");
+                    crate::output::write("ok").unwrap();
                 }
                 "setsid-child" => {
                     let mut child = Command::new(&exe);

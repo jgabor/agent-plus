@@ -3557,17 +3557,22 @@ fn start_image(
     // Only a `-` rule and the working directory of the session to resume
     // follow the symlinks in persisted state.
     let follows = finds_session || files.permissions.iter().any(|rule| !rule.allow);
+    // The image's layers, from the bottom up.
+    let open_image = || -> io::Result<Vec<File>> {
+        let store = ::store::Layers::new(root);
+        (record.layers.iter())
+            .map(|layer| store.open(&layer.digest))
+            .collect()
+    };
     let kept: Vec<Option<Symlinks>> = (shares.iter().zip(&roots))
         .map(|(path, opened)| {
             if !(follows && opened.mode.keeps()) {
                 return Ok(None);
             }
             let symlinks = match opened.overlay {
-                true => {
-                    let store = ::store::Layers::new(root);
-                    let layers = (record.layers.iter()).map(|layer| store.open(&layer.digest));
-                    Symlinks::home(&opened.host, layers, path)
-                }
+                true => open_image().and_then(|image| {
+                    Symlinks::home(&opened.host, image.into_iter().map(Ok), path)
+                }),
                 false => Symlinks::kept(&opened.host),
             };
             symlinks
@@ -3581,14 +3586,17 @@ fn start_image(
     // Each guest path at which the session to resume can have run.
     let looks_in = finds_session
         .then(|| {
-            let store = ::store::Layers::new(root);
-            let image = (record.layers.iter())
-                .map(|layer| store.open(&layer.digest))
-                .collect::<io::Result<Vec<File>>>()
+            let image = open_image()
                 .map_err(|error| fail(format!("can't read the agent's layers: {error}")))?;
             let resolves = |path: &str| resolves_to(path, &mounts, &image);
             let guest = started_in.as_ref().map(|(_, guest)| resolves(guest));
             let directory = resolves(&directory);
+            // Where an earlier share's path leads in this image, and the
+            // path itself, which that run's image may have resolved another
+            // way.
+            let shown_at: Vec<String> = (shown_at.iter())
+                .flat_map(|path| [resolves(path), path.clone()])
+                .collect();
             Ok(at_each(&directory, guest.as_deref(), &shown_at))
         })
         .transpose()?;
@@ -6773,9 +6781,12 @@ mod tests {
         assert_eq!(each("/home/agent", None), ["/home/agent"]);
     }
 
-    /// An image's layer that holds each of `links`, a symlink's path to its
-    /// target, as an open file.
-    fn layer(links: &[(&str, &str)]) -> File {
+    /// An image's layer in the new file `path` that holds each of `links`, a
+    /// symlink's path and its target.
+    fn layer(path: &Path, links: &[(&str, &str)]) -> File {
+        let mut file = (File::options().read(true).write(true).create_new(true))
+            .open(path)
+            .unwrap();
         let dir = || erofs::Dir {
             mode: 0o755,
             entries: BTreeMap::new(),
@@ -6798,11 +6809,6 @@ mod tests {
             };
             into.entries.insert(name.into(), erofs::Node::Symlink(link));
         }
-        let path = std::env::temp_dir().join(format!("ap-run-layer-{}", std::process::id()));
-        let mut file = (File::options().read(true).write(true).create_new(true))
-            .open(&path)
-            .unwrap();
-        fs::remove_file(&path).unwrap();
         erofs::write(root, &mut file).unwrap();
         file
     }
@@ -6820,15 +6826,18 @@ mod tests {
             std::os::unix::fs::symlink(target, root.join(link)).unwrap();
         }
         let work = File::open(&root).unwrap();
-        let image = [layer(&[
-            ("/link", "/data"),
-            ("/home/agent/app/current", "packages/web"),
-            ("/home/agent/into", "work/current"),
-            ("/srv/www", "/var/www"),
-            // Where something is mounted, the guest sees none of these.
-            ("/home/agent/work/repos", "hidden"),
-            ("/tmp/link", "/hidden"),
-        ])];
+        let image = [layer(
+            &root.join("layer"),
+            &[
+                ("/link", "/data"),
+                ("/home/agent/app/current", "packages/web"),
+                ("/home/agent/into", "work/current"),
+                ("/srv/www", "/var/www"),
+                // Where something is mounted, the guest sees none of these.
+                ("/home/agent/work/repos", "hidden"),
+                ("/tmp/link", "/hidden"),
+            ],
+        )];
         let mounts = [
             // A symlink of the image's leads to where the guest mounts it.
             Mount {

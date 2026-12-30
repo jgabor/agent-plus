@@ -6210,10 +6210,12 @@ fn resumes_through_a_symlink(scratch: &Scratch, agentfile: impl Fn(&str) -> Stri
     let link = |target: &str| {
         fs::remove_file(work.join("current")).unwrap();
         std::os::unix::fs::symlink(target, work.join("current")).unwrap();
-        // `ADD` copies the symlink as the build finds it.
-        scratch.build("kept", &agentfile);
+        // The build copies what `ADD` brings, and a run finds a share as it is.
+        if brings == "ADD" {
+            scratch.build("kept", &agentfile);
+        }
     };
-    link("repos/app");
+    scratch.build("kept", &agentfile);
     scratch.run(&["kept", "-p", "say first"]);
     // The history has a later session, in another directory.
     link("repos/other");

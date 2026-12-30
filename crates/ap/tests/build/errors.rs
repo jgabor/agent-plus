@@ -6,6 +6,7 @@ use super::hooks::plugin_hooks;
 use super::mcp::mcp_source;
 use super::plugins::claude_plugin;
 use super::*;
+use crate::common::linted::{HIDDEN, lines, unreadable_by_link};
 
 /// Binds a Unix socket at `path`, however long the checkout's path is.
 ///
@@ -417,6 +418,35 @@ fn the_agentfiles_path_prints_escaped_in_build_messages() {
         let end = format!("/{shown}/{name} isn't UTF-8\n");
         assert!(text.ends_with(&end), "{text:?} {end:?}");
     }
+}
+
+// spec(Build): **Paths in messages.** A build's warnings and errors escape what approval prompts escape in the paths of the Agentfile, its lockfile, and its directory, and quote such a path only where they list grants.
+#[test]
+fn the_path_that_an_agentfile_links_to_prints_escaped_in_build_messages() {
+    let scratch = Scratch::new("escape-link");
+    let build = |dir: &Path| scratch.ap(dir, &["build", "-t", "notes"]);
+    let (link, shown) = unreadable_by_link(&scratch.root, build);
+    // Builds `agentfile` through the link, and checks its only message.
+    let starts = |agentfile: &str, code: i32, start: &str| {
+        let dir = scratch.project(HIDDEN.0, agentfile);
+        assert!(dir.join("Agentfile").is_symlink());
+        let output = build(&link);
+        let messages = lines(&output);
+        assert_eq!(output.status.code(), Some(code), "{messages:?}");
+        assert_eq!(messages.len(), 1, "{messages:?}");
+        let message = &messages[0];
+        assert!(
+            message.starts_with(&format!("{shown}{start}")),
+            "{message:?}"
+        );
+        assert!(!message.contains(['\x1b', '\u{202e}']), "{message:?}");
+    };
+    starts("AGENT claude\nOS minimal\nNOPE x\n", 1, ":3: ");
+    let data = scratch.root.join(HIDDEN.0).join("data");
+    fs::create_dir(&data).unwrap();
+    common::mkfifo(&data.join("pipe"));
+    let warned = "AGENT claude\nOS minimal\nADD ./data\n";
+    starts(warned, 0, ":3: warning: skipped ");
 }
 
 // spec(Build): `ap build --strict` turns warnings into errors.

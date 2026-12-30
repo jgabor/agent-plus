@@ -834,16 +834,16 @@ impl Host {
         }
     }
 
-    /// Removes the copy at `temp` that a stopped `ap apply` left, and says
-    /// whether there was one. A journal names one for each file that landed
-    /// too, where nothing is left.
-    fn remove_temp(&self, temp: &[u8]) -> io::Result<bool> {
+    /// Removes the copy at `temp` that a stopped `ap apply` left, if there
+    /// is one. A journal names one for each file that landed too, where
+    /// nothing is left.
+    fn remove_temp(&self, temp: &[u8]) -> io::Result<()> {
         let removed = match self.stat(temp) {
-            Ok(None) => return Ok(false),
+            Ok(None) => Ok(()),
             Ok(Some(_)) => self.remove(temp),
             Err(error) => Err(error),
         };
-        removed.map(|()| true).map_err(|error| {
+        removed.map_err(|error| {
             let copy = chosen(bytes_path(temp).display());
             copy_left(io::Error::new(error.kind(), format!("{copy}: {error}")))
         })
@@ -1802,7 +1802,9 @@ impl Share<'_> {
     /// Removes what an `ap apply` stopped before it renamed the agent's file
     /// into place left beside yours, and syncs that, because nothing names
     /// it once the journal is gone. It looks at your files only if a record
-    /// names such a copy, and says so if it can't remove one.
+    /// names such a copy, and says so if it can't remove one. One that is
+    /// gone is synced too, because what removed it may have been killed
+    /// before it synced that.
     fn remove_temps(&self) -> io::Result<()> {
         let temps = self.landed()?.temps;
         if temps.is_empty() {
@@ -1811,9 +1813,8 @@ impl Share<'_> {
         let host = Host::new(self.directory()?.0).map_err(copy_left)?;
         let mut dirs = BTreeSet::new();
         for temp in temps.values().flatten() {
-            if host.remove_temp(temp)? {
-                dirs.insert(split(temp).0.to_vec());
-            }
+            host.remove_temp(temp)?;
+            dirs.insert(split(temp).0.to_vec());
         }
         host.sync(&dirs).map_err(copy_left)
     }

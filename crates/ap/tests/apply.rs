@@ -3119,6 +3119,25 @@ fn a_crash_can_t_undo_the_removal_of_a_partial_copy_by_discard() {
     assert_eq!(steps(&text, share, &pending), expected, "{text}");
 }
 
+/// An `ap discard` killed once it removed a partial copy may not have synced
+/// that, so the next one does, though it finds no copy.
+#[test]
+fn what_a_killed_discard_removed_is_synced_by_the_next() {
+    let scratch = Scratch::new("synced-discard-later");
+    let share = &scratch.share;
+    let (run, pending) = scratch.run("notes", 1);
+    partial_copy(share, &pending);
+    let args = ["discard", &run];
+    scratch.killed(&args, "fsync", 1, &[share.join("partial")]);
+    assert!(scratch.names("partial").is_empty());
+    assert!(pending.join("landed").exists());
+
+    let text = scratch.traced(&args);
+
+    let expected = ["sync partial", "remove the pending tree", "remove pending"];
+    assert_eq!(steps(&text, share, &pending), expected, "{text}");
+}
+
 /// A branch's objects, and the note of its commit, are on disk before git
 /// writes it, and the branch is before the records let go of its changes.
 #[test]

@@ -1720,7 +1720,7 @@ pub struct Skills {
     /// Each skill with `allowed-tools`: its name, the path of its `SKILL.md`
     /// in the repository, and the tools it allows.
     allowed_tools: Vec<(String, String, Vec<String>)>,
-    /// What [`crate::add::broken_skills`] says of the skills.
+    /// What [`crate::add::skill_warnings`] says of the skills.
     warnings: Vec<String>,
     /// The bare repository the fetch wrote.
     fetched: PathBuf,
@@ -1807,14 +1807,14 @@ impl Skills {
             return Err(too_many());
         }
         let asked: Vec<&str> = names.iter().map(String::as_str).collect();
-        // What `ap lint` reads of each `SKILL.md` the skills are found by,
-        // by its path.
+        // What `ap lint` reads of each `SKILL.md` the skills are found by, and
+        // the size of the file, by its path.
         let read_mds = std::cell::RefCell::new(BTreeMap::new());
         let read_md = |path: &str, id: &Id| -> io::Result<io::Cursor<Vec<u8>>> {
             let data = blob_limited(&repository, id, bounded)?
                 .unwrap_or_else(|| stand_in(path, root, limit));
             let head = lint::head(&data).to_vec();
-            read_mds.borrow_mut().insert(path.to_string(), head);
+            (read_mds.borrow_mut()).insert(path.to_string(), (head, data.len()));
             Ok(io::Cursor::new(data))
         };
         let at = |path: &str| match subdirectory {
@@ -1869,7 +1869,8 @@ impl Skills {
         let mut kept = Vec::with_capacity(found.len());
         let mut kept_installed = 0;
         for (index, one) in found.into_iter().enumerate() {
-            let text = read_mds.remove(&extensions::skill::skill_md(&one.directory));
+            let text = (read_mds.get_mut(&extensions::skill::skill_md(&one.directory)))
+                .map(|(text, _)| std::mem::take(text));
             let past = limit.is_some_and(|max| text.as_ref().is_some_and(|data| data.len() > max));
             if let Some(text) = text {
                 texts.push((one.name.clone(), text));
@@ -1882,7 +1883,8 @@ impl Skills {
             }
         }
         crate::add::one_name_each(&kept, &shown)?;
-        let warnings = crate::add::broken_skills(&kept, None, harness, at);
+        let size = |path: &str| read_mds[path].1;
+        let warnings = crate::add::skill_warnings(&mut kept, None, harness, at, size);
         let allowed_tools = kept
             .iter()
             .filter_map(|one| {
@@ -1945,7 +1947,8 @@ impl Skills {
         &self.allowed_tools
     }
 
-    /// The warning for each broken skill that the harness loads.
+    /// The warning for each skill that is too long for the harness to load, or
+    /// that is broken, and that the harness loads all the same.
     pub fn warnings(&self) -> &[String] {
         &self.warnings
     }
@@ -2169,18 +2172,20 @@ impl Tree {
 
     /// As much as a reader looks at of the manifest or component at `path`,
     /// whose blob is `id`: a byte more than [`MAX_COMPONENT`], or all of it
-    /// with a limit, past which a [`stand_in`] takes its place. It takes its
-    /// size up to [`MAX_COMPONENT`] of [`MAX_COMPONENTS`].
-    pub(crate) fn component(&self, path: &str, id: &Id) -> io::Result<Vec<u8>> {
+    /// with a limit, past which a [`stand_in`] takes its place. The size of
+    /// the whole of it, or of its stand-in, comes after. It takes its size up
+    /// to [`MAX_COMPONENT`] of [`MAX_COMPONENTS`].
+    pub(crate) fn component(&self, path: &str, id: &Id) -> io::Result<(Vec<u8>, usize)> {
         let mut data = blob_limited(&self.fetched.repository, id, self.bounded())?
             .unwrap_or_else(|| stand_in(path, &self.name, self.limit));
-        let len = data.len().min(MAX_COMPONENT);
+        let size = data.len();
+        let len = size.min(MAX_COMPONENT);
         self.budget.components.borrow_mut().take(len as u64)?;
         if self.limit.is_none() {
             data.truncate(MAX_COMPONENT + 1);
             data.shrink_to_fit();
         }
-        Ok(data)
+        Ok((data, size))
     }
 
     /// All of the blob `id`, for a component that `ap` changes for the

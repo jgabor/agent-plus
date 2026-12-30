@@ -41,6 +41,9 @@ SKILL ./skills/my-skill
   names you give limit the set.
 - With `AGENT claude`, a skill named `synced` gets a build warning,
   because Claude Code skips it. It is installed all the same.
+- With `AGENT claude`, a skill whose `SKILL.md` is over 1,000,000 bytes, or
+  over 1 MiB in a [plugin](plugin.md), gets a build warning, because Claude
+  Code never loads it. It is installed all the same.
 - With `AGENT claude`, a skill that breaks the Agent Skills specification
   gets a build warning, and is installed under its folder's name, because
   Claude Code loads it.
@@ -70,7 +73,7 @@ Without names, `SKILL` installs every skill under `<source>`.
 - with `AGENT opencode`, a skill with the name of a plugin that has skills,
   because its folder would hide that plugin's skills
 - with `AGENT claude` and `ap build --strict`, a skill named `synced`, or
-  any that gets a warning because it breaks the specification
+  any that gets a warning because it breaks the specification or is too long
 
 A remote source fails the build, with an error that names it, when:
 

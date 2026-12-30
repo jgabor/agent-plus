@@ -62,6 +62,14 @@ pub const LOGIN_STATE: &str = "/home/agent/.claude/.claude.json";
 /// [`LOGIN_STATE`].
 const LOGIN_STATE_LOCK: &str = "/home/agent/.claude/.claude.json.lock";
 pub use extensions::skill::CLAUDE_SYNCED as SYNCED;
+
+/// The most bytes of a `SKILL.md` that Claude Code 2.1.323 loads, from a
+/// plugin or from its own skills directory. It skips a skill with a longer
+/// one, and says so only in its debug log.
+pub fn longest_skill_md(in_plugin: bool) -> usize {
+    if in_plugin { 1 << 20 } else { 1_000_000 }
+}
+
 /// Where Claude Code keeps each session's files, in a directory for the
 /// working directory, appended in place, from SPEC.md's `PERSIST` table.
 pub const SESSIONS: &str = "/home/agent/.claude/projects";

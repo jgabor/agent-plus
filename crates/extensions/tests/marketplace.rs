@@ -701,15 +701,18 @@ fn a_manifest_made_of_files_within_the_limit_is_read_however_long_it_is() {
     );
 }
 
-// spec(PLUGIN): An entry whose `commands` or `agents` make `ap` name each file in the plugin's own folders of them is an error when the paths of those files take more than 256 KiB in all.
+// spec(PLUGIN): An entry whose `commands` or `agents` make `ap` name each file in folders of the plugin is an error when the paths of those files take more than 256 KiB in all.
 #[test]
 fn the_files_an_entry_makes_ap_list_have_a_limit() {
     let command = r#""commands": {"x": {"source": "./x.md"}}"#;
     let agent = r#""agents": "./x.md""#;
+    let more = r#""commands": "./more""#;
     let own = (CLAUDE_CODE, r#"{"name": "own", "commands": "./more"}"#);
+    let names = r#"{"name": "own", "commands": {"x": {"source": "./x.md"}}}"#;
     for (key, keys, folder, manifest) in [
         ("commands", command, "commands", None),
         ("commands", command, "more", Some(own)),
+        ("commands", more, "more", Some((CLAUDE_CODE, names))),
         ("agents", agent, "agents", None),
         ("agents", agent, "agents", Some(MANIFEST)),
     ] {

@@ -2569,9 +2569,9 @@ Code reads them.
   error when its plugin has that manifest.
 - An entry that sets `agents` is an error when its plugin keeps a subagent in a
   folder of `agents/`, and has no manifest that sets `agents`.
-- An entry whose `commands` or `agents` make `ap` name each file in the
-  plugin's own folders of them is an error when the paths of those files take
-  more than 256 KiB in all.
+- An entry whose `commands` or `agents` make `ap` name each file in folders of
+  the plugin is an error when the paths of those files take more than 256 KiB
+  in all.
 - An entry's components count only when `ap` reads its plugin in Claude Code's
   format, so under `AGENT codex`, a plugin with a Codex manifest gets none of
   them.

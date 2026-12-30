@@ -3164,7 +3164,7 @@ impl Cow {
             return Err(libc::EPERM);
         }
         let path = match self.path(node) {
-            Err(libc::ENOENT) if valid & FATTR_FH != 0 => return self.setattr_open(node, body),
+            Err(libc::ENOENT) => return self.setattr_open(node, body),
             path => path?,
         };
         self.copy_up(&path)?;
@@ -3223,13 +3223,21 @@ impl Cow {
     }
 
     /// `SETATTR` for a node that is gone, through the agent's copy that a
-    /// handle holds open. Its mode has no record left to change, so the
-    /// handle keeps it.
+    /// handle holds open. An `fchmod` or a `futimens` in the guest names no
+    /// handle, and any on the node does, because all of them have the same
+    /// file. Only a handle that is named is sure to be open for writing, as
+    /// a new size needs. The mode has no record left to change, so the
+    /// handles keep it.
     fn setattr_open(&mut self, node: u64, body: &[u8]) -> Answer {
         let field = |at| u64_at(body, at).ok_or(libc::EINVAL);
         let word = |at| u32_at(body, at).ok_or(libc::EINVAL);
         let valid = word(0)?;
-        let handle = u64_at(body, 8).ok_or(libc::EINVAL)?;
+        let times = FATTR_ATIME | FATTR_MTIME | FATTR_ATIME_NOW | FATTR_MTIME_NOW;
+        let handle = match valid & (FATTR_FH | FATTR_SIZE) {
+            0 => self.handles_on(node).next().ok_or(libc::ENOENT)?.0,
+            FATTR_SIZE => return Err(libc::ENOENT),
+            _ => u64_at(body, 8).ok_or(libc::EINVAL)?,
+        };
         let Some(Handle::File {
             fd,
             node: open,
@@ -3242,10 +3250,14 @@ impl Cow {
         if *open != node {
             return Err(libc::EBADF);
         }
+        // Another server gave the file a new name, whose record has its mode.
+        if valid & (FATTR_MODE | times) != 0 && sys::fstat(fd.as_fd()).map_err(errno)?.st_nlink != 0
+        {
+            return Err(libc::ENOENT);
+        }
         if valid & FATTR_SIZE != 0 {
             sys::ftruncate(fd.as_fd(), field(16)?).map_err(errno)?;
         }
-        let times = FATTR_ATIME | FATTR_MTIME | FATTR_ATIME_NOW | FATTR_MTIME_NOW;
         if valid & times != 0 {
             let access = time(valid, FATTR_ATIME, FATTR_ATIME_NOW, field(32)?, word(56)?);
             let modify = time(valid, FATTR_MTIME, FATTR_MTIME_NOW, field(40)?, word(60)?);

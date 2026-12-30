@@ -1101,13 +1101,16 @@ impl Interactive {
 /// descriptor `to` is open on, through any descriptor.
 fn blocked_in_write(pid: u32, to: c_int) -> bool {
     let target = |fd: c_int| fs::read_link(format!("/proc/{pid}/fd/{fd}")).ok();
+    let Some(open) = target(to) else {
+        return false;
+    };
     threads(pid).iter().any(|task| {
         // It names the call only of a thread that sleeps in one.
         let call = proc_text(&format!("{task}/syscall"));
         let fd = call
             .strip_prefix(&format!("{} 0x", libc::SYS_write))
             .and_then(|rest| c_int::from_str_radix(rest.split(' ').next()?, 16).ok());
-        fd.is_some_and(|fd| target(fd).is_some() && target(fd) == target(to))
+        fd.and_then(target).as_ref() == Some(&open)
     })
 }
 

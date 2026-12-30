@@ -2151,13 +2151,12 @@ impl ToRun {
         }
     }
 
-    /// Waits for the VM to be off, until a stop that came at `stopped` powers
-    /// it off. Returns whether the stop has to.
-    fn outlasts(&self, stopped: Instant) -> bool {
+    /// Waits for the VM to be off, until the time that `limit` gives, when a
+    /// stop powers it off. Returns whether the stop has to.
+    fn outlasts(&self, limit: impl Fn(&Progress) -> Instant) -> bool {
         let mut progress = self.progress();
         while progress.vm == Vm::On {
-            let off = progress.powers_off_at(stopped);
-            let left = off.saturating_duration_since(Instant::now());
+            let left = limit(&progress).saturating_duration_since(Instant::now());
             if left.is_zero() {
                 progress.vm = Vm::Killed;
                 return true;
@@ -2428,7 +2427,7 @@ fn stop(input: &Input, output: &ToRun) {
     let stopped = Instant::now();
     // Without the guest, nothing reaches the harness, and the time runs out.
     let _ = input.terminate();
-    if output.outlasts(stopped) {
+    if output.outlasts(|progress| progress.powers_off_at(stopped)) {
         // SAFETY: `_exit` ends the process at once, which is what's wanted.
         unsafe { libc::_exit(KILLED.into()) };
     }
@@ -3555,7 +3554,7 @@ mod tests {
         assert!(off.join().unwrap());
         // A stop leaves the run process to hand over the rest, however long
         // `ap run` takes to read it.
-        assert!(!output.outlasts(Instant::now()));
+        assert!(!output.outlasts(|_| Instant::now()));
         drop(sending);
 
         output.send(b"rest");
@@ -3574,7 +3573,7 @@ mod tests {
         let ((stream, _to_run), (vm_off, _hears)) =
             (UnixStream::pair().unwrap(), UnixStream::pair().unwrap());
         let output = ToRun::new(file(stream), file(vm_off));
-        output.progress().vm = Vm::Killed;
+        assert!(output.outlasts(|_| Instant::now()));
         assert!(!output.off());
     }
 

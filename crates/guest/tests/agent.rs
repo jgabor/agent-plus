@@ -654,39 +654,85 @@ fn the_wait_for_servers_leaves_out_one_that_is_off() {
     }
 }
 
+/// Asserts that `command` starts the server `name` that the project at `sub`
+/// lists, and whether it, which never starts here, `holds` the first prompt.
+fn assert_project_server(servers: &Servers, sub: &Path, name: &str, command: &str, holds: bool) {
+    let added = agent::add_project_servers(servers, &[sub.to_owned()])
+        .unwrap()
+        .unwrap();
+    let file = fs::read(Path::new(&servers.config).join("mcp_config.json")).unwrap();
+    let listed = session::named_servers(&file, None);
+    let (_, server) = listed.iter().find(|(listed, _)| listed == name).unwrap();
+    let started = server.get("command").and_then(|command| command.as_str());
+    assert_eq!(started, Some(command));
+    let within = match holds {
+        true => Duration::from_millis(300),
+        // The limit only guards against a hang.
+        false => Duration::from_secs(60),
+    };
+    let start = Instant::now();
+    agent::wait_for_servers(servers, within);
+    assert_eq!(start.elapsed() >= within, holds, "{server:?}");
+    added.take_out().unwrap();
+}
+
+/// An `mcp_config.json` with the server `jot`, which `command` starts, and the
+/// JSON `disabled` as its `disabled`.
+fn jot(command: &str, disabled: &str) -> String {
+    format!(r#"{{"mcpServers": {{"jot": {{"command": "{command}", "disabled": {disabled}}}}}}}"#)
+}
+
+// spec(MCP under Antigravity): Where several of the project's files have a server of the same name, the `disabled` of the last in that order says whether the first prompt waits for it, because that one decides whether Antigravity offers the model its tools.
+// spec(MCP under Antigravity): There, an entry whose `disabled` is neither a boolean nor `null` doesn't count, because Antigravity doesn't read it.
 #[test]
-fn a_project_s_server_that_a_later_file_turns_on_again_holds_the_wait() {
-    let dir = fresh_root("servers-on-again");
+fn the_last_of_a_project_s_files_turns_a_server_on_or_off() {
+    let dir = fresh_root("servers-last");
     let servers = servers_in(&dir);
     for started in ["notes", "ap"] {
         fs::create_dir_all(dir.join("mcp").join(started)).unwrap();
     }
-    let top = dir.join("project");
+    let top = dir.join("top");
+    let sub = top.join("mid/sub");
+    write_at(top.join(".git"), "gitdir: elsewhere");
+    for (disabled, command, holds) in [
+        (["false", "false", "true"], "top", false),
+        (["true", "false", "true"], "top", false),
+        (["true", "true", "false"], "top", true),
+        (["true", "true", "null"], "top", true),
+        // Antigravity 1.5.30 passes over one with the wrong type.
+        (["false", "false", r#""true""#], "top", true),
+        (["false", "true", "0"], "top", false),
+        ([r#""true""#, "true", "false"], "mid", true),
+    ] {
+        for (above, disabled) in ["top", "top/mid", "top/mid/sub"].into_iter().zip(disabled) {
+            let command = above.rsplit('/').next().unwrap();
+            let file = dir.join(above).join(".agents/mcp_config.json");
+            write_at(file, &jot(command, disabled));
+        }
+        assert_project_server(&servers, &sub, "jot", command, holds);
+    }
+}
+
+// spec(MCP under Antigravity): Of the project's plugins whose manifests give the same name, Antigravity loads only the first in that order, so `ap` lists no server of the others.
+#[test]
+fn a_project_s_plugin_that_an_earlier_one_hides_turns_no_server_off() {
+    let dir = fresh_root("servers-hidden");
+    let servers = servers_in(&dir);
+    for started in ["notes", "ap"] {
+        fs::create_dir_all(dir.join("mcp").join(started)).unwrap();
+    }
+    let top = dir.join("top");
     let sub = top.join("sub");
     write_at(top.join(".git"), "gitdir: elsewhere");
-    let server = |command: &str, disabled: bool| {
-        format!(
-            r#"{{"mcpServers": {{"jot": {{"command": "{command}", "disabled": {disabled}}}}}}}"#
-        )
-    };
-    write_at(top.join(".agents/mcp_config.json"), &server("top", true));
-    for (off, within) in [
-        (true, Duration::from_secs(60)),
-        (false, Duration::from_millis(300)),
-    ] {
-        write_at(sub.join(".agents/mcp_config.json"), &server("sub", off));
-        let added = agent::add_project_servers(&servers, slice::from_ref(&sub))
-            .unwrap()
-            .unwrap();
-        let file = fs::read(Path::new(&servers.config).join("mcp_config.json")).unwrap();
-        let listed = session::named_servers(&file, None);
-        let (_, jot) = listed.iter().find(|(name, _)| name == "jot").unwrap();
-        // The one that runs is the first one either way.
-        assert_eq!(jot.get("command").and_then(|c| c.as_str()), Some("top"));
-        let start = Instant::now();
-        agent::wait_for_servers(&servers, within);
-        assert_eq!(start.elapsed() < within, off);
-        added.take_out().unwrap();
+    let plugin = |above: &Path| above.join(".agents/plugins/kit");
+    write_at(plugin(&top).join("plugin.json"), r#"{"name": "kit"}"#);
+    write_at(plugin(&top).join("mcp_config.json"), &jot("top", "false"));
+    write_at(plugin(&sub).join("mcp_config.json"), &jot("sub", "true"));
+    // By another name, Antigravity loads the later one too, so it counts.
+    for (name, holds) in [("kit", true), ("other", false)] {
+        let manifest = format!(r#"{{"name": "{name}"}}"#);
+        write_at(plugin(&sub).join("plugin.json"), &manifest);
+        assert_project_server(&servers, &sub, "kit_jot", "top", holds);
     }
 }
 

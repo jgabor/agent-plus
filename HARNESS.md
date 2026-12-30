@@ -2067,9 +2067,9 @@ to be staged: teach the reader first, and change the file in a later PR.
      `sources` that the check named, in a commit above the rebased head, and
      pushes that.
 
-   The timeout doesn't stop while the build runs, so a build that takes
+   The timeout doesn't stop while the builds run, so a build that takes
    longer stops the command. The next run goes on from what this one pushed.
-   It waits for the same build if its rebase left the head as it was, and
+   It waits for the same builds if its rebase left the head as it was, and
    publishes nothing once the pin is pushed. A build that fails stops the
    command, which links it. Rerun that build, and run the command again.
 4. Post `pending` on the branch's current head. Run the gate on the rebased

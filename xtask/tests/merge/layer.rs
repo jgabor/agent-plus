@@ -174,6 +174,15 @@ fn a_compositor_layer_that_main_replaced_is_published_again_from_the_rebased_bra
     let published = in_guest(&repo, &["tag", "--points-at", "refs/heads/main"]);
     let tags = ["os-compositor-13-ap.5", "os-compositor-arm64-13-ap.5"];
     assert_eq!(published.lines().collect::<Vec<_>>(), tags);
+    // One push starts both builds, and the merge waits for each.
+    let calls = repo.calls();
+    let [x86_64, arm64] = tags;
+    let push = format!("HEAD:refs/heads/main refs/tags/{x86_64} refs/tags/{arm64}\n");
+    assert_eq!(calls.matches("refs/tags/os-").count(), 2, "{calls}");
+    assert!(calls.contains(&push), "{calls}");
+    for tag in tags {
+        assert!(calls.contains(&format!("runs?branch={tag}&")), "{calls}");
+    }
     let pinned = repo.origin(&["show", &format!("{}~1:guest/os/pin.toml", merged.trim())]);
     assert_eq!(pinned, both("13-ap.5", LAYER_DIGEST, "bb00cc").trim_end());
     let changed = repo.origin(&[

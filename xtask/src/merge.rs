@@ -3492,7 +3492,8 @@ mod layer {
 
     /// The pin that merging `theirs` into `ours`, from `base`, gives when they
     /// differ outside the compositor's tables on one side at most. It has the
-    /// tables of `ours`, and after them any that only `theirs` adds.
+    /// tables of `ours`, and after them any that only `theirs` adds. A table
+    /// that `theirs` removes is for a person to merge.
     fn with_our_tables(base: &str, ours: &str, theirs: &str) -> Option<String> {
         let [base, ours, theirs] = [base, ours, theirs].map(split);
         let [
@@ -3507,10 +3508,12 @@ mod layer {
         } else {
             return None;
         };
-        let header = |table: &str| table.lines().next().map(str::to_string);
         let has = |tables: &str, table: &str| {
-            (each(tables).into_iter()).any(|held| header(held) == header(table))
+            (each(tables).iter()).any(|held| held.lines().next() == table.lines().next())
         };
+        if each(based).iter().any(|table| !has(theirs, table)) {
+            return None;
+        }
         let mut tables = tables.to_string();
         for table in each(theirs) {
             if !has(based, table) && !has(&tables, table) {
@@ -3861,13 +3864,23 @@ mod layer {
             );
             assert_eq!(
                 with_our_tables(&both(), &both_ours, &both_theirs),
-                Some(both_ours)
+                Some(both_ours.clone())
             );
             // The table that only one side adds stays.
             let added = PIN_TEXT
                 .replace("13-ap.3", "13-ap.5")
                 .replace("[later]", &format!("{ARM64}[later]"));
             assert_eq!(with_our_tables(PIN_TEXT, &ours, &both()), Some(added));
+            // So it does at the end of a pin, a blank line below the others.
+            let ends = |pin: &str| pin.split_once("\n[later]").unwrap().0.to_string();
+            let added = format!("{}\n{}", ends(&ours), ARM64.trim_end());
+            let theirs_at_end = ends(&both());
+            assert_eq!(
+                with_our_tables(&ends(PIN_TEXT), &ends(&ours), &theirs_at_end),
+                Some(format!("{added}\n"))
+            );
+            // One that a side removes doesn't come back.
+            assert_eq!(with_our_tables(&both(), &both_ours, PIN_TEXT), None);
             // A change outside the table on one side stays.
             let theirs = theirs.replace("version = \"2\"", "version = \"3\"");
             let merged = PIN_TEXT

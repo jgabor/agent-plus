@@ -1140,27 +1140,34 @@ fn build(args: &Args) -> Result<(String, Vec<String>), String> {
 const NAME_RULE: &str = "A name is 1 to 63 lowercase letters, digits, and `-`, starting and ending with a letter or digit";
 
 /// Writes the lockfile as a build goes on. Dropping it puts back what the
-/// first write replaced, unless the build is done and took that away.
+/// writes replaced, unless something else changed the file since the last one,
+/// or the build is done and took that away.
 struct Lockfile<'a> {
     path: &'a Path,
-    /// What the file held before the first write.
-    before: Option<String>,
+    /// The text to put back, and the text that the last write left.
+    before: Option<(String, String)>,
 }
 
 impl Lockfile<'_> {
     fn write(&mut self, lock: &Lock) -> Result<(), String> {
-        if self.before.is_none() {
-            let before = fs::read_to_string(self.path)
-                .map_err(|error| failed(format_args!("{}: {error}", self.path.display())))?;
-            self.before = Some(before);
-        }
-        lock.write(self.path).map_err(failed)
+        let now = fs::read_to_string(self.path)
+            .map_err(|error| failed(format_args!("{}: {error}", self.path.display())))?;
+        lock.write(self.path).map_err(failed)?;
+        let before = match self.before.take() {
+            Some((before, written)) if written == now => before,
+            // The first write, or something else changed the file since.
+            _ => now,
+        };
+        self.before = Some((before, lock.text()));
+        Ok(())
     }
 }
 
 impl Drop for Lockfile<'_> {
     fn drop(&mut self) {
-        if let Some(before) = &self.before {
+        if let Some((before, written)) = &self.before
+            && fs::read_to_string(self.path).is_ok_and(|now| now == *written)
+        {
             // The build already failed, and says why.
             let _ = lock::write(self.path, before);
         }

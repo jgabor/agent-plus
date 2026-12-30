@@ -911,9 +911,10 @@ fn a_symlink_in_a_project_lists_a_server_only_from_a_file_in_the_workspace() {
     let file = Path::new(&servers.config).join("mcp_config.json");
     let before = fs::read(&file).unwrap();
     let agents = dir.join("repo/sub/.agents");
-    let workspace = [dir.join("repo/sub"), dir.join("share")];
+    // The second one is a symlink to `share`, which no repository holds.
+    let workspace = [dir.join("repo/sub"), dir.join("repo/shared")];
     write_at(dir.join("repo/.git/HEAD"), "");
-    // Only the start of this one's name is the repository's.
+    // `repo-2` only starts with the repository's name.
     for place in ["repo/sub", "repo", "share", "outside", "repo-2"] {
         let kept = dir.join(place).join("kept");
         write_at(kept.join("mcp_config.json"), &naming("x", &["file"]));
@@ -922,9 +923,14 @@ fn a_symlink_in_a_project_lists_a_server_only_from_a_file_in_the_workspace() {
         write_at(config, &naming("x", &["jot"]));
     }
     // Only where a symlink leads in the end counts.
-    for (place, target) in [("back", "repo/sub/kept"), ("repo/away", "outside/kept")] {
-        fs::create_dir_all(dir.join(place)).unwrap();
-        std::os::unix::fs::symlink(dir.join(target), dir.join(place).join("kept")).unwrap();
+    for (link, target) in [
+        ("repo/shared", "share"),
+        ("back/kept", "repo/sub/kept"),
+        ("repo/away/kept", "outside/kept"),
+    ] {
+        let link = dir.join(link);
+        fs::create_dir_all(link.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(dir.join(target), link).unwrap();
     }
 
     let plugin = "plugins/kit/plugin.json";

@@ -6195,7 +6195,7 @@ mod tests {
     // spec(Run): Neither the release or repeat of a key that such a sequence reports, nor a modifier or a lock key pressed alone, answers the question.
     #[test]
     fn only_a_key_that_you_press_answers() {
-        let still_open: [&[u8]; 13] = [
+        let still_open: [&[u8]; 14] = [
             // The release of Enter, `y`, an arrow, Delete, and `Ctrl-C`.
             b"\x1b[13;1:3u",
             b"\x1b[121;1:3u",
@@ -6211,7 +6211,9 @@ mod tests {
             b"\x1b[57442;5u",
             b"\x1b[57453u",
             b"\x1b[57358;65u",
-            b"\x1b[57360;129:3u",
+            b"\x1b[57360;129u",
+            // The last of the modifiers.
+            b"\x1b[57454u",
         ];
         for typed in still_open {
             for at in 0..typed.len() {

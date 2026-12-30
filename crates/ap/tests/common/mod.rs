@@ -572,11 +572,19 @@ pub fn waits_for_a_lock(pid: u32, on: Option<&Path>) -> bool {
 }
 
 /// Writes `data` at `path` beneath `dir`, even where that is too long to open
+/// in one call.
+pub fn write_deep(dir: &Path, path: &str, data: &[u8]) {
+    let file = dir.join(".file");
+    fs::write(&file, data).unwrap();
+    move_deep(&file, dir, path);
+}
+
+/// Moves `from` to `path` beneath `dir`, even where that is too long to open
 /// in one call. So each directory on the way is made around what it holds,
 /// from the last one up.
-pub fn write_deep(dir: &Path, path: &str, data: &[u8]) {
+fn move_deep(from: &Path, dir: &Path, path: &str) {
     let (inner, outer) = (dir.join(".inner"), dir.join(".outer"));
-    fs::write(&inner, data).unwrap();
+    fs::rename(from, &inner).unwrap();
     let (first, below) = path.split_once('/').unwrap();
     for name in below.rsplit('/') {
         fs::create_dir(&outer).unwrap();
@@ -584,6 +592,22 @@ pub fn write_deep(dir: &Path, path: &str, data: &[u8]) {
         fs::rename(&outer, &inner).unwrap();
     }
     fs::rename(&inner, dir.join(first)).unwrap();
+}
+
+/// Puts a directory of yours in `share`, at a path longer than `PATH_MAX`. It
+/// holds `a.log`, and a `.gitignore` that names it. Returns the path of
+/// `a.log`, and its `BASE` record, which `base` gives for a shorter path.
+pub fn ignore_deep(share: &Path, base: impl Fn(&Path, &str) -> String) -> (String, String) {
+    let mine = share.join("mine");
+    fs::create_dir(&mine).unwrap();
+    fs::write(mine.join(".gitignore"), "*.log\n").unwrap();
+    fs::write(mine.join("a.log"), "mine\n").unwrap();
+    let base = base(share, "mine/a.log");
+    let deep = vec!["d".repeat(200); libc::PATH_MAX as usize / 200 + 1].join("/");
+    move_deep(&mine, share, &deep);
+    let log = format!("{deep}/a.log");
+    let base = base.replace("mine/a.log", &log);
+    (log, base)
 }
 
 /// Puts in the share's directory `pending` what an agent made that is too

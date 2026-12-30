@@ -6048,3 +6048,40 @@ fn a_symlink_through_one_of_yours_past_the_longest_path_is_skipped() {
     assert_eq!(stdout(&output), format!("skipped {path}: {why}\n"));
     assert!(!scratch.exists(&path));
 }
+
+/// From #3888: a directory of yours is at a path longer than `PATH_MAX`, with
+/// a `.gitignore` in it that names a file the agent deleted there. The agent's
+/// ordinary change lands, in a plain share and a repository, and your file
+/// stays.
+// spec(SHARE): Git-ignored files are neither shown nor applied.
+// spec(SHARE): Your `.gitignore` files in the share decide which files are git-ignored, and ones the agent wrote don't.
+#[test]
+fn a_directory_of_yours_past_the_longest_path_doesn_t_stop_the_apply() {
+    let applied = |share: &Path, pending: &Path, apply: &dyn Fn() -> Output| {
+        let (log, base) = common::ignore_deep(share, base);
+        write(pending, "main.rs", 0o644, b"one\n");
+        record(pending, &base);
+        record(pending, &format!("DELETE \"{log}\""));
+        let output = apply();
+        assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+        assert_eq!(stderr(&output), "");
+        assert_eq!(stdout(&output), "skipped 1 git-ignored file\n");
+        // Its lower half moves up, to where one call can open the file.
+        let (above, below) = log.split_at(10 * 201);
+        fs::rename(share.join(above).join(&below[..200]), share.join("lower")).unwrap();
+        let log = share.join("lower").join(&below[201..]);
+        assert_eq!(fs::read_to_string(log).unwrap(), "mine\n");
+    };
+
+    let scratch = Scratch::new("yours-too-long");
+    let (run, pending) = scratch.run("notes", 1);
+    applied(&scratch.share, &pending, &|| scratch.ap(&["apply", &run]));
+    assert_eq!(scratch.read("main.rs"), "one\n");
+
+    let repository = Repository::new("yours-too-long-branch", true, &[]);
+    applied(repository.share(), &repository.pending, &|| {
+        repository.apply()
+    });
+    let tree = ["ls-tree", "-r", "--name-only", &repository.branch()];
+    assert_eq!(repo::run(repository.share(), &tree), "README\nmain.rs");
+}

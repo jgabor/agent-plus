@@ -2,12 +2,12 @@
 //! [`agentfile::format`]'s. This reads the file, and replaces it.
 
 use std::ffi::OsString;
-use std::fmt::Display;
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-use ap::{output, store};
+use ap::output::{self, chosen};
+use ap::store;
 
 /// The arguments of `ap fmt`.
 pub struct Args {
@@ -45,16 +45,21 @@ pub fn run(args: &Args) -> u8 {
     }
 }
 
-/// The path that `ap fmt` shows for the Agentfile in `dir`, or in the
-/// current directory.
-pub fn shown(dir: Option<&Path>) -> PathBuf {
+/// The path of the Agentfile in `dir`, or in the current directory.
+fn path(dir: Option<&Path>) -> PathBuf {
     dir.map_or_else(|| PathBuf::from("Agentfile"), |dir| dir.join("Agentfile"))
+}
+
+/// The path that `ap fmt` shows for the Agentfile in `dir`, or in the
+/// current directory, escaped as [`chosen`] escapes it.
+pub fn shown(dir: Option<&Path>) -> String {
+    chosen(path(dir).display()).to_string()
 }
 
 /// `source`, the text of an Agentfile in the canonical directory `context`,
 /// formatted. It fails with what `ap fmt` prints for the errors in it, where
 /// `shown` is the Agentfile's path.
-pub fn formatted(source: &str, context: &Path, shown: &impl Display) -> Result<String, String> {
+pub fn formatted(source: &str, context: &Path, shown: &str) -> Result<String, String> {
     let errors = super::build::text_errors(source, context);
     let formatted = match errors.is_empty() {
         true => agentfile::format(source, ap::adapter::reserved),
@@ -72,19 +77,18 @@ fn format(args: &Args) -> Result<(), String> {
     if let Some(dir) = &args.dir
         && !fs::metadata(dir).is_ok_and(|metadata| metadata.is_dir())
     {
-        return Err(format!("ap: {} isn't a directory", dir.display()));
+        return Err(format!("ap: {} isn't a directory", chosen(dir.display())));
     }
-    let path = shown(args.dir.as_deref());
-    let shown = path.display();
+    let shown = shown(args.dir.as_deref());
     let failed = |error: io::Error| match error.kind() {
         io::ErrorKind::NotFound => match &args.dir {
-            Some(dir) => format!("ap: no Agentfile in {}", dir.display()),
+            Some(dir) => format!("ap: no Agentfile in {}", chosen(dir.display())),
             None => "ap: no Agentfile in the current directory".to_string(),
         },
         _ => format!("ap: {shown}: {error}"),
     };
     // A symlink stays, and its target is read and replaced.
-    let target = fs::canonicalize(&path).map_err(failed)?;
+    let target = fs::canonicalize(path(args.dir.as_deref())).map_err(failed)?;
     let bytes = fs::read(&target).map_err(failed)?;
     let source = String::from_utf8(bytes).map_err(|_| format!("ap: {shown} isn't UTF-8 text"))?;
     let context = target.parent().unwrap_or(Path::new("/"));

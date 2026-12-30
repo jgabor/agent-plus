@@ -90,6 +90,38 @@ pub fn printed(output: &Output, status: i32) -> Vec<String> {
     lines(output)
 }
 
+/// The name of a directory that holds an ESC and a right-to-left override,
+/// and how a message shows it, with the space and the backslash as they are.
+pub const HIDDEN: (&str, &str) = ("a \\\x1b[8m\u{202e}b", r"a \\u{1b}[8m\u{202e}b");
+
+/// Checks that `ap` with `args` and the directory [`HIDDEN`] shows the
+/// directory escaped in each error that stops it from reading the Agentfile
+/// there. It returns the directory, with an Agentfile that has an error.
+pub fn unreadable_in_hidden(scratch: &Scratch, args: &[&str]) -> PathBuf {
+    let (name, shown) = HIDDEN;
+    let args = [args, &[name]].concat();
+    let failed = || printed(&scratch.ap_in(&scratch.root, &args), 1);
+    let dir = scratch.root.join(name);
+    assert_eq!(failed(), [format!("ap: {shown} isn't a directory")]);
+    fs::create_dir(&dir).unwrap();
+    assert_eq!(failed(), [format!("ap: no Agentfile in {shown}")]);
+    fs::write(dir.join("Agentfile"), b"\xff").unwrap();
+    assert_eq!(
+        failed(),
+        [format!("ap: {shown}/Agentfile isn't UTF-8 text")]
+    );
+    fs::write(dir.join("Agentfile"), "AGENT claude\nBOGUS x\n").unwrap();
+    let errors = failed();
+    let [error] = &errors[..] else {
+        panic!("{errors:?}");
+    };
+    assert!(
+        error.starts_with(&format!("{shown}/Agentfile:2: ")),
+        "{error:?}"
+    );
+    dir
+}
+
 /// `count` lines, each different, that start with `word`.
 pub fn numbered(word: &str, count: usize) -> String {
     (1..=count).map(|n| format!("{word} {n}.\n")).collect()

@@ -9,7 +9,7 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-use common::linted::{Scratch, printed};
+use common::linted::{HIDDEN, Scratch, printed, unreadable_in_hidden};
 
 const MESSY: &str = "agent  claude   \n\n\n\nshare\t./out rw\n";
 const TIDY: &str = "AGENT claude\n\nSHARE ./out rw\n";
@@ -367,4 +367,20 @@ fn fmt_errors_escape_control_characters_and_bidirectional_overrides() {
         );
         assert_eq!(fs::read_to_string(&file).unwrap(), source);
     }
+}
+
+// spec(ap fmt): `ap fmt`, `ap lint`, and `ap check` escape the same characters in the Agentfile's path, and in the directory that you name.
+#[test]
+fn fmt_escapes_the_path_of_the_agentfile() {
+    let scratch = Scratch::new("escape-path");
+    let (name, shown) = HIDDEN;
+    unreadable_in_hidden(&scratch, &["fmt"]);
+    fs::remove_dir_all(scratch.root.join(name)).unwrap();
+    let dir = unreadable_in_hidden(&scratch, &["fmt", "--check"]);
+    fs::write(dir.join("Agentfile"), MESSY).unwrap();
+    let output = scratch.ap_in(&scratch.root, &["fmt", "--check", name]);
+    assert_eq!(
+        printed(&output, 1),
+        [format!("ap: {shown}/Agentfile isn't formatted")]
+    );
 }

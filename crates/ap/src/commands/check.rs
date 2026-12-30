@@ -31,8 +31,7 @@ pub fn parse(args: &[OsString]) -> Option<Args> {
 pub fn run(args: &Args) -> u8 {
     // Findings show the Agentfile by the path `ap fmt` shows, and not the
     // path of the file that a linked Agentfile leads to.
-    let path = super::fmt::shown(args.dir.as_deref());
-    let shown = path.display();
+    let shown = super::fmt::shown(args.dir.as_deref());
     let located = match locate(args.dir.as_deref(), &shown) {
         Ok(Some(located)) => located,
         Ok(None) => return u8::from(args.strict),

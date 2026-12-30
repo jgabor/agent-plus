@@ -9,7 +9,6 @@
 
 use std::collections::HashSet;
 use std::ffi::OsString;
-use std::fmt::Display;
 use std::path::{Path, PathBuf};
 
 use super::build::{self, ComponentBody, Finding, Level, Located, PromptState, Reach};
@@ -59,12 +58,12 @@ pub fn flags_and_dir<const N: usize>(
 
 /// The agent in `dir`, or in the current directory. An Agentfile past
 /// [`lint::MAX_FILE`] gives `None`, once it printed that it isn't checked.
-pub fn locate(dir: Option<&Path>, shown: &impl Display) -> Result<Option<Located>, String> {
+pub fn locate(dir: Option<&Path>, shown: &str) -> Result<Option<Located>, String> {
     let located = build::locate_limited(dir, lint::MAX_FILE)?;
     if located.is_none() {
         let message = format!(
             "warning: not checked: {}",
-            ap::add::over_limit(&shown.to_string(), lint::MAX_FILE)
+            ap::add::over_limit(shown, lint::MAX_FILE)
         );
         output::eprintln(ap::diagnostic_at(shown, 1, message));
     }
@@ -72,7 +71,7 @@ pub fn locate(dir: Option<&Path>, shown: &impl Display) -> Result<Option<Located
 }
 
 /// Prints each of `findings` on standard error, as one line.
-pub fn print_findings(shown: &impl Display, findings: &[Finding]) {
+pub fn print_findings(shown: &str, findings: &[Finding]) {
     for finding in findings {
         let message = match finding.level {
             Level::Error => finding.message.clone(),
@@ -90,7 +89,7 @@ pub fn read_agent(located: &Located) -> Result<build::Reading, String> {
     let cache = places.cache()?;
     let approved = ::store::Approvals::new(&places.root)
         .get(located.agentfile.path())
-        .map_err(|error| format!("ap: {error}"))?;
+        .map_err(|error| format!("ap: {}", output::chosen(error)))?;
     let reach = Reach::Approved(approved.map(Box::new));
     build::read(located, &places.home, Some(cache), reach, false)
 }
@@ -101,14 +100,12 @@ pub fn read_agent(located: &Located) -> Result<build::Reading, String> {
 pub fn run(args: &Args) -> u8 {
     // Findings show the Agentfile by the path `ap fmt` shows, and not the
     // path of the file that a linked Agentfile leads to.
-    let path = super::fmt::shown(args.dir.as_deref());
-    let shown = path.display();
+    let shown = super::fmt::shown(args.dir.as_deref());
     let located = match locate(args.dir.as_deref(), &shown) {
         Ok(Some(located)) => located,
         Ok(None) => {
             if args.cost {
-                let table =
-                    lint::cost::table(&[lint::cost::Row::not_checked(1, &shown.to_string())], None);
+                let table = lint::cost::table(&[lint::cost::Row::not_checked(1, &shown)], None);
                 output::print(table);
             }
             return u8::from(args.strict);

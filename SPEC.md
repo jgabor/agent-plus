@@ -925,7 +925,8 @@ isn't changed: `ap fmt` prints the errors and exits 1. `ap fmt` reads no file
 but the Agentfile, so it reports no error that depends on another file.
 Formatting a formatted file changes nothing. Errors from `ap fmt` escape
 control characters and bidirectional overrides in text that the Agentfile
-names, as approval prompts do.
+names, as approval prompts do. `ap fmt`, `ap lint`, and `ap check` escape the
+same characters in the Agentfile's path, and in the directory that you name.
 
 ### ap lint
 

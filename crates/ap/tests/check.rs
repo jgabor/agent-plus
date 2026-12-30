@@ -12,7 +12,8 @@ use std::process::Stdio;
 use std::str::FromStr;
 
 use common::linted::{
-    MAX_FILE, Scratch, cached, lines, numbered, padded, paragraph, printed, skill_md, snapshot,
+    HIDDEN, MAX_FILE, Scratch, cached, lines, numbered, padded, paragraph, printed, skill_md,
+    snapshot, unreadable_in_hidden,
 };
 use common::{mkfifo, open_once_read, stderr};
 
@@ -1429,4 +1430,22 @@ fn check_leaves_out_what_lint_found_among_thousands_of_findings_within_a_bound()
     assert_eq!(repeats, SKILLS * PARAGRAPHS - 1);
     assert!(lint[repeats].starts_with("Agentfile:2: warning: trigger-overlap: compares only "));
     assert_eq!(contract, warnings);
+}
+
+// spec(ap fmt): `ap fmt`, `ap lint`, and `ap check` escape the same characters in the Agentfile's path, and in the directory that you name.
+#[test]
+fn check_escapes_the_path_of_the_agentfile() {
+    let scratch = Scratch::new("escape-path");
+    let (name, shown) = HIDDEN;
+    let dir = unreadable_in_hidden(&scratch, &["check"]);
+    fs::write(dir.join("Agentfile"), "agent claude\nSYSTEM ./system.md\n").unwrap();
+    fs::write(dir.join("system.md"), numbered("Line", 201)).unwrap();
+    let output = scratch.ap_in(&scratch.root, &["check", name]);
+    assert_eq!(
+        printed(&output, 1),
+        [
+            format!("ap: {shown}/Agentfile isn't formatted"),
+            format!("{shown}/Agentfile:2: warning: system-size: SYSTEM has 201 lines, over 200"),
+        ]
+    );
 }

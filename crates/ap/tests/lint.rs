@@ -15,7 +15,8 @@ use std::process::Output;
 use std::str::FromStr;
 
 use common::linted::{
-    MAX_FILE, Scratch, cached, lines, numbered, padded, paragraph, printed, skill_md, snapshot,
+    HIDDEN, MAX_FILE, Scratch, cached, lines, numbered, padded, paragraph, printed, skill_md,
+    snapshot, unreadable_in_hidden,
 };
 use common::{stderr, stdout};
 
@@ -1546,6 +1547,38 @@ fn lint_escapes_control_characters_and_bidi_overrides_in_source_names() {
         [
             r"Agentfile:2: warning: duplicate-text: line 3 of ./sys\u{1b}[31m\u{202e}tem.md repeats line 1"
         ]
+    );
+}
+
+// spec(ap fmt): `ap fmt`, `ap lint`, and `ap check` escape the same characters in the Agentfile's path, and in the directory that you name.
+#[test]
+fn lint_escapes_the_path_of_the_agentfile() {
+    let scratch = Scratch::new("escape-path");
+    let (name, shown) = HIDDEN;
+    let dir = unreadable_in_hidden(&scratch, &["lint"]);
+    fs::write(dir.join("Agentfile"), "AGENT claude\nSYSTEM ./system.md\n").unwrap();
+    fs::write(dir.join("system.md"), numbered("Line", 201)).unwrap();
+    let lint = || scratch.ap_in(&scratch.root, &["lint", name]);
+    assert_eq!(
+        printed(&lint(), 0),
+        [format!(
+            "{shown}/Agentfile:2: warning: system-size: SYSTEM has 201 lines, over 200"
+        )]
+    );
+
+    // An approval that can't be read names the Agentfile by its whole path.
+    let agentfile = dir.join("Agentfile");
+    let grants = agentfile::Grants::from_str("NETWORK -\nPOLICY -\n").unwrap();
+    scratch.approvals().put(&agentfile, &grants).unwrap();
+    for approval in fs::read_dir(scratch.home().join(".local/share/ap/approvals")).unwrap() {
+        fs::write(approval.unwrap().path(), "NOPE\n").unwrap();
+    }
+    let root = scratch.root.display();
+    assert_eq!(
+        printed(&lint(), 1),
+        [format!(
+            "ap: the approval for {root}/{shown}/Agentfile: line 1 isn't its `AGENTFILE` line"
+        )]
     );
 }
 

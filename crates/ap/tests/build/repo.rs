@@ -306,16 +306,20 @@ fn a_fetched_repo_that_a_power_loss_broke_is_fetched_again() {
     assert_eq!(log, remote.head());
 }
 
-/// Gives the remote `refs` more refs, and the `git` that `ap` starts a 32nd
-/// of the memory that `ap` gives it, so that a ref here stands for 32.
+/// Gives the `git` that `ap` starts a 32nd of the memory that `ap` gives it,
+/// so that a ref that a remote lists stands for 32.
 #[cfg(target_os = "linux")]
-fn list_refs(scratch: &Scratch, remote: &Remote, refs: u32) {
-    use std::io::{BufWriter, Write};
-
+fn scale_memory(scratch: &Scratch) {
     let git = scratch.root.join("bin/git");
     let script = fs::read_to_string(&git).unwrap();
     let scaled = "#!/bin/sh\n[ \"$(ulimit -Hd)\" = 3145728 ] && ulimit -d 98304\n";
     fs::write(&git, script.replacen("#!/bin/sh\n", scaled, 1)).unwrap();
+}
+
+/// Gives the repository of `remote` `refs` more refs.
+#[cfg(target_os = "linux")]
+fn add_refs(remote: &Remote, refs: u32) {
+    use std::io::{BufWriter, Write};
 
     let packed = remote.bare.join("packed-refs");
     let before = fs::read_to_string(&packed).unwrap();
@@ -337,196 +341,8 @@ static REFS_MEMORY: Mutex<()> = Mutex::new(());
 
 /// Encodes `body` as one git pkt-line.
 #[cfg(target_os = "macos")]
-fn pkt_line(body: &[u8]) -> Vec<u8> {
-    let mut line = format!("{:04x}", body.len() + 4).into_bytes();
-    line.extend_from_slice(body);
-    line
-}
-
-/// Streams `refs` synthetic refs of the form `refs/changes/<n>/1` for `head`,
-/// invoking `emit` with each batch of pkt-lines.
-#[cfg(target_os = "macos")]
-fn stream_refs(
-    head: &str,
-    refs: u32,
-    mut emit: impl FnMut(&[u8]) -> std::io::Result<()>,
-) -> std::io::Result<()> {
-    use std::io::Write;
-
-    let mut batch = Vec::with_capacity(64 << 10);
-    for change in 0..refs {
-        // 4 hex length + 40 hex oid + ' ' + "refs/changes/" (13) + 8 digits + "/1\n" (3) = 69 = 0x0045.
-        writeln!(batch, "0045{head} refs/changes/{change:08}/1").unwrap();
-        if batch.len() >= 60 << 10 {
-            emit(&batch)?;
-            batch.clear();
-        }
-    }
-    if !batch.is_empty() {
-        emit(&batch)?;
-    }
-    Ok(())
-}
-
-/// Binds a loopback TCP listener and handles each connection on its own thread.
-#[cfg(target_os = "macos")]
-fn serve_tcp(handle: impl Fn(TcpStream) + Send + Sync + 'static) -> u16 {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = listener.local_addr().unwrap().port();
-    let handle = Arc::new(handle);
-    std::thread::spawn(move || {
-        for stream in listener.incoming() {
-            let Ok(stream) = stream else { continue };
-            let handle = handle.clone();
-            std::thread::spawn(move || handle(stream));
-        }
-    });
-    port
-}
-
-/// Serves `remote` over HTTPS with git's protocol v2, streaming `refs`
-/// synthetic refs on `ls-refs` and answering `fetch` from `remote.bare`.
-/// Sets the returned flag once `ls-refs` finishes streaming every ref.
-#[cfg(target_os = "macos")]
-fn many_refs_https(remote: &Remote, refs: u32) -> (String, Arc<AtomicBool>) {
-    use rustls::{ServerConnection, StreamOwned};
-
-    let bare = remote.bare.clone();
-    let head = remote.head().to_string();
-    let config = common::tls_config();
-    let finished = Arc::new(AtomicBool::new(false));
-    let done = finished.clone();
-    let port = serve_tcp(move |stream| {
-        let connection = ServerConnection::new(config.clone()).unwrap();
-        let mut tls = StreamOwned::new(connection, stream);
-        let _ = serve_many_refs_https(&mut tls, &bare, &head, refs, &done);
-    });
-    (format!("https://localhost:{port}/tools.git"), finished)
-}
-
-#[cfg(target_os = "macos")]
-fn serve_many_refs_https(
-    stream: &mut (impl std::io::Read + std::io::Write),
-    bare: &Path,
-    head: &str,
-    refs: u32,
-    finished: &AtomicBool,
-) -> std::io::Result<()> {
-    use std::io::{BufRead, BufReader, Read, Write};
-    use std::thread;
-
-    let mut reader = BufReader::new(stream);
-    loop {
-        let mut request = String::new();
-        if reader.read_line(&mut request)? == 0 {
-            return Ok(());
-        }
-        let method = request.split_whitespace().next().unwrap_or("").to_string();
-        let mut content_length = None;
-        let mut chunked = false;
-        loop {
-            let mut header = String::new();
-            reader.read_line(&mut header)?;
-            let header = header.trim_end();
-            if header.is_empty() {
-                break;
-            }
-            if let Some((name, value)) = header.split_once(':') {
-                let value = value.trim();
-                if name.eq_ignore_ascii_case("content-length") {
-                    content_length = value.parse::<usize>().ok();
-                } else if name.eq_ignore_ascii_case("transfer-encoding")
-                    && value.to_ascii_lowercase().contains("chunked")
-                {
-                    chunked = true;
-                }
-            }
-        }
-        let mut body = Vec::new();
-        if chunked {
-            loop {
-                let mut size = String::new();
-                reader.read_line(&mut size)?;
-                let size = usize::from_str_radix(size.trim(), 16).unwrap_or(0);
-                let mut chunk = vec![0; size + 2];
-                reader.read_exact(&mut chunk)?;
-                if size == 0 {
-                    break;
-                }
-                body.extend_from_slice(&chunk[..size]);
-            }
-        } else if let Some(length) = content_length {
-            body.resize(length, 0);
-            reader.read_exact(&mut body)?;
-        }
-
-        let stream = reader.get_mut();
-        if method == "GET" {
-            let mut advertisement = Vec::new();
-            advertisement.extend_from_slice(&pkt_line(b"# service=git-upload-pack\n"));
-            advertisement.extend_from_slice(b"0000");
-            advertisement.extend_from_slice(&pkt_line(b"version 2\n"));
-            advertisement.extend_from_slice(&pkt_line(b"ls-refs\n"));
-            advertisement.extend_from_slice(&pkt_line(b"fetch=shallow\n"));
-            advertisement.extend_from_slice(b"0000");
-            write!(
-                stream,
-                "HTTP/1.1 200 OK\r\n\
-                 Content-Type: application/x-git-upload-pack-advertisement\r\n\
-                 Content-Length: {}\r\n\r\n",
-                advertisement.len()
-            )?;
-            stream.write_all(&advertisement)?;
-            stream.flush()?;
-        } else if body
-            .windows(b"command=ls-refs".len())
-            .any(|window| window == b"command=ls-refs")
-        {
-            stream.write_all(
-                b"HTTP/1.1 200 OK\r\n\
-                  Content-Type: application/x-git-upload-pack-result\r\n\
-                  Transfer-Encoding: chunked\r\n\r\n",
-            )?;
-            let mut send_chunk = |data: &[u8]| -> std::io::Result<()> {
-                write!(stream, "{:x}\r\n", data.len())?;
-                stream.write_all(data)?;
-                stream.write_all(b"\r\n")
-            };
-            send_chunk(&pkt_line(
-                format!("{head} HEAD symref-target:refs/heads/main\n").as_bytes(),
-            ))?;
-            stream_refs(head, refs, &mut send_chunk)?;
-            send_chunk(&pkt_line(format!("{head} refs/heads/main\n").as_bytes()))?;
-            send_chunk(b"0000")?;
-            stream.write_all(b"0\r\n\r\n")?;
-            stream.flush()?;
-            finished.store(true, Ordering::Relaxed);
-        } else {
-            let mut child = Command::new("git")
-                .args(["upload-pack", "--stateless-rpc"])
-                .arg(bare)
-                .env("GIT_PROTOCOL", "version=2")
-                .env("GIT_CONFIG_GLOBAL", "/dev/null")
-                .env("GIT_CONFIG_NOSYSTEM", "1")
-                .stdin(Stdio::piped())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::null())
-                .spawn()?;
-            let mut stdin = child.stdin.take().unwrap();
-            let writer = thread::spawn(move || stdin.write_all(&body));
-            let output = child.wait_with_output()?;
-            let _ = writer.join();
-            write!(
-                stream,
-                "HTTP/1.1 200 OK\r\n\
-                 Content-Type: application/x-git-upload-pack-result\r\n\
-                 Content-Length: {}\r\n\r\n",
-                output.stdout.len()
-            )?;
-            stream.write_all(&output.stdout)?;
-            stream.flush()?;
-        }
-    }
+fn pkt_line(body: &str) -> Vec<u8> {
+    format!("{:04x}{body}", body.len() + 4).into_bytes()
 }
 
 /// Streams `refs` synthetic refs in git's first protocol over loopback TCP,
@@ -534,32 +350,32 @@ fn serve_many_refs_https(
 /// has been written.
 #[cfg(target_os = "macos")]
 fn many_refs_ssh_v0(head: &str, refs: u32) -> (u16, Arc<AtomicBool>) {
-    use std::io::Write;
+    use std::io::{BufWriter, Write};
 
     let head = head.to_string();
     let finished = Arc::new(AtomicBool::new(false));
     let done = finished.clone();
-    let port = serve_tcp(move |mut stream| {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let list = move |stream: TcpStream| -> std::io::Result<()> {
+        let mut out = BufWriter::with_capacity(64 << 10, stream);
         let first = format!(
             "{head} HEAD\0multi_ack thin-pack side-band side-band-64k ofs-delta \
              shallow deepen-since deepen-not deepen-relative no-progress include-tag \
              multi_ack_detailed allow-tip-sha1-in-want allow-reachable-sha1-in-want \
              symref=HEAD:refs/heads/main\n"
         );
-        if stream.write_all(&pkt_line(first.as_bytes())).is_err() {
-            return;
-        }
-        if stream_refs(&head, refs, |batch| stream.write_all(batch)).is_err() {
-            return;
-        }
-        if stream
-            .write_all(&pkt_line(format!("{head} refs/heads/main\n").as_bytes()))
-            .is_err()
-        {
-            return;
-        }
-        if stream.write_all(b"0000").is_ok() && stream.flush().is_ok() {
-            done.store(true, Ordering::Relaxed);
+        out.write_all(&pkt_line(&first))?;
+        common::git_server::write_refs(&mut out, &head, refs)?;
+        out.write_all(&pkt_line(&format!("{head} refs/heads/main\n")))?;
+        out.write_all(b"0000")?;
+        out.flush()
+    };
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            if list(stream).is_ok() {
+                done.store(true, Ordering::Relaxed);
+            }
         }
     });
     (port, finished)
@@ -593,7 +409,8 @@ fn the_refs_a_source_lists_can_t_use_up_the_memory() {
     {
         let scratch = Scratch::new("repo-refs-too-many");
         let remote = Remote::new(&scratch, "tools");
-        list_refs(&scratch, &remote, 600_000);
+        scale_memory(&scratch);
+        add_refs(&remote, 600_000);
         let limit = scratch.root.join("limit");
         let ssh = scratch.root.join("bin/ssh");
         fs::write(
@@ -633,8 +450,7 @@ fn the_refs_a_source_lists_can_t_use_up_the_memory() {
     {
         let _guard = REFS_MEMORY.lock().unwrap_or_else(|e| e.into_inner());
         let scratch = Scratch::new("repo-refs-too-many");
-        let remote = Remote::new(&scratch, "tools");
-        let (https, https_finished) = many_refs_https(&remote, 18_000_000);
+        let remote = Remote::serve(&scratch, "tools", Access::ManyRefs(18_000_000));
         let (port, ssh_finished) = many_refs_ssh_v0(remote.head(), 18_000_000);
         let ssh = scratch.root.join("bin/ssh");
         fs::write(
@@ -645,9 +461,9 @@ fn the_refs_a_source_lists_can_t_use_up_the_memory() {
         fs::set_permissions(&ssh, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
         let first = "ssh://localhost/tools.git".to_string();
         let pinned = format!("{first}@{}", remote.head());
-        for (url, source, what, finished) in [
-            (&https, &https, "ls-remote", &https_finished),
-            (&first, &pinned, "fetch", &ssh_finished),
+        for (url, source, what) in [
+            (&remote.url, &remote.url, "ls-remote"),
+            (&first, &pinned, "fetch"),
         ] {
             let dir = scratch.project("notes", &with_repo(&format!("REPO {source}\n")));
             let output = scratch.ap_granting(&dir, &["build"], &[], "");
@@ -658,11 +474,9 @@ fn the_refs_a_source_lists_can_t_use_up_the_memory() {
             );
             assert_eq!(message, expected);
             assert!(source_lines(&dir).is_empty());
-            assert!(
-                !finished.load(Ordering::Relaxed),
-                "git {what} was not stopped before reading every ref"
-            );
         }
+        let finished = [remote.server.listed(), ssh_finished.load(Ordering::Relaxed)];
+        assert_eq!(finished, [false; 2], "a git read every ref");
 
         // A program that `git` starts is stopped past the same 3 GiB limit.
         // Redirecting the test binary's stdout keeps the harness banner from
@@ -704,17 +518,19 @@ fn a_source_with_as_many_refs_as_the_largest_still_builds() {
     #[cfg(target_os = "macos")]
     let _guard = REFS_MEMORY.lock().unwrap_or_else(|e| e.into_inner());
     let scratch = Scratch::new("repo-refs-many");
-    let remote = Remote::new(&scratch, "tools");
     #[cfg(target_os = "linux")]
-    let url = {
-        list_refs(&scratch, &remote, 328_125);
-        remote.url.clone()
+    let refs = {
+        scale_memory(&scratch);
+        10_500_000 / 32
     };
     #[cfg(target_os = "macos")]
-    let (url, _) = many_refs_https(&remote, 10_500_000);
+    let refs = 10_500_000;
+    let remote = Remote::serve(&scratch, "tools", Access::ManyRefs(refs));
+    let url = &remote.url;
     let dir = scratch.project("notes", &with_repo(&format!("REPO {url}\n")));
     let output = scratch.ap_granting(&dir, &["build"], &[], "");
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert!(remote.server.listed());
     let image = layer_image(&scratch, "notes", &format!("REPO {url}"));
     check_clone(
         &unpacked(&scratch, &image, "/home/agent/git/tools"),

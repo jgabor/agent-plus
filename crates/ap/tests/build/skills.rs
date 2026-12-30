@@ -138,9 +138,6 @@ fn the_adapter_writes_skills_to_the_harness_skills_directory() {
     }
 }
 
-// Real Claude Code runs the tools a skill allows without asking in T2. This
-// checks the adapter's part: Claude Code gets the line as the skill has it,
-// and the build says nothing about it.
 // spec(SKILL under Antigravity): Under `AGENT antigravity`, `${CLAUDE_SKILL_DIR}` in the `SKILL.md` of a skill from `SKILL` becomes the path of the skill's folder in the guest, `/home/agent/.gemini/config/skills/<skill>`, because Claude Code replaces it and Antigravity gives the model the text as written.
 // spec(SKILL under Antigravity): It stays as written in the skill's other files.
 #[test]
@@ -187,6 +184,9 @@ fn a_skill_names_its_own_folder_by_path_under_antigravity() {
     }
 }
 
+// Real Claude Code runs the tools a skill allows without asking in T2. This
+// checks the adapter's part: Claude Code gets the line as the skill has it,
+// and the build says nothing about it.
 // spec(MODE under Claude Code): With Claude Code, the tools that a command or skill allows (`allowed-tools`) run without asking while it is active.
 #[test]
 fn a_skill_keeps_the_tools_it_allows_under_claude_code() {

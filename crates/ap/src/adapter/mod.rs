@@ -214,22 +214,29 @@ pub fn names_skills(harness: Harness) -> bool {
     harness == Harness::Antigravity
 }
 
-/// Puts `folder`, a skill's folder in the guest, in place of
-/// `${CLAUDE_SKILL_DIR}` in `text`, its `SKILL.md`.
-pub fn name_skill(folder: &str, text: &mut Vec<u8>) {
-    rewrite(text, |written| {
-        written.replace("${CLAUDE_SKILL_DIR}", folder)
-    });
+/// What Claude Code replaces with a skill's folder in its `SKILL.md`.
+const SKILL_DIR: &[u8] = b"${CLAUDE_SKILL_DIR}";
+
+/// The length of `text`, a skill's `SKILL.md`, once [`name_skill`] puts
+/// `folder` in it, or `None` when that changes nothing.
+pub fn named_len(folder: &str, text: &[u8]) -> Option<usize> {
+    let named = text.windows(SKILL_DIR.len()).filter(|it| *it == SKILL_DIR);
+    let named = named.count();
+    (named > 0).then(|| text.len() - named * SKILL_DIR.len() + named * folder.len())
 }
 
-/// Replaces `text` with what `to` makes of it, and leaves its bytes alone when
-/// that is the same.
-fn rewrite(text: &mut Vec<u8>, to: impl FnOnce(&str) -> String) {
-    let written = String::from_utf8_lossy(text);
-    let new = to(&written);
-    if new != written {
-        *text = new.into_bytes();
+/// `text`, a skill's `SKILL.md`, with `folder`, the skill's folder in the
+/// guest, in place of `${CLAUDE_SKILL_DIR}`, or `None` when it has none.
+pub fn name_skill(folder: &str, text: &[u8]) -> Option<Vec<u8>> {
+    let mut named = Vec::with_capacity(named_len(folder, text)?);
+    let mut rest = text;
+    while let Some(at) = (rest.windows(SKILL_DIR.len())).position(|it| it == SKILL_DIR) {
+        named.extend_from_slice(&rest[..at]);
+        named.extend_from_slice(folder.as_bytes());
+        rest = &rest[at + SKILL_DIR.len()..];
     }
+    named.extend_from_slice(rest);
+    Some(named)
 }
 
 /// Whether `harness` lists a skill inside another as one of its own, as

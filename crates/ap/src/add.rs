@@ -316,8 +316,10 @@ impl Layer {
             if crate::adapter::names_skills(harness)
                 && let Entry::Dir(_, skill) = &mut entry
                 && let Some(Entry::File(_, Data::Read(text))) = skill.get_mut(&b"SKILL.md"[..])
+                && let Some(named) =
+                    crate::adapter::name_skill(&format!("{skills}/{}", one.name), text)
             {
-                crate::adapter::name_skill(&format!("{skills}/{}", one.name), text);
+                *text = named;
             }
             placed.insert(one.name.as_bytes().to_vec(), entry);
         }
@@ -1077,8 +1079,10 @@ fn place_plugin(
             }
             if let Some(places) = places {
                 places.name_in(text);
-                if names_skill {
-                    crate::adapter::name_skill(&places.path(path), text);
+                if names_skill
+                    && let Some(named) = crate::adapter::name_skill(&places.path(path), text)
+                {
+                    *text = named;
                 }
             }
             if let Some(places) = left {

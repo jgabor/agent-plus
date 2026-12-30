@@ -90,6 +90,9 @@ pub const SESSIONS: &str = "/home/agent/.gemini/antigravity-cli/conversations";
 /// directory named for it, from which the guest prints what a headless run
 /// left out, as [`guest::antigravity`] says.
 pub const TRANSCRIPTS: &str = "/home/agent/.gemini/antigravity-cli/brain";
+/// Where Antigravity 1.5.30 makes a data directory for each plugin, named after
+/// the plugin, when it starts.
+pub const PLUGIN_DATA: &str = "/home/agent/.gemini/antigravity-cli/plugin_data";
 
 /// The variable that turns Antigravity's background updater off. Antigravity
 /// 1.5.30 disables updates when it is `"true"`, and spawns the updater for
@@ -549,12 +552,6 @@ pub fn plugin_dir(name: &str) -> String {
 /// The path in the guest of the plugin named `name`.
 pub fn plugin_root(name: &str) -> String {
     format!("{PLUGINS}/{}", plugin_dir(name))
-}
-
-/// The data directory in the guest of the plugin named `name`, which
-/// Antigravity 1.5.30 makes for each plugin when it starts.
-pub fn plugin_data(name: &str) -> String {
-    format!("/home/agent/.gemini/antigravity-cli/plugin_data/{name}")
 }
 
 /// Where Antigravity reads the MCP servers of the plugin named `name`.

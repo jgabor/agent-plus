@@ -1709,9 +1709,9 @@ pub struct Skills {
     /// The source's repository, which an error from [`Skills::image`]
     /// names.
     repository: String,
-    /// The name of each skill it installs, and the tree of its directory,
-    /// in the order of their directories.
-    found: Vec<(String, Id)>,
+    /// The name of each skill it installs, its `SKILL.md`, and the tree of its
+    /// directory, in the order of their directories.
+    found: Vec<(String, Id, Id)>,
     /// The name of each skill the harness lists inside them.
     inner: Vec<String>,
     /// The name of each skill, those inside the others last, with as much
@@ -1832,7 +1832,10 @@ impl Skills {
         });
         let shown = commit.to_string();
         let mut found = crate::add::read_skills(found, &shown, at)?;
-        let tree = |directory: &str| files[&extensions::skill::skill_md(directory)].2;
+        let ids = |directory: &str| {
+            let (_, md, tree) = files[&extensions::skill::skill_md(directory)];
+            (md, tree)
+        };
         let installed = found.len();
         if crate::adapter::nested_skills(harness) {
             // Codex lists each one as a skill, so each counts toward
@@ -1844,7 +1847,7 @@ impl Skills {
                 let rel = &mut skill.clone();
                 inside(
                     &repository,
-                    &tree(&skill),
+                    &ids(&skill).1,
                     rel,
                     &skill,
                     &mut read,
@@ -1903,7 +1906,10 @@ impl Skills {
             .map(|one| one.name)
             .collect();
         let found = (kept.into_iter())
-            .map(|one| (one.name, tree(&one.directory)))
+            .map(|one| {
+                let (md, tree) = ids(&one.directory);
+                (one.name, md, tree)
+            })
             .collect();
         let skills = crate::adapter::skills(harness);
         let credentials = [u8::from(credentials)];
@@ -1962,7 +1968,7 @@ impl Skills {
     /// The name of each skill it installs, in the order of their
     /// directories, and then of each one the harness lists inside them.
     pub fn names(&self) -> impl Iterator<Item = &str> {
-        let found = self.found.iter().map(|(name, _)| name.as_str());
+        let found = self.found.iter().map(|(name, ..)| name.as_str());
         found.chain(self.inner.iter().map(String::as_str))
     }
 
@@ -1978,19 +1984,12 @@ impl Skills {
         let mut placed = BTreeMap::new();
         let mut layer = Layer::new(MAX_BLOCKS, "the skills would take");
         let place = || {
-            for (name, tree) in &self.found {
+            for (name, md, tree) in &self.found {
                 layer.take(0)?;
                 let mut skill = worktree(&repository, tree, 0, 0, &mut layer)?;
-                if crate::adapter::names_skills(self.harness)
-                    && let Some(node) = skill.entries.get_mut(&b"SKILL.md"[..])
-                    && let erofs::Node::File(md) = node
-                {
-                    let mut text = Vec::new();
-                    md.content.read_to_end(&mut text)?;
-                    crate::adapter::name_skill(&format!("{skills}/{name}"), &mut text);
-                    let longer = blocks(text.len() as u64).saturating_sub(blocks(md.size));
-                    layer.take_blocks(longer)?;
-                    *node = file(md.mode, text);
+                if crate::adapter::names_skills(self.harness) {
+                    let folder = format!("{skills}/{name}");
+                    name_skill(&repository, md, &folder, &mut skill, &mut layer)?;
                 }
                 placed.insert(name.as_bytes().to_vec(), erofs::Node::Dir(skill));
             }
@@ -1999,6 +1998,30 @@ impl Skills {
         place()
             .map_err(|error| io::Error::new(error.kind(), format!("{}: {error}", self.repository)))
     }
+}
+
+/// Puts `folder` in the `SKILL.md` of `skill`, the blob `md`, as
+/// [`crate::adapter::name_skill`] does. It takes what that adds from `layer`
+/// before it makes the text, and leaves one that doesn't change shared.
+fn name_skill(
+    repository: &Repository,
+    md: &Id,
+    folder: &str,
+    skill: &mut erofs::Dir,
+    layer: &mut Layer,
+) -> io::Result<()> {
+    let text = layer.blob(repository, md)?;
+    let Some(len) = crate::adapter::named_len(folder, &text) else {
+        return Ok(());
+    };
+    layer.take_blocks(blocks(len as u64).saturating_sub(blocks(text.len() as u64)))?;
+    if let Some(node) = skill.entries.get_mut(&b"SKILL.md"[..])
+        && let erofs::Node::File(written) = node
+        && let Some(named) = crate::adapter::name_skill(folder, &text)
+    {
+        *node = file(written.mode, named);
+    }
+    Ok(())
 }
 
 /// The tree below the subdirectory of `remote`, a `SKILL`, `PLUGIN`, or `MCP`
@@ -3046,6 +3069,45 @@ mod tests {
             error.to_string().contains("would take more than"),
             "{error}"
         );
+    }
+
+    /// A `SKILL.md` that its folder's path makes longer takes what that adds
+    /// from the layer, and is refused when the layer has too little left. One
+    /// that doesn't change takes nothing more.
+    #[test]
+    fn a_skill_s_folder_is_taken_from_the_layer() {
+        let dir = bare("skill-folder");
+        let repository = Repository::at(&dir);
+        let folder = "/home/agent/.gemini/config/skills/lint";
+        // One block, and two with the folder in it.
+        let naming = "${CLAUDE_SKILL_DIR}\n".repeat(200);
+        let read = |text: &str, most: u64| {
+            let md = repository.write(&blob_of(text.into())).unwrap();
+            let tree = Object::tree(vec![entry(0o100644, b"SKILL.md", md)]);
+            let tree = repository.write(&tree).unwrap();
+            let mut layer = Layer::new(most, "the skills would take");
+            let mut skill = worktree(&repository, &tree, 0, 0, &mut layer).unwrap();
+            name_skill(&repository, &md, folder, &mut skill, &mut layer)
+                .map_err(|error| error.to_string())?;
+            let Some(erofs::Node::File(md)) = skill.entries.get_mut(&b"SKILL.md"[..]) else {
+                panic!("the skill has no `SKILL.md`");
+            };
+            let mut named = String::new();
+            md.content.read_to_string(&mut named).unwrap();
+            assert_eq!(md.size, named.len() as u64);
+            Ok::<_, String>(named)
+        };
+        let (fits, past) = (read(&naming, 2), read(&naming, 1));
+        let same = read("Lint.\n", 1);
+        fs::remove_dir_all(&dir).unwrap();
+
+        assert_eq!(fits, Ok(format!("{folder}\n").repeat(200)));
+        assert!(
+            past.as_ref()
+                .is_err_and(|error| error.contains("would take more than")),
+            "{past:?}"
+        );
+        assert_eq!(same.as_deref(), Ok("Lint.\n"));
     }
 
     /// A name of 255 bytes is read, and one of 256, which a layer can't

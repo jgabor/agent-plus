@@ -615,12 +615,14 @@ impl Places {
     /// give the model each text as written, and set the variables for none of
     /// the model's commands.
     pub fn name_in(&self, text: &mut Vec<u8>) {
-        super::rewrite(text, |written| {
-            replaced(written, &CLAUDE_VARIABLES, &[&self.root, &self.data])
-        });
+        let written = String::from_utf8_lossy(text);
+        let named = replaced(&written, &CLAUDE_VARIABLES, &[&self.root, &self.data]);
+        if named != written {
+            *text = named.into_bytes();
+        }
     }
 
-    /// The path in the guest of what is at `path` in the plugin.
+    /// The path in the guest of what is at `path`, relative to the plugin.
     pub fn path(&self, path: &str) -> String {
         join(&self.root, path)
     }
@@ -695,7 +697,7 @@ pub fn translate(harness: Harness, plugin: &Plugin) -> Result<Rendering, String>
             Harness::Claude | Harness::Codex => None,
             Harness::Antigravity => Some(Places {
                 root: antigravity::plugin_root(name),
-                data: antigravity::plugin_data(name),
+                data: format!("{}/{name}", antigravity::PLUGIN_DATA),
             }),
             Harness::OpenCode => Some(Places {
                 root: opencode_root(name),

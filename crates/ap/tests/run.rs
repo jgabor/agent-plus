@@ -1027,8 +1027,8 @@ fn keep_session(history: &Path, path: &str, held: &[u8]) {
         .append(true)
         .open(history.join("records"))
         .unwrap();
-    if let Some((dir, _)) = path.split_once('/') {
-        writeln!(records, "DIR \"{dir}\" 755").unwrap();
+    for (end, _) in path.match_indices('/') {
+        writeln!(records, "DIR \"{}\" 755", &path[..end]).unwrap();
     }
     writeln!(records, "FILE \"{path}\" 644").unwrap();
 }
@@ -1112,6 +1112,69 @@ fn ap_run_resume_needs_persisted_sessions_and_a_session_in_the_directory() {
     );
     claude_session(&history, "-home-agent", "/home/agent");
     past_checks(&scratch.ap(&["run", "--resume", "kept", "-p", "hi"], &[]));
+}
+
+// spec(PERSIST): `ap run --resume <agent>` resumes the harness's latest session for that directory, by session ID, so a headless session counts too.
+// spec(PERSIST across harnesses): Under Claude Code and Codex, `ap run --resume` also finds a session that ran in the same host directory when that had another path in the guest, such as before you renamed it and ran `ap build --replace`, and the session goes on at the new path.
+#[cfg(target_os = "linux")]
+#[test]
+fn ap_run_resume_finds_a_session_from_before_its_directory_was_renamed() {
+    let scratch = Scratch::new("resume-renamed");
+    for (harness, version) in [
+        ("claude", "0.0.0"),
+        ("codex", "0.172.0"),
+        ("antigravity", "1.5.30"),
+    ] {
+        let agentfile = format!(
+            "AGENT {harness}:{version}\nOS minimal\nNETWORK -\nSHARE .\nPERSIST sessions\n"
+        );
+        let [first, second, third] =
+            ["first", "second", "third"].map(|name| scratch.root.join(format!("{harness}-{name}")));
+        let build = |dir: &Path| {
+            let approved = scratch.grants(dir, &agentfile, "approved-grants");
+            let approve = format!("--approve={}", approved.display());
+            let dir = dir.to_str().unwrap();
+            let built = scratch.ap(&["build", "--replace", "-t", harness, &approve, dir], &[]);
+            assert_eq!(built.status.code(), Some(0), "{built:?}");
+        };
+        fs::create_dir(&first).unwrap();
+        fs::write(first.join("Agentfile"), &agentfile).unwrap();
+        common::pin_harness(&scratch.home, &first);
+        build(&first);
+        past_checks(&scratch.ap(&["run", harness, "-p", "hi"], &[]));
+
+        // The directory is renamed twice, and no run starts in between.
+        for (from, to) in [(&first, &second), (&second, &third)] {
+            fs::rename(from, to).unwrap();
+            build(to);
+        }
+
+        let store = scratch.home.join(".local/share/ap");
+        let history = ap::store::sessions(&store, harness, harness, Some(&third)).unwrap();
+        let keep = |cwd: &str| match harness {
+            "claude" => claude_session(&history, &cwd.replace('/', "-"), cwd),
+            "codex" => {
+                let line = format!(
+                    "{{\"type\":\"session_meta\",\"payload\":{{\"id\":\"{SESSION}\",\"cwd\":\"{cwd}\",\"source\":\"exec\"}}}}\n"
+                );
+                let name = format!("2027/01/15/rollout-2027-01-15T08-00-00-{SESSION}.jsonl");
+                keep_session(&history, &name, line.as_bytes());
+            }
+            _ => keep_session(&history, &format!("{SESSION}.db"), b"SQLite format 3\0"),
+        };
+        let resume = || scratch.ap(&["run", "--resume", harness, "-p", "hi"], &[]);
+        let ran_in = format!("/home/agent/{harness}-first");
+        // Antigravity's names no directory.
+        if harness != "antigravity" {
+            keep(&format!("{ran_in}/beneath"));
+            refused(
+                &resume(),
+                &format!("agent {harness} has no session in /home/agent/{harness}-third to resume"),
+            );
+        }
+        keep(&ran_in);
+        past_checks(&resume());
+    }
 }
 
 /// Puts in `dir` a skill, `review`, and a `.mcp.json` whose one server,

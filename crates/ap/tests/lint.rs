@@ -830,7 +830,10 @@ fn a_skill_too_long_for_claude_code_gets_no_finding() {
                 "{line}: {found:?}"
             );
         }
-        let cost = stdout_lines(&scratch.ap(&["lint", "--cost"]));
+        let output = scratch.ap(&["lint", "--cost"]);
+        assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+        assert!(output.stderr.is_empty(), "{}", stderr(&output));
+        let cost = stdout_lines(&output);
         let rows: Vec<&str> = (cost[1..cost.len() - 1].iter())
             .map(|row| parse_cost_row(row).3)
             .collect();

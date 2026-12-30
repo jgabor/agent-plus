@@ -230,6 +230,7 @@ fn reads_the_keys_the_specification_defines() {
             ]
             .map(String::from)
             .to_vec(),
+            fault: None,
         }
     );
 }
@@ -737,10 +738,25 @@ fn the_description_is_read_from_the_front_matter() {
         skill::description(folded.as_bytes()).as_deref(),
         Some("Reads and extracts PDFs.\n")
     );
+    // Claude Code reads one that YAML or the specification doesn't take.
+    let odd = "\u{feff}---\ndescription: Use this: now\nallowed-tools: [Read]\n---\n# pdf\n";
+    assert_eq!(
+        skill::description(odd.as_bytes()).as_deref(),
+        Some("Use this: now")
+    );
+    assert_eq!(&odd[skill::body(odd.as_bytes())..], "# pdf\n");
+    // In one that the specification takes, it is the text that `find` gives.
+    for (value, text) in [("~", "~"), ("null", "null"), ("\"a:\tb\"", "a:\tb")] {
+        let file = format!("---\nname: pdf\ndescription: {value}\n---\n");
+        let found = skill::find("pdf", ["SKILL.md"], &[], |_| Ok(file.as_bytes())).unwrap();
+        assert_eq!(found[0].description, text);
+        assert_eq!(skill::description(file.as_bytes()).as_deref(), Some(text));
+    }
     for missing in [
         "# pdf\n",
         "---\nname: pdf\n---\n",
         "---\nname: pdf\ndescription: [a, b]\n---\n",
+        "---\nname: pdf\ndescription: ' '\n---\n",
         "---\nname: pdf\ndescription: unclosed",
         "",
     ] {

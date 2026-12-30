@@ -2632,6 +2632,15 @@ file's format, is an error that names the component's file, and the server if it
 is one. The same holds for a server that breaks the format of the file that an
 [`MCP`](#mcp) source is read from.
 
+- Under `AGENT claude`, a skill that breaks that specification gets a build
+  warning instead, which names the plugin, the skill, and what is wrong, and
+  `ap` installs the skill, because Claude Code loads it.
+- Such a skill stays an error when its plugin's name and its own take more than
+  255 characters together, because Claude Code doesn't load it then.
+- `ap` names such a skill as Claude Code does, with a `-` for each character but
+  a letter from A to Z in either case, a digit, `_`, and `-`: after its folder
+  when that is in a folder of skills, and otherwise after its `name` without a
+  leading `<plugin>:`, or after its folder when that leaves nothing.
 - A key twice in any one object of a plugin's manifest, hooks file, or MCP
   file, or of the file that an `MCP` source is read from, is an error that names
   the file and the key, even in an object that `ap` doesn't read.

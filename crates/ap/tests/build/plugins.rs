@@ -512,7 +512,7 @@ fn a_plugin_the_reader_rejects_fails_and_names_its_line_and_file() {
     let scratch = Scratch::new("plugin-rejected");
     let dir = scratch.project(
         "notes",
-        "AGENT claude\nOS minimal\nPLUGIN ./tools\nPLUGIN ./broken\n",
+        "AGENT codex:0.171.0\nOS minimal\nPLUGIN ./tools\nPLUGIN ./broken\n",
     );
     claude_plugin(&dir.join("tools"), Some("tools"));
     claude_plugin(&dir.join("broken"), Some("broken"));
@@ -535,6 +535,65 @@ fn a_plugin_the_reader_rejects_fails_and_names_its_line_and_file() {
         "{message}"
     );
     assert!(scratch.agents().list().unwrap().agents.is_empty());
+}
+
+// spec(PLUGIN): Under `AGENT claude`, a skill that breaks that specification gets a build warning instead, which names the plugin, the skill, and what is wrong, and `ap` installs the skill, because Claude Code loads it.
+// spec(PLUGIN): `ap` names such a skill as Claude Code does, with a `-` for each character but a letter from A to Z in either case, a digit, `_`, and `-`: after its folder when that is in a folder of skills, and otherwise after its `name` without a leading `<plugin>:`, or after its folder when that leaves nothing.
+#[test]
+fn a_skill_that_claude_code_loads_gets_a_warning_and_is_installed() {
+    let scratch = Scratch::new("plugin-loose-skill");
+    let agentfile = "AGENT claude\nOS minimal\nPLUGIN ./tools\nPLUGIN ./other\n";
+    let dir = scratch.project("notes", agentfile);
+    let (tools, other) = (dir.join("tools"), dir.join("other"));
+    claude_plugin(&tools, Some("tools"));
+    agent_plugin(&other, "other");
+    let write = |file: &Path, text: &str| {
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, text).unwrap();
+    };
+    let tool = "allowed-tools:\n  - Read\n  - mcp__gone__find\n";
+    let list = format!("---\nname: list\ndescription: d\n{tool}---\n");
+    write(&tools.join("skills/list/SKILL.md"), &list);
+    let moved = "---\nname: Moved Here\ndescription: d\n---\n";
+    write(&other.join("skills/a.b/SKILL.md"), moved);
+    let output = scratch.ap(&dir, &["build"]);
+    let message = stderr(&output);
+    assert_eq!(output.status.code(), Some(0), "{message}");
+    let list_file = tools.join("skills/list/SKILL.md");
+    let moved_file = other.join("skills/a.b/SKILL.md");
+    let warnings = [
+        format!(
+            "Agentfile:3: warning: {}: `allowed-tools` isn't text. `ap` installs the skill \
+             `list` of the plugin `tools`, because Claude Code loads it",
+            list_file.display()
+        ),
+        format!(
+            "Agentfile:4: warning: {}: `name` is `Moved Here`, but a name is 1 to 64 of the \
+             letters a to z, digits, and single hyphens, with no hyphen at either end. `ap` \
+             installs the skill `a-b` of the plugin `other`, because Claude Code loads it",
+            moved_file.display()
+        ),
+    ];
+    for warning in &warnings {
+        assert!(message.lines().any(|line| line == warning), "{message}");
+    }
+    // The tools that such a skill allows are read too.
+    assert!(message.contains("`mcp__gone__find`"), "{message}");
+    let own = plugin_files(
+        &scratch,
+        "notes",
+        "PLUGIN ./tools",
+        &format!("{CLAUDE_PLUGINS}/1"),
+    );
+    assert_eq!(file_text(&own, "skills/list/SKILL.md"), list);
+    let rendered = plugin_files(
+        &scratch,
+        "notes",
+        "PLUGIN ./other",
+        &format!("{CLAUDE_PLUGINS}/2"),
+    );
+    assert_eq!(file_text(&rendered, "skills/a-b/SKILL.md"), moved);
+    assert!(!rendered.contains_key("skills/a.b/SKILL.md"));
 }
 
 // spec(PLUGIN): In a plugin in the harness's own format, which `ap` installs as it is, a symlink at or above a file or folder where that format keeps a component by default, such as `hooks -> elsewhere`, or in such a folder, such as `skills/<name> -> elsewhere`, is an error that names it, because `ap` reads no component through a symlink.

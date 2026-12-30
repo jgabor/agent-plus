@@ -674,7 +674,7 @@ fn a_removed_file_that_is_open_shows_the_mode_the_other_server_gave_it() {
     for (node, inode, size) in open {
         assert_eq!(mode_of(&mut one, node), S_IFREG | 0o600, "{node}");
         assert_eq!(one.inode(node), inode);
-        assert_eq!(size_of(&mut one, node, None), Ok(size));
+        assert_eq!(one.size(node, None), Ok(size));
     }
 }
 

@@ -202,7 +202,7 @@ fn a_shared_file_you_replaced_is_stale_until_the_next_run() {
     assert_eq!(guest.setattr(hello, FATTR_SIZE, 0, 0), ESTALE);
     // What was open still shows, reads, and locks the file it opened, and
     // nothing is pending. A `stat` or an `fstat` names no handle.
-    assert_eq!(size_of(&mut guest, hello, None), Ok(INSIDE.len() as u64));
+    assert_eq!(guest.size(hello, None), Ok(INSIDE.len() as u64));
     assert_eq!(guest.read(READ, reader, 0, 64), (0, INSIDE.to_vec()));
     assert_eq!(guest.lock(SETLK, reader, 7, F_RDLCK, 0).0, 0);
     assert!(host_locked(&opened, libc::F_WRLCK as i16));
@@ -953,8 +953,8 @@ fn a_file_open_for_reading_is_the_one_it_opened_once_you_replace_or_remove_it() 
     let reader = guest.open(hello, 0).unwrap();
     let is_opened = |guest: &mut Guest| {
         let size = Ok(INSIDE.len() as u64);
-        assert_eq!(size_of(guest, hello, Some(reader)), size);
-        assert_eq!(size_of(guest, hello, None), size);
+        assert_eq!(guest.size(hello, Some(reader)), size);
+        assert_eq!(guest.size(hello, None), size);
         assert_eq!(guest.read(READ, reader, 0, 64), (0, INSIDE.to_vec()));
         for change in [FATTR_MODE, FATTR_MTIME] {
             assert_ne!(guest.setattr(hello, change, 0, 0o600), 0);
@@ -975,7 +975,7 @@ fn a_file_open_for_reading_is_the_one_it_opened_once_you_replace_or_remove_it() 
     }
     let new = guest.walk("hello.txt").unwrap();
     assert_ne!(new, hello);
-    assert_eq!(size_of(&mut guest, new, None), Ok(3));
+    assert_eq!(guest.size(new, None), Ok(3));
     assert_eq!(guest.read_file("hello.txt").unwrap(), b"new");
     is_opened(&mut guest);
     assert!(records(&pending).is_empty());
@@ -986,9 +986,9 @@ fn a_file_open_for_reading_is_the_one_it_opened_once_you_replace_or_remove_it() 
     is_opened(&mut guest);
     guest.release(reader);
     guest.call(FORGET, hello, &1u64.to_le_bytes());
-    assert_eq!(size_of(&mut guest, hello, None), Err(ESTALE));
+    assert_eq!(guest.size(hello, None), Err(ESTALE));
     assert_eq!(guest.walk("hello.txt"), Ok(new));
-    assert_eq!(size_of(&mut guest, new, None), Ok(11));
+    assert_eq!(guest.size(new, None), Ok(11));
 }
 
 // spec(SHARE): In a copy-on-write share, `fstat` on a file that the agent has open still describes that file, after the agent removes it or renames another over it.
@@ -1008,7 +1008,7 @@ fn a_file_the_agent_has_open_is_still_described_once_it_removes_or_replaces_it()
     let third = guest.open(read, 0).unwrap();
     let dir = guest.walk("dir").unwrap();
     let open = [(made, first), (changed, second), (read, third)];
-    let sizes = open.map(|(node, _)| size_of(&mut guest, node, None).unwrap());
+    let sizes = open.map(|(node, _)| guest.size(node, None).unwrap());
     assert_eq!(sizes[..2], [9, 31]);
 
     assert_eq!(guest.remove(UNLINK, 1, b"made"), 0);
@@ -1017,17 +1017,17 @@ fn a_file_the_agent_has_open_is_still_described_once_it_removes_or_replaces_it()
     assert_eq!(guest.remove(UNLINK, dir, b"nested.txt"), 0);
     // The size is the file's own, by itself or by any handle on it.
     for ((node, handle), size) in open.into_iter().zip(sizes) {
-        assert_eq!(size_of(&mut guest, node, None), Ok(size));
-        assert_eq!(size_of(&mut guest, node, Some(handle)), Ok(size));
+        assert_eq!(guest.size(node, None), Ok(size));
+        assert_eq!(guest.size(node, Some(handle)), Ok(size));
     }
     // It follows a write, and what is at the name now is another file.
     guest.write(first, 9, b", still").unwrap();
-    assert_eq!(size_of(&mut guest, made, None), Ok(16));
+    assert_eq!(guest.size(made, None), Ok(16));
     let new = guest.walk("hello.txt").unwrap();
-    assert_eq!(size_of(&mut guest, new, None), Ok(0));
+    assert_eq!(guest.size(new, None), Ok(0));
     // Once nothing has it open, nothing describes it.
     guest.release(first);
-    assert_eq!(size_of(&mut guest, made, None), Err(ENOENT));
+    assert_eq!(guest.size(made, None), Err(ENOENT));
 }
 
 // spec(SHARE): In a copy-on-write share, the agent can still change the mode and times of a file that it made or changed, and has open, after it removes that file or renames another over it.
@@ -1123,7 +1123,7 @@ fn a_directory_in_use_is_still_described_once_the_agent_removes_or_replaces_it()
         assert_eq!(seen(&mut guest, node), before);
         assert_eq!(links_of(&mut guest, node), 0);
     }
-    assert!(size_of(&mut guest, made, Some(handle)).is_ok());
+    assert!(guest.size(made, Some(handle)).is_ok());
     assert_ne!(guest.inode(again), before[0].1);
     assert_ne!(links_of(&mut guest, again), 0);
     // Nothing is in it any more, and nothing can be made there.
@@ -1131,7 +1131,7 @@ fn a_directory_in_use_is_still_described_once_the_agent_removes_or_replaces_it()
     assert_eq!(guest.mkdir(made, b"new"), Err(ENOENT));
     // Once nothing uses it, nothing describes it.
     guest.call(FORGET, made, &1u64.to_le_bytes());
-    assert_eq!(size_of(&mut guest, made, None), Err(ESTALE));
+    assert_eq!(guest.size(made, None), Err(ESTALE));
 }
 
 #[test]
@@ -1155,7 +1155,7 @@ fn an_open_for_writing_that_races_your_replacement_of_a_file_it_reads_copies_not
     let new = guest.walk("hello.txt").unwrap();
     let writer = guest.open(new, O_RDWR).unwrap();
     assert_eq!(guest.read(READ, writer, 0, 64), (0, b"new".to_vec()));
-    assert_eq!(size_of(&mut guest, new, Some(writer)), Ok(3));
+    assert_eq!(guest.size(new, Some(writer)), Ok(3));
     assert_eq!(guest.read(READ, reader, 0, 64), (0, INSIDE.to_vec()));
 }
 
@@ -1192,12 +1192,12 @@ fn a_file_the_agent_puts_where_you_removed_one_it_reads_is_another_file() {
     fs::remove_file(tree.root.join("hello.txt")).unwrap();
     let (made, _) = guest.create(1, b"hello.txt", 0).unwrap();
     assert_ne!(made, hello);
-    assert_eq!(size_of(&mut guest, made, None), Ok(0));
+    assert_eq!(guest.size(made, None), Ok(0));
     let size = Ok(INSIDE.len() as u64);
-    assert_eq!(size_of(&mut guest, hello, None), size);
+    assert_eq!(guest.size(hello, None), size);
     // Once nothing has it open, no name leads to it.
     guest.release(reader);
-    assert_eq!(size_of(&mut guest, hello, None), Err(ESTALE));
+    assert_eq!(guest.size(hello, None), Err(ESTALE));
 }
 
 #[test]

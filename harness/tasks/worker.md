@@ -56,10 +56,10 @@ search to load any T3 Code tool below that isn't already available.
    script it changes, before the review. It runs the step and the steps it
    needs, and exits 1 unless the step passes, so fix the change until it does.
    A step that spends money, or needs one that does, is skipped and exits 1,
-   and the merge sequence skips it too, so go on. On a Mac, do the same for
-   steps 1 to 6, which pass on macOS so far, and skip the later ones. Note each
-   changed step, whether or not it ran on the Mac, as an outstanding Linux check
-   in the PR body and status comment.
+   and the merge sequence skips it too, so go on. On a Mac, run `cargo xtask
+   journey <step>` for each changed step from 1 to 6, which pass on macOS so
+   far, and skip the later ones. Note each changed step, whether or not it ran
+   on the Mac, as an outstanding Linux check in the PR body and status comment.
 
    A command under `cargo xtask run` on the Linux machine that a bench has
    waited 5 minutes for pauses until the bench ends, which takes about a

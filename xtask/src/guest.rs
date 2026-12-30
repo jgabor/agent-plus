@@ -2,8 +2,8 @@
 //! so its init can't be the Mac's own file. The Mac's build reads the file
 //! that `AP_GUEST` names, so it needs no build script.
 
-use crate::Problem;
 use crate::workspace::{self, Package, no_cargo};
+use crate::{Problem, lock};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -72,13 +72,14 @@ fn named<'a>(arguments: &[&'a str]) -> Vec<&'a str> {
 
 /// Builds the guest's `ap` for `command`, which builds the Mac's, and packs
 /// it. Returns the packed file, or `None` if it doesn't compile.
-pub fn build(root: &Path, target: &Path, command: &[&str]) -> Result<Option<PathBuf>, Problem> {
+pub fn build(root: &Path, command: &[&str]) -> Result<Option<PathBuf>, Problem> {
+    let target = lock::target(root);
     let passed: Vec<&str> = own(command)
         .iter()
         .copied()
         .filter(|argument| PASSED.contains(argument))
         .collect();
-    build_packed(root, target, &passed, false)
+    build_packed(root, &target, &passed, false)
 }
 
 /// Builds the guest's `ap` into `target` with `flags` and packs it beside

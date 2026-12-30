@@ -505,24 +505,34 @@ fn read_milestone(
 /// to it, and signs the host binary ad hoc when [`MACOS_ENTITLEMENTS`] exists
 /// in `root`.
 pub fn build_ap(root: &Path, target: &Path) -> Result<PathBuf, Problem> {
-    if cfg!(target_os = "macos") {
-        build_ap_macos(root, target).map(|(binary, _)| binary)
-    } else {
-        build_release(root, target, "ap", Some(STATIC_TARGET), None, None)
-    }
+    build_ap_with_guest(root, target).map(|(binary, _)| binary)
 }
 
-/// Builds the guest's `ap` and the host's `ap` on macOS, returning both
-/// `(host_ap, packed_guest)`.
-fn build_ap_macos(root: &Path, target: &Path) -> Result<(PathBuf, PathBuf), Problem> {
-    let packed = guest::build_packed(root, target, &["--release", "--locked"], true)?
-        .ok_or_else(|| Problem("`cargo build --release --package ap` failed".to_string()))?;
+/// Builds a statically linked `ap` for [`STATIC_TARGET`], for release archives
+/// that target Linux x86_64 regardless of the host.
+pub fn build_static_ap(root: &Path, target: &Path) -> Result<PathBuf, Problem> {
+    build_release(root, target, "ap", Some(STATIC_TARGET), None, None)
+}
+
+/// Builds `ap` for release on this host, returning the host binary and (on
+/// macOS) the packed guest binary passed to it in `AP_GUEST`.
+fn build_ap_with_guest(root: &Path, target: &Path) -> Result<(PathBuf, Option<PathBuf>), Problem> {
+    if !cfg!(target_os = "macos") {
+        return Ok((build_static_ap(root, target)?, None));
+    }
+    let packed =
+        guest::build_packed(root, target, &["--release", "--locked"], true)?.ok_or_else(|| {
+            Problem(format!(
+                "`cargo build --release --package ap --target {}` failed",
+                guest::TARGET
+            ))
+        })?;
     let binary = build_release(root, target, "ap", None, Some("ap"), Some(&packed))?;
     let entitlements = root.join(MACOS_ENTITLEMENTS);
     if entitlements.is_file() {
         sign_macos(&binary, &entitlements)?;
     }
-    Ok((binary, packed))
+    Ok((binary, Some(packed)))
 }
 
 /// Builds the release binary of `package` with `CC=false` and `CXX=false`.
@@ -628,13 +638,25 @@ fn sign_macos(binary: &Path, entitlements: &Path) -> Result<(), Problem> {
 /// Builds the fake harness for release, statically linked for this host's
 /// guest architecture, or `None` if the workspace has no such package.
 pub fn build_fake_harness(root: &Path, target: &Path) -> Result<Option<PathBuf>, Problem> {
+    build_if_present(root, target, FAKE_HARNESS, Some(GUEST_TARGET), None)
+}
+
+/// Builds `package` as [`build_release`] does, or `None` if the workspace has
+/// no such package.
+fn build_if_present(
+    root: &Path,
+    target: &Path,
+    package: &str,
+    triple: Option<&str>,
+    guest: Option<&Path>,
+) -> Result<Option<PathBuf>, Problem> {
     if !workspace::packages(root)?
         .iter()
-        .any(|known| known.name == FAKE_HARNESS)
+        .any(|known| known.name == package)
     {
         return Ok(None);
     }
-    build_release(root, target, FAKE_HARNESS, Some(GUEST_TARGET), None, None).map(Some)
+    build_release(root, target, package, triple, None, guest).map(Some)
 }
 
 /// Builds `ap` for release, and each of [`FAKES`] that the workspace has,
@@ -643,26 +665,19 @@ pub fn build_fake_harness(root: &Path, target: &Path) -> Result<Option<PathBuf>,
 /// client on your host.
 fn install(root: &Path, journey: &Path) -> Result<PathBuf, Problem> {
     let target = root.join("target");
-    let (built, guest) = if cfg!(target_os = "macos") {
-        let (built, packed) = build_ap_macos(root, &target)?;
-        (built, Some(packed))
-    } else {
-        (build_ap(root, &target)?, None)
-    };
-    let packages = workspace::packages(root)?;
+    let (built, guest) = build_ap_with_guest(root, &target)?;
     let mut fakes = Vec::new();
     for package in FAKES {
-        if !packages.iter().any(|known| known.name == package) {
-            continue;
-        }
-        let fake = if package == FAKE_HARNESS {
-            build_release(root, &target, package, Some(GUEST_TARGET), None, None)?
+        let (triple, guest_env) = if package == FAKE_HARNESS {
+            (Some(GUEST_TARGET), None)
         } else if cfg!(target_os = "macos") {
-            build_release(root, &target, package, None, None, guest.as_deref())?
+            (None, guest.as_deref())
         } else {
-            build_release(root, &target, package, Some(STATIC_TARGET), None, None)?
+            (Some(STATIC_TARGET), None)
         };
-        fakes.push((fake, package));
+        if let Some(fake) = build_if_present(root, &target, package, triple, guest_env)? {
+            fakes.push((fake, package));
+        }
     }
     let problem = |e: io::Error| Problem(format!("couldn't prepare {}: {e}", journey.display()));
     if journey.exists() {

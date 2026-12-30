@@ -1054,7 +1054,7 @@ pub fn run(command: &[&str]) -> Result<Verdict, Problem> {
     testrun::scratch_home(&root, &mut child)?;
     let _giving_way = hold.give_way()?;
     if cfg!(target_os = "macos") && guest::is_built_by(&root, command)? {
-        let Some(guest) = guest::build(&root, &target(&root), command)? else {
+        let Some(guest) = guest::build(&root, command)? else {
             return Ok(Verdict::Fail);
         };
         child.env(guest::VARIABLE, guest);

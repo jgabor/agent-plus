@@ -11,7 +11,8 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-/// The host whose archive this builds, which [`journey::build_ap`] builds for.
+/// The host whose archive this builds, which [`journey::build_static_ap`]
+/// builds for.
 const LINUX: &str = journey::STATIC_TARGET;
 /// The license that a crate can leave to the archive's own copy, because its
 /// text is the same for everyone.
@@ -53,7 +54,7 @@ pub fn run(tag: Option<&str>) -> Result<Verdict, Problem> {
 
     let _hold = lock::testing(&root)?;
     let target = lock::target(&root);
-    let ap = journey::build_ap(&root, &target)?;
+    let ap = journey::build_static_ap(&root, &target)?;
     let archive = pack(
         &root,
         &target.join("dist"),

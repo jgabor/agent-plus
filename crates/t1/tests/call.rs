@@ -24,6 +24,7 @@ use t1::os;
 use t1::report::{array, seen, string};
 use t1::scratch::Scratch;
 use t1::server::{self, answered, refused, start, start_agent, turn};
+use t1::started::wait_until;
 
 /// How long each `ap` that the check runs may take, `ap acp` too, which
 /// runs for the whole check: a guard against a hang, far past the slowest
@@ -446,16 +447,14 @@ until [[ -e /tmp/give-up ]]; do sleep 0.1; done
         assert_eq!(called.status.code(), Some(0), "{called:?}");
         run
     });
-    // Nothing else stops it: a turn that ends leaves its run open.
-    let deadline = Instant::now() + LINE_WAIT;
-    while !runs_of(&scratch, "helper").is_empty() {
-        assert!(Instant::now() < deadline, "run {run} goes on");
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "polls for the condition it waits for"
-        )]
-        thread::sleep(Duration::from_millis(100));
-    }
+    // Nothing else stops it: a turn that ends leaves its run open. No answer
+    // says that it stopped, and `ap ps -a` can list it as ended just before
+    // its `ap run` records its status, with `?` in its place.
+    let recorded = || {
+        let status = ended(&scratch, &run);
+        status[0] == "exited" && status[1] != "?"
+    };
+    wait_until(recorded, &format!("no exit status of run {run} came"));
     assert_eq!(ended(&scratch, &run), ["exited", "143"]);
 
     client.hang_up();

@@ -3,11 +3,15 @@
 //! `ap` with a home of its own, a `PATH` that holds nothing, and no VM.
 
 mod common;
+#[path = "../../git/tests/plant/mod.rs"]
+#[allow(dead_code, reason = "the tests here plant only packs")]
+mod plant;
 
 use std::fs;
 use std::io::{self, Write};
 use std::net::TcpListener;
 use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
 use std::process::Stdio;
 use std::str::FromStr;
 
@@ -813,7 +817,7 @@ fn a_skill_past_the_size_that_claude_code_never_loads_gets_the_build_s_warning()
 }
 
 /// Claude Code names a skill by its `name`, and not by its folder, when it is
-/// the plugin itself, or in a folder that `plugin.json` names. The skills of
+/// the plugin itself, or in a folder that `plugin.json` names. Two skills of
 /// `both` differ only in their names, so the pack holds one as a delta.
 // spec(ap check): **Contract.** Each error and warning that `ap build` gives for the Agentfile, its lockfile, and the files its lines name, in the same words, found without building, for what `ap check` can read.
 // spec(ap check): A file past the size that `ap lint` reads gets what `ap lint` gives it, and no contract finding, except `ap build`'s warning of a skill that the harness never loads because its `SKILL.md` is too long.
@@ -826,6 +830,15 @@ fn a_plugin_s_own_skill_past_the_size_has_the_name_that_the_build_gives_it() {
     let deploy = deploy.replace('#', &"#".repeat((64 << 10) - deploy.len() + 1));
     let deploy = padded(deploy, MAX_FILE + 1);
     let (first, second) = (of("first"), of("second"));
+    // The 64 KiB end after the hyphens of a line that starts with them, or a
+    // byte before that, and never close the front matter.
+    let unclosed = |end: usize| {
+        let start = "---\nname: unclosed\n#";
+        let text = format!("{start}{}\n---x\n", "#".repeat(end - start.len() - 4));
+        assert_eq!(&text[end - 3..=end], "---x");
+        padded(text, MAX_FILE + 1)
+    };
+    let (cut, cutter) = (unclosed(64 << 10), unclosed((64 << 10) - 1));
     let files = [
         (
             "folder/.claude-plugin/plugin.json",
@@ -834,8 +847,10 @@ fn a_plugin_s_own_skill_past_the_size_has_the_name_that_the_build_gives_it() {
         ("folder/SKILL.md", &*deploy),
         (
             "both/.claude-plugin/plugin.json",
-            "{\"name\":\"tools\",\"skills\":[\"./one\",\"./two\"]}\n",
+            "{\"name\":\"tools\",\"skills\":[\"./cut\",\"./cutter\",\"./one\",\"./two\"]}\n",
         ),
+        ("both/cut/SKILL.md", &cut),
+        ("both/cutter/SKILL.md", &cutter),
         ("both/one/SKILL.md", &first),
         ("both/two/SKILL.md", &second),
     ];
@@ -858,7 +873,12 @@ fn a_plugin_s_own_skill_past_the_size_has_the_name_that_the_build_gives_it() {
         ("folder", &[("SKILL.md", "deploy")][..]),
         (
             "both",
-            &[("one/SKILL.md", "first"), ("two/SKILL.md", "second")],
+            &[
+                ("cut/SKILL.md", "cut"),
+                ("cutter/SKILL.md", "cutter"),
+                ("one/SKILL.md", "first"),
+                ("two/SKILL.md", "second"),
+            ],
         ),
     ] {
         for (line, at) in [
@@ -891,6 +911,62 @@ fn a_plugin_s_own_skill_past_the_size_has_the_name_that_the_build_gives_it() {
     assert_eq!(check, printed(&scratch.ap(&["lint"]), 0));
     assert_eq!(check.len(), 1, "{check:?}");
     assert!(check[0].contains("skill-size: "), "{check:?}");
+}
+
+/// The start of the `SKILL.md` is one byte copied 65,537 times, by a delta at the
+/// end of 100 more that each copy that byte, so a small pack could take
+/// minutes to read.
+// spec(ap lint): What `ap lint` can't read as above gets a warning whose message starts with `not checked:` and says why.
+#[test]
+fn a_skill_in_a_chain_of_too_many_parts_is_not_checked() {
+    const PARTS: usize = (64 << 10) + 1;
+    let scratch = Scratch::new("parts");
+    let url = "https://github.com/skillful/parts";
+    let manifest = ("plugin.json", "{\"name\":\"tools\"}\n");
+    let commit = &cached(&scratch, url, &[&[manifest]], false)[0];
+    let git = scratch.home().join(".cache/ap/git");
+    let bare = git.join(commit);
+    let id = |n: u8| git::Id([n; 20]);
+    let one = [plant::delta_header(1, 1), vec![0x90, 1]].concat();
+    let skill = [
+        plant::delta_header(1, MAX_FILE + 1),
+        [0x90, 1].repeat(PARTS),
+    ]
+    .concat();
+    let mut entries = vec![(id(0), plant::whole(3, b"a"))];
+    for n in 1..=100 {
+        entries.push((id(n), plant::ref_delta(&id(n - 1), &one)));
+    }
+    entries.push((id(101), plant::ref_delta(&id(100), &skill)));
+    let planted = scratch.root.join("planted");
+    plant::plant_pack(&planted, &entries);
+    for name in ["pack-planted.pack", "pack-planted.idx"] {
+        let pack = Path::new("objects/pack").join(name);
+        fs::rename(planted.join(".git").join(&pack), bare.join(&pack)).unwrap();
+    }
+    let blob = repo::run(&bare, &["rev-parse", "HEAD:plugin.json"]);
+    let hold =
+        |mode: &str, kind: &str, id: &str, name: &str| format!("{mode} {kind} {id}\t{name}\n");
+    let manifests = hold("100644", "blob", &blob, "plugin.json");
+    let manifests = repo::run_with(&bare, &["mktree"], manifests.as_bytes());
+    let top = [
+        hold("040000", "tree", &manifests, ".claude-plugin"),
+        hold("100644", "blob", &id(101).to_string(), "SKILL.md"),
+    ]
+    .concat();
+    let top = repo::run_with(&bare, &["mktree"], top.as_bytes());
+    let commit = repo::run(&bare, &["commit-tree", &top, "-m", "parts"]);
+    fs::rename(&bare, git.join(&commit)).unwrap();
+    let lock = format!("LOCK 1\nSOURCE {url} main refs/heads/main {commit}\n");
+    let agentfile = "AGENT claude\n\nPLUGIN skillful/parts@main\n";
+    scratch.write(&[("Agentfile", agentfile), ("Agentfile.lock", &lock)]);
+    for command in ["lint", "check"] {
+        let expected = format!(
+            "Agentfile:3: warning: not checked: an object in {url} is over 1 MiB, the most that \
+             `ap lint` reads"
+        );
+        assert_eq!(printed(&scratch.ap(&[command]), 0), [expected], "{command}");
+    }
 }
 
 // spec(ap check): It never does what `ap lint` never does, and never reads what `ap lint` never reads, such as a secret's value.

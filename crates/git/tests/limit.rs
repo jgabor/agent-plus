@@ -189,7 +189,7 @@ fn the_start_of_a_chain_that_copies_too_many_parts_is_refused() {
     let repo = Repository::at(root.join(".git"));
     let start = repo.object_start(&id(101), START).unwrap().unwrap();
     assert!(start.data == vec![b'a'; START]);
-    let why = "has a delta chain that copies too many parts";
+    let why = "has a delta chain whose count of parts is larger than the limit";
     assert_corrupt_as(repo.object_start(&id(102), START), why);
 }
 

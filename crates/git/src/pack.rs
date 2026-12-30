@@ -125,10 +125,10 @@ type Wanted = BinaryHeap<Reverse<(usize, usize, usize)>>;
 
 /// The most parts that [`Opened::start`] looks for, over all the entries of a
 /// chain. The deltas of a small pack can cut what it reads into single bytes,
-/// and then each entry beneath them takes as long as one of 64 KiB. Git copies
-/// at least 4 bytes at a time, and makes a chain of at most 50 deltas unless it
-/// is told to, so this is more than twice what 64 KiB takes there.
-const MAX_PARTS: usize = 1 << 21;
+/// and then each entry beneath them takes as long as one of 64 KiB. Git makes a
+/// chain of at most 50 deltas unless it is told to, so this is enough for any
+/// 64 KiB in one, even cut like that.
+const MAX_PARTS: usize = 1 << 22;
 
 /// Gives `found` each part of `wanted` that is in the `len` bytes from `at`,
 /// and leaves the rest: where it is in them, where it goes, and how long it
@@ -552,7 +552,8 @@ impl Opened<'_> {
             }
             parts += wanted.len();
             if parts > MAX_PARTS {
-                return Err(self.bad("has a delta chain that copies too many parts"));
+                let why = "has a delta chain whose count of parts is larger than the limit";
+                return Err(self.bad(why));
             }
             let (entry, size, at) = self.entry(offset)?;
             total.take(size)?;

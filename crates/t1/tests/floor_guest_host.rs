@@ -45,9 +45,6 @@
 //! desktop has. That machine shares its screen, as `ap run --gui` does, and
 //! the host reads what the VMM said changed as the window does, once the
 //! machine has ended, so a change off the screen is refused there.
-//!
-//! Its tests read the whole tree, because they build guest programs with
-//! cargo.
 
 #![cfg(target_os = "linux")]
 
@@ -83,7 +80,7 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use std::{mem, ptr, thread};
 use store::{Runs, TranscriptMark};
-use t1::{guest_binary, kernel};
+use t1::{guest_binary, kernel, target};
 use vmm::deadline::Deadline;
 use vmm::gpu::{SHARED_BYTES, Shared};
 use vmm::initramfs::Entry;
@@ -2443,8 +2440,8 @@ fn wait_or_kill(mut owner: Child) -> ExitStatus {
 }
 
 fn check(label: &str, vmm: Vmm) -> Result<(), String> {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../target/floor-guest-host")
+    let root = target::directory()
+        .join("floor-guest-host")
         .join(format!("{label}-{}", std::process::id()));
     fs::create_dir_all(&root).unwrap();
     let root = root.canonicalize().unwrap();
@@ -3069,7 +3066,7 @@ fn the_scan_searches_for_the_users_home_whatever_home_names() {
         return;
     }
     let home = user_home().expect("the user has a home in passwd");
-    let elsewhere = Path::new(env!("CARGO_TARGET_TMPDIR"));
+    let elsewhere = target::tmp();
     assert_ne!(home, elsewhere.as_os_str());
     let status = Command::new(env::current_exe().unwrap())
         .args([NAME, "--exact"])

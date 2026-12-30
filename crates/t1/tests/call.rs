@@ -6,9 +6,6 @@
 //! also calls them from inside a run with `ap exec`, as any code in the
 //! agent can, which is how a called run calls, and how two calls go on at
 //! once.
-//!
-//! Its tests read the whole tree, because they build guest programs with
-//! cargo.
 
 #![cfg(target_os = "linux")]
 
@@ -37,7 +34,7 @@ const TOKEN: &str = "a token from the first run's ap";
 
 fn scratch(test: &str) -> Scratch {
     let name = format!("call-{test}");
-    Scratch::new(env!("CARGO_TARGET_TMPDIR"), &name, os::put, TIMEOUT)
+    Scratch::new(&name, os::put, TIMEOUT)
 }
 
 /// An agent of the fake harness that reaches nothing, with `more` after.

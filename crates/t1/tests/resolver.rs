@@ -3,21 +3,19 @@
 //! under `NETWORK -`, and looks names up from inside the guest with
 //! `ap exec`.
 //!
-//! It runs in a user, network, and mount namespace of its own, where the
-//! host has only a loopback interface, and its resolver configuration names
-//! the loopback's DNS port, where the check listens. So a name that `ap`
-//! looks up through the host's resolver reaches the check on any host, and
-//! no answer can come from anywhere but `ap`.
-//!
-//! Its tests read the whole tree, because they build guest programs with
-//! cargo.
+//! It runs in a user and network namespace of its own, where the host has only
+//! a loopback interface, which takes the address of each server that the
+//! host's resolver configuration names, and the check listens there. So a name
+//! that `ap` looks up through the host's resolver reaches the check on any
+//! host, and no answer can come from anywhere but `ap`.
 
 #![cfg(target_os = "linux")]
 
+use std::collections::BTreeSet;
 use std::env;
 use std::fs;
 use std::io::{BufRead, BufReader, ErrorKind};
-use std::net::{Ipv4Addr, TcpListener, UdpSocket};
+use std::net::{IpAddr, Ipv4Addr, TcpListener, UdpSocket};
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::Duration;
@@ -79,12 +77,12 @@ fn the_guest_s_only_resolver_is_ap() {
         inside(&Scratch::open(Path::new(&root), TIMEOUT));
         return;
     }
-    let scratch = Scratch::new(env!("CARGO_TARGET_TMPDIR"), "resolver", os::put, TIMEOUT);
+    let scratch = Scratch::new("resolver", os::put, TIMEOUT);
     scratch.build("resolving", AGENTFILE);
     // The namespace can't build `ap`, so it runs this copy.
     fs::copy(guest_binary::ap(), scratch.root.join("ap")).unwrap();
     let output = Command::new("unshare")
-        .args(["--user", "--map-root-user", "--net", "--mount"])
+        .args(["--user", "--map-root-user", "--net"])
         .arg(env::current_exe().unwrap())
         .args([TEST, "--exact", "--nocapture", "--test-threads=1"])
         .env(INSIDE_VARIABLE, &scratch.root)
@@ -99,6 +97,19 @@ fn the_guest_s_only_resolver_is_ap() {
     assert!(output.status.success(), "{:?}", output.status);
 }
 
+/// The servers that the host's resolver asks, as musl reads them from
+/// `/etc/resolv.conf`: this host's own when the file names none.
+fn nameservers() -> BTreeSet<IpAddr> {
+    let configuration = fs::read_to_string("/etc/resolv.conf").unwrap_or_default();
+    let named: BTreeSet<IpAddr> = (configuration.lines())
+        .filter_map(|line| line.strip_prefix("nameserver")?.trim().parse().ok())
+        .collect();
+    match named.is_empty() {
+        true => BTreeSet::from([Ipv4Addr::LOCALHOST.into()]),
+        false => named,
+    }
+}
+
 /// The check, in the namespace, on the agent that `scratch` built.
 fn inside(scratch: &Scratch) {
     let up = Command::new("ip")
@@ -106,24 +117,21 @@ fn inside(scratch: &Scratch) {
         .status()
         .unwrap();
     assert!(up.success(), "{up:?}");
-    let resolv = scratch.root.join("resolv.conf");
-    fs::write(&resolv, "nameserver 127.0.0.1\nnameserver ::1\n").unwrap();
-    let mounted = Command::new("mount")
-        .arg("--bind")
-        .args([resolv.as_path(), Path::new("/etc/resolv.conf")])
-        .status()
-        .unwrap();
-    assert!(mounted.success(), "{mounted:?}");
-    // The host's loopback listens for DNS, on both families and both
-    // transports, as a resolver on the host would.
-    let udp = [
-        UdpSocket::bind("127.0.0.1:53").unwrap(),
-        UdpSocket::bind("[::1]:53").unwrap(),
-    ];
-    let tcp = [
-        TcpListener::bind("127.0.0.1:53").unwrap(),
-        TcpListener::bind("[::1]:53").unwrap(),
-    ];
+    // The host's servers listen for DNS here, on both transports.
+    let servers = nameservers();
+    for server in servers.iter().filter(|server| !server.is_loopback()) {
+        let added = Command::new("ip")
+            .args(["addr", "add", &server.to_string(), "dev", "lo"])
+            .status()
+            .unwrap();
+        assert!(added.success(), "{server}: {added:?}");
+    }
+    let udp: Vec<_> = (servers.iter())
+        .map(|server| UdpSocket::bind((*server, 53)).unwrap())
+        .collect();
+    let tcp: Vec<_> = (servers.iter())
+        .map(|server| TcpListener::bind((*server, 53)).unwrap())
+        .collect();
     for socket in &udp {
         socket.set_nonblocking(true).unwrap();
     }

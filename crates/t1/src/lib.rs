@@ -1,5 +1,7 @@
 //! Every check that needs `/dev/kvm` lives in this package, so that T0 can
 //! leave them out.
+//!
+//! Its tests read `crates/t1/`.
 
 use std::io::{self, ErrorKind};
 #[cfg(target_os = "linux")]
@@ -26,6 +28,7 @@ pub mod scratch;
 #[cfg(not(target_env = "musl"))]
 pub mod server;
 pub mod started;
+pub mod target;
 pub mod upstream;
 
 /// Holds the one VM that a process can have on macOS, until it drops, so that

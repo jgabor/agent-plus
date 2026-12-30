@@ -1,9 +1,6 @@
 //! `ap run` itself: a static `ap` builds an agent whose harness is the fake
 //! one, then boots it, headless or in a terminal, and reads what the harness
 //! saw.
-//!
-//! Its tests read the whole tree, because they build guest programs with
-//! cargo.
 
 #![cfg(target_os = "linux")]
 
@@ -52,12 +49,7 @@ const STATUS: i32 = 3;
 
 /// A scratch home for the test `test`.
 fn scratch(test: &str) -> Scratch {
-    Scratch::new(
-        env!("CARGO_TARGET_TMPDIR"),
-        &format!("run-{test}"),
-        os::put,
-        TIMEOUT,
-    )
+    Scratch::new(&format!("run-{test}"), os::put, TIMEOUT)
 }
 
 /// How these checks run the agents a [`Scratch`] builds.

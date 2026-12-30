@@ -9,8 +9,8 @@
 //! The last check confines a process as the network process confines
 //! itself when it may connect, and makes one attempt in it.
 //!
-//! Its tests read the whole tree, because they build guest programs with
-//! cargo.
+//! Its tests read the whole tree, because one mounts files over the host's
+//! resolver configuration, which `confine` can't allow.
 
 #![cfg(target_os = "linux")]
 
@@ -32,7 +32,7 @@ use std::time::{Duration, Instant};
 use guest::net;
 use t1::scratch::{Run, Scratch};
 use t1::started::{Started, descendants};
-use t1::{guest_binary, one_port, os, outward_address, running, upstream};
+use t1::{guest_binary, one_port, os, outward_address, running, target, upstream};
 
 /// How long `ap` may take before `timeout` stops it, and the VM it holds
 /// with it.
@@ -44,12 +44,7 @@ const NAMES_TEST: &str = "a_run_keeps_resolving_after_the_host_s_resolver_config
 
 /// A scratch home for the test `test`.
 fn scratch(test: &str) -> Scratch {
-    Scratch::new(
-        env!("CARGO_TARGET_TMPDIR"),
-        &format!("connects-{test}"),
-        os::put,
-        TIMEOUT,
-    )
+    Scratch::new(&format!("connects-{test}"), os::put, TIMEOUT)
 }
 
 /// A Claude Code agent with the `NETWORK` lines of `network`, whose fake
@@ -1464,8 +1459,7 @@ fn attempt(
 
 #[test]
 fn a_network_process_that_may_connect_still_can_t_start_a_process_or_open_a_file() {
-    let directory =
-        Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("connects-confined-{}", process::id()));
+    let directory = target::tmp().join(format!("connects-confined-{}", process::id()));
     let _ = fs::remove_dir_all(&directory);
     fs::create_dir_all(&directory).unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();

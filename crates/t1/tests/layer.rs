@@ -1,7 +1,4 @@
 //! Mounts a stored layer in a real guest, from a read-only virtio-blk disk.
-//!
-//! Its tests read the whole tree, because they build guest programs with
-//! cargo.
 
 #![cfg(target_os = "linux")]
 
@@ -12,7 +9,7 @@ use std::path::Path;
 use std::process;
 use std::time::Duration;
 use store::Layers;
-use t1::{guest_binary, kernel};
+use t1::{guest_binary, kernel, target};
 use vmm::block::Block;
 use vmm::boot::Device;
 use vmm::initramfs::{self, Entry};
@@ -80,7 +77,7 @@ fn layer() -> Vec<u8> {
 
 #[test]
 fn the_guest_mounts_a_stored_layer_read_only_as_erofs() {
-    let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("layer-{}", process::id()));
+    let root = target::tmp().join(format!("layer-{}", process::id()));
     let _ = fs::remove_dir_all(&root);
     let layers = Layers::new(&root);
     let digest = layers.put(&layer(), LEVEL).unwrap();

@@ -3,9 +3,6 @@
 //! `guest/os/pin.toml` pins, which `t1::os` fetches once. The checks are the
 //! apps. What `ap mcp` does with what an app or a run sends it is checked in
 //! `crates/ap/tests/mcp.rs`, against a fake run.
-//!
-//! Its tests read the whole tree, because they build guest programs with
-//! cargo.
 
 #![cfg(target_os = "linux")]
 
@@ -26,7 +23,7 @@ const TIMEOUT: Duration = Duration::from_secs(180);
 
 fn scratch(test: &str, layers: fn(&Path)) -> Scratch {
     let name = format!("ap-mcp-{test}");
-    Scratch::new(env!("CARGO_TARGET_TMPDIR"), &name, layers, TIMEOUT)
+    Scratch::new(&name, layers, TIMEOUT)
 }
 
 /// Starts a run of an agent with the tier `os` and the lines `more`, whose

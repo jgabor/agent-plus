@@ -9,9 +9,6 @@
 //! works or fails, so only a process killed at that call passes. A second
 //! check watches a real `ap boot` while its guest runs, and finds it under a
 //! filter of its own.
-//!
-//! Its tests read the whole tree, because they build guest programs with
-//! cargo.
 
 #![cfg(target_os = "linux")]
 
@@ -26,7 +23,7 @@ use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
 use std::process::{self, Command, ExitStatus, Stdio};
 use std::time::Duration;
-use t1::{guest_binary, kernel};
+use t1::{guest_binary, kernel, target};
 use vmm::deadline::Deadline;
 
 const OWNER_TEST: &str = "confined_owner_process";
@@ -106,8 +103,7 @@ impl Attempt {
 /// Where one check keeps its files, named per process, because another run
 /// of this suite may share the target directory.
 fn scratch(label: &str) -> PathBuf {
-    let directory = Path::new(env!("CARGO_TARGET_TMPDIR"))
-        .join(format!("floor-vmm-confined-{label}-{}", process::id()));
+    let directory = target::tmp().join(format!("floor-vmm-confined-{label}-{}", process::id()));
     let _ = fs::remove_dir_all(&directory);
     fs::create_dir_all(&directory).unwrap();
     directory

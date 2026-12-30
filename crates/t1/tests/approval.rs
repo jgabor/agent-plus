@@ -3,9 +3,6 @@
 //! with the static `ap` in a scratch home, so that it can answer while its
 //! prompt waits. Checks in `run.rs` follow the request in an interactive and
 //! a headless `ap run`.
-//!
-//! Its tests read the whole tree, because they build guest programs with
-//! cargo.
 
 #![cfg(target_os = "linux")]
 
@@ -25,7 +22,7 @@ const TIMEOUT: Duration = Duration::from_secs(600);
 // spec(MODE): When the harness needs an approval, the request goes to whoever started the run: your terminal for `ap run`, or the control API client.
 #[test]
 fn a_session_s_harness_asks_the_client_that_started_it() {
-    let scratch = Scratch::new(env!("CARGO_TARGET_TMPDIR"), "approval", os::put, TIMEOUT);
+    let scratch = Scratch::new("approval", os::put, TIMEOUT);
     scratch.build(
         "asker",
         "AGENT claude:0.0.0\nOS minimal\nNETWORK -\nMODE ask\n",

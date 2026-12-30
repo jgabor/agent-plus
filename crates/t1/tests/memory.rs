@@ -3,9 +3,6 @@
 //! it, like any run. No tier has a desktop yet, so the machine comes from
 //! `boot::boot_desktop`, and the probe grows the memory as the init will
 //! when the desktop starts.
-//!
-//! Its tests read the whole tree, because they build guest programs with
-//! cargo.
 
 use ap::boot::{self, DESKTOP_MEMORY, Guest, Report};
 use guest::protocol::ToGuest;

@@ -3,9 +3,6 @@
 //! the fake harness, takes two turns, and closes it. A session also ends
 //! when its connection closes, and when `ap api` ends. `ap attach` prints a
 //! session's log, and the commands that take a run take a session.
-//!
-//! Its tests read the whole tree, because they build guest programs with
-//! cargo.
 
 #![cfg(target_os = "linux")]
 
@@ -31,12 +28,7 @@ const AGENTFILE: &str = "AGENT claude:0.0.0\nOS minimal\nNETWORK -\n";
 
 /// A scratch home for the test `test`.
 fn scratch(test: &str) -> Scratch {
-    Scratch::new(
-        env!("CARGO_TARGET_TMPDIR"),
-        &format!("api-{test}"),
-        os::put,
-        TIMEOUT,
-    )
+    Scratch::new(&format!("api-{test}"), os::put, TIMEOUT)
 }
 
 /// `ap api` in `scratch`, once it printed its socket's path, which it

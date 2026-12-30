@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 
 use rustls::{ServerConnection, StreamOwned};
-use t1::{kernel, os, upstream};
+use t1::{kernel, os, target, upstream};
 
 const BODY: &str = "the pinned file";
 const OK: &str = "200 OK";
@@ -77,8 +77,7 @@ fn download(
     mut curl: Command,
     statuses: &'static [&str],
 ) -> (bool, Option<String>, Vec<String>) {
-    let directory =
-        Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("download-{test}-{}", process::id()));
+    let directory = target::tmp().join(format!("download-{test}-{}", process::id()));
     let _ = fs::remove_dir_all(&directory);
     fs::create_dir_all(&directory).unwrap();
     let (url, paths) = release(&directory, statuses);

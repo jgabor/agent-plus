@@ -6,9 +6,6 @@
 //! finds it through the environment, as it will in `ap run`, so each test
 //! starts this program again with that environment, and its check runs
 //! there.
-//!
-//! Its tests read the whole tree, because they build guest programs with
-//! cargo.
 
 #![cfg(target_os = "linux")]
 
@@ -23,7 +20,7 @@ use std::process::Command;
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 use std::{env, fs, process, thread};
-use t1::{desktop, first_difference, guest_binary, kernel, screen_with_window};
+use t1::{desktop, first_difference, guest_binary, kernel, screen_with_window, target};
 use vmm::deadline::Deadline;
 use vmm::gpu::Shared;
 use vmm::initramfs::Entry;
@@ -118,7 +115,7 @@ fn again(name: &str, check: fn()) {
     // A socket address holds about 104 bytes, fewer than a deep checkout's
     // target directory needs, so the socket's directory has a short link.
     // Each test has its own, because the tests of this program run at once.
-    let directory = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+    let directory = target::tmp().join(name);
     let _ = fs::remove_dir_all(&directory);
     fs::create_dir_all(&directory).unwrap();
     let short = name.split('_').map(|word| &word[..1]).collect::<String>();

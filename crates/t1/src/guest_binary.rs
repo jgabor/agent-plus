@@ -9,9 +9,11 @@
 use std::collections::BTreeMap;
 use std::env;
 use std::ffi::OsStr;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::Command;
 use std::sync::{Mutex, PoisonError};
+
+use super::target;
 
 const TARGET: &str = if cfg!(target_arch = "aarch64") {
     "aarch64-unknown-linux-musl"
@@ -97,10 +99,9 @@ fn once(package: &str, name: &str, build: impl FnOnce() -> PathBuf) -> PathBuf {
 }
 
 fn cargo_build(package: &str, name: &str, target: &str) -> PathBuf {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let target_directory = root.join("target/t1-guest");
+    let target_directory = target::directory().join("t1-guest");
     let status = Command::new(env::var_os("CARGO").unwrap_or_else(|| "cargo".into()))
-        .current_dir(&root)
+        .current_dir(target::workspace())
         .args(["build", "--quiet", "--package", package, "--bin", name])
         .args(["--target", target, "--target-dir"])
         .arg(&target_directory)
@@ -113,6 +114,7 @@ fn cargo_build(package: &str, name: &str, target: &str) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::Path;
 
     #[test]
     fn a_program_that_the_gate_built_is_found_by_its_whole_name() {

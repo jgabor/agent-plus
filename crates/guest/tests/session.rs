@@ -1,9 +1,6 @@
 //! A session through the pass-through driver: first the driver alone, then
 //! the guest agent running the fake harness, which speaks ACP itself, for a
 //! fake host, with no VM.
-//!
-//! Its tests read the whole tree, because they build guest programs with
-//! cargo.
 
 use acp::{
     Content, Error, Id, Message, Notification, Request, SessionUpdate, ToolCallUpdate, ToolStatus,
@@ -1247,6 +1244,9 @@ fn pass_through_offers_no_forms_forwards_question_text_and_next_prompt() {
 #[path = "../../t1/src/guest_binary.rs"]
 #[allow(dead_code, reason = "the checks here build only the fake harness")]
 mod guest_binary;
+#[cfg(target_os = "linux")]
+#[path = "../../t1/src/target.rs"]
+mod target;
 
 /// The guest agent runs the fake harness, which `t1` builds for the guest,
 /// since only the harness's own package can name its binary, and `t1`
@@ -1477,9 +1477,7 @@ mod harness {
     }
 
     fn empty_directory(name: &str) -> PathBuf {
-        let directory = Path::new(env!("CARGO_TARGET_TMPDIR"))
-            .join("session")
-            .join(name);
+        let directory = super::target::tmp().join("session").join(name);
         if directory.exists() {
             fs::remove_dir_all(&directory).unwrap();
         }

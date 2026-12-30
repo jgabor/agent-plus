@@ -1,7 +1,4 @@
 //! Boots the pinned kernel to a static init in an in-memory initramfs.
-//!
-//! Its tests read the whole tree, because they build guest programs with
-//! cargo.
 
 use std::fs;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};

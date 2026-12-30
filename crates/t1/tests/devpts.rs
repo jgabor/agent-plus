@@ -1,9 +1,6 @@
 //! `devpts` on `/dev/pts` at guest boot: non-interactive runs and sessions can
 //! open `/dev/ptmx` and allocate PTYs as user `agent` without ever calling
 //! `open_terminal()`.
-//!
-//! Its tests read the whole tree, because they build guest programs with
-//! cargo.
 
 #![cfg(target_os = "linux")]
 
@@ -95,12 +92,7 @@ impl PtyCheck {
 
 #[test]
 fn headless_run_mounts_devpts_and_allocates_a_pty_as_agent() {
-    let scratch = Scratch::new(
-        env!("CARGO_TARGET_TMPDIR"),
-        "devpts-headless",
-        os::put,
-        TIMEOUT,
-    );
+    let scratch = Scratch::new("devpts-headless", os::put, TIMEOUT);
     scratch.build(
         "devpts",
         "AGENT claude:0.0.0\nOS minimal\nNETWORK -\nENV FAKE_HARNESS_SLEEP 300\n",
@@ -124,12 +116,7 @@ fn headless_run_mounts_devpts_and_allocates_a_pty_as_agent() {
 
 #[test]
 fn session_mounts_devpts_and_allocates_a_pty_as_agent() {
-    let scratch = Scratch::new(
-        env!("CARGO_TARGET_TMPDIR"),
-        "devpts-session",
-        os::put,
-        TIMEOUT,
-    );
+    let scratch = Scratch::new("devpts-session", os::put, TIMEOUT);
     scratch.build("devpts", "AGENT claude:0.0.0\nOS minimal\nNETWORK -\n");
     let project = scratch.root.join("project");
     fs::create_dir(&project).unwrap();

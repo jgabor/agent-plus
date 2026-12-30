@@ -12,6 +12,8 @@ use std::sync::{Mutex, PoisonError};
 use ap::fetch;
 use store::Layers;
 
+use crate::target;
+
 /// The level `ap build` keeps the OS layer at.
 const LEVEL: i8 = 3;
 /// Where a store keeps each layer, compressed and uncompressed.
@@ -85,7 +87,7 @@ fn seed(name: &str) -> PathBuf {
 /// Makes the store that [`seed`] gives for `name`, unless it's complete.
 fn make_seed(name: &str) -> PathBuf {
     let pin = fetch::os(name);
-    let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/guest");
+    let directory = target::directory().join("guest");
     seed_in(&directory, pin.sha256, |download| {
         assert!(
             crate::download(curl(), pin.url, download),

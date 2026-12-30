@@ -1,7 +1,4 @@
 //! Echoes bytes through a real guest over virtio-vsock.
-//!
-//! Its tests read the whole tree, because they build guest programs with
-//! cargo.
 
 use std::fs;
 use std::time::Duration;

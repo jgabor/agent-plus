@@ -3,9 +3,6 @@
 //! on the OS layers that `guest/os/pin.toml` pins, and runs it. `t1::os`
 //! fetches the layers from their releases once, and each test's store starts
 //! with them.
-//!
-//! Its tests read the whole tree, because they build guest programs with
-//! cargo.
 
 #![cfg(target_os = "linux")]
 
@@ -61,7 +58,7 @@ const TOOLCHAINS: &str = "/home/agent/.cargo/bin:/home/agent/.local/bin:\
 /// A scratch home for the test `test`.
 fn scratch(test: &str) -> Scratch {
     let name = format!("desktop-tier-{test}");
-    Scratch::new(env!("CARGO_TARGET_TMPDIR"), &name, os::put_desktop, TIMEOUT)
+    Scratch::new(&name, os::put_desktop, TIMEOUT)
 }
 
 /// How these checks run the agents a [`Scratch`] builds.

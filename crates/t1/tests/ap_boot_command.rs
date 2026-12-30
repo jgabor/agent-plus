@@ -1,8 +1,5 @@
 //! `ap boot` itself: a static `ap`, run as a program on the host, boots the
 //! pinned kernel with itself as the guest's init.
-//!
-//! Its tests read the whole tree, because they build guest programs with
-//! cargo.
 
 #![cfg(target_os = "linux")]
 
@@ -12,7 +9,7 @@ use std::process::{self, Command, Output, Stdio};
 
 use ap::fetch;
 use ap::store::Store;
-use t1::{guest_binary, kernel};
+use t1::{guest_binary, kernel, target};
 
 /// The status `ap` exits with when its guest outlives the timeout.
 const TIMED_OUT: i32 = 124;
@@ -22,7 +19,7 @@ const USAGE: i32 = 2;
 /// Where one test keeps its files, named per process, because another
 /// run of this suite may share the target directory.
 fn scratch(test: &str) -> PathBuf {
-    Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("ap-boot-{test}-{}", process::id()))
+    target::tmp().join(format!("ap-boot-{test}-{}", process::id()))
 }
 
 /// A home of its own for one test, with the kernel already in its store, so

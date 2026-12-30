@@ -6,9 +6,6 @@
 //! Each tier's pinned layers also boot straight from the store, to check in
 //! the guest how the images are made: from Debian 13 at one snapshot, on our
 //! kernel and init, with no bootloader.
-//!
-//! Its tests read the whole tree, because they build guest programs with
-//! cargo.
 
 #![cfg(target_os = "linux")]
 
@@ -29,7 +26,7 @@ use ap::{fetch, lock};
 use guest::protocol::ToGuest;
 use store::{Agents, Layers};
 use t1::scratch::{Run, Scratch};
-use t1::{guest_binary, kernel, os, sha256};
+use t1::{guest_binary, kernel, os, sha256, target};
 use vmm::deadline::Deadline;
 
 /// A guard against a hang, far past the few seconds a boot of the
@@ -92,7 +89,7 @@ fn project(root: &Path, home: &Path, name: &str) -> PathBuf {
 /// A new directory for one test's home and agents, with the grants file
 /// that approves them.
 fn scratch(test: &str) -> (PathBuf, PathBuf, PathBuf) {
-    let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("os-{test}-{}", process::id()));
+    let root = target::tmp().join(format!("os-{test}-{}", process::id()));
     let _ = fs::remove_dir_all(&root);
     let home = root.join("home");
     fs::create_dir_all(&home).unwrap();
@@ -474,8 +471,7 @@ const TOOLCHAINS_SAY: [&str; 17] = [
 // spec(OS): Those downloads are not in the lockfile.
 #[test]
 fn the_standard_toolchains_work_and_download_a_version_that_a_project_asks_for() {
-    let directory = env!("CARGO_TARGET_TMPDIR");
-    let scratch = Scratch::new(directory, "os-standard", os::put_desktop, TIMEOUT);
+    let scratch = Scratch::new("os-standard", os::put_desktop, TIMEOUT);
     let mirror = scratch.root.join("mirror");
     other_rust(&mirror);
     let (port, asked) = serve_files(mirror);
@@ -560,8 +556,7 @@ const SEED_DATA: &[u8] = b"os layer seed test bytes\n";
 
 /// A clean temporary directory for one seed test.
 fn seed_scratch(test: &str) -> PathBuf {
-    let root =
-        Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("os-seed-{test}-{}", process::id()));
+    let root = target::tmp().join(format!("os-seed-{test}-{}", process::id()));
     let _ = fs::remove_dir_all(&root);
     fs::create_dir_all(&root).unwrap();
     root

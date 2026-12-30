@@ -300,8 +300,7 @@ impl Layer {
                 }
             }
             one_name_each(&kept, &shown)?;
-            let size = |path: &str| reader.bytes(path, true).map_or(0, |text| text.len());
-            let warnings = skill_warnings(&mut kept, None, harness, at, size);
+            let warnings = skill_warnings(&mut kept, None, harness, at, |path| reader.size(path));
             (kept, kept_installed, texts, warnings)
         };
         let mut placed = BTreeMap::new();
@@ -969,7 +968,7 @@ fn place_plugin(
         Some(&plugin.name),
         harness,
         |path| at(&inside(path)),
-        |path| as_written(path).map_or(0, |text| text.len()),
+        |path| reader.size(&inside(path)),
     ));
     let mut plugin_texts = texts(&plugin.skills, as_written);
     let mut component_files = BTreeMap::new();
@@ -1253,7 +1252,9 @@ impl Origin<'_> {
 struct Reader<'a> {
     files: &'a BTreeMap<String, Option<&'a Data>>,
     origin: Origin<'a>,
-    cache: RefCell<BTreeMap<String, Vec<u8>>>,
+    /// What was read of each file, and the file's size, up to a byte past the
+    /// limit if there is one.
+    cache: RefCell<BTreeMap<String, (Vec<u8>, usize)>>,
 }
 
 impl<'a> Reader<'a> {
@@ -1272,19 +1273,24 @@ impl<'a> Reader<'a> {
             return Ok(Cow::Borrowed(data));
         }
         let mut cache = self.cache.borrow_mut();
-        let data = match cache.get(path) {
-            Some(data) => data,
+        let (data, _) = match cache.get(path) {
+            Some(read) => read,
             None => {
-                let data = match (self.origin, listed) {
+                let whole = |data: Vec<u8>| {
+                    let size = data.len();
+                    (data, size)
+                };
+                let read = match (self.origin, listed) {
                     (Origin::Commit(tree), Data::Blob(_, id)) => tree.component(path, id)?,
-                    (Origin::Commit(_), Data::Read(data)) => data.clone(),
+                    (Origin::Commit(_), Data::Read(data)) => whole(data.clone()),
                     (Origin::Host(walk), _) => {
                         let root = (walk.root_dir.as_ref())
                             .expect("a directory walk with a limit keeps its root handle");
-                        read_at(root, path, limit.expect("a walk without a limit reads all"))?
+                        let limit = limit.expect("a walk without a limit reads all");
+                        whole(read_at(root, path, limit)?)
                     }
                 };
-                cache.entry(path.to_string()).or_insert(data)
+                cache.entry(path.to_string()).or_insert(read)
             }
         };
         if let Some(max) = limit
@@ -1306,13 +1312,19 @@ impl<'a> Reader<'a> {
 
     /// Whether the file at `path` is longer than the limit.
     fn past_size(&self, path: &str) -> bool {
-        let Some(max) = self.origin.limit() else {
-            return false;
-        };
-        if let Some(data) = self.cache.borrow().get(path) {
-            return data.len() > max;
-        }
-        self.bytes(path, true).is_ok_and(|bytes| bytes.len() > max)
+        (self.origin.limit()).is_some_and(|max| self.size(path) > max)
+    }
+
+    /// How many bytes the file at `path` has, or 0 if it can't be read. With a
+    /// limit, it is at most a byte past that.
+    fn size(&self, path: &str) -> usize {
+        let cached = || self.cache.borrow().get(path).map(|(_, size)| *size);
+        cached()
+            .or_else(|| {
+                let read = self.bytes(path, true).ok()?.len();
+                Some(cached().unwrap_or(read))
+            })
+            .unwrap_or(0)
     }
 }
 

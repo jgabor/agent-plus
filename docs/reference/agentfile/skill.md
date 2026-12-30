@@ -73,7 +73,7 @@ Without names, `SKILL` installs every skill under `<source>`.
 - with `AGENT opencode`, a skill with the name of a plugin that has skills,
   because its folder would hide that plugin's skills
 - with `AGENT claude` and `ap build --strict`, a skill named `synced`, or
-  any that gets a warning because it breaks the specification
+  any that gets a warning because it breaks the specification or is too long
 
 A remote source fails the build, with an error that names it, when:
 

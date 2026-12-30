@@ -723,6 +723,7 @@ fn a_ref_with_a_path_too_long_for_one_call_reads() {
         ("link".to_string(), commit),
         ("none".to_string(), None),
         ("held/none".to_string(), None),
+        (format!("held/{}/{}", half("c"), half("c")), None),
         ("n".repeat(300), None),
         ("n".repeat(5000), None),
     ] {

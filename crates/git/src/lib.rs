@@ -18,9 +18,10 @@ use std::ffi::OsString;
 use std::fmt;
 use std::fs;
 use std::io::{self, Read, Write};
+use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -274,7 +275,9 @@ impl From<io::Error> for Error {
     }
 }
 
-/// How a repository's git directory is read. Each path is beneath it.
+/// How a repository's git directory is read. Each path is beneath it, and can
+/// be longer than one call takes. So [`io::ErrorKind::InvalidFilename`] says
+/// that a name in it is too long for the host, and never that the path is.
 pub trait Reader: Send + Sync {
     /// Opens what is at `path`.
     fn open(&self, path: &Path) -> io::Result<fs::File>;
@@ -290,21 +293,68 @@ pub struct ByPath;
 
 impl Reader for ByPath {
     fn open(&self, path: &Path) -> io::Result<fs::File> {
-        fs::File::open(path)
+        reach(path, |path| fs::File::open(path))
     }
 
     fn names(&self, path: &Path) -> io::Result<Vec<OsString>> {
-        fs::read_dir(path)?
+        reach(path, |path| fs::read_dir(path))?
             .map(|entry| Ok(entry?.file_name()))
             .collect()
     }
 
     fn link(&self, path: &Path) -> io::Result<Option<Vec<u8>>> {
-        match fs::symlink_metadata(path)?.is_symlink() {
-            true => Ok(Some(fs::read_link(path)?.into_os_string().into_vec())),
-            false => Ok(None),
-        }
+        reach(path, |path| {
+            match fs::symlink_metadata(path)?.is_symlink() {
+                true => Ok(Some(fs::read_link(path)?.into_os_string().into_vec())),
+                false => Ok(None),
+            }
+        })
     }
+}
+
+/// The length at which a path is too long for one call on Linux.
+const PATH_MAX: usize = 4096;
+
+/// The longest name a macOS file system takes.
+const NAME_MAX: usize = 255;
+
+/// What `read` gives for `path`. Where that is too long for one call, `read`
+/// gets a shorter path to the same place, through a directory that is opened
+/// part of the way. Only Linux can do that. Elsewhere, a path that is too long
+/// fails with an error that doesn't say that a name in it is.
+fn reach<T>(path: &Path, read: impl Fn(&Path) -> io::Result<T>) -> io::Result<T> {
+    if !cfg!(target_os = "linux") {
+        // macOS counts the targets of the symlinks on the way too, so the
+        // length of `path` doesn't tell.
+        let is_long = |name: Component| name.as_os_str().len() > NAME_MAX;
+        return read(path).map_err(|error| match error.kind() {
+            io::ErrorKind::InvalidFilename if !path.components().any(is_long) => {
+                io::Error::other("a path is too long to open")
+            }
+            _ => error,
+        });
+    }
+    if path.as_os_str().len() < PATH_MAX {
+        return read(path);
+    }
+    let mut above = None;
+    let mut at = PathBuf::new();
+    for name in path.components() {
+        let next = at.join(name);
+        // The slash that ends it makes anything but a directory fail, where
+        // opening a FIFO would wait.
+        if next.as_os_str().len() + 1 < PATH_MAX {
+            at = next;
+            continue;
+        }
+        let dir = fs::File::open(at.join(""))?;
+        at = Path::new("/proc/self/fd").join(dir.as_raw_fd().to_string());
+        at.push(name);
+        above = Some(dir);
+    }
+    let found = read(&at);
+    drop(above);
+    found
 }
 
 /// A repository, by its git directory.
@@ -378,11 +428,15 @@ fn corrupt(why: impl Into<String>) -> Error {
     Error::Corrupt(why.into())
 }
 
-/// Whether an error opening a path means nothing is there.
+/// Whether an error opening a path means nothing is there. Nothing can have a
+/// name too long for the host.
 fn is_missing(error: &io::Error) -> bool {
     matches!(
         error.kind(),
-        io::ErrorKind::NotFound | io::ErrorKind::IsADirectory | io::ErrorKind::NotADirectory
+        io::ErrorKind::NotFound
+            | io::ErrorKind::IsADirectory
+            | io::ErrorKind::NotADirectory
+            | io::ErrorKind::InvalidFilename
     )
 }
 
@@ -428,15 +482,12 @@ fn read(reader: &dyn Reader, path: &Path, limit: usize) -> Result<Option<Vec<u8>
 /// The names in the directory `dir` that are UTF-8, or none if there is no
 /// such directory.
 fn names(dir: &Path) -> Result<Vec<String>, Error> {
-    let entries = match fs::read_dir(dir) {
+    let names = match ByPath.names(dir) {
         Err(e) if is_missing(&e) => return Ok(Vec::new()),
-        entries => entries?,
+        names => names?,
     };
-    let mut names = Vec::new();
-    for entry in entries {
-        names.extend(entry?.file_name().into_string());
-    }
-    Ok(names)
+    let names = names.into_iter().filter_map(|name| name.into_string().ok());
+    Ok(names.collect())
 }
 
 /// Why the file at `path` is refused.

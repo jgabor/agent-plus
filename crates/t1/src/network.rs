@@ -115,9 +115,9 @@ pub fn side_by_side(lines: &[String]) -> String {
 
 /// How long a check waits for what a listener should see, as a guard against
 /// a hang.
-pub const SEEN_WITHIN: Duration = Duration::from_secs(60);
+const SEEN_WITHIN: Duration = Duration::from_secs(60);
 /// How long a listener's thread waits before it looks for more again.
-pub const LOOK_EVERY: Duration = Duration::from_millis(10);
+const LOOK_EVERY: Duration = Duration::from_millis(10);
 
 /// What a listener saw, as the threads that serve it note it.
 pub struct Seen<T = String>(Arc<Mutex<Noted<T>>>);

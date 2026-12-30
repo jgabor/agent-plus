@@ -192,6 +192,17 @@ pub fn plugin_loads(file: &str, manifest: &[u8]) -> bool {
         && (file != ROOT || schema.is_none_or(|schema| schema == ANTIGRAVITY_SCHEMA))
 }
 
+/// Whether Antigravity 1.5.30 offers the model the tools of `server`, a value
+/// that [`named_servers`] gives. It starts one whose `disabled` is true, as
+/// `agy mcp disable` sets it, but offers none of its tools. It starts none
+/// whose `disabled` has the wrong type, and a `null` is no value.
+pub fn server_offered(server: &Value) -> bool {
+    matches!(
+        server.get("disabled"),
+        None | Some(Value::Null | Value::Bool(false))
+    )
+}
+
 /// `config`, the contents of an `mcp_config.json`, with `servers` after its
 /// own. None, if it isn't a JSON object, or its `mcpServers` isn't one.
 pub fn with_servers(config: &[u8], servers: Vec<(String, Value)>) -> Option<Vec<u8>> {

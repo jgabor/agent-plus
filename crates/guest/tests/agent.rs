@@ -619,7 +619,7 @@ fn the_wait_for_servers_counts_those_of_each_plugin_that_is_on() {
     assert!(start.elapsed() >= short, "{:?}", start.elapsed());
 }
 
-// spec(MCP under Antigravity): In an Antigravity session, a server whose `disabled` is true, as `agy mcp disable` sets it, doesn't hold the first prompt, because Antigravity starts that server but offers the model none of its tools.
+// spec(MCP under Antigravity): In an Antigravity session, a server whose `disabled` is true in each file that names it, as `agy mcp disable` sets it, doesn't hold the first prompt, because Antigravity starts that server but offers the model none of its tools.
 #[test]
 fn the_wait_for_servers_leaves_out_one_that_is_off() {
     let dir = fresh_root("servers-off");
@@ -650,6 +650,40 @@ fn the_wait_for_servers_leaves_out_one_that_is_off() {
             agent::wait_for_servers(&servers, within);
             assert_eq!(start.elapsed() >= within, holds, "{user} {plugin}");
         }
+    }
+}
+
+#[test]
+fn a_project_s_server_that_a_later_file_turns_on_again_holds_the_wait() {
+    let dir = fresh_root("servers-on-again");
+    let servers = servers_in(&dir);
+    for started in ["notes", "ap"] {
+        fs::create_dir_all(dir.join("mcp").join(started)).unwrap();
+    }
+    let top = dir.join("project");
+    let sub = top.join("sub");
+    write_at(top.join(".git"), "gitdir: elsewhere");
+    let server = |command: &str, disabled: bool| {
+        format!(
+            r#"{{"mcpServers": {{"jot": {{"command": "{command}", "disabled": {disabled}}}}}}}"#
+        )
+    };
+    write_at(top.join(".agents/mcp_config.json"), &server("top", true));
+    for (off, within) in [
+        (true, Duration::from_secs(60)),
+        (false, Duration::from_millis(300)),
+    ] {
+        write_at(sub.join(".agents/mcp_config.json"), &server("sub", off));
+        let added = agent::add_project_servers(&servers, &sub).unwrap().unwrap();
+        let file = fs::read(Path::new(&servers.config).join("mcp_config.json")).unwrap();
+        let listed = session::named_servers(&file, None);
+        let (_, jot) = listed.iter().find(|(name, _)| name == "jot").unwrap();
+        // The one that runs is the first one either way.
+        assert_eq!(jot.get("command").and_then(|c| c.as_str()), Some("top"));
+        let start = Instant::now();
+        agent::wait_for_servers(&servers, within);
+        assert_eq!(start.elapsed() < within, off);
+        added.take_out().unwrap();
     }
 }
 

@@ -2252,12 +2252,13 @@ fn await_servers(
 }
 
 /// Returns once each server that [`configured_servers`] finds in
-/// `servers.config` has its directory in `servers.started`, or once
-/// `within` has passed.
+/// `servers.config`, and whose tools the model is offered, has its directory
+/// in `servers.started`, or once `within` has passed.
 pub fn wait_for_servers(servers: &Servers, within: Duration) {
     let until = Instant::now() + within;
     let started = Path::new(&servers.started);
     let directories: Vec<PathBuf> = (configured_servers(Path::new(&servers.config)).iter())
+        .filter(|(_, server)| session::server_offered(server))
         .map(|(name, _)| started.join(name))
         .collect();
     while !directories.iter().all(|directory| directory.is_dir()) {
@@ -2276,7 +2277,8 @@ pub fn wait_for_servers(servers: &Servers, within: Duration) {
 /// Each server that a headless Antigravity 1.5.30 starts, by the name of its
 /// directory in `servers.started`: those that [`configured_servers`] finds,
 /// and those of the project at each of `directories`. Where two have the same
-/// name, both are here, and only one starts.
+/// name, both are here, and only one starts. One that is off is here too,
+/// because Antigravity's own wait counts it.
 pub(crate) fn listed_servers(servers: &Servers, directories: &[PathBuf]) -> Vec<(String, Value)> {
     let config = Path::new(&servers.config);
     let mut listed = configured_servers(config);
@@ -2366,14 +2368,21 @@ pub fn add_project_servers(
     directory: &Path,
 ) -> io::Result<Option<AddedServers>> {
     let config = Path::new(&servers.config);
-    let taken = configured_servers(config).into_iter();
-    let mut taken: Vec<String> = taken.map(|(name, _)| name).collect();
-    let mut added = as_agent(|| project_servers(config, directory))?;
-    added.retain(|(name, _)| {
-        let new = !taken.contains(name);
-        taken.push(name.clone());
-        new
-    });
+    let taken = configured_servers(config);
+    let mut added: Vec<(String, Value)> = Vec::new();
+    for (name, server) in as_agent(|| project_servers(config, directory))? {
+        if taken.iter().any(|(taken, _)| *taken == name) {
+            continue;
+        }
+        match added.iter_mut().find(|(first, _)| *first == name) {
+            None => added.push((name, server)),
+            // The first one runs, and a later one can turn it on again.
+            Some((_, Value::Object(first))) if session::server_offered(&server) => {
+                first.retain(|(key, value)| key != "disabled" || *value != Value::Bool(true));
+            }
+            Some(_) => {}
+        }
+    }
     if added.is_empty() {
         return Ok(None);
     }

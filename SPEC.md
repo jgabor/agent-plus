@@ -5665,9 +5665,9 @@ The only channel for `antigravity` is `latest`.
   prompt sees each one that starts within those 15 seconds. A plugin that is
   turned off, as `agy plugin disable` does, doesn't hold the prompt, because
   Antigravity starts none of its servers.
-- In an Antigravity session, a server whose `disabled` is true, as
-  `agy mcp disable` sets it, doesn't hold the first prompt, because Antigravity
-  starts that server but offers the model none of its tools.
+- In an Antigravity session, a server whose `disabled` is true in each file
+  that names it, as `agy mcp disable` sets it, doesn't hold the first prompt,
+  because Antigravity starts that server but offers the model none of its tools.
 - In an Antigravity session, the first prompt sees the project's servers in the
   same way: those in `.agents/mcp_config.json`, and those of each plugin in
   `.agents/plugins`, in the working directory, and in each directory above it

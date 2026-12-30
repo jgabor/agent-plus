@@ -162,6 +162,21 @@ fn a_server_that_hasnt_started_is_killed_with_what_it_started_at_the_limit() {
     }
 }
 
+// spec(MCP under Antigravity): Antigravity reads `.agent`, `_agent`, and `_agents` as it reads `.agents`, and so does `ap`.
+#[test]
+fn a_server_in_any_directory_that_antigravity_reads_is_ended_at_the_limit() {
+    // One alone in each run, because the wait ends any process that it doesn't
+    // know while another server that is listed hasn't started.
+    for directory in [".agent", ".agents", "_agent", "_agents"] {
+        let run = Run::new(&format!("directory-{directory}"));
+        run.write(
+            &format!("project/{directory}/mcp_config.json"),
+            r#"{"mcpServers": {"stuck": {"command": "./server.sh", "args": ["stuck"]}}}"#,
+        );
+        run.ends_only(LIMITS[0], &[], &["sh ./server.sh stuck"]);
+    }
+}
+
 // A session's wait leaves such a server out, but a headless Antigravity 1.5.30
 // holds its own turn for it.
 #[test]

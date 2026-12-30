@@ -6,11 +6,7 @@
 
 #![cfg_attr(
     not(target_os = "linux"),
-    expect(
-        dead_code,
-        unused_imports,
-        reason = "the tests that use them need Linux"
-    )
+    expect(dead_code, reason = "the tests that use them need Linux")
 )]
 
 use std::env;

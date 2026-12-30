@@ -3557,8 +3557,11 @@ fn start_image(
     let resumed = match (args.resume, ap::adapter::session_resume(harness), &history) {
         (false, _, _) | (true, SessionResume::Guest, _) => None,
         (true, SessionResume::Host, Some(history)) => {
-            let tree = history.join("tree");
-            let latest = ap::adapter::latest_session(harness, &tree, &real_directory)
+            let latest = ap::pending::keeps(history)
+                .and_then(|keeps| {
+                    let tree = history.join("tree");
+                    ap::adapter::latest_session(harness, &tree, &keeps, &real_directory)
+                })
                 .map_err(|error| fail(format!("can't read the agent's sessions: {error}")))?
                 .ok_or_else(|| fail(format!("{agent} has no session in {directory} to resume")))?;
             Some(latest)

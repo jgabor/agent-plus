@@ -83,8 +83,8 @@ timeout -k 5 30 ap stop "$run"
 # With free models disabled and no credentials for any provider, `opencode acp`
 # refuses `session/new` with `CatalogNotReady`, which the adapter treats as
 # `auth_required`, so `session/prompt` answers with the not-signed-in error
-# naming `ap run opencode -p ""`. Nightly `channel` runs without `fake-client`
-# on PATH, so this check runs in the journey step.
+# naming `AUTH login`. Nightly `channel` runs without `fake-client` on PATH, so
+# this check runs in the journey step.
 if [ "${1-}" != channel ]; then
   acp_signed_out opencode
 fi

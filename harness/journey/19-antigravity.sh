@@ -59,7 +59,7 @@ timeout -k 5 30 ap stop "$run"
 
 # Open a session through `ap acp` with no credentials and send a prompt.
 # `agy acp` refuses `session/new` with `AUTH_REQUIRED`, so `session/prompt`
-# answers with the not-signed-in error naming `ap run antigravity -p ""`.
+# answers with the not-signed-in error naming `AUTH login`.
 # Nightly `channel` runs without `fake-client` on PATH, so this check runs in
 # the journey step.
 if [ "${1-}" != channel ]; then

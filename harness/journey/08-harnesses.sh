@@ -176,7 +176,7 @@ in_home() {
 
 # Opens a session of the agent `$1` through `ap acp` with no credentials and
 # sends a prompt, and fails unless `session/prompt` answers with the error that
-# says `$1` isn't signed in and names `ap run $1 -p ""`.
+# says `$1` isn't signed in and names `AUTH login`, because `$1` has no `AUTH`.
 acp_signed_out() {
   mkdir -p project
   if ! timeout -k 10 180 fake-client -- ap acp "$1" >acp.out 2>acp.err <<EOF
@@ -200,7 +200,7 @@ EOF
     exit 1
   fi
   says acp.out "$1 isn't signed in."
-  says acp.out "Sign in with \`ap run $1 -p \\\"\\\"\`."
+  says acp.out "Add \`AUTH login\` to its Agentfile"
 }
 
 # When sourced by another harness step, stop after defining the helpers.

@@ -163,8 +163,8 @@ use ap::pending::{Symlinks, image_symlink};
 use ap::runs::{self, End, FromRun, LayerName};
 use ap::session::{FromClient, ModelRecorder, Question, SessionTranscript, ToClient, Transcript};
 use ap::store::{Image, called};
-use control::Host as _;
 use control::calls::{self, First, Queue};
+use control::{Credential, Host as _};
 use guest::agent::{HOME, OPENER};
 use guest::protocol::Share as GuestShare;
 use guest::protocol::{Call, Driver, GuestFile, Size, Start};
@@ -776,7 +776,7 @@ fn run_agent(
     network: &[OsString],
     injection: Injection,
     ports: Vec<(TcpListener, Forward)>,
-    (os, policy, record_to): (Os, Policy, Option<NewFile>),
+    (os, policy, credential, record_to): (Os, Policy, Credential, Option<NewFile>),
     model_lock: ModelLock,
     client: Option<(Client, Option<approval::Shares>)>,
 ) -> Result<u8, Error> {
@@ -816,7 +816,8 @@ fn run_agent(
         Some((mut client, Some(pending))) => {
             // As with a run's output, a client that went away changes
             // nothing: the end of its input stops the run.
-            let _ = ToClient::Started(&run.name, &policy, &workspace).send(&mut client.output);
+            let _ = ToClient::Started(&run.name, &policy, &credential, &workspace)
+                .send(&mut client.output);
             let held = approve_in_turn(&mut client, &run.name, pending, root);
             // A run that never started leaves no record behind.
             let held = held.inspect_err(|_| {
@@ -1039,7 +1040,7 @@ fn run_agent(
     };
     let transcript = SessionTranscript::new(
         run.name.clone(),
-        name.to_owned(),
+        (name.to_owned(), credential.clone()),
         workspace.clone(),
         transcript_file,
         marks(TranscriptMark::Limited),
@@ -1049,7 +1050,8 @@ fn run_agent(
         Some((Client { input, mut output }, held)) => {
             // Unless it was told before it was asked.
             if held.is_none() {
-                let _ = ToClient::Started(&run.name, &policy, &workspace).send(&mut output);
+                let _ = ToClient::Started(&run.name, &policy, &credential, &workspace)
+                    .send(&mut output);
             }
             let log = Arc::new(SessionLog {
                 written: Mutex::new((log.clone(), Transcript::default(), Some(transcript))),
@@ -2942,7 +2944,7 @@ type Prepared = (
     Injection,
     Active,
     Vec<(TcpListener, Forward)>,
-    (Os, Policy, Option<NewFile>),
+    (Os, Policy, Credential, Option<NewFile>),
     ModelLock,
     Option<approval::Shares>,
 );
@@ -3212,8 +3214,9 @@ fn start_image(
     let settings = Settings::read(&instructions).map_err(unreadable)?;
     let harness = settings.agent.harness;
     let login = secrets.auth == Some(Auth::Login);
-    match secrets.auth {
-        None | Some(Auth::Login) => {}
+    let credential = match secrets.auth {
+        None => Credential::Unkept,
+        Some(Auth::Login) => Credential::Login,
         Some(auth) => {
             let method = auth.name();
             let sign_in = ap::adapter::sign_in(harness, settings.provider(), auth)
@@ -3237,8 +3240,9 @@ fn start_image(
                     required: true,
                 });
             }
+            Credential::Variable(variable.to_owned())
         }
-    }
+    };
     let kept = |state: State| (files.persist.iter()).any(|persist| persist.state == state);
     let (sessions, keeps_home) = (kept(State::Sessions), kept(State::Home));
     if args.resume && !sessions && !keeps_home {
@@ -3880,7 +3884,7 @@ fn start_image(
         injection,
         active,
         ports,
-        (settings.os, policy, record_to),
+        (settings.os, policy, credential, record_to),
         model_lock,
         pending,
     ))
@@ -7294,6 +7298,7 @@ mod tests {
                 default: agentfile::Sign::Deny,
                 rules: Vec::new(),
             },
+            credential: Credential::Unkept,
             run: (),
         };
         server.started(id, start, Ok(started));
@@ -7366,7 +7371,7 @@ mod tests {
         let mut log = runs::Log::new(File::create(root.join("run.log")).unwrap()).unwrap();
         let transcript = SessionTranscript::new(
             "helper-1".to_owned(),
-            "helper".to_owned(),
+            ("helper".to_owned(), Credential::Unkept),
             Vec::new(),
             File::create(root.join("transcript")).unwrap(),
             || {},
@@ -7444,7 +7449,7 @@ mod tests {
                     None => Turns::File(
                         SessionTranscript::new(
                             "helper-1".to_owned(),
-                            "helper".to_owned(),
+                            ("helper".to_owned(), Credential::Unkept),
                             Vec::new(),
                             transcript,
                             || {},

@@ -44,12 +44,12 @@ fn scratch(test: &str) -> Scratch {
 }
 
 /// What the control API needs of your host, with each session's run started
-/// by the static `ap`, in a scratch home, and with `PATH`, if it is given,
-/// where it finds your host's opener.
+/// by the static `ap`, in a scratch home, and with these variables, such as
+/// the `PATH` where it finds your host's opener.
 struct Sessions {
     home: PathBuf,
     runtime: PathBuf,
-    path: Option<OsString>,
+    variables: Vec<(&'static str, OsString)>,
 }
 
 impl Host for Sessions {
@@ -68,10 +68,8 @@ impl Host for Sessions {
         command
             .env_clear()
             .env("HOME", &self.home)
-            .env("XDG_RUNTIME_DIR", &self.runtime);
-        if let Some(path) = &self.path {
-            command.env("PATH", path);
-        }
+            .env("XDG_RUNTIME_DIR", &self.runtime)
+            .envs(self.variables.iter().cloned());
         ap::session::start(command, start)
     }
 
@@ -91,18 +89,18 @@ struct Client {
 impl Client {
     /// A client that has sent `initialize`, and read its answer.
     fn start(scratch: &Scratch) -> Client {
-        Client::start_with(scratch, None)
+        Client::start_with(scratch, Vec::new())
     }
 
     /// A client as [`Client::start`] makes one, whose sessions' runs have
-    /// `path` as their `PATH`, if it is given.
-    fn start_with(scratch: &Scratch, path: Option<OsString>) -> Client {
+    /// `variables` in their environment too.
+    fn start_with(scratch: &Scratch, variables: Vec<(&'static str, OsString)>) -> Client {
         let (from_client, to_server) = io::pipe().unwrap();
         let (from_server, to_client) = io::pipe().unwrap();
         let host = Sessions {
             home: scratch.home.clone(),
             runtime: scratch.runtime.clone(),
-            path,
+            variables,
         };
         let server = thread::spawn(move || control::serve(&host, None, from_client, to_client));
         let (lines, received) = mpsc::channel();
@@ -497,34 +495,43 @@ fn a_run_whose_guest_reads_none_of_its_messages_ends_with_an_error_that_says_so(
 
 // spec(Sessions): When the agent isn't signed in, its run ends with the harness's error, and `session/prompt` answers with an error that says so, except under OpenCode with no `MODEL` (see [MODEL under OpenCode](#model-under-opencode)).
 // spec(Sessions): With `AUTH login`, that error names `ap run <agent> -p ""`, where you sign in.
+// spec(Sessions): With `AUTH key` or `AUTH token`, that error names the host variable that `ap` reads the credential from.
+// spec(Sessions): With no `AUTH` line, that error names `AUTH login`, which keeps a sign-in between runs.
 #[test]
-fn a_session_whose_agent_isn_t_signed_in_ends_and_names_where_to_sign_in() {
+fn a_session_whose_agent_isn_t_signed_in_ends_and_names_what_signs_it_in() {
     let scratch = scratch("signed-out");
-    scratch.build("sessions", &format!("{AGENTFILE}AUTH login\n"));
     let project = scratch.root.join("project");
     fs::create_dir(&project).unwrap();
-    let mut client = Client::start(&scratch);
-    let session = client.session("sessions", &project);
-    let id = client.prompt(&session, "signed-in");
-    let (_, answer) = client.answer(id);
-    let message = at(&answer, &["error", "message"]).unwrap_or_else(|| panic!("{answer:?}"));
-    assert!(
-        message.starts_with("sessions isn't signed in. "),
-        "{message}"
+    let mut client = Client::start_with(
+        &scratch,
+        vec![
+            ("ANTHROPIC_API_KEY", "a bad key".into()),
+            ("CLAUDE_CODE_OAUTH_TOKEN", "a bad token".into()),
+        ],
     );
-    assert!(
-        message.contains("Sign in with `ap run sessions -p \"\"`."),
-        "{message}"
-    );
-    // The harness's own error, as the fake says it the way Claude Code does.
-    assert!(
-        message.ends_with(": Not logged in · Please run /login"),
-        "{message}"
-    );
-    assert_eq!(ps(&scratch, false), Vec::<Vec<String>>::new());
-    let later = client.prompt(&session, "say again");
-    let (_, answer) = client.answer(later);
-    assert!(answer.get("error").is_some(), "{answer:?}");
+    let fixes = [
+        ("AUTH login\n", "`ap run sessions -p \"\"`"),
+        ("AUTH key\n", "`ANTHROPIC_API_KEY`"),
+        ("AUTH token\n", "`CLAUDE_CODE_OAUTH_TOKEN`"),
+        ("", "`AUTH login`"),
+    ];
+    for (auth, fix) in fixes {
+        scratch.build("sessions", &format!("{AGENTFILE}{auth}"));
+        let session = client.session("sessions", &project);
+        let id = client.prompt(&session, "signed-in");
+        let (_, answer) = client.answer(id);
+        let message = at(&answer, &["error", "message"]).unwrap_or_else(|| panic!("{answer:?}"));
+        let named = (message.strip_prefix("sessions isn't signed in. "))
+            // The harness's own error, as the fake says it the way Claude
+            // Code does.
+            .and_then(|rest| rest.strip_suffix(": Not logged in · Please run /login"))
+            .unwrap_or_else(|| panic!("{message}"));
+        assert!(named.contains(fix), "{auth}{message}");
+        assert_eq!(ps(&scratch, false), Vec::<Vec<String>>::new());
+        let later = client.prompt(&session, "say again");
+        let (_, answer) = client.answer(later);
+        assert!(answer.get("error").is_some(), "{answer:?}");
+    }
 }
 
 // spec(Sessions): Where the Agentfile already shares `cwd`, its own share and mode stand, and the harness starts in that share.
@@ -679,7 +686,7 @@ fn a_url_the_guest_asks_to_open_opens_on_yes_and_its_callback_reaches_the_guest(
     // The callback's port, held on your host until the check ends, so that
     // nothing else takes it. `ap` can bind it all the same.
     let (_held, port) = reserve(0, true).unwrap();
-    let mut client = Client::start_with(&scratch, Some(path));
+    let mut client = Client::start_with(&scratch, vec![("PATH", path)]);
     let session = client.session("sessions", &project);
 
     // The harness listens for the callback in the guest, as a harness that

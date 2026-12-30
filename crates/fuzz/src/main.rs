@@ -5133,6 +5133,7 @@ impl control::Host for ControlHost {
                 default: agentfile::Sign::Deny,
                 rules: Vec::new(),
             },
+            credential: control::Credential::Unkept,
             run: ControlRun,
         })
     }
@@ -6749,7 +6750,7 @@ fn run_transcript_input(input: &str) -> [(usize, bool); 2] {
         };
         let mut transcript = ap::session::SessionTranscript::with_limit_and_clock(
             "k3x9q2mf".to_owned(),
-            "coder".to_owned(),
+            ("coder".to_owned(), control::Credential::Unkept),
             vec![work()],
             kept.clone(),
             TRANSCRIPT,

@@ -156,7 +156,31 @@ pub struct Started<R> {
     /// The `POLICY` that you approved for the image the run started from,
     /// which decides each call that its guest makes.
     pub policy: Policy,
+    /// Where its agent's credential comes from.
+    pub credential: Credential,
     pub run: R,
+}
+
+/// Where an agent's credential comes from, which its `AUTH` line decides.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Credential {
+    /// With `AUTH login`, a sign-in that `ap` keeps between runs.
+    Login,
+    /// With `AUTH key` or `AUTH token`, this variable on your host.
+    Variable(String),
+    /// With no `AUTH` line, nothing that `ap` keeps or reads.
+    Unkept,
+}
+
+impl Credential {
+    /// The error of a session whose `agent` isn't signed in, which names what
+    /// signs it in, and ends with what its harness `said`. The client and the
+    /// run's transcript both get it.
+    pub fn signed_out(&self, agent: &str, said: &str) -> String {
+        format!(
+            "{agent} isn't signed in. Sign in with `ap run {agent} -p \"\"`. Its run ended with the harness's error: {said}"
+        )
+    }
 }
 
 /// Where a share is, in the guest and on your host.
@@ -349,6 +373,7 @@ struct Session<R> {
     agent: String,
     cwd: String,
     shares: Vec<Share>,
+    credential: Credential,
     /// The prompts sent to the run, by the ID of the request to it.
     prompts: BTreeMap<i64, Prompt>,
     /// The ID of each question that the run asked, and the client hasn't
@@ -524,6 +549,7 @@ impl<'a, R> Connection<'a, R> {
             agent: start.agent,
             cwd: start.cwd,
             shares: started.shares,
+            credential: started.credential,
             prompts: BTreeMap::new(),
             questions: BTreeMap::new(),
             closes: Vec::new(),
@@ -717,11 +743,9 @@ impl<'a, R> Connection<'a, R> {
                         .map_err(|why| error(Error::INTERNAL, why)),
                     (false, Err(failed)) if failed.code == Error::AUTH_REQUIRED => {
                         // The turn ends once the run has.
-                        let agent = &session.agent;
-                        session.signed_out = Some(format!(
-                            "{agent} isn't signed in. Sign in with `ap run {agent} -p \"\"`. Its run ended with the harness's error: {}",
-                            failed.message
-                        ));
+                        let credential = &session.credential;
+                        session.signed_out =
+                            Some(credential.signed_out(&session.agent, &failed.message));
                         session.prompts.insert(sent, prompt);
                         return vec![Effect::Stop(session.run.clone())];
                     }

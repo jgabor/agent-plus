@@ -45,7 +45,7 @@ use acp::{
     ToolCallUpdate, ToolStatus, TranscriptMeta, TurnUsage,
 };
 use agentfile::{Grants, Harness, Network, Policy, Sign};
-use control::{Received, Run, Share, Start, Started};
+use control::{Credential, Received, Run, Share, Start, Started};
 
 use crate::lock::{MAX_MODEL_BYTES, ModelRecord, is_valid_model, record_model};
 use crate::runs::{self, ACP, ANSWER, End, FromRun, REFUSED, STARTED, STOP};
@@ -134,24 +134,28 @@ pub fn start(mut command: Command, start: &Start) -> Result<Started<Session>, Er
         output: Mutex::new(Output::Reading(stdout)),
     };
     // Dropped, a session that didn't start leaves nothing running.
-    let (name, policy, shares) = started?;
+    let (name, policy, credential, shares) = started?;
     Ok(Started {
         name,
         shares,
         policy,
+        credential,
         run: session,
     })
 }
 
-/// The run's name, its `POLICY`, and its shares, from the body of a
-/// [`STARTED`] message, as [`started`] writes them.
-fn read_started(body: &[u8]) -> Result<(String, Policy, Vec<Share>), Error> {
+/// The run's name, its `POLICY`, its agent's credential, and its shares, from
+/// the body of a [`STARTED`] message, as [`started`] writes them.
+fn read_started(body: &[u8]) -> Result<(String, Policy, Credential, Vec<Share>), Error> {
     let malformed = || failed("the session's process sent a malformed message".to_owned());
     let body = body.strip_suffix(&[0]).ok_or_else(malformed)?;
     let mut parts = body.split(|byte| *byte == 0);
     let name = parts.next().ok_or_else(malformed)?;
     let name = String::from_utf8(name.to_vec()).map_err(|_| malformed())?;
     let policy = parts.next().and_then(read_policy).ok_or_else(malformed)?;
+    let credential = (parts.next())
+        .and_then(read_credential)
+        .ok_or_else(malformed)?;
     let paths: Vec<PathBuf> = parts
         .map(|part| PathBuf::from(OsStr::from_bytes(part)))
         .collect();
@@ -165,17 +169,19 @@ fn read_started(body: &[u8]) -> Result<(String, Policy, Vec<Share>), Error> {
             host: host.clone(),
         })
         .collect();
-    Ok((name, policy, shares))
+    Ok((name, policy, credential, shares))
 }
 
 /// The body of a [`STARTED`] message: the run's `name`, its `policy`, as
-/// [`policy_text`] writes it, then the guest and the host path of each of
-/// `shares`, each ended by a NUL, which no name, policy, or path holds.
-fn started(name: &str, policy: &Policy, shares: &[Share]) -> Vec<u8> {
-    let mut body = name.as_bytes().to_vec();
-    body.push(0);
-    body.extend_from_slice(policy_text(policy).as_bytes());
-    body.push(0);
+/// [`policy_text`] writes it, its `credential`, as [`credential_text`] writes
+/// it, then the guest and the host path of each of `shares`, each ended by a
+/// NUL, which no name, policy, credential, or path holds.
+fn started(name: &str, policy: &Policy, credential: &Credential, shares: &[Share]) -> Vec<u8> {
+    let mut body = Vec::new();
+    for text in [name, &policy_text(policy), &credential_text(credential)] {
+        body.extend_from_slice(text.as_bytes());
+        body.push(0);
+    }
     for share in shares {
         for path in [&share.guest, &share.host] {
             body.extend_from_slice(path.as_os_str().as_bytes());
@@ -214,13 +220,34 @@ fn read_policy(text: &[u8]) -> Option<Policy> {
     Some(grants.policy)
 }
 
+/// `credential` in one word: `login`, `$` and the name of a variable, or
+/// nothing.
+fn credential_text(credential: &Credential) -> String {
+    match credential {
+        Credential::Login => "login".to_owned(),
+        Credential::Variable(name) => format!("${name}"),
+        Credential::Unkept => String::new(),
+    }
+}
+
+/// The credential in `text`, as [`credential_text`] writes it.
+fn read_credential(text: &[u8]) -> Option<Credential> {
+    match std::str::from_utf8(text).ok()? {
+        "login" => Some(Credential::Login),
+        "" => Some(Credential::Unkept),
+        text => text
+            .strip_prefix('$')
+            .map(|name| Credential::Variable(name.to_owned())),
+    }
+}
+
 /// What the session process first sends to [`start`]. Then it sends each
 /// of the harness's messages, each call of an agent, and how the run ended,
 /// as the run process sends them to `ap run`, with [`runs::send_to_exec`].
 pub enum ToClient<'a> {
     /// The run started, with this name, the `POLICY` approved for its
-    /// image, and these shares.
-    Started(&'a str, &'a Policy, &'a [Share]),
+    /// image, where its agent's credential comes from, and these shares.
+    Started(&'a str, &'a Policy, &'a Credential, &'a [Share]),
     /// `ap run` would refuse the session, for this reason.
     Refused(&'a str),
 }
@@ -230,8 +257,12 @@ impl ToClient<'_> {
     pub fn send(&self, output: &mut impl Write) -> io::Result<()> {
         let mut message = Vec::new();
         match self {
-            ToClient::Started(name, policy, shares) => {
-                runs::push_frame(&mut message, STARTED, &started(name, policy, shares));
+            ToClient::Started(name, policy, credential, shares) => {
+                runs::push_frame(
+                    &mut message,
+                    STARTED,
+                    &started(name, policy, credential, shares),
+                );
             }
             ToClient::Refused(why) => runs::push_frame(&mut message, REFUSED, why.as_bytes()),
         }
@@ -735,6 +766,7 @@ struct OpenTurn {
 pub struct SessionTranscript<W> {
     session_id: String,
     agent: String,
+    credential: Credential,
     shares: Vec<Share>,
     writer: W,
     written: u64,
@@ -755,14 +787,14 @@ impl<W: Write> SessionTranscript<W> {
     /// spec's 256 MiB limit and the system UTC clock.
     pub fn new(
         session_id: String,
-        agent: String,
+        (agent, credential): (String, Credential),
         shares: Vec<Share>,
         writer: W,
         on_limit: impl FnMut() + Send + 'static,
     ) -> Self {
         Self::with_limit_and_clock(
             session_id,
-            agent,
+            (agent, credential),
             shares,
             writer,
             MAX_TRANSCRIPT_BYTES,
@@ -775,7 +807,7 @@ impl<W: Write> SessionTranscript<W> {
     /// tests.
     pub fn with_limit_and_clock(
         session_id: String,
-        agent: String,
+        (agent, credential): (String, Credential),
         shares: Vec<Share>,
         writer: W,
         max_bytes: u64,
@@ -785,6 +817,7 @@ impl<W: Write> SessionTranscript<W> {
         SessionTranscript {
             session_id,
             agent,
+            credential,
             shares,
             writer,
             written: 0,
@@ -868,11 +901,8 @@ impl<W: Write> SessionTranscript<W> {
                         Err(why) => self.write_error_answer(id, why),
                     },
                     Err(failed) if failed.code == Error::AUTH_REQUIRED => {
-                        let agent = &self.agent;
-                        self.signed_out = Some(format!(
-                            "{agent} isn't signed in. Sign in with `ap run {agent} -p \"\"`. Its run ended with the harness's error: {}",
-                            failed.message
-                        ));
+                        let signed_out = (self.credential).signed_out(&self.agent, &failed.message);
+                        self.signed_out = Some(signed_out);
                         self.open_turns.insert(pos, turn);
                     }
                     Err(failed) => {
@@ -1327,7 +1357,7 @@ mod tests {
     }
 
     #[test]
-    fn a_started_message_holds_the_name_and_each_share() {
+    fn a_started_message_holds_the_name_the_policy_the_credential_and_each_share() {
         let share = |guest: &str, host: &str| Share {
             guest: PathBuf::from(guest),
             host: PathBuf::from(host),
@@ -1343,23 +1373,38 @@ mod tests {
                 (Sign::Deny, "other".to_owned()),
             ],
         };
-        let (name, read_policy, read) =
-            read_started(&started("agent-1", &policy, &shares)).unwrap();
-        assert_eq!(name, "agent-1");
-        assert_eq!(read_policy, policy);
-        assert_eq!(read, shares);
+        let credentials = [
+            Credential::Login,
+            Credential::Variable("ANTHROPIC_API_KEY".to_owned()),
+            Credential::Unkept,
+        ];
+        for credential in credentials {
+            let body = started("agent-1", &policy, &credential, &shares);
+            assert_eq!(
+                read_started(&body).unwrap(),
+                (
+                    "agent-1".to_owned(),
+                    policy.clone(),
+                    credential,
+                    shares.to_vec()
+                )
+            );
+        }
         let none = Policy {
             default: Sign::Allow,
             rules: Vec::new(),
         };
-        let (_, read_policy, read) = read_started(&started("agent-1", &none, &[])).unwrap();
-        let with = |rest: &[u8]| [&started("agent-1", &none, &[])[..], rest].concat();
-        assert_eq!((read_policy, read), (none.clone(), Vec::new()));
+        let shareless = started("agent-1", &none, &Credential::Login, &[]);
+        let (_, read_policy, _, read) = read_started(&shareless).unwrap();
+        assert_eq!((read_policy, read), (none, Vec::new()));
+        let with = |rest: &[u8]| [&shareless[..], rest].concat();
         assert!(read_started(&with(b"/home/agent\0")).is_err());
         assert!(read_started(&with(b"/home/agent\0\0")).is_err());
         assert!(read_started(b"agent-1\0/home/agent\0/home/agent\0").is_err());
-        assert!(read_started(b"agent-1\0NETWORK -\nPOLICY -\nPOLICY +helper\n\0").is_ok());
-        assert!(read_started(b"agent-1\0NETWORK -\nPOLICY -\nPOLICY +Helper\n\0").is_err());
+        assert!(read_started(b"agent-1\0NETWORK -\nPOLICY -\nPOLICY +helper\n\0\0").is_ok());
+        assert!(read_started(b"agent-1\0NETWORK -\nPOLICY -\nPOLICY +Helper\n\0\0").is_err());
+        assert!(read_started(b"agent-1\0NETWORK -\nPOLICY -\n\0key\0").is_err());
+        assert!(read_started(b"agent-1\0NETWORK -\nPOLICY -\n\0").is_err());
         assert!(read_started(b"agent-1\0").is_err());
         assert!(read_started(b"agent-1").is_err());
     }
@@ -1799,9 +1844,14 @@ mod tests {
         let scratch = Scratch::new("called-stderr");
         let frame_path = scratch.0.join("started.frame");
         let mut frame = Vec::new();
-        ToClient::Started("helper-1", &Policy::read(&[]).unwrap(), &[])
-            .send(&mut frame)
-            .unwrap();
+        ToClient::Started(
+            "helper-1",
+            &Policy::read(&[]).unwrap(),
+            &Credential::Unkept,
+            &[],
+        )
+        .send(&mut frame)
+        .unwrap();
         std::fs::write(&frame_path, &frame).unwrap();
 
         let (mut err_read, err_write) = std::io::pipe().unwrap();
@@ -1930,7 +1980,7 @@ mod tests {
         let buf = Buffer::default();
         let mut t = SessionTranscript::with_limit_and_clock(
             "k3x9q2mf".to_owned(),
-            "coder".to_owned(),
+            ("coder".to_owned(), Credential::Unkept),
             Vec::new(),
             buf.clone(),
             MAX_TRANSCRIPT_BYTES,
@@ -2093,7 +2143,7 @@ mod tests {
     fn filed<W: Write + Clone>(buf: &W, limit: u64) -> SessionTranscript<W> {
         SessionTranscript::with_limit_and_clock(
             "k3x9q2mf".to_owned(),
-            "coder".to_owned(),
+            ("coder".to_owned(), Credential::Unkept),
             Vec::new(),
             buf.clone(),
             limit,
@@ -2285,7 +2335,7 @@ mod tests {
         ];
         let mut t = SessionTranscript::new(
             "k3x9q2mf".to_owned(),
-            "coder".to_owned(),
+            ("coder".to_owned(), Credential::Unkept),
             shares,
             buf.clone(),
             || {},
@@ -2471,7 +2521,7 @@ mod tests {
             let buf = Buffer::default();
             let mut t = SessionTranscript::new(
                 "r1".to_owned(),
-                "coder".to_owned(),
+                ("coder".to_owned(), Credential::Unkept),
                 Vec::new(),
                 buf.clone(),
                 || {},
@@ -2510,7 +2560,7 @@ mod tests {
         let buf = Buffer::default();
         let mut t = SessionTranscript::new(
             "r1".to_owned(),
-            "coder".to_owned(),
+            ("coder".to_owned(), Credential::Unkept),
             Vec::new(),
             buf.clone(),
             || {},
@@ -2545,7 +2595,7 @@ mod tests {
         let buf = Buffer::default();
         let mut t = SessionTranscript::new(
             "r2".to_owned(),
-            "coder".to_owned(),
+            ("coder".to_owned(), Credential::Unkept),
             Vec::new(),
             buf.clone(),
             || {},
@@ -2568,7 +2618,7 @@ mod tests {
         let buf = Buffer::default();
         let mut t = SessionTranscript::new(
             "r3".to_owned(),
-            "coder".to_owned(),
+            ("coder".to_owned(), Credential::Unkept),
             Vec::new(),
             buf.clone(),
             || {},
@@ -2584,7 +2634,7 @@ mod tests {
         let buf = Buffer::default();
         let mut t = SessionTranscript::new(
             "r4".to_owned(),
-            "coder".to_owned(),
+            ("coder".to_owned(), Credential::Unkept),
             Vec::new(),
             buf.clone(),
             || {},
@@ -2618,9 +2668,9 @@ mod tests {
     type TurnEnd = Result<(StopReason, Option<TurnUsage>), (i32, String)>;
 
     /// How a turn ends for a session's client, and in its transcript, when
-    /// the guest answers its prompt with `result`, after the client
-    /// `cancelled` it or not.
-    fn turn_ends(result: &str, cancelled: bool) -> [TurnEnd; 2] {
+    /// the guest answers its prompt with `answer`, a `result` or an `error`,
+    /// after the client `cancelled` it or not, and its agent has `credential`.
+    fn turn_ends(answer: &str, cancelled: bool, credential: Credential) -> [TurnEnd; 2] {
         let mut server = control::Connection::new(None);
         let mut hear = |line: &str| {
             let message = acp::read(line.as_bytes());
@@ -2640,6 +2690,7 @@ mod tests {
                 default: Sign::Deny,
                 rules: Vec::new(),
             },
+            credential: credential.clone(),
             run: (),
         };
         server.started(id, start, Ok(started));
@@ -2647,6 +2698,7 @@ mod tests {
         // The transcript gets what the session's run does.
         let buf = Buffer::default();
         let mut t = filed(&buf, MAX_TRANSCRIPT_BYTES);
+        t.credential = credential;
         let mut turn = None;
         let cancel =
             r#"{"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":"k3x9q2mf"}}"#;
@@ -2670,9 +2722,14 @@ mod tests {
             }
         }
         let turn = turn.expect("the prompt reaches the run");
-        let answer = format!(r#"{{"jsonrpc":"2.0","id":{turn},"result":{result}}}"#);
+        let answer = format!(r#"{{"jsonrpc":"2.0","id":{turn},{answer}}}"#);
         t.from_guest(answer.as_bytes(), Some("opus"));
         let mut effects = server.from_run("k3x9q2mf", answer.as_bytes());
+        if let [control::Effect::Stop(_)] = effects[..] {
+            t.stop_received();
+            t.end("stopped", Some("opus"));
+            effects = server.ended("k3x9q2mf", "stopped");
+        }
         let Some(control::Effect::Write(client)) = effects.pop() else {
             panic!("the client gets no answer");
         };
@@ -2692,7 +2749,7 @@ mod tests {
     // spec(ap trace): A run's transcript holds its turns as the Agent Client Protocol's (ACP) messages, as a session of [`ap api`](#ap-api) has them.
     #[test]
     fn an_answer_ends_a_turn_the_same_way_for_the_client_and_in_the_transcript() {
-        let good = r#"{"stopReason":"end_turn","_meta":{"ap/usage":{"inputTokens":10,"outputTokens":5,"totalTokens":15}}}"#;
+        let good = r#""result":{"stopReason":"end_turn","_meta":{"ap/usage":{"inputTokens":10,"outputTokens":5,"totalTokens":15}}}"#;
         let usage = Some(TurnUsage {
             input_tokens: Some(10),
             output_tokens: Some(5),
@@ -2701,20 +2758,20 @@ mod tests {
         for (cancelled, stop_reason) in
             [(false, StopReason::EndTurn), (true, StopReason::Cancelled)]
         {
-            let [client, transcript] = turn_ends(good, cancelled);
+            let [client, transcript] = turn_ends(good, cancelled, Credential::Unkept);
             assert_eq!(client, Ok((stop_reason, usage)));
             assert_eq!(transcript, client);
         }
         let refused = [
             // A total that isn't the sum of the other two.
-            r#"{"stopReason":"end_turn","_meta":{"ap/usage":{"inputTokens":10,"outputTokens":5,"totalTokens":99}}}"#,
+            r#""result":{"stopReason":"end_turn","_meta":{"ap/usage":{"inputTokens":10,"outputTokens":5,"totalTokens":99}}}"#,
             // Good tokens beside a model with no name.
-            r#"{"stopReason":"end_turn","_meta":{"ap/usage":{"inputTokens":10},"ap/model":""}}"#,
+            r#""result":{"stopReason":"end_turn","_meta":{"ap/usage":{"inputTokens":10},"ap/model":""}}"#,
             // Good tokens beside a stop reason that ACP doesn't have.
-            r#"{"stopReason":"bogus","_meta":{"ap/usage":{"inputTokens":10}}}"#,
+            r#""result":{"stopReason":"bogus","_meta":{"ap/usage":{"inputTokens":10}}}"#,
         ];
         for result in refused {
-            let [client, transcript] = turn_ends(result, false);
+            let [client, transcript] = turn_ends(result, false, Credential::Unkept);
             let (code, why) = client.as_ref().unwrap_err();
             assert_eq!(*code, Error::INTERNAL);
             assert!(
@@ -2723,10 +2780,31 @@ mod tests {
             );
             assert_eq!(transcript, client, "{result}");
             // A cancelled turn ends as cancelled all the same, with no tokens.
-            let [client, transcript] = turn_ends(result, true);
+            let [client, transcript] = turn_ends(result, true, Credential::Unkept);
             assert_eq!(client, Ok((StopReason::Cancelled, None)));
             assert_eq!(transcript, client, "{result}");
         }
+    }
+
+    // spec(ap trace): In a session, a turn that its run's end cut short has the answer that its client got, if it got one (see [Turns](#turns)).
+    #[test]
+    fn session_transcript_names_what_signs_the_agent_in_as_its_client_is_told() {
+        let failed = r#""error":{"code":-32000,"message":"Not logged in"}"#;
+        let credentials = [
+            Credential::Login,
+            Credential::Variable("ANTHROPIC_API_KEY".to_owned()),
+            Credential::Unkept,
+        ];
+        let told = credentials.map(|credential| {
+            let [client, transcript] = turn_ends(failed, false, credential);
+            assert_eq!(transcript, client);
+            let (code, why) = client.unwrap_err();
+            assert_eq!(code, Error::INTERNAL);
+            why
+        });
+        assert!(told[0].contains("`ap run coder -p \"\"`"), "{told:?}");
+        assert!(told[1].contains("`ANTHROPIC_API_KEY`"), "{told:?}");
+        assert!(told[2].contains("`AUTH login`"), "{told:?}");
     }
 
     // spec(ap trace): `ap` keeps no message longer than 4 MiB, as a session drops a longer update (see [Messages](#messages)).
@@ -2742,7 +2820,7 @@ mod tests {
         let buf = Buffer::default();
         let mut t = SessionTranscript::new(
             "r1".to_owned(),
-            "coder".to_owned(),
+            ("coder".to_owned(), Credential::Unkept),
             Vec::new(),
             buf.clone(),
             || {},
@@ -2776,7 +2854,7 @@ mod tests {
         let probe = Buffer::default();
         let mut probe_t = SessionTranscript::with_limit_and_clock(
             "r2".to_owned(),
-            "coder".to_owned(),
+            ("coder".to_owned(), Credential::Unkept),
             Vec::new(),
             probe.clone(),
             MAX_TRANSCRIPT_BYTES,
@@ -2790,7 +2868,7 @@ mod tests {
         // for a second message, even a tiny one after a large rejected one).
         let mut t = SessionTranscript::with_limit_and_clock(
             "r2".to_owned(),
-            "coder".to_owned(),
+            ("coder".to_owned(), Credential::Unkept),
             Vec::new(),
             buf.clone(),
             one_line + 150,

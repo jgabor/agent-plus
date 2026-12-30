@@ -1916,6 +1916,54 @@ fn the_nightly_runs_the_readme_s_cargo_install_command() {
     }
 }
 
+/// Starts the real script with a `cargo` that waits where it would install,
+/// and returns the script, its scratch directory, and the FIFO that lets that
+/// `cargo` fail.
+fn start_cargo_install(name: &str) -> (common::Ends, PathBuf, PathBuf) {
+    let bin = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("cargo-install-{name}"));
+    let _ = fs::remove_dir_all(&bin);
+    fs::create_dir_all(&bin).unwrap();
+    common::write_tool(
+        &bin.join("cargo"),
+        "#!/bin/sh\nd=$(dirname \"$0\")\nmkdir \"$CARGO_HOME\"\necho \"${CARGO_HOME%/*}\" > \"$d/work\"\necho > \"$d/started\"\nread _ < \"$d/held\"\nexit 1\n",
+    );
+    common::fifo(&bin.join("started"));
+    common::fifo(&bin.join("held"));
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let script = common::Ends(
+        Command::new("/bin/sh")
+            .arg(root.join("harness/cargo-install.sh"))
+            .env("PATH", common::path(&[&bin]))
+            .spawn()
+            .unwrap(),
+    );
+    common::meet(&bin.join("started"), false);
+    let work = fs::read_to_string(bin.join("work")).unwrap();
+    (script, PathBuf::from(work.trim_end()), bin.join("held"))
+}
+
+/// A killed run can't clean up, so the next one does. It leaves a run that
+/// still goes on alone.
+#[test]
+fn a_cargo_install_run_deletes_what_a_killed_one_left() {
+    let (mut killed, left, orphan) = start_cargo_install("killed");
+    let (mut other, others, held) = start_cargo_install("other");
+    assert!(left.join("cargo").is_dir(), "a live run lost its directory");
+    common::meet(&held, true);
+    assert_eq!(other.0.wait().unwrap().code(), Some(1));
+    assert!(!others.exists(), "{} is left", others.display());
+
+    killed.0.kill().unwrap();
+    killed.0.wait().unwrap();
+    common::meet(&orphan, true);
+    assert!(left.is_dir(), "the kill left nothing to delete");
+    let (mut next, nexts, held) = start_cargo_install("next");
+    assert!(!left.exists(), "{} is left", left.display());
+    common::meet(&held, true);
+    assert_eq!(next.0.wait().unwrap().code(), Some(1));
+    assert!(!nexts.exists(), "{} is left", nexts.display());
+}
+
 #[test]
 fn a_night_whose_ap_doesnt_build_reports_no_earlier_channel() {
     let repo = channels_repo(

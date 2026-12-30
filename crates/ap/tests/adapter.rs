@@ -2529,7 +2529,7 @@ fn as_opencode_reads(text: &[u8]) -> Value {
 }
 
 // spec(PLUGIN under OpenCode): So a tool that the plugin allows still asks, or is refused, as the mode says, and a project's configuration can't loosen either.
-// spec(MCP under OpenCode): OpenCode replaces each `{env:VAR}` and `{file:path}` in the text of that file, and escapes nothing that it puts there, so the adapter escapes each one.
+// spec(MCP under OpenCode): OpenCode replaces each `{env:VAR}` and `{file:path}` in the text of that file, and escapes what it puts there only when the text isn't JSON without that, so the adapter escapes each one.
 // spec(MCP under OpenCode): A server under OpenCode gets such text as it is written, as in `"args": ["{file:/etc/hostname}"]`, and gets a variable's value exactly, with its quotes and backslashes.
 #[test]
 fn no_name_or_value_breaks_the_file_that_opencode_gets_its_mode_from() {

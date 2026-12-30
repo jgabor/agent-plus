@@ -634,10 +634,10 @@ fn first_agent(mode: Mode) -> &'static str {
 
 /// `root` as the text of [`CONFIG`]. Before OpenCode 2.5.1 reads that as JSON, it
 /// replaces each `{env:` and `{file:` in it, with all that follows up to the next
-/// `}`, in a key and past a quote too, and escapes nothing that it puts there. A
-/// name or a value can hold one, and OpenCode takes nothing from a file that then
-/// isn't JSON, not even the mode. So each `{` of those is written as its escape.
-/// JSON has them only in a string.
+/// `}`, in a key and past a quote too, and escapes what it puts there only when
+/// the text isn't JSON without that. A name or a value can hold one, and OpenCode
+/// takes nothing from a file that then isn't JSON, not even the mode. So each `{`
+/// of those is written as its escape. JSON has them only in a string.
 fn file(root: &Value, layout: Layout) -> Vec<u8> {
     let mut text = json::text(root, layout);
     for replaced in ["env:", "file:"] {

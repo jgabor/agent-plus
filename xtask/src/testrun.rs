@@ -1339,7 +1339,8 @@ const WORKTREE_CARGO: &str = "scripts/worktree-cargo.sh";
 /// points Cargo's `rustc-wrapper` and target `runner` at
 /// `scripts/worktree-cargo.sh`, so confined tests running Cargo inside
 /// `target/` execute that script. Absent outside worker worktrees, so proofs
-/// keep blocking it unless declared.
+/// keep blocking it unless declared. No digest covers either file for it, as
+/// `hash` says.
 fn worktree_readable(root: &Path) -> Option<&'static str> {
     root.join(WORKTREE_CONFIG)
         .is_file()
@@ -1448,7 +1449,9 @@ fn plan<'a>(
 }
 
 /// Each candidate's entry: its digests, or none for the doc tests, or for a
-/// program whose build or declaration is missing.
+/// program whose build or declaration is missing. What a worker's worktree adds
+/// for Cargo is in none, because a proof's tree has no `WORKTREE_CONFIG`, and
+/// under `xtask` the script that it names only runs what Cargo gives it.
 fn hash(
     root: &Path,
     built: &[(&Package, Artifacts)],
@@ -1462,8 +1465,9 @@ fn hash(
             Some(Declared::Paths(paths)) => {
                 let mut covered: Vec<&str> = paths.iter().map(String::as_str).collect();
                 covered.extend(gate::EVERY_TEST);
-                covered.extend(worktree_readable(root));
-                files_under(root, &covered)?
+                let mut files = files_under(root, &covered)?;
+                files.retain(|path| path != WORKTREE_CONFIG);
+                files
             }
             None => Vec::new(),
         });

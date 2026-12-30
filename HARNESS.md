@@ -682,15 +682,17 @@ starts, read entries that existed outside the tree when `confine` started and
 what is beneath them, and in the tree only what the program declares, what every
 test reads, the target directory, and `.git`. In a Linux worker worktree, where
 `.cargo/worktree.toml` points cargo at `scripts/worktree-cargo.sh`, `confine`
-also lets a confined program read `scripts/worktree-cargo.sh` and the program's
-input digest covers it; a proof tree has no `.cargo/worktree.toml`, so any test
-that reads that script directly still declares it. A read of any other file in
-the tree, or of a new file created directly in a directory above the tree, is
-refused with a permission error. When the tree is beneath the caller's temporary
-directory, the gate gives confined programs a `TMPDIR` of their own there,
-outside the tree, so files created in `TMPDIR` stay readable, and removes it
-when the run ends. A program that stops at a permission error fails, and so does
-the `tests` check, but one that handles the error passes without the file.
+also lets a confined program read `scripts/worktree-cargo.sh`. A proof's tree
+has no `.cargo/worktree.toml`, so any test that reads that script directly still
+declares it. The digest of what a program reads leaves `.cargo/worktree.toml`
+out, and covers the script only for a program that declares it, so a gate in
+such a worktree keeps a proof's results. A read of any other file in the tree,
+or of a new file created directly in a directory above the tree, is refused with
+a permission error. When the tree is beneath the caller's temporary directory,
+the gate gives confined programs a `TMPDIR` of their own there, outside the
+tree, so files created in `TMPDIR` stay readable, and removes it when the run
+ends. A program that stops at a permission error fails, and so does the `tests`
+check, but one that handles the error passes without the file.
 Landlock checks neither `stat` nor a listing, so a program can see that a file
 it doesn't declare is there. What a test runs from the target directory is one
 of its package's binaries, or what it builds there from files that it declares.

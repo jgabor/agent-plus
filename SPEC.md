@@ -4578,6 +4578,32 @@ Each component of a `PLUGIN` goes where this table says:
   Antigravity. Codex runs such a hook after a command that fails, but not after
   any other tool that fails, such as a subagent that doesn't start, so one kept
   on any tool but `run_command` gets a build warning that says so.
+- The matcher of a `PreToolUse`, `PermissionRequest`, or `PostToolUse` hook
+  from a Claude Code plugin keeps what it has for Codex, and gets Codex's names
+  for the tools that it matches in Claude Code, unless it matches them already.
+  They are `apply_patch` for `Edit`, `Write`, and `MultiEdit`, `spawn_agent`
+  and `collaborationspawn_agent` for `Agent` and `Task`, and `webrun` for
+  `WebFetch` and `WebSearch`.
+- For Claude Code, the matcher of a Codex plugin's hook on one of those events
+  gets `Edit` and `Write` for `apply_patch`, `Agent` for `spawn_agent` and
+  `collaborationspawn_agent`, and `WebFetch` and `WebSearch` for `webrun` in
+  the same way. So `Edit` alone becomes `Edit|Write` there, because Codex takes
+  either name for `apply_patch`. What works in both, such as `Bash`,
+  `Edit|Write`, or `mcp__github__.*`, stays as written with no build warning.
+- Such a matcher that is empty, `*`, or `.*` stays as written too, and one with
+  a part that is nothing but `.*`, such as `Read|.*`, becomes `*`. `ap` splits
+  any other that is a regular expression into parts as it does for Antigravity
+  (see [PLUGIN under Antigravity](#plugin-under-antigravity)).
+- Each other tool or part that such a matcher names, and that `ap` knows no
+  tool for in the harness, stays in it and gets a build warning that names it,
+  such as `Read` for Codex, which reads files with commands, or `update_plan`
+  for Claude Code, because a hook for it may never run. Such a matcher for
+  `Glob`, `Grep`, or `webrun` gets the same build warning as one from an
+  Antigravity plugin.
+- Where one harness reads such a matcher as a list of whole names and the other
+  as a regular expression, `ap` writes it so that it matches the same names,
+  such as `Bash|Read` for `Bash, Read`, or `^(mcp__my-server__get)$` for
+  `mcp__my-server__get`, which Codex reads as regular expressions.
 
 ### MCP across harnesses
 

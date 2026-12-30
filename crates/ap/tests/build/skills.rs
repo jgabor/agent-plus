@@ -193,12 +193,13 @@ fn a_skill_layer_is_a_hit_until_a_file_in_it_changes() {
 }
 
 // spec(SKILL): `SKILL` installs skills in the [Agent Skills](https://agentskills.io) format.
+// spec(SKILL): A skill that breaks the Agent Skills specification is an error that names its `SKILL.md`, except as [SKILL under Claude Code](#skill-under-claude-code) says.
 #[test]
 fn a_skill_name_no_skill_has_and_an_invalid_skill_md_fail() {
     let scratch = Scratch::new("skill-bad");
     let dir = scratch.project(
         "notes",
-        "AGENT claude\nOS minimal\nSKILL ./skills nope\nSKILL ./broken\n",
+        "AGENT codex:0.171.0\nOS minimal\nSKILL ./skills nope\nSKILL ./broken\n",
     );
     skill(&dir.join("skills/review"));
     fs::create_dir_all(dir.join("broken")).unwrap();
@@ -235,6 +236,103 @@ fn a_skill_name_no_skill_has_and_an_invalid_skill_md_fail() {
     assert!(lines[0].contains("SKILL.md"), "{message}");
     assert!(lines[1].starts_with("Agentfile:4: "), "{message}");
     assert!(lines[1].contains("isn't a directory"), "{message}");
+}
+
+/// Two skills that break the Agent Skills specification, and that Claude Code
+/// loads: the folder of each, its `SKILL.md`, and what is wrong with it.
+const LOADED: [(&str, &str, &str); 2] = [
+    (
+        "My.Skill",
+        "---\nname: Moved Here\ndescription: d\n---\n",
+        "`name` is `Moved Here`, but a name is 1 to 64 of the letters a to z, digits, and single \
+         hyphens, with no hyphen at either end",
+    ),
+    (
+        "list",
+        "---\nname: list\ndescription: d\nallowed-tools:\n  - Read\n  - mcp__gone__find\n---\n",
+        "`allowed-tools` isn't text",
+    ),
+];
+
+/// Writes the skills of [`LOADED`] in `skills`.
+fn write_loaded(skills: &Path) {
+    for (folder, text, _) in LOADED {
+        fs::create_dir_all(skills.join(folder)).unwrap();
+        fs::write(skills.join(folder).join("SKILL.md"), text).unwrap();
+    }
+}
+
+/// Checks that `message`, from a build of the skills of [`LOADED`] on line 3,
+/// warns of each once, with its file as `at` shows it.
+fn check_loaded(message: &str, at: impl Fn(&str) -> String) {
+    for (folder, _, fault) in LOADED {
+        let warning = format!(
+            "Agentfile:3: warning: {}: {fault}. `ap` installs the skill `{folder}`, because \
+             Claude Code loads it",
+            at(&format!("{folder}/SKILL.md"))
+        );
+        let count = message.lines().filter(|line| **line == warning).count();
+        assert_eq!(count, 1, "{warning}\n{message}");
+    }
+    // The tools that such a skill allows are read too.
+    assert!(message.contains("`mcp__gone__find`"), "{message}");
+}
+
+// spec(SKILL under Claude Code): Under `AGENT claude`, a skill that breaks the Agent Skills specification gets a build warning, which names the skill and what is wrong, and `ap` installs the skill, because Claude Code loads it.
+// spec(SKILL under Claude Code): `ap` installs such a skill under its folder's name as written, because Claude Code names it that.
+#[test]
+fn a_broken_skill_that_claude_code_loads_gets_a_warning_and_is_installed() {
+    let scratch = Scratch::new("skill-loose");
+    let dir = scratch.project("notes", "AGENT claude\nOS minimal\nSKILL ./skills\n");
+    write_loaded(&dir.join("skills"));
+    let output = scratch.ap(&dir, &["build"]);
+    let message = stderr(&output);
+    assert_eq!(output.status.code(), Some(0), "{message}");
+    check_loaded(&message, |file| {
+        dir.join("skills").join(file).display().to_string()
+    });
+    let image = layer_image(&scratch, "notes", "SKILL ./skills");
+    let found = under(&image, &format!("{CLAUDE_SKILLS}/"));
+    for (folder, text, _) in LOADED {
+        assert_eq!(
+            found[&format!("{folder}/SKILL.md")],
+            common::erofs::Entry::File(0o644, text.into())
+        );
+    }
+
+    // A name picks one by its folder, and only that one gets a warning.
+    scratch.write_agentfile(
+        &dir,
+        "AGENT claude\nOS minimal\nSKILL ./skills My.Skill\n",
+    );
+    let output = scratch.ap(&dir, &["build"]);
+    let message = stderr(&output);
+    assert_eq!(output.status.code(), Some(0), "{message}");
+    assert_eq!(message.lines().count(), 1, "{message}");
+    assert!(message.contains("the skill `My.Skill`,"), "{message}");
+    let image = layer_image(&scratch, "notes", "SKILL ./skills My.Skill");
+    assert_eq!(skill_names(&image, CLAUDE_SKILLS), ["My.Skill"]);
+}
+
+// spec(SKILL under Claude Code): Under `AGENT claude`, a skill that breaks the Agent Skills specification gets a build warning, which names the skill and what is wrong, and `ap` installs the skill, because Claude Code loads it.
+#[test]
+fn a_broken_remote_skill_that_claude_code_loads_gets_a_warning_and_is_installed() {
+    let scratch = Scratch::new("skill-loose-remote");
+    let remote = Remote::serve_at(&scratch, "skillful/loose", Access::Public, |work| {
+        write_loaded(&work.join("skills"));
+        common::repo::run(work, &["add", "."]);
+    });
+    let line = format!("SKILL {}", remote.url);
+    let dir = scratch.project("notes", &with_repo(&format!("{line}\n")));
+    let output = scratch.ap(&dir, &["build"]);
+    let message = stderr(&output);
+    assert_eq!(output.status.code(), Some(0), "{message}");
+    check_loaded(&message, |file| format!("skills/{file}"));
+    let image = layer_image(&scratch, "notes", &line);
+    assert_eq!(
+        skill_names(&image, CLAUDE_SKILLS),
+        ["My.Skill", "list"].map(String::from)
+    );
 }
 
 // spec(PLUGIN): Two components that the harness shows by the same name, from any combination of `PLUGIN`, `SKILL`, and `MCP` instructions, are an error.

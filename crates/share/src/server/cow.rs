@@ -2827,13 +2827,21 @@ impl Cow {
     fn remove_nodes(&mut self, path: &[u8], dir: Option<View>) {
         let node = self.paths.get(path).copied();
         self.move_nodes(path, None);
-        let removed = dir.and_then(|held| {
-            let mut stat = self.attributes(&held).ok()?;
-            stat.st_nlink = 0;
-            Some(Box::new(Removed { stat, _held: held }))
-        });
-        if let Some(found) = node.and_then(|node| self.nodes.get_mut(&node)) {
-            found.removed = removed;
+        let (Some(node), Some(held)) = (node, dir) else {
+            return;
+        };
+        let Ok(host) = held.stat() else { return };
+        let Ok(mut stat) = self.numbered(host) else {
+            return;
+        };
+        stat.st_nlink = 0;
+        if held.entry.is_none() {
+            // Yours is still on the host, and if you rename it, the guest
+            // sees another directory at the new name.
+            (self.inodes.get_mut()).renew((host.st_dev, host.st_ino));
+        }
+        if let Some(found) = self.nodes.get_mut(&node) {
+            found.removed = Some(Box::new(Removed { stat, _held: held }));
         }
     }
 

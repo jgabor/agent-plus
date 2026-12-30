@@ -1136,6 +1136,7 @@ fn a_directory_in_use_is_still_described_once_the_agent_removes_or_replaces_it()
     fs::rename(tree.root.join("yours"), &moved).unwrap();
     fs::set_permissions(&moved, fs::Permissions::from_mode(0o750)).unwrap();
     let moved = guest.walk("moved").unwrap();
+    assert_ne!(guest.inode(moved), before[2].1);
     assert_eq!(guest.setattr(moved, FATTR_MODE, 0, 0o711), 0);
     for (node, before) in nodes.into_iter().zip(before) {
         assert_eq!(seen(&mut guest, node), before);

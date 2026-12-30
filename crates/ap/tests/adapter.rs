@@ -2863,6 +2863,7 @@ fn each_adapter_lets_the_harness_wait_a_day_for_a_call_to_aps_own_server() {
 }
 
 // spec(MCP under OpenCode): Under OpenCode, the adapter expands each `${VAR}` and `${VAR:-default}` in its file at every run's start, as [MCP under Antigravity](#mcp-under-antigravity) says.
+// spec(MCP under Antigravity): There, a variable whose value isn't UTF-8 counts as one that isn't set.
 #[test]
 fn opencode_gets_each_variable_expanded() {
     use extensions::mcp::{Server, Transport};
@@ -2871,12 +2872,13 @@ fn opencode_gets_each_variable_expanded() {
             .map(|(key, value)| (key.to_string(), value.to_string()))
             .collect()
     };
+    // A server's name and the keys name `${A}` too, which stays there.
     let stdio = |value: &str| Server {
-        name: "notes".to_owned(),
+        name: "${A}".to_owned(),
         transport: Transport::Stdio {
             command: format!("/opt/{value}/serve"),
             args: vec![format!("--root={value}/a")],
-            env: text(&[("NOTES", value)]),
+            env: text(&[("${A}", value)]),
             cwd: Some(format!("/srv/{value}")),
         },
     };
@@ -2884,17 +2886,24 @@ fn opencode_gets_each_variable_expanded() {
         name: "docs".to_owned(),
         transport: Transport::Http {
             url: format!("https://mcp.example.com/{value}"),
-            headers: text(&[("Authorization", &format!("Bearer {value}"))]),
+            headers: text(&[("${A}", &format!("Bearer {value}"))]),
         },
     };
-    let env = [("A", "a"), ("_B2", "${A}"), ("EMPTY", "")]
-        .map(|(name, value)| (name.as_bytes().to_vec(), value.as_bytes().to_vec()));
+    let env = [
+        ("A", &b"a"[..]),
+        ("_B2", b"${A}"),
+        ("EMPTY", b""),
+        ("RAW", b"r\xff"),
+    ]
+    .map(|(name, value)| (name.as_bytes().to_vec(), value.to_vec()));
     for (value, written) in [
         ("${A}", "a"),
         ("${A}-${_B2}", "a-${A}"),
         ("<${UNSET}>", "<>"),
         ("${UNSET:-b}", "b"),
         ("${EMPTY:-b}", "b"),
+        ("<${RAW}>", "<>"),
+        ("${RAW:-b}", "b"),
         ("${A:-b}", "a"),
         // These name no variable.
         ("$A", "$A"),
@@ -5187,6 +5196,7 @@ fn opencode_session_model_report_and_signed_out_match_golden() {
 // spec(MCP under Antigravity): Under `AGENT antigravity`, a `${VAR}` whose variable isn't set expands to nothing, `${VAR:-default}` expands to the default when the variable isn't set or is empty, any other `${` stays as written, and what a variable expands to isn't expanded again.
 // spec(Agents calling agents under Antigravity): Under `antigravity`, the adapter adds no allow rule for `ap`'s own MCP server in any mode, so its tools ask in `read`, `ask`, and `edit` (and are refused in headless runs and `read` sessions), stay under Antigravity's reviewer in `auto` (or ask, as in `edit`, when `auto` falls back), and run without asking in `full`.
 // spec(PLUGIN under Antigravity): In the `mcp_config.json` of each plugin from `PLUGIN`, Antigravity expands only `${PLUGIN_ROOT}` and `${PLUGIN_DATA}`, so the adapter leaves those two as written, and expands any other `${VAR}` and `${VAR:-default}` at every run's start, as [MCP under Antigravity](#mcp-under-antigravity) says.
+// spec(MCP under Antigravity): There, a variable whose value isn't UTF-8 counts as one that isn't set.
 #[test]
 fn antigravity_mcp_expands_variables_keeps_cwd_and_persisted_home_manages_mcp_config() {
     use extensions::mcp::{Server, Transport};
@@ -5209,6 +5219,9 @@ fn antigravity_mcp_expands_variables_keeps_cwd_and_persisted_home_manages_mcp_co
                     "${EMPTY_OPT:-fallback}".to_owned(),
                     "--unset".to_owned(),
                     "${MISSING}".to_owned(),
+                    "--raw".to_owned(),
+                    "${RAW}".to_owned(),
+                    "${RAW:-fallback}".to_owned(),
                     "--literal".to_owned(),
                     "${not-a-var}".to_owned(),
                     "${NOTES_ROOT:+x}".to_owned(),
@@ -5246,6 +5259,7 @@ fn antigravity_mcp_expands_variables_keeps_cwd_and_persisted_home_manages_mcp_co
     ]
     .into_iter()
     .map(|(k, v)| (k.as_bytes().to_vec(), v.as_bytes().to_vec()))
+    .chain([(b"RAW".to_vec(), b"r\xff".to_vec())])
     .collect();
 
     let expanded =
@@ -5282,6 +5296,9 @@ fn antigravity_mcp_expands_variables_keeps_cwd_and_persisted_home_manages_mcp_co
             "fallback",
             "--unset",
             "",
+            "--raw",
+            "",
+            "fallback",
             "--literal",
             "${not-a-var}",
             "${NOTES_ROOT:+x}",

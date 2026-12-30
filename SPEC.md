@@ -2855,8 +2855,7 @@ Rules:
 - `${VAR}` references in server configuration resolve against the guest
   environment, which includes `ENV` values and `SECRET`
   placeholders. <!-- waived: pointer -->Under Codex, this differs, as
-  [MCP under Codex](#mcp-under-codex) says. <!-- waived: pointer -->Under
-  OpenCode, this differs, as [MCP under OpenCode](#mcp-under-opencode) says.
+  [MCP under Codex](#mcp-under-codex) says.
 - A `${VAR}` without a default, in a server's configuration, gets a build
   warning that names the server and the variable, unless an `ENV` key, a
   `SECRET`, or a `SEAL` names it, or
@@ -5685,7 +5684,8 @@ The only channel for `antigravity` is `latest`.
 - Under `AGENT antigravity`, a `${VAR}` whose variable isn't set expands to
   nothing, `${VAR:-default}` expands to the default when the variable isn't
   set or is empty, any other `${` stays as written, and what a variable
-  expands to isn't expanded again.
+  expands to isn't expanded again. There, a variable whose value isn't UTF-8
+  counts as one that isn't set.
 - A headless Antigravity run holds the first prompt for longer than those 15
   seconds, because Antigravity does so by itself.
 - When Antigravity still holds that prompt 30 seconds after it starts, `ap`

@@ -52,12 +52,13 @@ to the new one.
   depends on your host at run time, such as an unset variable, fails the
   run instead.
 - It makes one layer for `AGENT`, and one for each `ADD`, `REPO`, `SKILL`,
-  `PLUGIN`, and `MCP <source>`. A layer is keyed by its instruction, its
-  arguments, and what they resolved to, such as a commit or a file's hash.
-  Only a layer whose key changed is built again. `SYSTEM`, `PROMPT`,
-  `MODEL`, `EFFORT`, `MODE`, and `COMPRESSION` make no layer of their own.
-  A last, small layer holds the harness's configuration, which the adapter
-  renders.
+  `PLUGIN`, and `MCP <source>`. A harness or OS layer is keyed by its name
+  and the digests of what `ap` downloads for it. Any other layer is keyed by
+  its instruction, its arguments, and what they resolved to, such as a commit
+  or a file's hash. Only a layer whose key changed is built again. `SYSTEM`,
+  `PROMPT`, `MODEL`, `EFFORT`, `MODE`, and `COMPRESSION` make no layer of
+  their own. A last, small layer holds the harness's configuration, which the
+  adapter renders.
 - It keeps each layer once in the store, by the digest of its content, and
   every agent shares it. So the OS image and a harness download only once.
   A download that ends early starts over, at most 3 more times.

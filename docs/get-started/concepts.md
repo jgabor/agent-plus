@@ -65,10 +65,12 @@ ends. Three things outlast a run:
 `ap build` turns an Agentfile into an **image** in your local **store**.
 
 An image is made of **layers**. `AGENT` makes one layer, and so does each
-`ADD`, `REPO`, `SKILL`, `PLUGIN`, and `MCP <source>`. A layer is keyed by
-its instruction, its arguments, and what they resolved to, such as a commit
-or a file's hash. Build instructions such as `PROMPT` and `MODEL` make no
-layer of their own. One last, small layer holds the harness's configuration.
+`ADD`, `REPO`, `SKILL`, `PLUGIN`, and `MCP <source>`. A harness or OS layer
+is keyed by its name and the digests of what `ap` downloads for it. Any other
+layer is keyed by its instruction, its arguments, and what they resolved to,
+such as a commit or a file's hash. Build instructions such as `PROMPT` and
+`MODEL` make no layer of their own. One last, small layer holds the harness's
+configuration.
 
 A change rebuilds only the layers made from what changed. A new `PLUGIN`
 under Codex rebuilds the configuration layer and the plugin's own. A change

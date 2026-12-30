@@ -2,6 +2,7 @@
 //! publishers say. The fixtures follow the examples in their documentation.
 
 use std::collections::BTreeMap;
+use std::io;
 
 use agentfile::{Form, Harness, Remote};
 use extensions::json::{self, Layout};
@@ -596,7 +597,7 @@ fn an_entry_that_cant_add_to_its_plugin_fails() {
 fn a_merged_plugin_reads_as_one_with_that_manifest() {
     let skill = |name: &str| format!("---\nname: {name}\ndescription: Does {name}.\n---\n{name}\n");
     let (one, two) = (skill("one"), skill("two"));
-    let mut files = vec![
+    let files = vec![
         ("skills/one/SKILL.md", one.as_str()),
         ("extra/two/SKILL.md", two.as_str()),
         ("commands/a.md", "A"),
@@ -604,10 +605,8 @@ fn a_merged_plugin_reads_as_one_with_that_manifest() {
     ];
     let keys = r#""skills": "./extra", "commands": "./b.md""#;
     let merged = merge("./p", keys, &files).unwrap().unwrap();
-    let manifest = String::from_utf8(merged.manifest).unwrap();
-    files.push((CLAUDE_CODE, &manifest));
     let files: BTreeMap<&str, &str> = files.into_iter().collect();
-    let read = plugin::read("dir", files.keys().copied(), Harness::Claude, |path| {
+    let read = merged.read("dir", files.keys().copied(), Harness::Claude, |path| {
         Ok(files[path].as_bytes())
     });
     let read = read.unwrap_or_else(|error| panic!("{error}"));
@@ -644,6 +643,86 @@ fn a_compact_entry_near_the_limit_is_read_with_its_plugin() {
         let read = plugin::read("p", [merged.file], target, |_| Ok(&*merged.manifest));
         let read = read.unwrap_or_else(|error| panic!("{format:?}, {files:?}: {error}"));
         assert_eq!(read.hooks.len(), 15_000, "{format:?}, {files:?}");
+    }
+}
+
+/// The limit is for each file that a publisher wrote, and not for the
+/// manifest that is made of two of them.
+#[test]
+fn a_manifest_made_of_files_within_the_limit_is_read_however_long_it_is() {
+    let hooks = |event: &str, command: &str| {
+        format!(r#"{{"{event}": [{{"hooks": [{{"type": "command", "command": "{command}"}}]}}]}}"#)
+    };
+    // Each line end is 2 bytes in the entry, and 6 in the manifest.
+    let lines = hooks("Stop", &r"\n".repeat(50_000));
+    let long = "x".repeat(150_000);
+    let entry = hooks("Stop", &long);
+    let own = format!(r#"{{"name": "own", "hooks": {}}}"#, hooks("Start", &long));
+    let own = [(CLAUDE_CODE, own.as_str())];
+    let codex = format!(r#"{{"hooks": {lines}}}"#);
+    for (format, target, value, files, count) in [
+        (Format::ClaudeCode, Harness::Claude, &lines, &[][..], 1),
+        (Format::ClaudeCode, Harness::Claude, &lines, &[MANIFEST], 1),
+        (Format::ClaudeCode, Harness::Claude, &entry, &own, 2),
+        (Format::Codex, Harness::Codex, &codex, &[], 1),
+    ] {
+        for written in [value.as_str()]
+            .into_iter()
+            .chain(files.iter().map(|it| it.1))
+        {
+            assert!(written.len() < MAX_FILE, "{}", written.len());
+        }
+        let keys = format!(r#""hooks": {value}"#);
+        let merged = merge_for(format, target, "./p", &keys, files);
+        let merged = merged.unwrap_or_else(|error| panic!("{error}"));
+        let merged = merged.expect("the hooks add something");
+        assert!(
+            merged.manifest.len() > MAX_FILE,
+            "{}",
+            merged.manifest.len()
+        );
+        let paths = files.iter().map(|(path, _)| *path);
+        let read = merged.read("p", paths, target, |path| -> io::Result<&[u8]> {
+            panic!("{path} is opened")
+        });
+        let read = read.unwrap_or_else(|error| panic!("{format:?}, {count}: {error}"));
+        assert_eq!(read.hooks.len(), count, "{format:?}");
+    }
+}
+
+// spec(PLUGIN): An entry is an error when its `commands` make `ap` list the files in the plugin's folders of commands one by one, and their paths take more than 256 KiB in all.
+#[test]
+fn the_commands_an_entry_makes_ap_list_have_a_limit() {
+    let command = r#""commands": {"x": {"source": "./x.md"}}"#;
+    let own = (CLAUDE_CODE, r#"{"name": "own", "commands": "./more"}"#);
+    for (folder, manifest) in [("commands", None), ("more", Some(own))] {
+        let list = |total: usize| {
+            let count = total / 128;
+            let mut paths: Vec<String> = (0..count)
+                .map(|at| format!("{folder}/{at:0>1$}.md", 128 - folder.len() - 4))
+                .collect();
+            let last = paths.last_mut().expect("there is a file");
+            last.insert_str(folder.len() + 1, &"0".repeat(total % 128));
+            assert_eq!(paths.iter().map(String::len).sum::<usize>(), total);
+            let files = paths.iter().map(|path| (path.as_str(), ""));
+            let files: Vec<_> = files.chain([("x.md", "")]).chain(manifest).collect();
+            // Paths stay paths, which name no file one by one.
+            let plain = merge("./p", r#""commands": "./x.md""#, &files);
+            assert!(plain.is_ok(), "{folder}: {plain:?}");
+            merge("./p", command, &files).map(|merged| (count, merged))
+        };
+        let (count, merged) = list(MAX_FILE).unwrap_or_else(|error| panic!("{folder}: {error}"));
+        let manifest = json::object(&merged.unwrap().manifest, usize::MAX).unwrap();
+        let commands = manifest.get("commands").and_then(json::Value::as_object);
+        assert_eq!(commands.map(<[_]>::len), Some(count + 1), "{folder}");
+        assert!(
+            matches!(
+                list(MAX_FILE + 1),
+                Err(plugin::Error::Invalid { path, problem: plugin::Problem::Listed })
+                    if path == CLAUDE_CODE
+            ),
+            "{folder}"
+        );
     }
 }
 

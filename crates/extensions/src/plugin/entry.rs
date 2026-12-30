@@ -35,8 +35,8 @@ use std::io;
 use agentfile::Harness;
 
 use super::{
-    CLAUDE_CODE, CODEX, Error, Format, HOOKS, Kind, Origin, Problem, Source, below, events,
-    invalid, once, path, paths, stem,
+    CLAUDE_CODE, CODEX, Error, Format, HOOKS, Kind, Origin, Plugin, Problem, Source, below, events,
+    invalid, once, path, paths, read_from, stem,
 };
 use crate::json::{self, Layout, Value};
 
@@ -85,6 +85,28 @@ pub struct Merged {
     pub manifest: Vec<u8>,
     /// The files that go, relative to its root.
     pub removed: Vec<String>,
+}
+
+impl Merged {
+    /// Reads the plugin that this makes of the one whose files are `paths`,
+    /// as [`super::read`] reads any other. `open` isn't asked for the
+    /// manifest.
+    pub fn read<'a, R: io::Read>(
+        &'a self,
+        directory: &'a str,
+        paths: impl IntoIterator<Item = &'a str>,
+        target: Harness,
+        open: impl FnMut(&str) -> io::Result<R>,
+    ) -> Result<Plugin, Error> {
+        let mut files: BTreeSet<&str> = paths.into_iter().collect();
+        for path in &self.removed {
+            files.remove(path.as_str());
+        }
+        files.insert(self.file);
+        let mut source = Source::new(directory, target, files, open);
+        source.merged = Some(self);
+        read_from(source)
+    }
 }
 
 impl Components {

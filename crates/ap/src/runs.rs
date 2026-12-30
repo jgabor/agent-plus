@@ -2654,7 +2654,7 @@ mod tests {
     fn the_grace_of_a_stop_counts_from_the_boot_that_it_waited_for() {
         let start = Instant::now();
         let at = |seconds| start + Duration::from_secs(seconds);
-        let powers_off_at = |up| Progress { up, ended: false }.powers_off_at(at(60));
+        let powers_off_at = |up| Progress { up, vm: Vm::On }.powers_off_at(at(60));
         assert_eq!(powers_off_at(None), at(120));
         // A boot that ends long after the 10 seconds leaves the harness all
         // of them.

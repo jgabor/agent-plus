@@ -621,7 +621,7 @@ fn files_past_the_size_get_lint_findings_and_no_contract_finding() {
     scratch.write(&[
         (
             "Agentfile",
-            "AGENT claude\n\
+            "AGENT codex\n\
              SYSTEM ./big.md\n\
              SKILL ./skills\n\
              MCP ./bad-mcp\n\
@@ -655,7 +655,8 @@ fn files_past_the_size_get_lint_findings_and_no_contract_finding() {
     );
 
     // 3. So does an oversized `SKILL.md` that breaks the Agent Skills
-    // specification, from a plugin or a `SKILL`.
+    // specification, from a plugin or a `SKILL`, which is nothing under Claude
+    // Code, because it never loads the skill.
     let scratch = Scratch::new("past-plugin");
     let big_broken = padded(
         "---\nname: big\ndescription: d\nallowed-tools: [Read]\n---\n".to_string(),
@@ -669,15 +670,15 @@ fn files_past_the_size_get_lint_findings_and_no_contract_finding() {
         ),
         ("tools/skills/big/SKILL.md", &big_broken),
     ]);
-    let check_size_only = || {
-        let lint = printed(&scratch.ap(&["lint"]), 0);
-        assert_eq!(lint.len(), 1, "{lint:?}");
-        assert!(lint[0].starts_with("Agentfile:2: warning: skill-size: "));
-        assert_eq!(printed(&scratch.ap(&["check"]), 0), lint);
+    let check_nothing = || {
+        for command in ["lint", "check"] {
+            let found = printed(&scratch.ap(&[command]), 0);
+            assert_eq!(found, Vec::<String>::new(), "{command}");
+        }
     };
-    check_size_only();
+    check_nothing();
     scratch.write(&[("Agentfile", "AGENT claude\nSKILL ./tools/skills\n")]);
-    check_size_only();
+    check_nothing();
 
     // 4. Under Codex, an oversized `.mcp.json` with an SSE server gets only
     // `not checked`, and no Codex SSE contract warning.
@@ -710,13 +711,7 @@ fn files_past_the_size_get_lint_findings_and_no_contract_finding() {
     let big_dup = padded(skill_md("dup", "Oversized duplicate.\n"), MAX_FILE + 1);
     let big_synced = padded(skill_md("synced", "Oversized synced.\n"), MAX_FILE + 1);
     scratch.write(&[
-        (
-            "Agentfile",
-            "AGENT claude\n\
-             SKILL ./first\n\
-             SKILL ./second\n\
-             SKILL ./synced\n",
-        ),
+        ("Agentfile", "AGENT codex\nSKILL ./first\nSKILL ./second\n"),
         ("first/dup/SKILL.md", &big_dup),
         (
             "second/dup/SKILL.md",

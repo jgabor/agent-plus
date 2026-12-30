@@ -1030,6 +1030,9 @@ When a file is past that size:
 | A `SKILL.md` | One finding of `skill-size`, which says that the file is past the size, and no other rule reads that skill |
 | Any other file | A `not checked` warning |
 
+- A skill that the harness never loads because its `SKILL.md` is too long gets
+  no finding, even past that size, because `ap build` reports it.
+
 What it can't read:
 
 - What `ap lint` can't read as above gets a warning whose message starts

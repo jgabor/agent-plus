@@ -1377,7 +1377,7 @@ pub fn read_skills(
 
 /// The most bytes of a `SKILL.md` that `harness` loads, if a skill whose own
 /// has `size` bytes is past that, in a plugin if `in_plugin`.
-fn too_long(harness: Harness, in_plugin: bool, size: usize) -> Option<usize> {
+pub fn too_long(harness: Harness, in_plugin: bool, size: usize) -> Option<usize> {
     let most = match harness {
         Harness::Claude => crate::adapter::claude::longest_skill_md(in_plugin),
         Harness::Codex | Harness::Antigravity | Harness::OpenCode => return None,

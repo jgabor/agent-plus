@@ -1725,6 +1725,8 @@ struct Keys {
     start: usize,
     /// Whether any of it came since the last question opened.
     since_asked: bool,
+    /// Whether it started before the last question opened.
+    before_asked: bool,
     /// Whether the sequence started with an 8-bit control.
     eight_bit: bool,
     /// What this read holds.
@@ -1734,8 +1736,8 @@ struct Keys {
 /// What a read holds of what you typed.
 #[derive(Clone, Copy, Default)]
 struct Typed {
-    /// The first key, as the byte it sends, or ESC for a key that sends a
-    /// sequence.
+    /// The first key that you pressed, as the byte it sends. One that sends a
+    /// sequence is `y` if it types that, and ESC otherwise.
     key: Option<u8>,
     /// Where `Ctrl-]` starts, or 0 if it started before.
     leave: Option<usize>,
@@ -1854,6 +1856,7 @@ impl Keys {
             self.start = at;
             self.eight_bit = false;
             self.since_asked = true;
+            self.before_asked = false;
             return;
         }
         match self.reading {
@@ -1920,10 +1923,14 @@ impl Keys {
                 if reply {
                     return;
                 }
-                self.key(ESC);
-                self.sequence.push(byte);
-                if is_leave(&self.sequence) {
+                let key = SentKey::read(&self.sequence[2..], byte);
+                if key.is_leave() {
                     self.typed.leave.get_or_insert(self.start);
+                }
+                if key.is_press() {
+                    // One that started before the question can't say yes.
+                    let yes = key.types_y() && !self.before_asked;
+                    self.key(if yes { b'y' } else { ESC });
                 }
             }
             _ => self.key_after(byte),
@@ -1979,38 +1986,97 @@ fn reply_starts(string: &[u8]) -> Option<bool> {
     }
 }
 
-/// Whether a whole `sequence` is `Ctrl-]`, pressed or repeated, whatever
-/// Caps Lock and Num Lock are. The harness's keyboard modes, which your
-/// terminal takes too, make it one: `CSI 93;5u` in the kitty keyboard
-/// protocol, and `CSI 27;5;93~` with modifyOtherKeys.
-fn is_leave(sequence: &[u8]) -> bool {
+/// A key that your terminal sent as a sequence. The harness's keyboard modes,
+/// which your terminal takes too, make most keys one: `CSI 121:89;2:1;89u` in
+/// the kitty keyboard protocol, where only the first number is always there,
+/// and `CSI 27;2;89~` with modifyOtherKeys. Any other sequence is a key that
+/// types nothing, but can still say what happened to it, as `CSI 1;1:3A` does.
+struct SentKey {
+    /// The key, as the character it types without modifiers, or as a number
+    /// of its own.
+    key: Option<u32>,
+    /// The key at its place on a US keyboard, if the sequence says it.
+    us: Option<u32>,
+    /// What it typed, if that is one character.
+    text: Option<u32>,
+    /// The modifiers held, whatever Caps Lock and Num Lock are.
+    held: Option<u16>,
+    event: Event,
+}
+
+#[derive(PartialEq)]
+enum Event {
+    Press,
+    Repeat,
+    Release,
+}
+
+impl SentKey {
+    const SHIFT: u16 = 1;
     const CTRL: u16 = 4;
     const LOCKS: u16 = 64 | 128;
-    let Some(sequence) = std::str::from_utf8(sequence)
-        .ok()
-        .and_then(|sequence| sequence.strip_prefix("\x1b["))
-    else {
-        return false;
-    };
-    let fields: Vec<&str> = sequence.split([';', 'u', '~']).collect();
-    let (key, modifiers) = match fields[..] {
-        [key, modifiers, ..] if sequence.ends_with('u') => (key, modifiers),
-        ["27", modifiers, key, ""] if sequence.ends_with('~') => (key, modifiers),
-        _ => return false,
-    };
-    // The key's other forms can follow it, and the last is the US layout's
-    // key. It counts for a letter that isn't ASCII, as `Ctrl` with it does in
-    // the form without a sequence. What happened to the key follows the
-    // modifiers, where 3 is its release.
-    let mut keys = key.split(':').map(|key| key.parse::<u32>().ok());
-    let key = match (keys.next().flatten(), keys.nth(1).flatten()) {
-        (Some(0x80..), Some(us)) => Some(us),
-        (key, _) => key,
-    };
-    let (modifiers, event) = modifiers.split_once(':').unwrap_or((modifiers, "1"));
-    let modifiers = modifiers.parse::<u16>().ok();
-    let held = modifiers.and_then(|modifiers| modifiers.checked_sub(1));
-    key == Some(93) && held.is_some_and(|held| held & !LOCKS == CTRL) && event != "3"
+
+    /// Reads the sequence that has `parameters` and ends with `last`.
+    fn read(parameters: &[u8], last: u8) -> Self {
+        let parameters = String::from_utf8_lossy(parameters);
+        let mut fields = parameters.split(';');
+        let mut field = || fields.next().unwrap_or_default();
+        let (first, second, third) = (field(), field(), field());
+        let (key, text) = match (last, first) {
+            (b'u', key) => (key, third),
+            (b'~', "27") => (third, ""),
+            _ => ("", ""),
+        };
+        // The key's other forms can follow it: with Shift, and then on a US
+        // keyboard.
+        let mut keys = key.split(':').map(|key| key.parse().ok());
+        let key = keys.next().flatten();
+        // What happened to the key follows the modifiers.
+        let (modifiers, event) = second.split_once(':').unwrap_or((second, ""));
+        let modifiers = match modifiers {
+            "" => Some(1),
+            modifiers => modifiers.parse::<u16>().ok(),
+        };
+        SentKey {
+            key,
+            us: keys.nth(1).flatten(),
+            text: match text {
+                "" => key,
+                text => text.parse().ok(),
+            },
+            held: modifiers
+                .and_then(|modifiers| modifiers.checked_sub(1))
+                .map(|held| held & !Self::LOCKS),
+            event: match event {
+                "2" => Event::Repeat,
+                "3" => Event::Release,
+                _ => Event::Press,
+            },
+        }
+    }
+
+    /// Whether it is `Ctrl-]`, pressed or repeated. The key at its place on a
+    /// US keyboard counts for a letter that isn't ASCII, as `Ctrl` with it
+    /// does in the form without a sequence.
+    fn is_leave(&self) -> bool {
+        let key = match (self.key, self.us) {
+            (Some(0x80..), Some(us)) => Some(us),
+            (key, _) => key,
+        };
+        key == Some(b']'.into()) && self.held == Some(Self::CTRL) && self.event != Event::Release
+    }
+
+    /// Whether you pressed it just now, and it isn't a modifier or a lock
+    /// key, which the kitty keyboard protocol has these numbers for.
+    fn is_press(&self) -> bool {
+        self.event == Event::Press && !matches!(self.key, Some(57358..=57360 | 57441..=57454))
+    }
+
+    /// Whether it types `y` or `Y`.
+    fn types_y(&self) -> bool {
+        matches!(self.text.and_then(char::from_u32), Some('y' | 'Y'))
+            && self.held.is_some_and(|held| held & !Self::SHIFT == 0)
+    }
 }
 
 /// Takes the signals of [`taken_signals`], which are blocked already, so
@@ -2471,6 +2537,7 @@ impl<O: Write, E: Write> Asked<O, E> {
     fn show_question(&mut self, lines: &[String], rows: u16) {
         self.rows = rows - (lines.len() - 1) as u16..=rows;
         self.keys.since_asked = false;
+        self.keys.before_asked = true;
         let drawn: String = (self.rows.clone().zip(lines))
             .map(|(row, line)| line_on(row, line))
             .collect();
@@ -6010,7 +6077,7 @@ mod tests {
             &["w ś 웛".as_bytes()],
         ];
         for before in before {
-            for yes in [&b"y"[..], b"Y", b"yes", b"y\x1b[I"] {
+            for yes in [&b"y"[..], b"Y", b"yes", b"y\x1b[I", b"\x1b[121u"] {
                 assert_eq!(
                     answered(before, yes).as_deref(),
                     Some("allow_once"),
@@ -6055,6 +6122,121 @@ mod tests {
             assert!(asking.answer(b"\x1b"));
             assert!(asking.answer(b"y"));
             assert_eq!(run.answered().as_deref(), Some("reject_once"), "{before:?}");
+        }
+    }
+
+    // spec(Run): When the harness makes your terminal send keys as sequences of the kitty keyboard protocol or modifyOtherKeys, `y` and `Y` still say yes, and `y` with Ctrl or Alt still says no.
+    #[test]
+    fn y_says_yes_in_each_form_that_a_terminal_sends() {
+        let answered = |reads: &[&[u8]]| {
+            let asking = Asking::new(Sent::default(), Sent::default(), None);
+            let run = Arc::default();
+            asking.ask_called(called_question(&run), SIZE);
+            for read in reads {
+                assert!(asking.answer(read));
+            }
+            run.answered()
+        };
+        for yes in [
+            &b"\x1b[121u"[..],
+            b"\x1b[121;1u",
+            b"\x1b[121;1:1u",
+            // `Y`, with Shift, Caps Lock, and Num Lock, and with the key's
+            // other forms and its text.
+            b"\x1b[121;2u",
+            b"\x1b[121;65u",
+            b"\x1b[121;130:1u",
+            b"\x1b[121:89;2u",
+            b"\x1b[121:89:122;2:1;89u",
+            b"\x1b[121;;121u",
+            // Text that no key typed, as from an input method.
+            b"\x1b[0;;121u",
+            // modifyOtherKeys, in both of its formats.
+            b"\x1b[27;1;121~",
+            b"\x1b[27;2;89~",
+            b"\x1b[89;2u",
+            // With an 8-bit control.
+            b"\x9b121u",
+        ] {
+            assert_eq!(answered(&[yes]).as_deref(), Some("allow_once"), "{yes:?}");
+            for at in 1..yes.len() {
+                let split = answered(&[&yes[..at], &yes[at..]]);
+                assert_eq!(split.as_deref(), Some("allow_once"), "{yes:?} {at}");
+            }
+        }
+        for no in [
+            // Alt, Ctrl, Super, Hyper, and Meta, and Ctrl with Shift.
+            &b"\x1b[121;3u"[..],
+            b"\x1b[121;5u",
+            b"\x1b[121;9u",
+            b"\x1b[121;17u",
+            b"\x1b[121;33u",
+            b"\x1b[121;6u",
+            b"\x1b[27;3;121~",
+            b"\x1b[27;5;121~",
+            b"\x1b[27;6;89~",
+            // Other keys, one of them where a US keyboard has its `y`, and one
+            // that types another character with AltGr.
+            b"\x1b[110u",
+            b"\x1b[13u",
+            b"\x1b[27u",
+            b"\x1b[1085::121u",
+            b"\x1b[121;;8592u",
+            b"\x1b[121;;121:769u",
+            b"\x1b[1;1:1A",
+            // Not `y` in this form, and no modifiers that a terminal sends.
+            b"\x1b[121~",
+            b"\x1b[121;0u",
+        ] {
+            assert_eq!(answered(&[no]).as_deref(), Some("reject_once"), "{no:?}");
+        }
+    }
+
+    // spec(Run): Neither the release or repeat of a key that such a sequence reports, nor a modifier or a lock key pressed alone, answers the question.
+    #[test]
+    fn only_a_key_that_you_press_answers() {
+        let still_open: [&[u8]; 14] = [
+            // The release of Enter, `y`, an arrow, Delete, and `Ctrl-C`.
+            b"\x1b[13;1:3u",
+            b"\x1b[121;1:3u",
+            b"\x1b[1;1:3A",
+            b"\x1b[3;1:3~",
+            b"\x1b[99;5:3u",
+            // Enter and `y`, still held.
+            b"\x1b[13;1:2u",
+            b"\x1b[121;1:2;121u",
+            // Shift on either side, Ctrl, AltGr, Caps Lock, and Num Lock.
+            b"\x1b[57441;2u",
+            b"\x1b[57447;2:1u",
+            b"\x1b[57442;5u",
+            b"\x1b[57453u",
+            b"\x1b[57358;65u",
+            b"\x1b[57360;129u",
+            // The last of the modifiers.
+            b"\x1b[57454u",
+        ];
+        for typed in still_open {
+            for at in 0..typed.len() {
+                let asking = Asking::new(Sent::default(), Sent::default(), None);
+                let run = Arc::default();
+                // The question opens at each place in it.
+                assert!(!asking.answer(&typed[..at]));
+                asking.ask_called(called_question(&run), SIZE);
+                assert!(asking.answer(&typed[at..]));
+                assert_eq!(run.answered(), None, "{typed:?} {at}");
+                assert!(asking.answer(b"\x1b[121;2:1u"));
+                assert_eq!(run.answered().as_deref(), Some("allow_once"), "{typed:?}");
+            }
+        }
+        // A `y` that you pressed before the question opened isn't a yes to it.
+        let pressed = b"\x1b[121;1:1u";
+        for at in 1..pressed.len() {
+            let asking = Asking::new(Sent::default(), Sent::default(), None);
+            let run = Arc::default();
+            assert!(!asking.answer(&pressed[..at]));
+            asking.ask_called(called_question(&run), SIZE);
+            assert!(asking.answer(&pressed[at..]));
+            assert_eq!(run.answered().as_deref(), Some("reject_once"), "{at}");
         }
     }
 

@@ -2,6 +2,10 @@
 //! here boots on Linux, because a test binary is GNU-linked there. Those boots
 //! are in the package `t1`.
 
+#[cfg(target_os = "macos")]
+#[path = "../../t1/src/target.rs"]
+mod target;
+
 use ap::boot;
 #[cfg(target_os = "macos")]
 use ap::fetch;
@@ -129,10 +133,9 @@ fn unpack_guest_accepts_a_raw_static_arm64_elf() {
 #[cfg(target_os = "macos")]
 #[test]
 fn an_ap_without_a_guest_fails_before_hypervisor_or_fetch() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let target = root.join("target/t1-guest/no-guest");
+    let directory = target::directory().join("t1-guest/no-guest");
     let status = Command::new(env!("CARGO"))
-        .current_dir(&root)
+        .current_dir(target::workspace())
         .env_remove("AP_GUEST")
         .args([
             "build",
@@ -144,12 +147,12 @@ fn an_ap_without_a_guest_fails_before_hypervisor_or_fetch() {
             "ap",
         ])
         .arg("--target-dir")
-        .arg(&target)
+        .arg(&directory)
         .status()
         .unwrap();
     assert!(status.success());
 
-    let binary = target.join("debug/ap");
+    let binary = directory.join("debug/ap");
     let signed = Command::new("/usr/bin/codesign")
         .args(["--display", "--entitlements", "-", "--xml"])
         .arg(&binary)
@@ -160,7 +163,7 @@ fn an_ap_without_a_guest_fails_before_hypervisor_or_fetch() {
         "{signed:?}"
     );
 
-    let home = Path::new(env!("CARGO_TARGET_TMPDIR")).join("no-guest-home");
+    let home = target::tmp().join("no-guest-home");
     let _ = fs::remove_dir_all(&home);
     fs::create_dir_all(&home).unwrap();
     let output = Command::new(&binary)

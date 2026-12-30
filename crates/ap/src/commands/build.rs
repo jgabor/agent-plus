@@ -1503,6 +1503,10 @@ impl Resolved {
             return;
         }
         for (name, text) in texts {
+            // The harness never loads this one, which `ap build` reports.
+            if add::too_long(harness, plugin.is_some(), text.len()).is_some() {
+                continue;
+            }
             let name = match plugin {
                 Some(plugin) => ap::adapter::shown(harness, plugin, Kind::Skill, name),
                 None if ap::adapter::unloaded(harness, name).is_some() => continue,
@@ -4439,8 +4443,8 @@ mod tests {
     /// whose name matches another skill (in the same local or remote `SKILL`
     /// directory, across two `SKILL` lines, or in one Codex plugin) emits no
     /// duplicate-name error in `Reading::findings`, keeps warnings from other
-    /// lines, and still passes the oversized skill text to `Reading::texts`,
-    /// while `Reach::All` still reports the errors.
+    /// lines, and passes the oversized skill text to `Reading::texts` if the
+    /// harness loads the skill, while `Reach::All` still reports the errors.
     #[test]
     fn oversized_duplicate_skill_emits_no_error_and_keeps_other_warnings_when_bounded() {
         let root = scratch("oversized-dup");
@@ -4467,14 +4471,12 @@ mod tests {
             "{:?}",
             bounded.findings[0]
         );
-        assert!(
-            bounded
-                .texts
-                .skills
-                .iter()
-                .any(|s| s.line == 2 && s.name == "dup" && s.text.len() > lint::MAX_FILE),
-            "oversized skill text missing from Reading::texts"
-        );
+        let sizes = |reading: &Reading| -> Vec<usize> {
+            let texts = reading.texts.skills.iter();
+            texts.map(|skill| skill.text.len()).collect()
+        };
+        let loaded = [small("dup").len()];
+        assert_eq!(sizes(&bounded), loaded);
         assert_eq!(all.findings.len(), 1, "{:?}", all.findings);
         assert_eq!(all.findings[0].line, 2);
         assert_eq!(all.findings[0].level, Level::Error);
@@ -4502,14 +4504,7 @@ mod tests {
         assert_eq!(bounded.findings.len(), 1, "{:?}", bounded.findings);
         assert_eq!(bounded.findings[0].line, 3);
         assert_eq!(bounded.findings[0].level, Level::Warning);
-        assert!(
-            bounded
-                .texts
-                .skills
-                .iter()
-                .any(|s| s.line == 2 && s.name == "dup" && s.text.len() > lint::MAX_FILE),
-            "oversized remote skill text missing from Reading::texts"
-        );
+        assert_eq!(sizes(&bounded), loaded);
         assert_eq!(all.findings.len(), 1, "{:?}", all.findings);
         assert_eq!(all.findings[0].line, 2);
         assert_eq!(all.findings[0].level, Level::Error);
@@ -4551,16 +4546,7 @@ SKILL ./warn
         assert_eq!(bounded.findings.len(), 1, "{:?}", bounded.findings);
         assert_eq!(bounded.findings[0].line, 6);
         assert_eq!(bounded.findings[0].level, Level::Warning);
-        for (line, name) in [(2, "dup"), (4, "dup"), (5, "p-big:deploy")] {
-            assert!(
-                bounded
-                    .texts
-                    .skills
-                    .iter()
-                    .any(|s| s.line == line && s.name == name && s.text.len() > lint::MAX_FILE),
-                "missing oversized text for {name} on line {line}"
-            );
-        }
+        assert_eq!(sizes(&bounded), loaded);
         assert!(
             all.findings
                 .iter()

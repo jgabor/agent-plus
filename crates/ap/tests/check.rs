@@ -621,7 +621,7 @@ fn files_past_the_size_get_lint_findings_and_no_contract_finding() {
     scratch.write(&[
         (
             "Agentfile",
-            "AGENT claude\n\
+            "AGENT codex\n\
              SYSTEM ./big.md\n\
              SKILL ./skills\n\
              MCP ./bad-mcp\n\
@@ -662,7 +662,7 @@ fn files_past_the_size_get_lint_findings_and_no_contract_finding() {
         MAX_FILE + 1,
     );
     scratch.write(&[
-        ("Agentfile", "AGENT claude\nPLUGIN ./tools\n"),
+        ("Agentfile", "AGENT codex\nPLUGIN ./tools\n"),
         (
             "tools/.claude-plugin/plugin.json",
             "{\"name\": \"tools\"}\n",
@@ -676,7 +676,7 @@ fn files_past_the_size_get_lint_findings_and_no_contract_finding() {
         assert_eq!(printed(&scratch.ap(&["check"]), 0), lint);
     };
     check_size_only();
-    scratch.write(&[("Agentfile", "AGENT claude\nSKILL ./tools/skills\n")]);
+    scratch.write(&[("Agentfile", "AGENT codex\nSKILL ./tools/skills\n")]);
     check_size_only();
 
     // 4. Under Codex, an oversized `.mcp.json` with an SSE server gets only
@@ -710,13 +710,7 @@ fn files_past_the_size_get_lint_findings_and_no_contract_finding() {
     let big_dup = padded(skill_md("dup", "Oversized duplicate.\n"), MAX_FILE + 1);
     let big_synced = padded(skill_md("synced", "Oversized synced.\n"), MAX_FILE + 1);
     scratch.write(&[
-        (
-            "Agentfile",
-            "AGENT claude\n\
-             SKILL ./first\n\
-             SKILL ./second\n\
-             SKILL ./synced\n",
-        ),
+        ("Agentfile", "AGENT codex\nSKILL ./first\nSKILL ./second\n"),
         ("first/dup/SKILL.md", &big_dup),
         (
             "second/dup/SKILL.md",

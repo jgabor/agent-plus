@@ -487,7 +487,7 @@ fn a_remote_plugin_is_read_from_the_download_cache_at_the_locked_commit() {
     scratch.write(&[
         (
             "Agentfile",
-            "AGENT claude\nPLUGIN plugged/tools/tools@main\nPLUGIN plugged/big/x@main\n\
+            "AGENT opencode\nPLUGIN plugged/tools/tools@main\nPLUGIN plugged/big/x@main\n\
              PLUGIN plugged/private/tools@main\nPLUGIN plugged/other/x@main\n\
              PLUGIN plugged/gone/y@main\n",
         ),
@@ -505,8 +505,8 @@ fn a_remote_plugin_is_read_from_the_download_cache_at_the_locked_commit() {
     assert_eq!(
         printed(&scratch.ap(&["lint"]), 0),
         [
-            "Agentfile:2: warning: skill-size: skill tools:report has 501 lines, over 500".to_string(),
-            "Agentfile:2: warning: skill-size: the SKILL.md of skill tools:huge is over 1 MiB, the \
+            "Agentfile:2: warning: skill-size: skill report has 501 lines, over 500".to_string(),
+            "Agentfile:2: warning: skill-size: the SKILL.md of skill huge is over 1 MiB, the \
              most that `ap lint` reads"
                 .to_string(),
             format!(
@@ -753,7 +753,7 @@ fn a_file_past_the_size_gets_its_size_finding_and_no_other() {
     scratch.write(&[
         (
             "Agentfile",
-            "AGENT claude\nSYSTEM ./big.md\nSYSTEM ./small.md\nSKILL ./skills\nSKILL ./read\n",
+            "AGENT codex\nSYSTEM ./big.md\nSYSTEM ./small.md\nSKILL ./skills\nSKILL ./read\n",
         ),
         ("big.md", &big),
         ("small.md", &format!("{twenty}\n")),
@@ -1051,7 +1051,7 @@ fn lint_stops_at_the_fixed_size_for_local_and_cached_sources() {
     // stay well within 256 MiB.
     let scratch = Scratch::new("sparse-local");
     let agentfile = "\
-AGENT claude
+AGENT codex
 SYSTEM ./big.md
 PROMPT ./prompt.md
 ADD ./added /opt/added
@@ -1187,7 +1187,7 @@ PLUGIN ./plugin-ok
     scratch.write(&[
         (
             "Agentfile",
-            "AGENT claude\nSKILL skillful/big@main\nSKILL skillful/big-idx/a@main\nSKILL skillful/big-idx/b@main\n",
+            "AGENT codex\nSKILL skillful/big@main\nSKILL skillful/big-idx/a@main\nSKILL skillful/big-idx/b@main\n",
         ),
         (
             "Agentfile.lock",
@@ -1228,12 +1228,11 @@ fn oversized_skills_emit_no_contract_finding_in_lint_while_build_reports_them() 
         false,
     );
     let agentfile = "\
-AGENT claude
+AGENT codex
 SKILL ./both
 SKILL skillful/dup-remote@main
 SKILL ./tools
 SKILL ./deploy
-SKILL ./synced
 ";
     scratch.write(&[
         ("Agentfile", agentfile),
@@ -1248,8 +1247,8 @@ SKILL ./synced
         ("synced/synced/SKILL.md", &big("synced")),
     ]);
 
-    // `ap lint` reports only `skill-size` for each oversized skill the harness
-    // takes, with no duplicate-name error or `synced` warning.
+    // `ap lint` reports only `skill-size` for each oversized skill, with no
+    // duplicate-name error.
     assert_eq!(
         printed(&scratch.ap(&["lint"]), 0),
         [
@@ -1422,7 +1421,7 @@ fn rule_conflict_skips_files_past_the_size() {
     scratch.write(&[
         (
             "Agentfile",
-            "AGENT claude\nSYSTEM ./big.md\nSYSTEM ./small.md\nSKILL ./skills\n",
+            "AGENT codex\nSYSTEM ./big.md\nSYSTEM ./small.md\nSKILL ./skills\n",
         ),
         ("big.md", &big_sys),
         ("small.md", "Use tabs.\n"),
@@ -1483,7 +1482,7 @@ fn trigger_overlap_flags_overlapping_descriptions_among_loaded_skills() {
         "Read, extract, merge, split, rotate, watermark, sign, fill, inspect, \
          convert, validate, compress, print PDF files.",
     );
-    // A skill past `MAX_FILE` gets `skill-size` and is skipped by `trigger-overlap`.
+    // So is one that is too long for Claude Code to load.
     let huge = padded(
         described_skill("huge", "Deploy web services to cloud2."),
         MAX_FILE + 1,
@@ -1514,7 +1513,6 @@ PLUGIN ./ops
 
     let expected = [
         "Agentfile:2: warning: trigger-overlap: skills pdf and pdf-forms share 14 of 17 words",
-        "Agentfile:3: warning: skill-size: the SKILL.md of skill huge is over 1 MiB, the most that `ap lint` reads",
         "Agentfile:6: warning: trigger-overlap: skills deploy-v1 and ops:deploy-v2 share 4 of 6 words",
     ];
     let plain = scratch.ap(&["lint"]);
@@ -2519,7 +2517,7 @@ fn cost_handles_oversized_files_and_not_checked_sources() {
 
     let agentfile = format!(
         "\
-AGENT claude
+AGENT codex
 OS minimal
 SYSTEM ./big-sys.md
 PROMPT ./big-prompt.md
@@ -2830,8 +2828,9 @@ fn cost_measures_a_remote_plugin_as_a_local_one() {
     for (path, text) in files {
         scratch.write(&[(&format!("mkt/{path}"), text)]);
     }
-    let costs = |source: &str, unread: &str| {
-        let agentfile = format!("AGENT claude\nOS minimal\nPLUGIN {source} alpha beta\n{unread}");
+    let costs = |harness: &str, source: &str, unread: &str| {
+        let agentfile =
+            format!("AGENT {harness}\nOS minimal\nPLUGIN {source} alpha beta\n{unread}");
         scratch.write(&[
             ("Agentfile", &agentfile),
             (
@@ -2844,25 +2843,30 @@ fn cost_measures_a_remote_plugin_as_a_local_one() {
         assert_eq!(lines(&output).len(), usize::from(!unread.is_empty()));
         stdout_lines(&output)
     };
-    let local = costs("./mkt", "");
-    let what: Vec<&str> = (local[1..local.len() - 1].iter())
-        .map(|row| parse_cost_row(row).3)
-        .collect();
-    assert_eq!(
-        what,
-        [
-            "MCP plugin:beta:docs, tools not counted",
-            "command alpha:huge, over 1 MiB",
-            "command alpha:run",
-            "skill alpha:big, over 1 MiB",
-            "skill alpha:small",
-            "skill beta:big, over 1 MiB",
-            "subagent beta:look",
-        ]
-    );
-    assert_eq!(costs("plugged/mkt@main", ""), local);
+    // Claude Code takes commands and subagents, and never loads either `big`.
+    let of_claude = [
+        "MCP plugin:beta:docs, tools not counted",
+        "command alpha:huge, over 1 MiB",
+        "command alpha:run",
+        "skill alpha:small",
+        "subagent beta:look",
+    ];
+    let of_codex = [
+        "MCP docs, tools not counted",
+        "skill alpha:big, over 1 MiB",
+        "skill alpha:small",
+        "skill beta:big, over 1 MiB",
+    ];
+    for (harness, rows) in [("claude", &of_claude[..]), ("codex", &of_codex)] {
+        let local = costs(harness, "./mkt", "");
+        let what: Vec<&str> = (local[1..local.len() - 1].iter())
+            .map(|row| parse_cost_row(row).3)
+            .collect();
+        assert_eq!(what, rows, "{harness}");
+        assert_eq!(costs(harness, "plugged/mkt@main", ""), local, "{harness}");
+    }
 
-    let gone = costs("plugged/mkt@main", "PLUGIN plugged/gone/x@main\n");
+    let gone = costs("claude", "plugged/mkt@main", "PLUGIN plugged/gone/x@main\n");
     let row = gone.iter().find(|row| row.contains("not checked"));
     assert_eq!(
         parse_cost_row(row.expect("no row for what isn't checked")),
@@ -2976,8 +2980,24 @@ fn cost_handles_claude_non_strict_command_yaml_and_multi_plugin_marketplace_over
                 "4",
                 "command alpha:run"
             ),
-            ("-", "-", "4", "skill alpha:big, over 1 MiB"),
-            ("-", "-", "4", "skill beta:big, over 1 MiB"),
+        ]
+    );
+
+    // Claude Code never loads either `big`, and Codex loads both.
+    let agentfile = "AGENT codex\nOS minimal\nPLUGIN ./mkt alpha beta\n";
+    scratch.write(&[("Agentfile", agentfile)]);
+    let output = scratch.ap(&["lint", "--cost"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let out = stdout_lines(&output);
+    let rows: Vec<_> = out[1..out.len() - 1]
+        .iter()
+        .map(|row| parse_cost_row(row))
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            ("-", "-", "3", "skill alpha:big, over 1 MiB"),
+            ("-", "-", "3", "skill beta:big, over 1 MiB"),
         ]
     );
 }

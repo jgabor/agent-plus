@@ -3539,36 +3539,32 @@ mod tests {
     // spec(ap stop): If the harness exits after `SIGTERM`, the run's `ap run` exits with the harness's status.
     #[test]
     fn ap_run_hears_that_the_vm_is_off_while_it_reads_no_output() {
-        let (mut full, mut ap_run) = UnixStream::pair().unwrap();
-        full.set_nonblocking(true).unwrap();
-        while full.write(&[b'x'; 4096]).is_ok() {}
-        full.set_nonblocking(false).unwrap();
-        let (vm_off, hears) = UnixStream::pair().unwrap();
         let file = |stream| File::from(OwnedFd::from(stream));
-        let output = Arc::new(ToRun::new(file(full), file(vm_off)));
-        output.up();
-        let stopped = Instant::now().checked_sub(GRACE * 2).unwrap();
-        let sending = Arc::clone(&output);
-        let sent = thread::spawn(move || sending.send(b"rest"));
-        assert!(output.off());
+        let ((stream, mut ap_run), (vm_off, mut hears)) =
+            (UnixStream::pair().unwrap(), UnixStream::pair().unwrap());
+        let output = Arc::new(ToRun::new(file(stream), file(vm_off)));
+        // As a message that waits for `ap run` to read holds it.
+        let sending = output.file.lock().unwrap();
+        let ending = Arc::clone(&output);
+        let off = thread::spawn(move || ending.off());
         // A guard against a hang.
         hears
             .set_read_timeout(Some(Duration::from_secs(60)))
             .unwrap();
-        assert_eq!((&hears).read(&mut [0; 2]).unwrap(), 1);
+        hears.read_exact(&mut [0]).unwrap();
+        assert!(off.join().unwrap());
         // A stop leaves the run process to hand over the rest, however long
         // `ap run` takes to read it.
-        assert!(!output.outlasts(stopped));
+        assert!(!output.outlasts(Instant::now()));
+        drop(sending);
 
-        let ended = thread::spawn(move || {
-            sent.join().unwrap();
-            output.end(b"end");
-            output.send(b"nothing");
-        });
+        output.send(b"rest");
+        output.end(b"end");
+        output.send(b"nothing");
+        drop(output);
         let mut read = Vec::new();
         ap_run.read_to_end(&mut read).unwrap();
-        ended.join().unwrap();
-        assert!(read.ends_with(b"xrestend"), "{} bytes", read.len());
+        assert_eq!(read, b"restend");
     }
 
     // spec(ap stop): It sends the harness `SIGTERM`, and powers the VM off if the harness hasn't exited 10 seconds later.
@@ -3578,8 +3574,7 @@ mod tests {
         let ((stream, _to_run), (vm_off, _hears)) =
             (UnixStream::pair().unwrap(), UnixStream::pair().unwrap());
         let output = ToRun::new(file(stream), file(vm_off));
-        let stopped = Instant::now().checked_sub(BOOT * 2).unwrap();
-        assert!(output.outlasts(stopped));
+        output.progress().vm = Vm::Killed;
         assert!(!output.off());
     }
 

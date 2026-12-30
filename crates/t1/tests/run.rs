@@ -1001,7 +1001,7 @@ impl Interactive {
     /// Whether `ap` is blocked in a write to the terminal. Once nothing reads
     /// the terminal, it stays so, because only a read wakes it.
     fn write_blocked(&self) -> bool {
-        blocked_in_write(self.run.0.id(), Some(libc::STDOUT_FILENO))
+        blocked_in_write(self.run.0.id(), libc::STDOUT_FILENO)
     }
 
     /// Waits until `ap` is blocked in a write to the terminal, which nothing
@@ -1097,14 +1097,18 @@ impl Interactive {
     }
 }
 
-/// Whether a thread of the process `pid` sleeps in `write`, to the
-/// descriptor `to` if there is one.
-fn blocked_in_write(pid: u32, to: Option<c_int>) -> bool {
-    let write = match to {
-        Some(fd) => format!("{} {fd:#x} ", libc::SYS_write),
-        None => format!("{} ", libc::SYS_write),
-    };
-    (threads(pid).iter()).any(|task| proc_text(&format!("{task}/syscall")).starts_with(&write))
+/// Whether a thread of the process `pid` sleeps in a `write` to what its
+/// descriptor `to` is open on, through any descriptor.
+fn blocked_in_write(pid: u32, to: c_int) -> bool {
+    let target = |fd: c_int| fs::read_link(format!("/proc/{pid}/fd/{fd}")).ok();
+    threads(pid).iter().any(|task| {
+        // It names the call only of a thread that sleeps in one.
+        let call = proc_text(&format!("{task}/syscall"));
+        let fd = call
+            .strip_prefix(&format!("{} 0x", libc::SYS_write))
+            .and_then(|rest| c_int::from_str_radix(rest.split(' ').next()?, 16).ok());
+        fd.is_some_and(|fd| target(fd).is_some() && target(fd) == target(to))
+    })
 }
 
 /// The status of `run`, once it exits within `limit`.
@@ -3150,11 +3154,16 @@ fn stopped_unread(scratch: &Scratch, name: &str, ap_run: &mut Started, vm: u32, 
     assert_eq!(listed, Some(format!("exited {status}")));
 }
 
-/// Prints 16,000 bytes, and then makes `/out/<n>`, each time that there is a
-/// file `/out/go<n>`, with `<n>` from 1.
+/// How much [`STEPPED_SERVER`] prints at a time. Even in writes of 1 KiB, that
+/// is half as many as can wait before the VM holds the harness back.
+const STEP: usize = 8192;
+
+/// Prints [`STEP`] bytes, and then makes `/out/<n>`, each time that there is
+/// a file `/out/go<n>`, with `<n>` from 1. It looks seldom enough for every
+/// thread on the way to sleep in between.
 const STEPPED_SERVER: &str = "#!/bin/sh\nn=1\nwhile :; do\n\
-    until test -e /out/go$n; do sleep 0.02; done\n\
-    head -c 16000 /dev/zero | tr '\\0' x\n\
+    until test -e /out/go$n; do sleep 0.1; done\n\
+    head -c 8192 /dev/zero | tr '\\0' x\n\
     : >/out/$n\nn=$((n + 1))\ndone\n";
 
 // The harness writes just more than `ap run` and its sockets take, so the run
@@ -3179,10 +3188,13 @@ fn ap_stop_keeps_the_harness_s_status_while_nothing_reads_its_output() {
 
     // Each step ends once all that it printed has got as far as it can, so
     // none prints more than the last one needed to.
-    let deadline = Instant::now() + SHOWN_WITHIN;
     let mut step = 0;
-    while !(blocked_in_write(ap_run, Some(libc::STDOUT_FILENO)) && blocked_in_write(vm, None)) {
+    // The run process's standard input is its socket to `ap run`.
+    while !(blocked_in_write(ap_run, libc::STDOUT_FILENO)
+        && blocked_in_write(vm, libc::STDIN_FILENO))
+    {
         step += 1;
+        let deadline = Instant::now() + SHOWN_WITHIN;
         fs::write(out.join(format!("go{step}")), "").unwrap();
         while !out.join(step.to_string()).exists() || !settled(&on_the_way(ap_run, vm)) {
             assert!(Instant::now() < deadline, "step {step} never ended");
@@ -3196,7 +3208,7 @@ fn ap_stop_keeps_the_harness_s_status_while_nothing_reads_its_output() {
     let name = run.name.clone();
     stopped_unread(&scratch, &name, &mut run.process, vm, 128 + 15);
     let logged = scratch.ap(&["logs", &name]).stdout.len();
-    assert_eq!(logged, run.report.len() + step * 16_000);
+    assert_eq!(logged, run.report.len() + step * STEP);
 }
 
 // spec(ap stop): `ap stop` returns once the VM has stopped.

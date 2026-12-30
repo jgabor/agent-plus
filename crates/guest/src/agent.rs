@@ -2426,13 +2426,24 @@ fn as_agent<T: Send>(read: impl FnOnce() -> T + Send) -> io::Result<T> {
 /// each directory of its workspace.
 const PROJECT_DIRECTORIES: [&str; 4] = [".agent", ".agents", "_agent", "_agents"];
 
+/// Whether Antigravity 1.5.30 takes `directory` for the top of a repository:
+/// its `.git` is a file, or a directory with a `HEAD`, or leads to either.
+fn has_git(directory: &Path) -> bool {
+    let git = directory.join(".git");
+    fs::metadata(&git).is_ok_and(|found| !found.is_dir() || git.join("HEAD").exists())
+}
+
 /// The servers that Antigravity 1.5.30 starts for the projects at
 /// `directories`, by the name it gives each, with the one it runs first where
 /// two have the same name. Its files are in each of [`PROJECT_DIRECTORIES`],
-/// in each of `directories` and in each one above it up to the first with a
-/// `.git`, if one has it: an `mcp_config.json`, and one for each plugin in
-/// `plugins`, unless `config` turns that plugin off. It follows a symlink to
-/// any of them, as Antigravity does, so its callers read [`as_agent`].
+/// in each of `directories` and in each one above it up to the first that
+/// [`has_git`], if one does: an `mcp_config.json`, and one for each plugin in
+/// `plugins`, unless `config` turns that plugin off.
+///
+/// Antigravity reads the first `mcp_config.json`, and a plugin's manifest,
+/// only where the file is, in the end, in one of `directories` or in the
+/// repository that holds it. It reads a plugin's `mcp_config.json` anywhere,
+/// so the callers read [`as_agent`].
 fn project_servers(config: &Path, directories: &[PathBuf]) -> Vec<(String, Value)> {
     // A FIFO there holds nothing up.
     let read = |path: PathBuf| {
@@ -2443,17 +2454,28 @@ fn project_servers(config: &Path, directories: &[PathBuf]) -> Vec<(String, Value
     };
     let file = extensions::mcp::Format::Antigravity.file();
     let mut agents: Vec<PathBuf> = Vec::new();
+    let mut workspace: Vec<PathBuf> = Vec::new();
     for directory in directories {
-        let top = (directory.ancestors()).position(|above| above.join(".git").exists());
-        for above in directory.ancestors().take(top.unwrap_or(0) + 1) {
+        let top = directory.ancestors().position(has_git).unwrap_or(0);
+        for (up, above) in directory.ancestors().take(top + 1).enumerate() {
             agents.extend(PROJECT_DIRECTORIES.map(|name| above.join(name)));
+            if up == 0 || up == top {
+                workspace.extend(fs::canonicalize(above));
+            }
         }
     }
+    let read_inside = |path: PathBuf| {
+        let real = fs::canonicalize(path)?;
+        match workspace.iter().any(|root| real.starts_with(root)) {
+            true => read(real),
+            false => Err(io::ErrorKind::PermissionDenied.into()),
+        }
+    };
     agents.sort_by_cached_key(|agents| session::url_order(agents.as_os_str().as_bytes()));
     agents.dedup();
     let off = session::plugins_off(&contents(open_unfollowed(&config.join("config.json"))));
     let mut servers: Vec<(String, Value)> = (agents.iter())
-        .flat_map(|agents| session::named_servers(&contents(read(agents.join(file))), None))
+        .flat_map(|agents| session::named_servers(&contents(read_inside(agents.join(file))), None))
         .collect();
     let mut loaded = Vec::new();
     for agents in &agents {
@@ -2465,16 +2487,21 @@ fn project_servers(config: &Path, directories: &[PathBuf]) -> Vec<(String, Value
             let (Some(folder), Some(directory)) = (folder, plugin.to_str()) else {
                 continue;
             };
+            // The first one there decides, even if it can't be read.
             let manifest = ([ANTIGRAVITY, GEMINI, ROOT].into_iter())
-                .find_map(|manifest| Some((manifest, read(plugin.join(manifest)).ok()?)));
-            if let Some((manifest, opened)) = manifest
+                .map(|manifest| plugin.join(manifest))
+                .find(|manifest| fs::symlink_metadata(manifest).is_ok());
+            if let Some(manifest) = manifest
                 && !off.iter().any(|off| off == folder)
-                && let Some(name) = session::plugin_name(manifest, &contents(Ok(opened)), folder)
-                && !loaded.contains(&name)
+                && let Some(manifest) =
+                    session::project_plugin(&contents(read_inside(manifest)), folder)
+                && !loaded.contains(&manifest.name)
             {
-                loaded.push(name);
-                let config = contents(read(plugin.join(file)));
-                servers.extend(session::project_plugin_servers(&config, folder, directory));
+                loaded.push(manifest.name);
+                if !manifest.agent_plugins {
+                    let config = contents(read(plugin.join(file)));
+                    servers.extend(session::project_plugin_servers(&config, folder, directory));
+                }
             }
         }
     }

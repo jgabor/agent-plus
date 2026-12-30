@@ -829,7 +829,7 @@ fn a_project_s_servers_are_in_the_harness_s_file_until_they_are_taken_out() {
     assert_eq!(names, ["notes", "ap", "top", "both", "sub", "kit_jot"]);
     added.take_out().unwrap();
 
-    fs::create_dir_all(dir.join("bare/.git")).unwrap();
+    write_at(dir.join("bare/.git/HEAD"), "");
     assert!(
         agent::add_project_servers(&servers, &[dir.join("bare")])
             .unwrap()
@@ -849,7 +849,7 @@ fn a_project_s_servers_come_from_each_directory_of_the_workspace() {
     let servers = servers_in(&dir);
     let file = Path::new(&servers.config).join("mcp_config.json");
     for repo in ["a", "a-b", "a b", "a$b", "repo"] {
-        fs::create_dir_all(dir.join(repo).join(".git")).unwrap();
+        write_at(dir.join(repo).join(".git/HEAD"), "");
     }
     for (directory, names) in [
         (".agents", ["outside", "all"]),
@@ -902,6 +902,153 @@ fn a_project_s_servers_come_from_each_directory_of_the_workspace() {
     );
 }
 
+// spec(MCP under Antigravity): In an Antigravity session, `ap` follows a symlink to a project's `.agents`, to its `mcp_config.json`, to its `plugins`, to a plugin, or to a plugin's manifest only when the file that it reads there is in a directory of the workspace, or in the repository that holds one, because Antigravity follows no other.
+// spec(MCP under Antigravity): A plugin's own `mcp_config.json` can be a symlink to any file that the agent can read, because Antigravity follows that one anywhere.
+#[test]
+fn a_symlink_in_a_project_lists_a_server_only_from_a_file_in_the_workspace() {
+    let dir = fresh_root("servers-symlinks");
+    let servers = servers_in(&dir);
+    let file = Path::new(&servers.config).join("mcp_config.json");
+    let before = fs::read(&file).unwrap();
+    let agents = dir.join("repo/sub/.agents");
+    let workspace = [dir.join("repo/sub"), dir.join("share")];
+    write_at(dir.join("repo/.git/HEAD"), "");
+    // Only the start of this one's name is the repository's.
+    for place in ["repo/sub", "repo", "share", "outside", "repo-2"] {
+        let kept = dir.join(place).join("kept");
+        write_at(kept.join("mcp_config.json"), &naming("x", &["file"]));
+        write_at(kept.join("plugins/kit/plugin.json"), "{}");
+        let config = kept.join("plugins/kit/mcp_config.json");
+        write_at(config, &naming("x", &["jot"]));
+    }
+    // Only where a symlink leads in the end counts.
+    for (place, target) in [("back", "repo/sub/kept"), ("repo/away", "outside/kept")] {
+        fs::create_dir_all(dir.join(place)).unwrap();
+        std::os::unix::fs::symlink(dir.join(target), dir.join(place).join("kept")).unwrap();
+    }
+
+    let plugin = "plugins/kit/plugin.json";
+    let config = "plugins/kit/mcp_config.json";
+    for (link, beside, names) in [
+        ("", None, &["file", "kit_jot"][..]),
+        ("mcp_config.json", None, &["file"]),
+        ("plugins", None, &["kit_jot"]),
+        ("plugins/kit", None, &["kit_jot"]),
+        (plugin, Some(config), &["kit_jot"]),
+        (config, Some(plugin), &["kit_jot"]),
+    ] {
+        for (place, inside) in [
+            ("repo/sub", true),
+            ("repo", true),
+            ("share", true),
+            ("back", true),
+            ("outside", false),
+            ("repo-2", false),
+            ("repo/away", false),
+        ] {
+            let kept = dir.join(place).join("kept");
+            let at = match link {
+                "" => agents.clone(),
+                link => agents.join(link),
+            };
+            fs::create_dir_all(at.parent().unwrap()).unwrap();
+            if let Some(beside) = beside {
+                fs::copy(kept.join(beside), agents.join(beside)).unwrap();
+            }
+            std::os::unix::fs::symlink(kept.join(link), &at).unwrap();
+            let added = agent::add_project_servers(&servers, &workspace).unwrap();
+            let listed = session::server_names(&fs::read(&file).unwrap(), None);
+            let names = if inside || link == config { names } else { &[] };
+            assert_eq!(listed[2..], *names, "{link} in {place}");
+            if let Some(added) = added {
+                added.take_out().unwrap();
+            }
+            assert_eq!(fs::read(&file).unwrap(), before);
+            match link {
+                "" => fs::remove_file(&agents).unwrap(),
+                _ => fs::remove_dir_all(&agents).unwrap(),
+            }
+        }
+    }
+}
+
+// spec(MCP under Antigravity): In an Antigravity session, a `.git` directory that has no `HEAD`, and a `.git` symlink that leads nowhere, count as no `.git`, as they do for Antigravity.
+#[test]
+fn only_a_git_that_antigravity_counts_ends_the_search_for_a_project_s_servers() {
+    for (form, ends) in [
+        ("file", true),
+        ("head", true),
+        ("link", true),
+        ("empty", false),
+        ("headless", false),
+        ("nowhere", false),
+    ] {
+        let dir = fresh_root(&format!("servers-git-{form}"));
+        let servers = servers_in(&dir);
+        let project = dir.join("outer/project");
+        write_at(dir.join("outer/.git/HEAD"), "");
+        for (place, name) in [("outer", "outer"), ("outer/project", "own")] {
+            let config = dir.join(place).join(".agents/mcp_config.json");
+            write_at(config, &naming("x", &[name]));
+        }
+        let git = project.join(".git");
+        match form {
+            "file" => write_at(git, "gitdir: elsewhere"),
+            "head" => write_at(git.join("HEAD"), ""),
+            "link" => std::os::unix::fs::symlink("../.git", git).unwrap(),
+            "empty" => fs::create_dir(git).unwrap(),
+            "headless" => write_at(git.join("config"), ""),
+            _ => std::os::unix::fs::symlink("nowhere", git).unwrap(),
+        }
+        let added = agent::add_project_servers(&servers, slice::from_ref(&project)).unwrap();
+        assert!(added.is_some());
+        let file = fs::read(Path::new(&servers.config).join("mcp_config.json")).unwrap();
+        let names: &[&str] = if ends { &["own"] } else { &["outer", "own"] };
+        assert_eq!(session::server_names(&file, None)[2..], *names, "{form}");
+    }
+}
+
+// spec(MCP under Antigravity): Of the project's plugins whose manifests give the same name, Antigravity loads only the first in that order, so `ap` lists no server of the others.
+#[test]
+fn a_project_s_plugin_hides_a_later_one_only_when_antigravity_loads_it() {
+    use extensions::plugin::{ANTIGRAVITY, GEMINI, ROOT, SCHEMA};
+    let dir = fresh_root("servers-hidden-plugin");
+    let servers = servers_in(&dir);
+    let project = dir.join("project");
+    let plugins = project.join(".agents/plugins");
+    write_at(project.join(".git/HEAD"), "");
+    write_at(plugins.join("late/plugin.json"), r#"{"name": "kit"}"#);
+    let config = plugins.join("late/mcp_config.json");
+    write_at(config, &naming("x", &["jot"]));
+    let schema = |schema: &str| format!(r#"{{"$schema": "{schema}", "name": "kit"}}"#);
+    let newer = SCHEMA.replace("1.0.0", "2.0.0");
+    let (agent_plugins, newer) = (schema(SCHEMA), schema(&newer));
+    let unknown = schema("https://example.com/plugin.json");
+    for (manifests, names) in [
+        // An Agent Plugins plugin has its servers in another file.
+        (&[(ROOT, &*agent_plugins)][..], &[][..]),
+        (&[(GEMINI, &*agent_plugins)], &[]),
+        (&[(ROOT, &*newer)], &["late_jot"]),
+        (&[(ROOT, &*unknown)], &["early_jot"]),
+        // The first manifest that is there decides, even one that is no JSON.
+        (&[(ANTIGRAVITY, "{"), (ROOT, &*unknown)], &["late_jot"]),
+    ] {
+        let early = plugins.join("early");
+        write_at(early.join("mcp_config.json"), &naming("x", &["jot"]));
+        for (manifest, contents) in manifests {
+            write_at(early.join(manifest), contents);
+        }
+        let added = agent::add_project_servers(&servers, slice::from_ref(&project)).unwrap();
+        let file = fs::read(Path::new(&servers.config).join("mcp_config.json")).unwrap();
+        let listed = session::server_names(&file, None);
+        assert_eq!(listed[2..], *names, "{manifests:?}");
+        if let Some(added) = added {
+            added.take_out().unwrap();
+        }
+        fs::remove_dir_all(&early).unwrap();
+    }
+}
+
 // spec(MCP under Antigravity): In an Antigravity session, `ap` reads no more than 64 KiB of each of the project's files, and lists none of the project's servers if they would make `mcp_config.json` larger than that, so the first prompt may not see them.
 #[test]
 fn a_project_s_servers_never_make_the_harness_s_file_too_long_to_read() {
@@ -911,7 +1058,7 @@ fn a_project_s_servers_never_make_the_harness_s_file_too_long_to_read() {
     let file = Path::new(&servers.config).join("mcp_config.json");
     let before = fs::read(&file).unwrap();
     let project = dir.join("project");
-    fs::create_dir_all(project.join(".git")).unwrap();
+    write_at(project.join(".git/HEAD"), "");
     // The first fits with the user's servers. The second is read, but
     // doesn't fit with them. The third would fit, but isn't read whole.
     for (command, length, listed) in [
@@ -941,19 +1088,11 @@ fn a_harness_s_file_that_only_a_project_s_servers_make_is_gone_once_they_are_tak
         started: dir.join("mcp").to_str().unwrap().to_owned(),
     };
     let file = Path::new(&servers.config).join("mcp_config.json");
-    // Antigravity follows a symlink there too.
+    write_at(dir.join("project/.git/HEAD"), "");
     write_at(
-        dir.join("kept.json"),
+        dir.join("project/.agents/mcp_config.json"),
         r#"{"mcpServers": {"proj": {"command": "x"}}}"#,
     );
-    for made in [".agents", ".git"] {
-        fs::create_dir_all(dir.join("project").join(made)).unwrap();
-    }
-    std::os::unix::fs::symlink(
-        "../../kept.json",
-        dir.join("project/.agents/mcp_config.json"),
-    )
-    .unwrap();
     let added = agent::add_project_servers(&servers, &[dir.join("project")]);
     let added = added.unwrap().unwrap();
     assert_eq!(
@@ -973,7 +1112,8 @@ fn a_project_s_file_that_isn_t_a_regular_one_lists_no_server() {
     let before = fs::read(&file).unwrap();
     let agents = dir.join("project/.agents");
     fs::create_dir_all(&agents).unwrap();
-    let fifo = dir.join("fifo.json");
+    write_at(dir.join("project/.git/HEAD"), "");
+    let fifo = dir.join("project/fifo.json");
     make_fifo(&fifo);
     std::os::unix::fs::symlink(&fifo, agents.join("mcp_config.json")).unwrap();
     // A FIFO that a reader holds keeps what a writer that has gone left in

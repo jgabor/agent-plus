@@ -5803,6 +5803,14 @@ The only channel for `antigravity` is `latest`.
   Antigravity starts, and takes them out before the first prompt. Antigravity
   reads `.agent`, `_agent`, and `_agents` as it reads `.agents`, and so does
   `ap`.
+- In an Antigravity session, a `.git` directory that has no `HEAD`, and a `.git`
+  symlink that leads nowhere, count as no `.git`, as they do for Antigravity.
+- In an Antigravity session, `ap` follows a symlink to a project's `.agents`, to
+  its `mcp_config.json`, to its `plugins`, to a plugin, or to a plugin's
+  manifest only when the file that it reads there is in a directory of the
+  workspace, or in the repository that holds one, because Antigravity follows no
+  other. A plugin's own `mcp_config.json` can be a symlink to any file that the
+  agent can read, because Antigravity follows that one anywhere.
 - In an Antigravity session, where several of these have a server of the same
   name, the one in `~/.gemini/config` runs. Without one there, an
   `.agents/mcp_config.json` comes before a plugin, and then the `.agents`

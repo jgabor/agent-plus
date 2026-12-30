@@ -59,7 +59,7 @@ use acp::{
     ToolCall, ToolCallUpdate, TranscriptMeta, TurnUsage, VERSION, Value,
 };
 use extensions::json;
-use extensions::plugin::{ANTIGRAVITY_SCHEMA, ROOT};
+use extensions::plugin::SCHEMA;
 use std::mem;
 use std::path::Path;
 use std::time::Duration;
@@ -178,27 +178,40 @@ pub fn project_plugin_servers(
     servers
 }
 
-/// The name that Antigravity 1.5.30 loads a plugin under: the one that its
-/// manifest gives, or else that of its directory, `folder`. Of a project's
-/// plugins with the same one, it loads only the first. The manifest is
-/// `file`, the first of its three that the plugin has, and holds `manifest`.
-///
-/// `None`, if it doesn't load the plugin. It loads none whose manifest says
-/// it is disabled, and reads a [`ROOT`] with another format's `$schema` as
-/// that format's. Unlike `extensions::plugin::read`, it loads a [`ROOT`] with
-/// no `$schema`.
-pub fn plugin_name(file: &str, manifest: &[u8], folder: &str) -> Option<String> {
+/// A project's plugin, as Antigravity 1.5.30 loads it.
+#[derive(Debug, PartialEq, Eq)]
+pub struct ProjectPlugin {
+    /// What its manifest gives, or else the name of its directory. Of a
+    /// project's plugins with the same one, Antigravity loads only the first.
+    pub name: String,
+    /// Whether it is an Agent Plugins one, whose servers aren't in its
+    /// `mcp_config.json`.
+    pub agent_plugins: bool,
+}
+
+/// The plugin in the directory `folder`, from `manifest`, the contents of the
+/// first of Antigravity's three manifests that it has, or `None`, if
+/// Antigravity 1.5.30 doesn't load it. It loads none whose manifest says it is
+/// disabled, or has the `$schema` of an Agent Plugins version other than
+/// 1.0.0. Unlike `extensions::plugin::read`, it ignores any other `$schema`,
+/// and which of the three the manifest is.
+pub fn project_plugin(manifest: &[u8], folder: &str) -> Option<ProjectPlugin> {
     let manifest = json::object(manifest, usize::MAX).ok()?;
     let schema = manifest.get("$schema").and_then(Value::as_str);
+    let agent_plugins =
+        schema.is_some_and(|schema| schema.starts_with("https://agent-plugins.org/schemas/"));
     let disabled = manifest.get("disabled");
     let loads = matches!(disabled, None | Some(Value::Null | Value::Bool(false)))
-        && (file != ROOT || schema.is_none_or(|schema| schema == ANTIGRAVITY_SCHEMA));
+        && (!agent_plugins || schema == Some(SCHEMA));
     let name = match manifest.get("name") {
         None | Some(Value::Null) => "",
         Some(name) => name.as_str()?,
     };
     let name = if name.is_empty() { folder } else { name };
-    loads.then(|| name.to_owned())
+    loads.then(|| ProjectPlugin {
+        name: name.to_owned(),
+        agent_plugins,
+    })
 }
 
 /// What sorts `path` as Antigravity 1.5.30 sorts the directories of a

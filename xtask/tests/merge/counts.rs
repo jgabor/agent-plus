@@ -663,7 +663,8 @@ const READS_DATA: &str = "#[test]\nfn reads() {\n    let manifest = std::env::va
 /// they declare, changed, and names the others with the proof's commit. A
 /// program that reads a file it doesn't declare fails. The guest programs that
 /// a package's tests run are built before they start, and are among the bytes of
-/// each.
+/// each. A worker's worktree, whose Cargo settings no proof's tree has, keeps
+/// the same results.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_test_program_keeps_its_proofs_result_until_what_it_declares_changes() {
@@ -693,6 +694,15 @@ fn a_test_program_keeps_its_proofs_result_until_what_it_declares_changes() {
     let runs = "#[test]\nfn runs() {\n    let built = std::env::var_os(\"XTASK_GUEST_PROGRAMS\").unwrap();\n    let built: Vec<_> = std::env::split_paths(&built).collect();\n    assert_eq!(built.len(), 1, \"{built:?}\");\n    let output = std::process::Command::new(&built[0]).output().unwrap();\n    assert!(output.stdout.starts_with(b\"hello\"), \"{output:?}\");\n}\n";
     let on_main = [
         ("Cargo.toml", manifest),
+        // The script too, so that no checkout below removes it.
+        (
+            ".gitignore",
+            "/target\n/.cargo/worktree.toml\n/scripts/worktree-cargo.sh\n",
+        ),
+        (
+            ".cargo/config.toml",
+            "include = [{ path = \"worktree.toml\", optional = true }]\n",
+        ),
         ("harness/ledger/3.toml", base.as_str()),
         ("data.txt", "one\n"),
         ("crates/demo/tests/reads.rs", reads.as_str()),
@@ -735,22 +745,27 @@ fn a_test_program_keeps_its_proofs_result_until_what_it_declares_changes() {
     let gate = |change: &str, content: &str| {
         repo.write(change, content);
         repo.commit();
-        let output = repo.xtask(&["gate"]);
+        // As a gate that a worker starts through `cargo xtask` inherits it.
+        let mut command = repo.command(env!("CARGO_BIN_EXE_xtask"));
+        let output = repo.output(command.arg("gate").env("XTASK_STARTED", "1"));
         (output.status.code(), stdout(&output), stderr(&output))
     };
-    let (code, out, err) = gate("crates/demo/notes.txt", "notes\n");
-    assert_eq!(code, Some(0), "{out}{err}");
-    for name in [
-        "src/lib.rs",
-        "tests/plain.rs",
-        "tests/reads.rs",
-        "tests/runs.rs",
-    ] {
-        assert!(
-            out.contains(&format!("reuse tests demo {name}\n")),
-            "{out}{err}"
-        );
-    }
+    let keeps_each = |(code, out, err): (Option<i32>, String, String)| {
+        assert_eq!(code, Some(0), "{out}{err}");
+        for name in [
+            "src/lib.rs",
+            "tests/plain.rs",
+            "tests/reads.rs",
+            "tests/runs.rs",
+        ] {
+            assert!(
+                out.contains(&format!("reuse tests demo {name}\n")),
+                "{name}: {out}{err}"
+            );
+        }
+        err
+    };
+    let err = keeps_each(gate("crates/demo/notes.txt", "notes\n"));
     let tested = (record.lines())
         .find_map(|line| line.strip_prefix("commit = "))
         .unwrap()
@@ -759,6 +774,19 @@ fn a_test_program_keeps_its_proofs_result_until_what_it_declares_changes() {
         "tests: demo tests/reads.rs and what it reads are as they were in the proof of {tested}"
     );
     assert!(err.contains(&from), "{err}");
+
+    // As scripts/setup-worktree.sh sets a worker's worktree up.
+    let wrapper = repo.root.join("scripts/worktree-cargo.sh");
+    fs::create_dir_all(wrapper.parent().unwrap()).unwrap();
+    common::write_tool(&wrapper, include_str!("../../../scripts/worktree-cargo.sh"));
+    let wrapper = wrapper.display();
+    repo.write(
+        ".cargo/worktree.toml",
+        &format!(
+            "[build]\nrustc-wrapper = \"{wrapper}\"\n\n[target.'cfg(target_os = \"linux\")']\nrunner = [\"{wrapper}\"]\n"
+        ),
+    );
+    keeps_each(gate("crates/demo/notes.txt", "more notes\n"));
 
     // From the proven head again, so only the declared file differs from the
     // base, and no string in the package names it.

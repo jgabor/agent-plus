@@ -1,4 +1,4 @@
-use super::hooks::tool_hook_warning;
+use super::hooks::{SESSION_START_WARNING, tool_hook_warning};
 use super::mcp::mcp_source;
 use super::plugins::{
     CLAUDE_PLUGINS, agent_plugin, claude_plugin, file_text, plugin_files, plugin_script,
@@ -155,6 +155,7 @@ fn a_plugin_written_for_another_harness_is_translated_for_antigravity() {
          hooks on `PreToolUse`",
         "Antigravity never fires `Notification`, so `ap` leaves out the plugin `tools`'s hooks \
          on it",
+        SESSION_START_WARNING,
         &tool_hook_warning("PreToolUse"),
     ];
     let output = scratch.ap(&dir, &["build", "--strict"]);

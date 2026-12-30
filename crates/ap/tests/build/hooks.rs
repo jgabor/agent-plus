@@ -1066,9 +1066,17 @@ pub(super) fn tool_hook_warning(event: &str) -> String {
     )
 }
 
+/// The build warning for the `SessionStart` hooks that the plugin `tools`
+/// keeps for Antigravity.
+pub(super) const SESSION_START_WARNING: &str = "\
+     Antigravity has its own form for a hook's answer, so the plugin `tools`'s `SessionStart` \
+     hooks still run, but one written only for another harness can't give the model context";
+
 // spec(PLUGIN under Antigravity): In a plugin rendered for Antigravity, a `SessionStart` group whose matcher, read the same way, doesn't match `startup` is left out with a build warning that names it, because Antigravity runs a `SessionStart` hook only when a conversation starts.
 // spec(PLUGIN under Antigravity): A matcher that is empty, `*`, `startup,resume`, `^startup$`, or `start.*` matches it, and `start(up)?`, which has a group inside a part, doesn't.
 // spec(PLUGIN under Antigravity): The other parts of a matcher that matches it, such as `resume` in `startup,resume`, get no warning.
+// spec(PLUGIN under Antigravity): A plugin rendered for Antigravity that keeps a `SessionStart` hook gets a build warning that names the event, because only an answer in Antigravity's own form, `injectSteps`, reaches the model, and not the plain output or the `additionalContext` that Claude Code gives it.
+// spec(PLUGIN under Antigravity): `ap` doesn't translate that output, and keeps the hook, because one that only prepares the machine still works.
 #[test]
 fn a_session_start_hook_runs_under_antigravity_when_its_matcher_matches_startup() {
     let scratch = Scratch::new("plugin-session-start-to-antigravity");
@@ -1132,6 +1140,8 @@ fn a_session_start_hook_runs_under_antigravity_when_its_matcher_matches_startup(
                  hooks for `{matcher}`\n"
             )
         })
+        // One for the event, though it keeps many hooks.
+        .chain([format!("Agentfile:3: warning: {SESSION_START_WARNING}\n")])
         .collect();
     assert_eq!(stderr(&output), expected);
     let at = format!("{ANTIGRAVITY_PLUGINS}/tools");

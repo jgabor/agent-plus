@@ -5578,6 +5578,12 @@ The only channel for `antigravity` is `latest`.
   with a `permissionDecision` or with exit code 2. `ap` doesn't translate the
   call or the answer, and keeps the hook, because one that needs neither, such
   as one that formats the whole project, still works.
+- A plugin rendered for Antigravity that keeps a `SessionStart` hook gets a
+  build warning that names the event, because only an answer in Antigravity's
+  own form, `injectSteps`, reaches the model, and not the plain output or the
+  `additionalContext` that Claude Code gives it. `ap` doesn't translate that
+  output, and keeps the hook, because one that only prepares the machine still
+  works.
 - In a plugin rendered for Antigravity, a hook handler whose `timeout` is
   missing or isn't a number above 0 gets 60 seconds, as Antigravity's own import
   of a Claude Code plugin writes, and not the 30 that Antigravity gives one

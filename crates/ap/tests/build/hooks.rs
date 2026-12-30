@@ -124,15 +124,16 @@ fn a_plugin_with_only_hooks_codex_never_fires_keeps_a_root_plugin_json() {
 const HTTP_HANDLER: &str = "{\"type\": \"http\", \"url\": \"http://localhost:8080/hook\"}";
 
 // spec(PLUGIN under Codex): In a plugin rendered for Codex, a hook handler whose `type` names a type Codex doesn't have, such as Claude Code's `http`, is left out with a build warning that names it, because Codex loads no hooks from a hooks file that has one.
+// spec(PLUGIN under Codex): One whose `type` is `prompt` or `agent` is left out with a build warning that names it too, because Codex reads such a handler and never runs it.
 // spec(PLUGIN under Codex): A hook left with no handlers is left out too, and doesn't count as a hook on an event Codex fires.
 #[test]
-fn a_hook_handler_codex_doesn_t_have_is_left_out_for_codex() {
+fn a_hook_handler_codex_doesn_t_run_is_left_out_for_codex() {
     let scratch = Scratch::new("plugin-codex-handler");
     let dir = scratch.project("notes", "AGENT codex:0.171.0\nOS minimal\nPLUGIN ./tools\n");
     let tools = dir.join("tools");
     claude_plugin(&tools, Some("tools"));
     fs::remove_dir_all(tools.join("commands")).unwrap();
-    // Each group keeps the handlers of the four types Codex has, and the
+    // Each group keeps the handlers of the two types Codex runs, and the
     // group with only an `http` handler goes.
     let http = HTTP_HANDLER;
     let hooks = format!(
@@ -156,7 +157,11 @@ fn a_hook_handler_codex_doesn_t_have_is_left_out_for_codex() {
         "Agentfile:3: warning: Codex has no `http` hooks, so `ap` leaves out the plugin \
          `tools`'s `http` hooks on `Stop`\n\
          Agentfile:3: warning: Codex has no `http` hooks, so `ap` leaves out the plugin \
-         `tools`'s `http` hooks on `PreToolUse`\n"
+         `tools`'s `http` hooks on `PreToolUse`\n\
+         Agentfile:3: warning: Codex has no `prompt` hooks, so `ap` leaves out the plugin \
+         `tools`'s `prompt` hooks on `PreToolUse`\n\
+         Agentfile:3: warning: Codex has no `agent` hooks, so `ap` leaves out the plugin \
+         `tools`'s `agent` hooks on `PreToolUse`\n"
     );
     let at = format!("{CODEX_PLUGINS}/tools/local");
     let found = plugin_files(&scratch, "notes", "PLUGIN ./tools", &at);
@@ -165,8 +170,7 @@ fn a_hook_handler_codex_doesn_t_have_is_left_out_for_codex() {
         file_text(&found, "hooks/hooks.json"),
         "{\n  \"hooks\": {\n    \"Stop\": [{\"matcher\": \"\", \"hooks\": [{\"type\": \
          \"command\", \"command\": \"true\"}]}],\n    \"PreToolUse\": [{\"hooks\": [{\"type\": \
-         \"mcp_tool\", \"server\": \"notes\", \"tool\": \"note\"}, {\"type\": \"prompt\", \
-         \"prompt\": \"Check.\"}, {\"type\": \"agent\", \"prompt\": \"Check.\"}]}]\n  }\n}\n"
+         \"mcp_tool\", \"server\": \"notes\", \"tool\": \"note\"}]}]\n  }\n}\n"
     );
 }
 
@@ -247,12 +251,10 @@ const UNPARSED_HANDLERS: [(&str, &str, Option<&str>); 19] = [
 #[test]
 fn a_hook_handler_codex_can_t_parse_is_left_out_for_codex() {
     // Codex reads every field of these, or ignores the ones it doesn't.
-    const PARSED: [&str; 5] = [
+    const PARSED: [&str; 3] = [
         r#"{"type": "command", "command": "true", "timeout": 0, "async": false, "statusMessage": null, "additionalContextLimit": 5}"#,
         r#"{"type": "command", "command": "true", "timeout": null, "commandWindows": "true", "once": 1, "input": null}"#,
         r#"{"type": "mcp_tool", "server": "notes", "tool": "note", "input": {"a": [1, -1.5, 9223372036854775807, "b", true]}}"#,
-        r#"{"type": "prompt", "prompt": 5, "timeout": "5"}"#,
-        r#"{"type": "agent", "input": null}"#,
     ];
     let scratch = Scratch::new("plugin-codex-unparsed");
     let dir = scratch.project("notes", "AGENT codex:0.171.0\nOS minimal\nPLUGIN ./tools\n");
@@ -1220,8 +1222,10 @@ fn a_hook_handler_with_an_if_is_left_out_for_codex() {
         [
             left_out("PreToolUse", "Bash(git push *)"),
             left_out("PreToolUse", "Edit(*.lock)"),
-            // Codex has `prompt` hooks, so one warning covers both handlers.
             left_out("PostToolUse", "Bash(git *)"),
+            "Agentfile:3: warning: Codex has no `prompt` hooks, so `ap` leaves out the plugin \
+             `tools`'s `prompt` hooks on `PostToolUse`\n"
+                .to_string(),
             left_out("Stop", "Bash(git *)"),
         ]
         .concat()

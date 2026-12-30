@@ -4980,7 +4980,9 @@ the Codex version it locks again.
 - In a plugin rendered for Codex, a hook handler whose `type` names a type
   Codex doesn't have, such as Claude Code's `http`, is left out with a build
   warning that names it, because Codex loads no hooks from a hooks file that
-  has one. A handler with text in its `if`, such as `Bash(git push *)`, is
+  has one. One whose `type` is `prompt` or `agent` is left out with a build
+  warning that names it too, because Codex reads such a handler and never
+  runs it. A handler with text in its `if`, such as `Bash(git push *)`, is
   left out with a build warning that names it too, because Codex ignores an
   `if` and would run the handler on every call. A handler that lacks a field
   Codex needs, such as its `type`, or has one Codex can't parse, such as a

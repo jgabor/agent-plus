@@ -3401,11 +3401,6 @@ fn start_image(
     );
     // A build records each `MCP` line, which the adapter wrote a file for.
     let mcp = (record.declared.iter()).any(|declared| declared.name == "MCP");
-    // A `PLUGIN` line installs one plugin, or one for each name it picks
-    // from a marketplace.
-    let plugins = (sources.plugin.iter())
-        .map(|plugin| plugin.names.len().max(1))
-        .sum();
     let layers: Vec<LayerName> = (record.layers.iter())
         .map(|layer| LayerName {
             digest: layer.digest.clone(),
@@ -3649,11 +3644,13 @@ fn start_image(
         // Other runs in the directory can start from here.
         history.lock_shared().map_err(held)?;
     }
+    let plugins = ap::adapter::plugin_dirs(harness, root, &record.layers)
+        .map_err(|error| fail(format!("can't read the agent's plugins: {error}")))?;
     let argv = harness_argv(
         (&settings, secrets.auth, calls),
         version,
         taking,
-        (mcp, plugins),
+        (mcp, &plugins),
         shared
             .iter()
             .map(|(path, directory)| (path.as_str(), *directory)),
@@ -3861,13 +3858,13 @@ fn guest_files(files: Vec<(impl AsRef<str>, Vec<u8>)>) -> Vec<GuestFile> {
 /// of the run's shares and repositories, each with whether it is a
 /// directory. SPEC.md's MODE section: each of them joins the harness's
 /// workspace. SPEC.md's MCP and PLUGIN sections: `extensions` gives whether
-/// the agent has an `MCP` line and how many plugins it installs. SPEC.md's
+/// the agent has an `MCP` line and the directories of its plugins. SPEC.md's
 /// PERSIST: the session `resumed` is resumed, after every other option.
 fn harness_argv<'a>(
     (settings, auth, calls): (&Settings, Option<Auth>, bool),
     version: &str,
     taking: Taking,
-    (mcp, plugins): (bool, usize),
+    (mcp, plugins): (bool, &[String]),
     shares: impl IntoIterator<Item = (&'a str, bool)>,
     resumed: Option<&str>,
 ) -> Vec<String> {
@@ -5123,7 +5120,7 @@ mod tests {
                     (&settings, None, false),
                     "0.0.0",
                     taking,
-                    (false, 0),
+                    (false, &[]),
                     shares,
                     None,
                 );
@@ -5170,7 +5167,7 @@ mod tests {
                     (&settings, None, calls),
                     "0.0.0",
                     taking,
-                    (mcp, 0),
+                    (mcp, &[]),
                     [],
                     None,
                 );
@@ -5205,7 +5202,7 @@ mod tests {
                 (&settings, None, false),
                 "0.0.0",
                 Taking::Session,
-                (false, 0),
+                (false, &[]),
                 [],
                 None,
             );
@@ -5272,6 +5269,7 @@ mod tests {
     // that `--plugin-dir` names.
     #[test]
     fn a_run_points_claude_code_at_each_plugin() {
+        let plugins = ["/etc/ap/plugins/1-b", "/etc/ap/plugins/1-a"].map(str::to_owned);
         for agent in ["claude", "codex"] {
             let instructions = agentfile::parse(&format!("AGENT {agent}:0.0.0\n")).unwrap();
             let settings = Settings::read(&instructions).unwrap();
@@ -5279,7 +5277,7 @@ mod tests {
                 (&settings, None, false),
                 "0.0.0",
                 Taking::Headless,
-                (false, 2),
+                (false, &plugins),
                 [],
                 None,
             );
@@ -5288,8 +5286,8 @@ mod tests {
                 .map(|pair| pair[1].as_str())
                 .collect();
             // Codex reads which plugins are on in `/etc/codex/config.toml`.
-            let expected: &[&str] = match agent {
-                "claude" => &["/etc/ap/plugins/1", "/etc/ap/plugins/2"],
+            let expected: &[String] = match agent {
+                "claude" => &plugins,
                 _ => &[],
             };
             assert_eq!(pointed, expected, "{agent}: {argv:?}");
@@ -7352,7 +7350,7 @@ mod tests {
             (&settings, None, false),
             "2.1.319",
             Taking::Session,
-            (false, 0),
+            (false, &[]),
             std::iter::empty(),
             None,
         );
@@ -7419,7 +7417,7 @@ mod tests {
                 (&settings, auth, false),
                 "1.5.30",
                 taking,
-                (false, 0),
+                (false, &[]),
                 std::iter::empty(),
                 resumed,
             )
@@ -7509,7 +7507,7 @@ mod tests {
                 (&settings, None, false),
                 "2.5.1",
                 taking,
-                (false, 0),
+                (false, &[]),
                 shares,
                 None,
             );
@@ -7575,7 +7573,7 @@ mod tests {
                 (&settings, Some(Auth::Key), false),
                 "1.5.30",
                 Taking::Session,
-                (false, 0),
+                (false, &[]),
                 shares,
                 None,
             );

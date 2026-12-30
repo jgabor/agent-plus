@@ -348,7 +348,7 @@ fn claude_code_lists_what_a_plugin_written_for_codex_gives_it() {
     );
     let mut run = Interactive::start(scratch.run("plugged"));
     let name = listed(&scratch, &mut run);
-    let pointer = ap::adapter::claude::plugin_arguments(1);
+    let pointer = plugin_arguments("tools");
     let pointer: Vec<&str> = pointer.iter().map(String::as_str).collect();
     let init = init_event(&scratch, &name, &pointer);
     // The plugin's skill is a skill, and a command the user can run.
@@ -402,6 +402,15 @@ fn claude_code_runs_a_codex_plugins_hook_with_its_variables_set() {
     );
 }
 
+/// The arguments that point Claude Code at the plugin named `name`, the only
+/// one that its `PLUGIN` line installs.
+#[cfg(target_os = "linux")]
+fn plugin_arguments(name: &str) -> Vec<String> {
+    let directory = ap::adapter::claude::plugin_dir(1, name);
+    let directory = format!("{}/{directory}", ap::adapter::claude::PLUGINS);
+    ap::adapter::claude::plugin_arguments(&[directory])
+}
+
 /// Runs Claude Code in the agent `hooked`, built with the plugin that `line`
 /// installs, and returns where the plugin is in the guest, the directory
 /// Claude Code ran in, and what the plugin's hook wrote to
@@ -419,7 +428,7 @@ fn hook_wrote(scratch: &Scratch, line: &str) -> (String, String, String) {
     );
     let mut run = Interactive::start(scratch.run("hooked"));
     let name = listed(scratch, &mut run);
-    let pointer = ap::adapter::claude::plugin_arguments(1);
+    let pointer = plugin_arguments("native");
     let pointer: Vec<&str> = pointer.iter().map(String::as_str).collect();
     let init = init_event(scratch, &name, &pointer);
     let hooked = scratch.ap(&["exec", &name, "cat", NATIVE_HOOKED]);
@@ -508,7 +517,7 @@ fn claude_code_runs_a_tool_in_the_guest() {
     );
     let (_run, name) = run_with_upstream(&scratch, "claude", &upstream);
     let mut arguments = ap::adapter::claude::arguments(pin.version, None, None, Mode::Full);
-    arguments.extend(ap::adapter::claude::plugin_arguments(1));
+    arguments.extend(plugin_arguments("native"));
     // What a run with `prompt` and `more` arguments showed, and the event it
     // starts with, which lists its tools.
     let run = |prompt: &str, more: &[&str]| {
@@ -621,7 +630,7 @@ fn claude_code_asks_as_its_mode_the_project_and_an_active_skill_say() {
             settings,
         ];
         let mut mode = ap::adapter::claude::arguments(pin.version, None, None, mode);
-        mode.extend(ap::adapter::claude::plugin_arguments(1));
+        mode.extend(plugin_arguments("native"));
         let mode: Vec<&str> = mode.iter().map(String::as_str).collect();
         let answered = answered(&scratch, &name, port, &within, prompt, &mode);
         let Answered { init, shown, .. } = answered;
@@ -850,7 +859,7 @@ fn claude_code_loads_the_mcp_servers_it_finds_and_the_network_rules_bind_each() 
     assert_eq!(made.status.code(), Some(0), "{made:?}");
 
     let mut arguments = ap::adapter::claude::mcp_arguments();
-    arguments.extend(ap::adapter::claude::plugin_arguments(1));
+    arguments.extend(plugin_arguments("tools"));
     let arguments: Vec<&str> = arguments.iter().map(String::as_str).collect();
     let through = format!("HTTPS_PROXY=http://{proxy}");
     let variables = [
@@ -1618,7 +1627,7 @@ fn claude_code_lists_registered_mcp_and_plugin_and_ap_tool_names() {
     let mut run = Interactive::start(scratch.run("mcp-names"));
     let name = listed(&scratch, &mut run);
     let mut flags = ap::adapter::claude::mcp_arguments();
-    flags.extend(ap::adapter::claude::plugin_arguments(1));
+    flags.extend(plugin_arguments("my.tools"));
     let flags: Vec<&str> = flags.iter().map(String::as_str).collect();
     let init = init_event(&scratch, &name, &flags);
     for expected in [

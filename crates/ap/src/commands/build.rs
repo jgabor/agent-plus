@@ -90,17 +90,19 @@ use ruzstd::decoding::{FrameDecoder, StreamingDecoder};
 /// build yet.
 const NOT_BUILT: [&str; 1] = ["SEAL"];
 
-/// Where the `n`th `MCP` line with a source is captured, as
-/// `<MCP_SOURCES>/<n>`. It is outside the agent's home, so a rebuild's files
-/// reach a persisted home, and `ADD` can't land in it.
+/// Where an `MCP` line with a source is captured, as `<MCP_SOURCES>/<id>`,
+/// with the `<id>` that [`source_id`] gives [`whole_source`]. No other line
+/// changes it, so the line's layer stays a hit when one before it goes. It is
+/// outside the agent's home, so a rebuild's files reach a persisted home, and
+/// `ADD` can't land in it.
 const MCP_SOURCES: &str = "/usr/local/lib/ap/mcp";
 
 /// Where the plugin data directory of an `MCP` line with a source is, as
-/// `<MCP_DATA>/<id>`, from SPEC.md's MCP section: `<id>` is the first 16 hex
-/// digits of the SHA-256 of a local source as written, or of what
-/// [`remote_directory`] gives for a remote one, so the directory stays with
-/// the source when its line or its commit moves. It is in the agent's home,
-/// so `PERSIST home` keeps it through a rebuild.
+/// `<MCP_DATA>/<id>`, from SPEC.md's MCP section: `<id>` is what [`source_id`]
+/// gives a local source as written, or what [`remote_directory`] gives for a
+/// remote one, so the directory stays with the source when its line or its
+/// commit moves. It is in the agent's home, so `PERSIST home` keeps it through
+/// a rebuild.
 const MCP_DATA: &str = "/home/agent/.local/share/ap/mcp";
 
 /// Where the prompt goes in the harness configuration layer. The harness gets
@@ -1715,6 +1717,25 @@ fn remote_directory(remote: &agentfile::Remote) -> String {
     }
 }
 
+/// The source of an `MCP` line, with a remote one's ref, so that no two that
+/// can hold different files give the same text. A repository, a subdirectory,
+/// and a ref can each have an `@`, and a ref has no line break.
+fn whole_source(source: &Source) -> String {
+    match source {
+        Source::Local(path) => path.clone(),
+        Source::Remote(remote) => {
+            let reference = remote.reference.as_deref().unwrap_or(source::DEFAULT);
+            format!("{}\n{reference}", remote_directory(remote))
+        }
+    }
+}
+
+/// The name of a directory for the `MCP` source `source`: the first 16 hex
+/// digits of its SHA-256.
+fn source_id(source: &str) -> String {
+    ::store::sha256(source.as_bytes())[..16].to_owned()
+}
+
 /// Formats a remote source for messages, and for a `not checked` row in `ap
 /// lint --cost`.
 fn remote_source(remote: &agentfile::Remote) -> String {
@@ -2371,7 +2392,6 @@ fn plan(
     // has.
     let mut made = Vec::new();
     let harness = settings.agent.harness;
-    let mut captured = 0;
     for mcp in &sources.mcp {
         let (line, found) = match mcp {
             Mcp::Remote { line, name, url } => {
@@ -2384,8 +2404,7 @@ fn plan(
             }
             Mcp::Declared { line, source } => {
                 let line = *line;
-                captured += 1;
-                let dir = format!("{MCP_SOURCES}/{captured}");
+                let dir = format!("{MCP_SOURCES}/{}", source_id(&whole_source(source)));
                 let format = ap::adapter::mcp_format(harness);
                 let limit = resolved.limit();
                 // The source as messages show it, and what its data directory
@@ -2414,7 +2433,7 @@ fn plan(
                         (layer, remote_source(remote), remote_directory(remote))
                     }
                 };
-                let data = format!("{MCP_DATA}/{}", &::store::sha256(place.as_bytes())[..16]);
+                let data = format!("{MCP_DATA}/{}", source_id(&place));
                 let (layer, found) = match layer {
                     Ok(read) => read,
                     Err(error) => {
@@ -2481,7 +2500,6 @@ fn plan(
     let mut registered_servers: Vec<(usize, Option<String>, Server)> = Vec::new();
     for plugin in &sources.plugin {
         let line = plugin.line;
-        let first = plugins.len() + 1;
         let limit = resolved.limit();
         let mut fetched = |resolved: &mut Resolved, remote: &agentfile::Remote| {
             fetched(resolved, cached, &mut left_out, line, "PLUGIN", remote)
@@ -2504,7 +2522,6 @@ fn plan(
                         &plugin.names,
                         &host,
                         harness,
-                        first,
                         limit,
                         &mut elsewhere,
                     )
@@ -2522,7 +2539,6 @@ fn plan(
                     &plugin.names,
                     &directory,
                     harness,
-                    first,
                     limit,
                     &mut |remote| {
                         others.push(remote.clone());

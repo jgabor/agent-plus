@@ -382,8 +382,7 @@ impl Layer {
     /// Reads the plugins that `PLUGIN <source> <names>` installs for
     /// `harness`, from the directory `host`, which the caller resolved from
     /// the local `source` as written, and puts each one in the adapter's
-    /// plugins directory, at the place the adapter gives the plugin that
-    /// `first` counts from 1. The directory is captured as [`Layer::read`]
+    /// plugins directory. The directory is captured as [`Layer::read`]
     /// captures one for `ADD`. Without names, the source is one plugin.
     /// With names, it is a marketplace, read from the harness's own manifest
     /// first, and the names pick its entries, each a directory in it, or in
@@ -401,10 +400,9 @@ impl Layer {
         names: &[String],
         host: &HostPath,
         harness: Harness,
-        first: usize,
     ) -> io::Result<(Layer, Vec<Plugin>)> {
         let elsewhere = &mut |_: &_| None;
-        let read = Layer::plugins_limited(source, names, host, harness, first, None, elsewhere)?;
+        let read = Layer::plugins_limited(source, names, host, harness, None, elsewhere)?;
         let missing = || io::Error::other("a plugin is in another repository");
         let (layer, read) = read.ok_or_else(missing)?;
         Ok((layer, read.into_iter().map(|one| one.plugin).collect()))
@@ -423,7 +421,6 @@ impl Layer {
         names: &[String],
         host: &HostPath,
         harness: Harness,
-        first: usize,
         limit: Option<usize>,
         elsewhere: &mut Elsewhere,
     ) -> io::Result<Option<(Layer, Vec<ReadPlugin>)>> {
@@ -434,7 +431,7 @@ impl Layer {
             entries: &entries,
         };
         let budget = Budget::new();
-        let Some(plugins) = read_plugins(top, &budget, names, harness, first, elsewhere)? else {
+        let Some(plugins) = read_plugins(top, &budget, names, harness, elsewhere)? else {
             return Ok(None);
         };
         let head = |hash: &mut Sha256Context| {
@@ -453,14 +450,12 @@ impl Layer {
     /// commit's tree below the source's subdirectory, as [`source::Tree`]
     /// reads it, which bounds what the remote sends. An error names the
     /// repository that it is about.
-    #[expect(clippy::too_many_arguments, reason = "each is one part of the read")]
     pub fn remote_plugins(
         remote: &agentfile::Remote,
         locked: &crate::lock::Source,
         names: &[String],
         fetched: &Path,
         harness: Harness,
-        first: usize,
         limit: Option<usize>,
         elsewhere: &mut Elsewhere,
     ) -> io::Result<Option<(Layer, Vec<ReadPlugin>)>> {
@@ -473,7 +468,7 @@ impl Layer {
             mode: PARENT,
             entries: &entries,
         };
-        let Some(plugins) = read_plugins(top, &budget, names, harness, first, elsewhere)? else {
+        let Some(plugins) = read_plugins(top, &budget, names, harness, elsewhere)? else {
             return Ok(None);
         };
         let head = |hash: &mut Sha256Context| {
@@ -685,15 +680,14 @@ const MANIFESTS: [&str; 5] = [
 
 /// Reads the plugins that `names` pick from the tree `top`, or the one plugin
 /// that it is without names, and puts each one where [`Layer::plugins`] says
-/// for `harness` and `first`. Every tree is read within `budget`. An error
-/// names the repository that it is about, if one, and `None` is as
+/// for `harness`. Every tree is read within `budget`. An error names the
+/// repository that it is about, if one, and `None` is as
 /// [`Layer::plugins_limited`] says.
 fn read_plugins(
     top: Top,
     budget: &Rc<Budget>,
     names: &[String],
     harness: Harness,
-    first: usize,
     elsewhere: &mut Elsewhere,
 ) -> io::Result<Option<Plugins>> {
     let mut files = BTreeMap::new();
@@ -712,10 +706,9 @@ fn read_plugins(
         trees.push(remote_tree(remote, locked, fetched, limit, budget)?);
     }
     let mut plugins = Plugins::default();
-    for (index, pick) in picks.iter().enumerate() {
-        let at = first + index;
+    for pick in &picks {
         let Some((tree, entries)) = pick.elsewhere.map(|at| &trees[at]) else {
-            let placed = place_plugin(top, &reader, pick, harness, at, &mut plugins);
+            let placed = place_plugin(top, &reader, pick, harness, &mut plugins);
             placed.map_err(|error| top.origin.about(error))?;
             continue;
         };
@@ -727,7 +720,7 @@ fn read_plugins(
             entries,
         };
         let reader = Reader::new(&files, top.origin);
-        let placed = place_plugin(top, &reader, pick, harness, at, &mut plugins);
+        let placed = place_plugin(top, &reader, pick, harness, &mut plugins);
         placed.map_err(|error| top.origin.about(error))?;
     }
     plugins.is_remote = matches!(top.origin, Origin::Commit(_)) || !trees.is_empty();
@@ -877,13 +870,12 @@ fn pick_plugins<'l>(
 }
 
 /// Reads `pick` from the tree `top`, whose files `reader` has, and puts it in
-/// `plugins`, where the adapter keeps the plugin that `number` counts from 1.
+/// `plugins`, where the adapter keeps the next plugin of the instruction.
 fn place_plugin(
     top: Top,
     reader: &Reader,
     pick: &Pick,
     harness: Harness,
-    number: usize,
     plugins: &mut Plugins,
 ) -> io::Result<()> {
     let Top {
@@ -1126,6 +1118,7 @@ fn place_plugin(
             plugin.skills.retain(within);
         }
     }
+    let number = plugins.read.len() + 1;
     let place = crate::adapter::plugin_dir(harness, number, &plugin.name);
     plugins.placed += 1 + count(&tree);
     origin.holds(plugins.placed + count(&plugins.outside))?;

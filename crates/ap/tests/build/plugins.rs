@@ -7,7 +7,14 @@ use super::remote_plugins::listing;
 use super::skills::skill;
 use super::*;
 
-pub(super) const CLAUDE_PLUGINS: &str = "/etc/ap/plugins";
+const CLAUDE_PLUGINS: &str = "/etc/ap/plugins";
+
+/// Where Claude Code's adapter puts the plugin named `name`, the `number`th
+/// that its `PLUGIN` line installs, counted from 1.
+pub(super) fn claude_at(number: usize, name: &str) -> String {
+    let id = &store::sha256(name.as_bytes())[..16];
+    format!("{CLAUDE_PLUGINS}/{number}-{id}")
+}
 pub(super) const CODEX_PLUGINS: &str = "/home/agent/.codex/plugins/cache/ap";
 
 /// Writes a Claude Code plugin at `dir`: its manifest, named `name`, unless
@@ -106,6 +113,38 @@ pub(super) fn plugin_files(
         .collect()
 }
 
+// spec(Build): Layers are independent, so a change rebuilds only the layers made from what changed, such as the configuration layer for a new `SYSTEM`, or that layer and the plugin's own for a new `PLUGIN` under Codex.
+#[test]
+fn a_plugin_layer_stays_a_hit_when_the_lines_around_it_change() {
+    let scratch = Scratch::new("plugin-around");
+    let dir = scratch.project(
+        "notes",
+        "AGENT claude\nOS minimal\nPLUGIN ./one\nPLUGIN ./two\n",
+    );
+    claude_plugin(&dir.join("one"), Some("one"));
+    claude_plugin(&dir.join("two"), Some("two"));
+    rename_components(&dir.join("two"));
+    scratch.build(&dir, &[]);
+
+    // The first line goes, and then comes back below the second. A run points
+    // Claude Code at the plugins in the order of the lines.
+    for names in [&["two"][..], &["two", "one"]] {
+        let lines: String = names
+            .iter()
+            .map(|name| format!("PLUGIN ./{name}\n"))
+            .collect();
+        scratch.write_agentfile(&dir, &format!("AGENT claude\nOS minimal\n{lines}"));
+        let built = layer_lines(&scratch.build(&dir, &[]));
+        let two = ("hit".to_string(), "PLUGIN ./two".to_string());
+        assert!(built.contains(&two), "{lines}: {built:?}");
+        let layers = scratch.agent("notes").layers;
+        let claude = agentfile::Harness::Claude;
+        let found = ap::adapter::plugin_dirs(claude, &scratch.store(), &layers).unwrap();
+        let expected: Vec<String> = names.iter().map(|name| claude_at(1, name)).collect();
+        assert_eq!(found, expected, "{lines}");
+    }
+}
+
 /// What the file at `path` in `found` holds, as text.
 pub(super) fn file_text(found: &BTreeMap<String, common::erofs::Entry>, path: &str) -> String {
     match &found[path] {
@@ -129,12 +168,7 @@ fn a_local_plugin_in_the_harness_s_own_format_is_installed_as_it_is() {
         layer_lines(&out).contains(&("built".to_string(), "PLUGIN ./tools".to_string())),
         "{out}"
     );
-    let found = plugin_files(
-        &scratch,
-        "notes",
-        "PLUGIN ./tools",
-        &format!("{CLAUDE_PLUGINS}/1"),
-    );
+    let found = plugin_files(&scratch, "notes", "PLUGIN ./tools", &claude_at(1, "tools"));
     let paths: Vec<&str> = found.keys().map(String::as_str).collect();
     assert_eq!(
         paths,
@@ -187,12 +221,7 @@ fn a_claude_code_plugin_without_a_manifest_gets_one_named_after_its_directory() 
     let dir = scratch.project("notes", "AGENT claude\nOS minimal\nPLUGIN ./tidy\n");
     claude_plugin(&dir.join("tidy"), None);
     scratch.build(&dir, &[]);
-    let found = plugin_files(
-        &scratch,
-        "notes",
-        "PLUGIN ./tidy",
-        &format!("{CLAUDE_PLUGINS}/1"),
-    );
+    let found = plugin_files(&scratch, "notes", "PLUGIN ./tidy", &claude_at(1, "tidy"));
     assert_eq!(
         found[".claude-plugin/plugin.json"],
         common::erofs::Entry::File(0o644, b"{\n  \"name\": \"tidy\"\n}\n".to_vec())
@@ -270,12 +299,7 @@ fn names_select_plugins_from_a_marketplace_in_the_harness_s_own_format() {
     scratch.build(&dir, &[]);
     let label = "PLUGIN ./market tidy tools";
     for (index, name) in [(1, "tidy"), (2, "tools")] {
-        let found = plugin_files(
-            &scratch,
-            "notes",
-            label,
-            &format!("{CLAUDE_PLUGINS}/{index}"),
-        );
+        let found = plugin_files(&scratch, "notes", label, &claude_at(index, name));
         let manifest = format!("{{\"name\": \"{name}\"}}\n");
         assert_eq!(
             found[".claude-plugin/plugin.json"],
@@ -283,7 +307,7 @@ fn names_select_plugins_from_a_marketplace_in_the_harness_s_own_format() {
         );
     }
     let image = layer_image(&scratch, "notes", label);
-    assert!(under(&image, &format!("{CLAUDE_PLUGINS}/3")).is_empty());
+    assert!(under(&image, &format!("{CLAUDE_PLUGINS}/3-")).is_empty());
 
     let scratch = Scratch::new("plugin-marketplace-codex");
     let dir = scratch.project(
@@ -349,7 +373,7 @@ fn a_codex_marketplace_s_entry_is_the_manifest_of_a_plugin_that_has_none() {
         (
             "claude",
             "plugin-codex-entry-claude",
-            ["1", "2", "3"].map(|number| format!("{CLAUDE_PLUGINS}/{number}")),
+            [(1, "tidy"), (2, "tools"), (3, "plain")].map(|(n, name)| claude_at(n, name)),
         ),
     ] {
         let scratch = Scratch::new(scratch);
@@ -581,19 +605,9 @@ fn a_skill_that_claude_code_loads_gets_a_warning_and_is_installed() {
     }
     // The tools that such a skill allows are read too.
     assert!(message.contains("`mcp__gone__find`"), "{message}");
-    let own = plugin_files(
-        &scratch,
-        "notes",
-        "PLUGIN ./tools",
-        &format!("{CLAUDE_PLUGINS}/1"),
-    );
+    let own = plugin_files(&scratch, "notes", "PLUGIN ./tools", &claude_at(1, "tools"));
     assert_eq!(file_text(&own, "skills/list/SKILL.md"), list);
-    let rendered = plugin_files(
-        &scratch,
-        "notes",
-        "PLUGIN ./other",
-        &format!("{CLAUDE_PLUGINS}/2"),
-    );
+    let rendered = plugin_files(&scratch, "notes", "PLUGIN ./other", &claude_at(1, "other"));
     assert_eq!(file_text(&rendered, "skills/a-b/SKILL.md"), moved);
     assert!(!rendered.contains_key("skills/a.b/SKILL.md"));
 }
@@ -609,7 +623,7 @@ fn a_symlink_to_a_component_of_a_plugin_in_the_harness_s_own_format_fails() {
     symlink("../../server.sh", tools.join("skills/lint/run")).unwrap();
     let output = scratch.ap(&dir, &["build"]);
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
-    let at = format!("{CLAUDE_PLUGINS}/1");
+    let at = claude_at(1, "tools");
     let found = plugin_files(&scratch, "notes", "PLUGIN ./tools", &at);
     assert_eq!(
         found["skills/lint/run"],
@@ -734,7 +748,7 @@ fn a_symlink_in_a_folder_that_a_plugin_s_manifest_names_fails() {
     manifest(r#""skills": ["./extra", "./alone"], "commands": ["./cmds", "./extra"]"#);
     let output = scratch.ap(&dir, &["build"]);
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
-    let at = format!("{CLAUDE_PLUGINS}/1");
+    let at = claude_at(1, "tools");
     let found = plugin_files(&scratch, "notes", "PLUGIN ./tools", &at);
     for path in ["extra/own/more", "alone/more", "cmds/run/more"] {
         assert_eq!(
@@ -1103,12 +1117,7 @@ fn a_plugin_written_for_codex_is_translated_for_claude_code() {
         "Agentfile:4: warning: Claude Code never fires `Interrupt`, so `ap` leaves out the \
          plugin `hooked`'s hooks on it\n"
     );
-    let found = plugin_files(
-        &scratch,
-        "notes",
-        "PLUGIN ./tools",
-        &format!("{CLAUDE_PLUGINS}/1"),
-    );
+    let found = plugin_files(&scratch, "notes", "PLUGIN ./tools", &claude_at(1, "tools"));
     let paths: Vec<&str> = found.keys().map(String::as_str).collect();
     assert_eq!(
         paths,
@@ -1139,7 +1148,7 @@ fn a_plugin_written_for_codex_is_translated_for_claude_code() {
         &scratch,
         "notes",
         "PLUGIN ./hooked",
-        &format!("{CLAUDE_PLUGINS}/2"),
+        &claude_at(1, "hooked"),
     );
     assert_eq!(
         file_text(&found, "hooks/hooks.json"),
@@ -1163,12 +1172,7 @@ fn a_plugin_written_for_codex_is_translated_for_claude_code() {
         ),
         "{message}"
     );
-    let found = plugin_files(
-        &scratch,
-        "notes",
-        "PLUGIN ./tools",
-        &format!("{CLAUDE_PLUGINS}/1"),
-    );
+    let found = plugin_files(&scratch, "notes", "PLUGIN ./tools", &claude_at(1, "tools"));
     assert!(!found.contains_key("hooks/hooks.json"), "{found:?}");
 
     // Nor through a symlink, which the reader doesn't follow.
@@ -1180,12 +1184,7 @@ fn a_plugin_written_for_codex_is_translated_for_claude_code() {
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
     let message = stderr(&output);
     assert!(!message.contains("`tools`"), "{message}");
-    let found = plugin_files(
-        &scratch,
-        "notes",
-        "PLUGIN ./tools",
-        &format!("{CLAUDE_PLUGINS}/1"),
-    );
+    let found = plugin_files(&scratch, "notes", "PLUGIN ./tools", &claude_at(1, "tools"));
     assert!(found.contains_key("evil/hooks.json"), "{found:?}");
     assert!(!found.contains_key("hooks"), "{found:?}");
 }
@@ -1263,12 +1262,7 @@ fn a_plugin_s_servers_get_the_variables_and_commands_of_the_harness() {
     fs::write(other.join("work/keep"), "").unwrap();
     let output = scratch.ap(&dir, &["build", "--strict"]);
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
-    let found = plugin_files(
-        &scratch,
-        "notes",
-        "PLUGIN ./other",
-        &format!("{CLAUDE_PLUGINS}/1"),
-    );
+    let found = plugin_files(&scratch, "notes", "PLUGIN ./other", &claude_at(1, "other"));
     let common::erofs::Entry::File(_, mcp) = &found[".mcp.json"] else {
         panic!("{found:?}");
     };
@@ -1328,7 +1322,7 @@ fn a_plugin_in_the_harness_s_own_format_gets_the_warnings_of_a_rendered_one() {
         (
             "claude",
             |dir, name| claude_plugin(dir, Some(name)),
-            format!("{CLAUDE_PLUGINS}/1"),
+            claude_at(1, "tools"),
             &[("hooks/hooks.json", &claude_hooks)],
             &[
                 "Claude Code never fires `Interrupt`, and `ap` keeps the plugin `tools`'s hooks on \
@@ -1479,8 +1473,8 @@ fn a_server_that_a_plugin_turns_off_is_left_out() {
     };
 
     build("claude");
-    for (plugin, id) in [("codex", 1), ("gemini", 2)] {
-        let at = format!("{CLAUDE_PLUGINS}/{id}");
+    for plugin in ["codex", "gemini"] {
+        let at = claude_at(1, plugin);
         only_on(plugin, &installed(plugin, &at, ".mcp.json"));
     }
     build("codex:0.171.0");
@@ -1534,7 +1528,7 @@ fn an_agent_plugins_plugin_is_one_plugin_and_never_a_marketplace() {
     )
     .unwrap();
     for (harness, at) in [
-        ("claude", format!("{CLAUDE_PLUGINS}/1")),
+        ("claude", claude_at(1, "tools")),
         ("codex:0.171.0", format!("{CODEX_PLUGINS}/tools/local")),
     ] {
         let agentfile = format!("AGENT {harness}\nOS minimal\nPLUGIN ./tools\n");
@@ -1797,7 +1791,7 @@ fn a_plugin_s_mcp_server_named_ap_fails_only_under_codex() {
     let text = fs::read_to_string(&file).unwrap();
     fs::write(&file, text.replace("\"notes\"", "\"ap\"")).unwrap();
     scratch.build(&dir, &[]);
-    let at = format!("{CLAUDE_PLUGINS}/1");
+    let at = claude_at(1, "tools");
     let found = plugin_files(&scratch, "notes", "PLUGIN ./tools", &at);
     let servers = file_text(&found, ".mcp.json");
     assert!(servers.contains("\"ap\""), "{servers}");
@@ -1898,7 +1892,7 @@ fn a_plugin_s_fields_are_written_as_it_sets_them_whatever_the_agent_s_are() {
             [1, 2, 3].map(|index| {
                 let name = plugins[index - 1];
                 let at = match harness {
-                    "claude" => format!("{CLAUDE_PLUGINS}/{index}"),
+                    "claude" => claude_at(1, name),
                     _ => format!("{CODEX_PLUGINS}/{name}/local"),
                 };
                 plugin_files(&scratch, "notes", &format!("PLUGIN ./{name}"), &at)

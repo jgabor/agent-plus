@@ -25,6 +25,8 @@
 //! summary of the model's thinking with `--thinking-display` from 2.1.94.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::io;
+use std::path::Path;
 
 use agentfile::{Auth, Effort, Mode, Settings};
 use extensions::json::string as json_string;
@@ -497,24 +499,39 @@ pub fn mcp_arguments() -> Vec<String> {
     vec!["--mcp-config".to_owned(), MCP_CONFIG.to_owned()]
 }
 
-/// The arguments that point Claude Code at each of `count` plugins, in
-/// [`PLUGINS`]: `--plugin-dir` before each one's directory, from
-/// [`plugin_dir`]. Claude Code 2.1.323 loads the plugin in each directory
-/// that the flag names, for the session, without installing it, as
-/// <https://code.claude.com/docs/en/plugins/create.md> says.
-pub fn plugin_arguments(count: usize) -> Vec<String> {
-    (1..=count)
-        .flat_map(|index| {
-            let dir = format!("{PLUGINS}/{}", plugin_dir(index));
-            ["--plugin-dir".to_owned(), dir]
-        })
+/// The arguments that point Claude Code at the plugins in `directories`, from
+/// [`plugin_dirs`]: `--plugin-dir` before each. Claude Code 2.1.323 loads the
+/// plugin in each directory that the flag names, for the session, without
+/// installing it, as <https://code.claude.com/docs/en/plugins/create.md> says.
+pub fn plugin_arguments(directories: &[String]) -> Vec<String> {
+    (directories.iter())
+        .flat_map(|directory| ["--plugin-dir".to_owned(), directory.clone()])
         .collect()
 }
 
-/// The directory in [`PLUGINS`] of the `index`th plugin, counted from 1.
-/// Its manifest names it, so the directory's name needn't.
-pub fn plugin_dir(index: usize) -> String {
-    index.to_string()
+/// The directory in [`PLUGINS`] of the plugin named `name`, the `number`th
+/// of its `PLUGIN`, counted from 1: that number, `-`, and the first 16 hex
+/// digits of the name's SHA-256. The number is what [`plugin_dirs`] orders a
+/// line's plugins by. Claude Code takes a name that no directory can have, or
+/// that is `..`, and reads it in the plugin's manifest.
+pub fn plugin_dir(number: usize, name: &str) -> String {
+    format!("{number}-{}", &::store::sha256(name.as_bytes())[..16])
+}
+
+/// The directory of each plugin in the agent's `layers` in the store at
+/// `root`, by guest path, in the order of the Agentfile. It is read from the
+/// layers, because an `ap` before this one named them only by a number.
+pub fn plugin_dirs(root: &Path, layers: &[::store::Layer]) -> io::Result<Vec<String>> {
+    let mut directories = Vec::new();
+    for layer in super::plugin_layers(root, layers, PLUGINS) {
+        let (_, mut names) = layer?;
+        names.sort_by_key(|name| {
+            let number = name.split('-').next().unwrap_or_default();
+            number.parse::<usize>().unwrap_or(usize::MAX)
+        });
+        directories.extend(names.iter().map(|name| format!("{PLUGINS}/{name}")));
+    }
+    Ok(directories)
 }
 
 /// The manifest of a plugin named `name` that has none of its own, where
@@ -677,7 +694,7 @@ pub(super) fn run_arguments(
     settings: &Settings,
     version_text: &str,
     taking: Taking,
-    (mcp, calls, plugins): (bool, bool, usize),
+    (mcp, calls, plugins): (bool, bool, &[String]),
     directories: &[&str],
     resumed: Option<&str>,
 ) -> Vec<String> {

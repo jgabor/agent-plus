@@ -1,5 +1,5 @@
 use super::credentials::{SIGNED_IN, credential_helper, rebuild_hits};
-use super::plugins::{CLAUDE_PLUGINS, claude_plugin, file_text, plugin_files};
+use super::plugins::{claude_at, claude_plugin, file_text, plugin_files};
 #[cfg(target_os = "linux")]
 use super::repo::oversize_pack_indexes;
 use super::repo::with_repo;
@@ -430,7 +430,7 @@ fn a_plugin_s_skill_too_long_for_claude_code_gets_a_warning_and_is_installed() {
         let message = stderr(&output);
         assert_eq!(output.status.code(), Some(0), "{message}");
         check_long(&message, MOST_IN_PLUGIN, " of the plugin `tools`", at);
-        let found = plugin_files(&scratch, "notes", line, &format!("{CLAUDE_PLUGINS}/1"));
+        let found = plugin_files(&scratch, "notes", line, &claude_at(1, "tools"));
         let long = file_text(&found, "skills/long/SKILL.md");
         assert_eq!(long.len(), MOST_IN_PLUGIN + 1);
     };

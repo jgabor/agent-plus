@@ -885,15 +885,48 @@ pub fn plugins(harness: Harness) -> &'static str {
     }
 }
 
-/// The directory in [`plugins`] of the `index`th plugin, counted from 1,
-/// which is named `name`.
-pub fn plugin_dir(harness: Harness, index: usize, name: &str) -> String {
+/// The directory in [`plugins`] of the plugin named `name`, which is the
+/// `number`th of its `PLUGIN` instruction, counted from 1. It depends on no
+/// other instruction, so neither does the layer that holds it.
+pub fn plugin_dir(harness: Harness, number: usize, name: &str) -> String {
     match harness {
-        Harness::Claude => claude::plugin_dir(index),
+        Harness::Claude => claude::plugin_dir(number, name),
         Harness::Codex => codex::plugin_dir(name),
         Harness::Antigravity => antigravity::plugin_dir(name),
         Harness::OpenCode => name.to_string(),
     }
+}
+
+/// The directories in [`plugins`] that a run's command line names, by guest
+/// path, for an agent with `layers` in the store at `root`.
+pub fn plugin_dirs(
+    harness: Harness,
+    root: &Path,
+    layers: &[::store::Layer],
+) -> io::Result<Vec<String>> {
+    match harness {
+        Harness::Claude => claude::plugin_dirs(root, layers),
+        Harness::Codex | Harness::Antigravity | Harness::OpenCode => Ok(Vec::new()),
+    }
+}
+
+/// Each layer from a `PLUGIN` in `layers`, in order, open from the store at
+/// `root`, with the names in its directory `plugins`.
+fn plugin_layers(
+    root: &Path,
+    layers: &[::store::Layer],
+    plugins: &str,
+) -> impl Iterator<Item = io::Result<(File, Vec<String>)>> {
+    let store = ::store::Layers::new(root);
+    (layers.iter())
+        .filter(|layer| layer.instruction.starts_with("PLUGIN "))
+        .map(move |layer| {
+            let mut image = store.open(&layer.digest)?;
+            let names = erofs::read_dir(&mut image, plugins.as_bytes())?.unwrap_or_default();
+            let names = names.iter().map(|name| String::from_utf8_lossy(name));
+            let names = names.map(|name| name.into_owned()).collect();
+            Ok((image, names))
+        })
 }
 
 /// Whether the adapter for `harness` writes the MCP servers of a plugin in
@@ -1374,14 +1407,14 @@ pub fn prepare_run(
 
 /// The harness's arguments after its executable, up to the prompt, for the
 /// agent's `settings`, `auth`, and `calls` (whether `POLICY` allows calling an
-/// agent), at `version`, taking prompts as `taking` says, with `mcp` and
-/// `plugins`, `workspace` directories from [`workspace`], and the host-found
-/// session `resumed`, if any.
+/// agent), at `version`, taking prompts as `taking` says, with `mcp` and the
+/// `plugins` from [`plugin_dirs`], `workspace` directories from [`workspace`],
+/// and the host-found session `resumed`, if any.
 pub fn run_arguments(
     (settings, auth, calls): (&agentfile::Settings, Option<Auth>, bool),
     version: &str,
     taking: Taking,
-    (mcp, plugins): (bool, usize),
+    (mcp, plugins): (bool, &[String]),
     workspace: &[&str],
     resumed: Option<&str>,
 ) -> Vec<String> {

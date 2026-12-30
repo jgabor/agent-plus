@@ -771,13 +771,11 @@ fn plugin_mcp(
     layers: &[::store::Layer],
     env: &super::Variables,
 ) -> io::Result<Vec<(String, Vec<u8>)>> {
-    let store = ::store::Layers::new(root);
     let mut files = Vec::new();
-    for layer in (layers.iter()).filter(|layer| layer.instruction.starts_with("PLUGIN ")) {
-        let mut image = store.open(&layer.digest)?;
-        let names = erofs::read_dir(&mut image, PLUGINS.as_bytes())?;
-        for name in names.into_iter().flatten() {
-            let path = plugin_mcp_config(&String::from_utf8_lossy(&name));
+    for layer in super::plugin_layers(root, layers, PLUGINS) {
+        let (mut image, names) = layer?;
+        for name in names {
+            let path = plugin_mcp_config(&name);
             let raw = erofs::read_file(&mut image, path.as_bytes())?;
             let left = &super::plugin::AGENT_PLUGINS_VARIABLES;
             let expanded = raw.and_then(|raw| expand_mcp(&raw, env, left));

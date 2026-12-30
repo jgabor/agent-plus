@@ -243,7 +243,8 @@ fn history_guests(history: &Path) -> PathBuf {
 /// destination shares.
 pub fn shown_at(history: &Path, guest: &str) -> io::Result<Vec<String>> {
     let file = history_guests(history);
-    let kept = absent_ok(fs::read_to_string(&file))?.unwrap_or_default();
+    let mut kept = String::new();
+    absent_ok(File::open(&file).and_then(|mut file| file.read_to_string(&mut kept).map(drop)))?;
     let mut guests: Vec<String> = kept.split_terminator('\0').map(str::to_owned).collect();
     if !guests.iter().any(|known| known == guest) {
         guests.push(guest.to_owned());

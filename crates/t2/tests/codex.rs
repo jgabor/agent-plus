@@ -30,9 +30,9 @@ use t1::started::Started;
 mod common;
 use common::{
     Interactive, LATE, MCP_SERVER, NATIVE_HOOKED, NATIVE_SUBAGENT_HOOKED, NEVER, SERVER_SCRIPT,
-    Scratch, TracedTurn, UPSTREAM_LINES, extensions, forget_requests, late_servers, listed,
-    native_hook, native_tool_call, next_run, padded_system, pin, plugin, prompt_end_turn, rendered,
-    requests, run_with_upstream, start_proxy_upstream, start_upstream,
+    Scratch, TracedTurn, UPSTREAM_LINES, extensions, late_servers, listed, native_hook,
+    native_tool_call, next_run, padded_system, pin, plugin, prompt_end_turn, rendered, requests,
+    run_with_upstream, start_proxy_upstream, start_upstream,
 };
 
 // spec(AGENT under Codex): A Codex release that publishes a code-mode host, which Codex runs its tools through, has it installed beside Codex, and the lockfile records its digest.

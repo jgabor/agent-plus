@@ -407,8 +407,8 @@ pub enum Reach {
     /// approved any: a host path outside the build context, by its canonical
     /// path, and what your git credentials fetched, by its repository. Every
     /// file is read only up to [`lint::MAX_FILE`] bytes; a `SKILL.md` past
-    /// that size produces no contract finding, and is still kept in
-    /// [`Reading::texts`].
+    /// that size produces no contract finding but the warning that it is too
+    /// long for the harness, and is kept in [`Reading::texts`] if it isn't.
     Approved(Option<Box<Grants>>),
 }
 
@@ -4535,7 +4535,8 @@ mod tests {
     /// directory, across two `SKILL` lines, or in one Codex plugin) emits no
     /// duplicate-name error in `Reading::findings`, keeps warnings from other
     /// lines, and passes the oversized skill text to `Reading::texts` if the
-    /// harness loads the skill, while `Reach::All` still reports the errors.
+    /// harness loads the skill, and otherwise warns that it doesn't, while
+    /// `Reach::All` still reports the errors.
     #[test]
     fn oversized_duplicate_skill_emits_no_error_and_keeps_other_warnings_when_bounded() {
         let root = scratch("oversized-dup");
@@ -4554,14 +4555,18 @@ mod tests {
         let agentfile = "AGENT claude\nSKILL ./both\nSKILL ./warn\n";
         let bounded = reading(&root, agentfile, None, Reach::Approved(None));
         let all = reading(&root, agentfile, None, Reach::All);
-        assert_eq!(bounded.findings.len(), 1, "{:?}", bounded.findings);
-        assert_eq!(bounded.findings[0].line, 3);
-        assert_eq!(bounded.findings[0].level, Level::Warning);
-        assert!(
-            bounded.findings[0].message.contains("`synced`"),
-            "{:?}",
-            bounded.findings[0]
-        );
+        let warns = |reading: &Reading, expected: &[(usize, &str)]| {
+            let mut found: Vec<&Finding> = reading.findings.iter().collect();
+            found.sort_by_key(|finding| finding.line);
+            assert_eq!(found.len(), expected.len(), "{found:?}");
+            for (finding, (line, part)) in found.iter().zip(expected) {
+                assert_eq!(finding.line, *line, "{found:?}");
+                assert_eq!(finding.level, Level::Warning, "{found:?}");
+                assert!(finding.message.contains(part), "{found:?}");
+            }
+        };
+        let (long, synced) = ("never loads the skill `dup`", "`synced`");
+        warns(&bounded, &[(2, long), (3, synced)]);
         let sizes = |reading: &Reading| -> Vec<usize> {
             let texts = reading.texts.skills.iter();
             texts.map(|skill| skill.text.len()).collect()
@@ -4592,9 +4597,7 @@ mod tests {
         let agentfile = "AGENT claude\nSKILL skillful/both@main\nSKILL ./warn\n";
         let bounded = reading(&root, agentfile, Some(&lockfile), Reach::Approved(None));
         let all = reading(&root, agentfile, Some(&lockfile), Reach::All);
-        assert_eq!(bounded.findings.len(), 1, "{:?}", bounded.findings);
-        assert_eq!(bounded.findings[0].line, 3);
-        assert_eq!(bounded.findings[0].level, Level::Warning);
+        warns(&bounded, &[(2, long), (3, synced)]);
         assert_eq!(sizes(&bounded), loaded);
         assert_eq!(all.findings.len(), 1, "{:?}", all.findings);
         assert_eq!(all.findings[0].line, 2);
@@ -4634,9 +4637,8 @@ SKILL ./warn
 ";
         let bounded = reading(&root, agentfile, Some(&lockfile), Reach::Approved(None));
         let all = reading(&root, agentfile, Some(&lockfile), Reach::All);
-        assert_eq!(bounded.findings.len(), 1, "{:?}", bounded.findings);
-        assert_eq!(bounded.findings[0].line, 6);
-        assert_eq!(bounded.findings[0].level, Level::Warning);
+        let deploy = "never loads the skill `deploy` of the plugin `p-big`";
+        warns(&bounded, &[(2, long), (4, long), (5, deploy), (6, synced)]);
         assert_eq!(sizes(&bounded), loaded);
         assert!(
             all.findings

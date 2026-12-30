@@ -251,7 +251,8 @@ impl Layer {
     /// files and `SKILL.md` files are read, each up to `limit + 1` bytes. A
     /// `.gitignore` longer than `limit` fails with [`past_size`]. A `SKILL.md`
     /// longer than `limit` is kept in `layer.texts` for `ap lint`, and left
-    /// out of the returned skills and the duplicate-name check.
+    /// out of the returned skills and the duplicate-name check. Its only
+    /// warning is that it is too long for the harness.
     pub fn skills_limited(
         source: &str,
         names: &[String],
@@ -289,6 +290,8 @@ impl Layer {
                 }
             }
             let texts = texts(&found, |path| reader.bytes(path, true));
+            let size = |path: &str| reader.size(path);
+            let warnings = skill_warnings(&mut found, None, harness, at, size, limit);
             let mut kept = Vec::with_capacity(found.len());
             let mut kept_installed = 0;
             for (index, one) in found.into_iter().enumerate() {
@@ -300,7 +303,6 @@ impl Layer {
                 }
             }
             one_name_each(&kept, &shown)?;
-            let warnings = skill_warnings(&mut kept, None, harness, at, |path| reader.size(path));
             (kept, kept_installed, texts, warnings)
         };
         let mut placed = BTreeMap::new();
@@ -413,7 +415,8 @@ impl Layer {
     /// each up to `limit + 1` bytes. Any file other than a `SKILL.md` longer
     /// than `limit` fails with [`past_size`]. A `SKILL.md` longer than `limit`
     /// is kept in the plugin's `texts` for `ap lint`, and left out of its
-    /// `skills`. A plugin that an entry names in another repository is read
+    /// `skills`, and its only warning is that it is too long for the harness.
+    /// A plugin that an entry names in another repository is read
     /// from where `elsewhere`, which is asked about each, has it. It is `None`
     /// when `elsewhere` doesn't have them all.
     pub fn plugins_limited(
@@ -954,13 +957,13 @@ fn place_plugin(
         !reader.past_size(&inside(&extensions::skill::skill_md(&one.directory)))
     };
     let as_written = |path: &str| bytes(path, true);
-    let sized = plugin.skills.iter_mut().filter(|skill| within(skill));
     plugins.warnings.extend(skill_warnings(
-        sized,
+        &mut plugin.skills,
         Some(&plugin.name),
         harness,
         |path| at(&inside(path)),
         |path| reader.size(&inside(path)),
+        origin.limit(),
     ));
     let mut plugin_texts = texts(&plugin.skills, as_written);
     let mut component_files = BTreeMap::new();
@@ -1382,14 +1385,16 @@ pub fn too_long(harness: Harness, in_plugin: bool, size: usize) -> Option<usize>
 /// `SKILL.md` is too long for `harness` to load, or that breaks the Agent
 /// Skills specification, and that `harness` loads all the same. `at` shows a
 /// path in the tree they were found in, and `size` gives the length of the
-/// file there. One that is too long is left with no allowed tools, because
-/// nothing checks those of a skill that the harness doesn't take.
+/// file there, up to a byte past `limit` if there is one. One that is too long
+/// is left with no allowed tools, because nothing checks those of a skill that
+/// the harness doesn't take. One past `limit` gets no other warning.
 pub fn skill_warnings<'a>(
     skills: impl IntoIterator<Item = &'a mut extensions::skill::Skill>,
     plugin: Option<&str>,
     harness: Harness,
     at: impl Fn(&str) -> String,
     size: impl Fn(&str) -> usize,
+    limit: Option<usize>,
 ) -> Vec<String> {
     let of = plugin.map_or(String::new(), |plugin| format!(" of the plugin `{plugin}`"));
     let harness_name = crate::adapter::name(harness);
@@ -1400,13 +1405,17 @@ pub fn skill_warnings<'a>(
         }
         let file = extensions::skill::skill_md(&skill.directory);
         let name = &skill.name;
-        if let Some(most) = too_long(harness, plugin.is_some(), size(&file)) {
+        let size = size(&file);
+        if let Some(most) = too_long(harness, plugin.is_some(), size) {
             skill.allowed_tools = None;
             return Some(format!(
                 "{}: it is over {most} bytes, so {harness_name} never loads the skill \
                  `{name}`{of}",
                 at(&file)
             ));
+        }
+        if limit.is_some_and(|max| size > max) {
+            return None;
         }
         let fault = skill.fault.as_ref()?;
         Some(format!(

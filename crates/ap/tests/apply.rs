@@ -6126,9 +6126,10 @@ fn a_symlink_through_one_of_yours_past_the_longest_path_is_skipped() {
 /// a `.gitignore` in it that names a file the agent deleted there. The agent's
 /// ordinary change lands, in a plain share and a repository, and your file
 /// stays.
+///
+/// `Gitignore::load` uses Linux `/proc/self/fd` past `PATH_MAX` (#4081).
 // spec(SHARE): Git-ignored files are neither shown nor applied.
 // spec(SHARE): Your `.gitignore` files in the share decide which files are git-ignored, and ones the agent wrote don't.
-// `Gitignore::load` uses Linux `/proc/self/fd` past `PATH_MAX` (#4081).
 #[cfg(target_os = "linux")]
 #[test]
 fn a_directory_of_yours_past_the_longest_path_doesn_t_stop_the_apply() {

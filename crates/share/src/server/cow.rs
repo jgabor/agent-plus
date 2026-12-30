@@ -2494,9 +2494,9 @@ impl Cow {
             self.copy_up(path)?;
             // You may have replaced your file since the look above, and then
             // the copy can be a placeholder.
-            let Some(Entry::File { .. }) = self.entries.get(path) else {
+            if !matches!(self.entries.get(path), Some(Entry::File { .. })) {
                 return Err(libc::EINVAL);
-            };
+            }
             let fd = self.open_copy(path, open_flags(flags))?;
             if flags & libc::O_TRUNC != 0 {
                 sys::ftruncate(fd.as_fd(), 0).map_err(errno)?;

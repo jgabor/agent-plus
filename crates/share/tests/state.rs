@@ -649,6 +649,8 @@ fn a_removed_file_that_is_open_shows_the_mode_the_other_server_gave_it() {
         .map(|name| one.create(1, name.as_bytes(), 0).unwrap().0)
         .collect();
     open.push(one.create(made, b"beneath", 0).unwrap().0);
+    let open = open.into_iter().map(|node| (node, one.inode(node)));
+    let open: Vec<_> = open.collect();
     write_new(&mut one, 1, b"other", b"");
     write_new(&mut one, 1, b"last", b"");
     for path in names.into_iter().chain(["dir/beneath"]) {
@@ -667,10 +669,10 @@ fn a_removed_file_that_is_open_shows_the_mode_the_other_server_gave_it() {
     // This one takes these away itself.
     assert_eq!(one.remove(UNLINK, 1, b"mine"), 0);
     assert_eq!(one.rename(1, b"last", 1, b"over", 0), 0);
-    let modes: Vec<_> = (open.into_iter())
-        .map(|node| mode_of(&mut one, node))
-        .collect();
-    assert_eq!(modes, [S_IFREG | 0o600; 5]);
+    for (node, inode) in open {
+        let seen = (mode_of(&mut one, node), one.inode(node));
+        assert_eq!(seen, (S_IFREG | 0o600, inode), "{node}");
+    }
 }
 
 /// Writes, changes, and renames files and directories in a share, and checks

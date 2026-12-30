@@ -1151,28 +1151,33 @@ fn a_project_plugin_s_server_starts_as_antigravity_starts_it() {
 
 #[test]
 fn antigravity_loads_a_plugin_whose_manifest_it_reads_and_that_is_not_disabled() {
-    use extensions::plugin::{ANTIGRAVITY, ANTIGRAVITY_SCHEMA, GEMINI, ROOT, SCHEMA};
-    let named = |file, manifest: &str| session::plugin_name(file, manifest.as_bytes(), "folder");
-    for file in [ANTIGRAVITY, GEMINI, ROOT] {
-        for (manifest, name) in [
-            (r#"{"name": "k"}"#, Some("k")),
-            ("{}", Some("folder")),
-            (r#"{"name": ""}"#, Some("folder")),
-            (r#"{"name": null}"#, Some("folder")),
-            (r#"{"name": 5}"#, None),
-            (r#"{"disabled": false}"#, Some("folder")),
-            (r#"{"disabled": null}"#, Some("folder")),
-            (r#"{"disabled": true}"#, None),
-            ("[]", None),
-            ("{", None),
-        ] {
-            assert_eq!(named(file, manifest).as_deref(), name, "{file} {manifest}");
-        }
+    use extensions::plugin::{ANTIGRAVITY_SCHEMA, SCHEMA};
+    let loaded = |manifest: &str| session::project_plugin(manifest.as_bytes(), "folder");
+    for (manifest, name) in [
+        (r#"{"name": "k"}"#, Some("k")),
+        ("{}", Some("folder")),
+        (r#"{"name": ""}"#, Some("folder")),
+        (r#"{"name": null}"#, Some("folder")),
+        (r#"{"name": 5}"#, None),
+        (r#"{"disabled": false}"#, Some("folder")),
+        (r#"{"disabled": null}"#, Some("folder")),
+        (r#"{"disabled": true}"#, None),
+        ("[]", None),
+        ("{", None),
+    ] {
+        let found = loaded(manifest).map(|plugin| plugin.name);
+        assert_eq!(found.as_deref(), name, "{manifest}");
     }
-    for (schema, loads) in [(ANTIGRAVITY_SCHEMA, true), (SCHEMA, false)] {
+    // Whether it loads one with this `$schema`, and as an Agent Plugins one.
+    for (schema, agent_plugins) in [
+        (ANTIGRAVITY_SCHEMA, Some(false)),
+        ("https://example.com/plugin.json", Some(false)),
+        (SCHEMA, Some(true)),
+        (&SCHEMA.replace("1.0.0", "1.1.0"), None),
+    ] {
         let manifest = format!(r#"{{"$schema": "{schema}"}}"#);
-        assert_eq!(named(ROOT, &manifest).is_some(), loads);
-        assert!(named(ANTIGRAVITY, &manifest).is_some());
+        let found = loaded(&manifest).map(|plugin| plugin.agent_plugins);
+        assert_eq!(found, agent_plugins, "{schema}");
     }
 }
 
@@ -1755,6 +1760,7 @@ mod harness {
         for made in ["config", ".agents", ".git", "mcp/proj"] {
             fs::create_dir_all(directory.join(made)).unwrap();
         }
+        fs::write(directory.join(".git/HEAD"), "").unwrap();
         fs::write(
             directory.join(".agents/mcp_config.json"),
             r#"{"mcpServers": {"proj": {"command": "x"}}}"#,

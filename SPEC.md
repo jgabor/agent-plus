@@ -5803,6 +5803,14 @@ The only channel for `antigravity` is `latest`.
   Antigravity starts, and takes them out before the first prompt. Antigravity
   reads `.agent`, `_agent`, and `_agents` as it reads `.agents`, and so does
   `ap`.
+- In an Antigravity session, a `.git` directory that has no `HEAD`, and a `.git`
+  symlink that leads nowhere, count as no `.git`, as they do for Antigravity.
+- In an Antigravity session, `ap` follows a symlink to a project's `.agents`, to
+  its `mcp_config.json`, to its `plugins`, to a plugin, or to a plugin's
+  manifest only when the file that it reads there is in a directory of the
+  workspace, or in the repository that holds one, because Antigravity follows no
+  other. A plugin's own `mcp_config.json` can be a symlink to any file that the
+  agent can read, because Antigravity follows that one anywhere.
 - In an Antigravity session, where several of these have a server of the same
   name, the one in `~/.gemini/config` runs. Without one there, an
   `.agents/mcp_config.json` comes before a plugin, and then the `.agents`
@@ -5811,6 +5819,14 @@ The only channel for `antigravity` is `latest`.
   before `/srv/a-b/.agents`, which comes before `/srv/a/.agents`.
 - Of the project's plugins whose manifests give the same name, Antigravity
   loads only the first in that order, so `ap` lists no server of the others.
+- In an Antigravity session, the manifest of a project's plugin is the first
+  that is there of `.antigravity-plugin/plugin.json`,
+  `.gemini-plugin/plugin.json`, and `plugin.json`. When Antigravity can't read
+  that one, it loads no other, so `ap` lists none of the plugin's servers. The
+  same goes for one with the `$schema` of an Agent Plugins version other than
+  1.0.0, and a `$schema` of any other kind changes nothing. A plugin with the
+  `$schema` of Agent Plugins 1.0.0 loads, but Antigravity takes its servers from
+  another file, so `ap` lists none from its `mcp_config.json`.
 - In an Antigravity session, `ap` reads no more than 64 KiB of each of the
   project's files, and lists none of the project's servers if they would make
   `mcp_config.json` larger than that, so the first prompt may not see them.

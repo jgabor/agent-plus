@@ -516,10 +516,8 @@ const O_PATH: i32 = libc::O_PATH;
 /// requiring read permission (`O_PATH` on Linux, `O_SEARCH` on macOS).
 #[cfg(target_os = "linux")]
 const DIR_SEARCH: i32 = libc::O_PATH;
-/// macOS defines `O_SEARCH` as `O_EXEC | O_DIRECTORY` (`0x4000_0000 | O_DIRECTORY`),
-/// which opens a directory for search only without requiring read permission.
 #[cfg(target_os = "macos")]
-const DIR_SEARCH: i32 = 0x4000_0000 | libc::O_DIRECTORY;
+const DIR_SEARCH: i32 = libc::O_SEARCH;
 
 /// Metadata of an entry, from `fstat` or `fstatat`.
 struct Stat(libc::stat);
@@ -569,7 +567,7 @@ impl Stat {
 }
 
 /// What [`look_in`] found at a path beneath a root directory.
-pub(super) enum Looked {
+enum Looked {
     None,
     Dir,
     Special,
@@ -693,7 +691,7 @@ fn open_step(dir: &OwnedFd, name: &CStr, flags: i32) -> io::Result<OwnedFd> {
 
 /// Opens the directory `dir`, or `None` if nothing is there. Its path is the
 /// store's, which may go through a symlink of yours.
-pub(super) fn open_dir(dir: &Path) -> io::Result<Option<OwnedFd>> {
+fn open_dir(dir: &Path) -> io::Result<Option<OwnedFd>> {
     let name = CString::new(dir.as_os_str().as_bytes()).map_err(io::Error::other)?;
     let flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC;
     // SAFETY: `name` is NUL-terminated and outlives the call, which returns
@@ -830,7 +828,7 @@ fn stat_in(root: &OwnedFd, path: &[u8]) -> io::Result<Option<Stat>> {
 /// symlink's target, opens a regular file for reading without blocking, or
 /// reports a directory, special file, or missing entry.
 #[cfg(target_os = "linux")]
-pub(super) fn look_in(root: &OwnedFd, path: &[u8]) -> io::Result<Looked> {
+fn look_in(root: &OwnedFd, path: &[u8]) -> io::Result<Looked> {
     let Some(fd) = open_in(root, path, O_PATH)? else {
         return Ok(Looked::None);
     };
@@ -855,7 +853,7 @@ pub(super) fn look_in(root: &OwnedFd, path: &[u8]) -> io::Result<Looked> {
 }
 
 #[cfg(target_os = "macos")]
-pub(super) fn look_in(root: &OwnedFd, path: &[u8]) -> io::Result<Looked> {
+fn look_in(root: &OwnedFd, path: &[u8]) -> io::Result<Looked> {
     let Some((above, last)) = resolve_parent(root, path)? else {
         return Ok(Looked::None);
     };
@@ -887,11 +885,15 @@ pub(super) fn look_in(root: &OwnedFd, path: &[u8]) -> io::Result<Looked> {
         Err(error) if is_absent(&error) => return Ok(Looked::None),
         Err(error) => return Err(error),
     };
-    if !file.metadata()?.is_file() {
-        return Ok(Looked::None);
+    let metadata = file.metadata()?;
+    if metadata.is_dir() {
+        return Ok(Looked::Dir);
+    }
+    if !metadata.is_file() {
+        return Ok(Looked::Special);
     }
     Ok(Looked::File {
-        mode: stat.mode(),
+        mode: metadata.mode(),
         file,
     })
 }
@@ -1370,12 +1372,18 @@ impl Host {
 
     /// Syncs each directory of yours in `dirs`, so that a crash can't undo
     /// what `ap apply` changed there. One that is gone went with a change to
-    /// the directory above it. One you can't list can't be opened to sync it,
-    /// so then every filesystem is synced.
+    /// the directory above it. On macOS, `O_SEARCH` opens an unlistable
+    /// directory and accepts `F_FULLFSYNC`/`fsync` directly (unlike `libc::sync`,
+    /// which returns before flushing); on Linux, an unlistable directory can't
+    /// be opened with `O_RDONLY`, so every filesystem is synced.
     fn sync(&self, dirs: &BTreeSet<Vec<u8>>) -> io::Result<()> {
+        #[cfg(target_os = "linux")]
+        let access = libc::O_RDONLY;
+        #[cfg(target_os = "macos")]
+        let access = DIR_SEARCH;
         let mut unlisted = false;
         for path in dirs {
-            match self.dir(path, libc::O_RDONLY) {
+            match self.dir(path, access) {
                 Ok(Some(dir)) => sync(&File::from(dir))?,
                 Ok(None) => {}
                 Err(error) if error.kind() == io::ErrorKind::PermissionDenied => unlisted = true,
@@ -3358,12 +3366,28 @@ mod tests {
         ));
         assert_eq!(host.names(b"sub").unwrap(), vec![b"file".to_vec()]);
 
-        // Case-folded `.git` and nested `.git` checks.
+        // Case-folded `.git`, nested `.git`, and filesystem inode-alias checks
+        // (hard link to a `.git` file bypasses `is_dot_git` and hits `(dev, ino)`).
         fs::create_dir(root.join(".git")).unwrap();
         assert!(host.is_git(b".git").unwrap());
         assert!(host.is_git(b".GIT").unwrap());
         assert!(host.in_git(b".Git/config").unwrap());
         assert!(!host.in_git(b"sub/file").unwrap());
+        let wt = root.join("wt");
+        fs::create_dir(&wt).unwrap();
+        fs::write(wt.join(".git"), "gitdir: ../.git\n").unwrap();
+        fs::hard_link(wt.join(".git"), wt.join("alias")).unwrap();
+        assert!(host.is_git(b"wt/alias").unwrap());
+        assert!(host.in_git(b"wt/alias/config").unwrap());
+
+        // `Host::sync` syncs an unlistable (`0o311`) directory directly on macOS
+        // via `O_SEARCH`, and falls back to `libc::sync` on Linux.
+        let unlistable = root.join("unlistable");
+        fs::create_dir(&unlistable).unwrap();
+        fs::set_permissions(&unlistable, fs::Permissions::from_mode(0o311)).unwrap();
+        let synced = host.sync(&BTreeSet::from([b"unlistable".to_vec()]));
+        fs::set_permissions(&unlistable, fs::Permissions::from_mode(0o755)).unwrap();
+        synced.unwrap();
 
         // Paths longer than `PATH_MAX` are walked in parts by `Host::yours`
         // and `branch::read_beneath`.

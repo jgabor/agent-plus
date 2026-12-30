@@ -482,8 +482,8 @@ fn a_special_file_of_yours_that_apply_would_remove_gets_one_line() {
                 #[cfg(target_os = "macos")]
                 {
                     // macOS `mknod` rejects `S_IFSOCK`, and `SUN_LEN` is 104
-                    // bytes, so bind through a short symlink in the temp dir.
-                    let link = std::env::temp_dir().join(format!("ap-sock-{}", std::process::id()));
+                    // bytes, so bind through a short symlink in `/tmp`.
+                    let link = PathBuf::from(format!("/tmp/ap-diff-sock-{}", std::process::id()));
                     let _ = fs::remove_file(&link);
                     symlink(path.parent().unwrap(), &link).unwrap();
                     let bound = std::os::unix::net::UnixListener::bind(

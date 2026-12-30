@@ -914,7 +914,7 @@ fn agents_that_lock_one_harness_share_its_layer() {
 }
 
 /// An agent's bottom layers are its tier's OS image, lowest first, and the
-/// lockfile records each one. An Agentfile with no `OS` line gets the
+/// lockfile records each one, for both architectures. An Agentfile with no `OS` line gets the
 /// `desktop` tier's. A lock that records another tier's image gets the one
 /// `ap` pins for this tier.
 // spec(OS): `OS` chooses one of three curated operating system images.
@@ -961,6 +961,13 @@ fn each_tier_builds_on_the_layers_of_its_image() {
             .collect();
         assert_eq!(locked, labels, "{agentfile}");
         assert_eq!(os_lines, common::os_lines(os), "{agentfile}");
+        for (line, label) in os_lines.lines().zip(labels) {
+            for arch in Arch::ALL {
+                let pin = ap::fetch::os_on(arch, &label["OS ".len()..]).expect(label);
+                let digest = format!(" {} {}", arch.name(), pin.sha256);
+                assert!(line.contains(&digest), "{line}");
+            }
+        }
     }
 }
 

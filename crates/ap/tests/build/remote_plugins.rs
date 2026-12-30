@@ -1,8 +1,8 @@
 use super::credentials::{SIGNED_IN, credential_helper, rebuild_hits};
 use super::hooks::plugin_hooks;
 use super::plugins::{
-    CLAUDE_PLUGINS, CODEX_PLUGINS, agent_plugin, claude_plugin, file_text, marketplace,
-    plugin_files, rename_components, rich_plugin,
+    CODEX_PLUGINS, agent_plugin, claude_at, claude_plugin, file_text, marketplace, plugin_files,
+    rename_components, rich_plugin,
 };
 use super::repo::with_repo;
 #[cfg(target_os = "linux")]
@@ -63,7 +63,7 @@ fn a_remote_plugin_source_installs_the_plugin_at_the_locked_commit() {
     );
     let locked = |commit: &str| [format!("SOURCE {url} HEAD refs/heads/main {commit}")];
     assert_eq!(source_lines(&dir), locked(remote.head()));
-    let at = format!("{CLAUDE_PLUGINS}/1");
+    let at = claude_at(1, "tidy");
     let found = plugin_files(&scratch, "notes", &label, &at);
     let paths: Vec<&str> = found.keys().map(String::as_str).collect();
     assert_eq!(
@@ -135,7 +135,7 @@ fn a_remote_plugin_source_with_a_subdirectory_and_a_ref_installs_only_its_files(
             format!("SOURCE {github} main refs/heads/main {main}"),
         ]
     );
-    let found = plugin_files(&scratch, "notes", tools, &format!("{CLAUDE_PLUGINS}/1"));
+    let found = plugin_files(&scratch, "notes", tools, &claude_at(1, "tools"));
     let paths: Vec<&str> = found.keys().map(String::as_str).collect();
     assert_eq!(
         paths,
@@ -149,7 +149,7 @@ fn a_remote_plugin_source_with_a_subdirectory_and_a_ref_installs_only_its_files(
     );
     assert_eq!(file_text(&found, "server.sh"), "#!/bin/sh\nexec cat\n");
     // With no manifest, it is named after its directory.
-    let found = plugin_files(&scratch, "notes", tidy, &format!("{CLAUDE_PLUGINS}/2"));
+    let found = plugin_files(&scratch, "notes", tidy, &claude_at(1, "tidy"));
     assert_eq!(
         file_text(&found, ".claude-plugin/plugin.json"),
         "{\n  \"name\": \"tidy\"\n}\n"
@@ -236,7 +236,7 @@ fn names_select_plugins_from_a_remote_marketplace() {
         )]
     );
     for (index, name) in [(1, "tidy"), (2, "tools")] {
-        let at = format!("{CLAUDE_PLUGINS}/{index}");
+        let at = claude_at(index, name);
         let found = plugin_files(&scratch, "notes", &label, &at);
         assert_eq!(
             file_text(&found, ".claude-plugin/plugin.json"),
@@ -367,7 +367,7 @@ fn a_marketplace_s_plugin_can_be_in_another_repository() {
                 "{source}"
             );
             let at = match format {
-                "claude" => format!("{CLAUDE_PLUGINS}/1"),
+                "claude" => claude_at(1, "tools"),
                 _ => format!("{CODEX_PLUGINS}/tools/local"),
             };
             let found = plugin_files(&scratch, &name, label, &at);
@@ -416,7 +416,7 @@ fn a_remote_marketplace_s_plugin_in_another_repository_stays_at_its_locked_commi
     let first = other.head().to_string();
     let before = locked(&first);
     assert_eq!(source_lines(&dir), before);
-    let found = plugin_files(&scratch, "notes", &label, &format!("{CLAUDE_PLUGINS}/2"));
+    let found = plugin_files(&scratch, "notes", &label, &claude_at(2, "tidy"));
     assert_eq!(
         file_text(&found, ".claude-plugin/plugin.json"),
         "{\n  \"name\": \"tidy\"\n}\n"
@@ -447,7 +447,7 @@ fn a_remote_marketplace_s_plugin_in_another_repository_stays_at_its_locked_commi
         source_lines(&dir)[1],
         format!("SOURCE {url} HEAD refs/heads/main {moved}")
     );
-    let found = plugin_files(&scratch, "notes", &label, &format!("{CLAUDE_PLUGINS}/2"));
+    let found = plugin_files(&scratch, "notes", &label, &claude_at(2, "tidy"));
     assert!(found.contains_key("new"), "{found:?}");
 
     scratch.write_agentfile(&dir, &with_repo(&format!("PLUGIN {} gone\n", market.url)));
@@ -569,7 +569,7 @@ fn a_marketplace_entry_s_components_are_its_plugin_s() {
     let dir = scratch.project("notes", &with_repo(&format!("{label}\n")));
     fill(&dir.join("market"));
     scratch.build(&dir, &[]);
-    let found = plugin_files(&scratch, "notes", label, &format!("{CLAUDE_PLUGINS}/1"));
+    let found = plugin_files(&scratch, "notes", label, &claude_at(1, "tidy"));
     let manifest = file_text(&found, ".claude-plugin/plugin.json");
     let value = extensions::json::object(manifest.as_bytes(), 1 << 20).unwrap();
     let text = |key: &str| {
@@ -656,7 +656,7 @@ fn entries_that_share_the_marketplace_s_root_each_get_the_skills_they_list() {
         (1, "documents", vec!["docx", "pdf"]),
         (2, "examples", vec!["art"]),
     ] {
-        let at = format!("{CLAUDE_PLUGINS}/{index}");
+        let at = claude_at(index, name);
         let found = plugin_files(&scratch, "notes", label, &at);
         let manifest = file_text(&found, ".claude-plugin/plugin.json");
         assert!(manifest.contains(name), "{manifest}");
@@ -802,7 +802,7 @@ fn a_symlink_in_a_remote_plugin_is_never_followed() {
     let label = format!("PLUGIN {url}");
     let dir = scratch.project("notes", &with_repo(&format!("{label}\n")));
     scratch.build(&dir, &[]);
-    let found = plugin_files(&scratch, "notes", &label, &format!("{CLAUDE_PLUGINS}/1"));
+    let found = plugin_files(&scratch, "notes", &label, &claude_at(1, "tools"));
     assert_eq!(
         found["skills/lint/host"],
         common::erofs::Entry::Symlink(b"/etc/hostname".to_vec())

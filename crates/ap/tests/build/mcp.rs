@@ -5,9 +5,18 @@ use super::remote_plugins::{add_submodule, plain_modes, plugin_remote};
 use super::repo::with_repo;
 use super::*;
 
-/// Where `ap build` captures the `n`th `MCP` line with a source.
-fn mcp_dir(n: usize) -> String {
-    format!("/usr/local/lib/ap/mcp/{n}")
+/// Where `ap build` captures the `MCP` source `source`: a local one as
+/// written, or what [`remote_mcp`] gives for a remote one.
+fn mcp_dir(source: &str) -> String {
+    let id = &store::sha256(source.as_bytes())[..16];
+    format!("/usr/local/lib/ap/mcp/{id}")
+}
+
+/// A remote `MCP` source, as the text that names where it is captured.
+fn remote_mcp(repository: &str, subdirectory: &str, reference: &str) -> String {
+    [repository, subdirectory, reference]
+        .map(|part| format!("{}:{part}", part.len()))
+        .concat()
 }
 
 /// Writes an MCP source at `dir`: `file`, holding `manifest`, and a server
@@ -81,7 +90,7 @@ fn a_local_mcp_source_registers_its_servers_for_claude_code() {
         "{out}"
     );
     let image = layer_image(&scratch, "notes", "MCP ./servers");
-    let found = under(&image, &format!("{}/", mcp_dir(1)));
+    let found = under(&image, &format!("{}/", mcp_dir("./servers")));
     assert_eq!(
         found["server.sh"],
         common::erofs::Entry::File(0o755, b"#!/bin/sh\nexec cat\n".to_vec())
@@ -89,7 +98,7 @@ fn a_local_mcp_source_registers_its_servers_for_claude_code() {
     assert!(found.contains_key(".mcp.json"), "{found:?}");
 
     let file = configured(&scratch, "notes", CLAUDE_MCP).expect("no MCP file");
-    let command = format!("\"command\": \"{}/server.sh\"", mcp_dir(1));
+    let command = format!("\"command\": \"{}/server.sh\"", mcp_dir("./servers"));
     assert!(file.contains(&command), "{file}");
     assert!(file.contains("\"type\": \"stdio\""), "{file}");
     // A variable is left for Claude Code to expand in the guest.
@@ -126,7 +135,7 @@ fn a_local_mcp_source_registers_its_servers_for_codex() {
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
     let file = configured(&scratch, "notes", CODEX_MCP).expect("no MCP file");
     assert!(file.contains("[mcp_servers.\"notes\"]\n"), "{file}");
-    let command = format!("command = \"{}/server.sh\"\n", mcp_dir(1));
+    let command = format!("command = \"{}/server.sh\"\n", mcp_dir("./servers"));
     assert!(file.contains(&command), "{file}");
     assert!(
         file.contains("args = [\"--root\", \"${NOTES_ROOT}\"]\n"),
@@ -273,6 +282,41 @@ fn an_mcp_layer_is_a_hit_until_a_file_in_it_changes() {
         [("built", "MCP ./servers"), ("hit", "harness configuration")],
         "{third:?}"
     );
+}
+
+// spec(Build): Layers are independent, so a change rebuilds only the layers made from what changed, such as the configuration layer for a new `SYSTEM`, or that layer and the plugin's own for a new `PLUGIN` under Codex.
+#[test]
+fn an_mcp_layer_stays_a_hit_when_the_lines_around_it_change() {
+    let scratch = Scratch::new("mcp-around");
+    let dir = scratch.project("notes", "AGENT claude\nOS minimal\nMCP ./one\nMCP ./two\n");
+    mcp_source(&dir.join("one"), ".mcp.json", NOTES_MCP);
+    mcp_source(&dir.join("two"), "mcp.json", MORE_MCP);
+    scratch.build(&dir, &[]);
+
+    // The first line goes, and then comes back below the second.
+    for lines in ["MCP ./two\n", "MCP ./two\nMCP ./one\n"] {
+        scratch.write_agentfile(&dir, &format!("AGENT claude\nOS minimal\n{lines}"));
+        let built = layer_lines(&scratch.build(&dir, &[]));
+        let two = ("hit".to_string(), "MCP ./two".to_string());
+        assert!(built.contains(&two), "{lines}: {built:?}");
+        let file = configured(&scratch, "notes", CLAUDE_MCP).expect("no MCP file");
+        let command = format!("\"{}/server.sh\"", mcp_dir("./two"));
+        assert!(file.contains(&command), "{lines}: {file}");
+    }
+}
+
+// Nothing in a source with no servers clashes, so two lines can name it.
+#[test]
+fn two_mcp_lines_can_name_one_source_with_no_servers() {
+    let scratch = Scratch::new("mcp-same-source");
+    let agentfile = "AGENT claude\nOS minimal\nMCP ./none\nMCP ./none\n";
+    let dir = scratch.project("notes", agentfile);
+    mcp_source(&dir.join("none"), ".mcp.json", r#"{"mcpServers": {}}"#);
+    let output = scratch.ap(&dir, &["build", "--strict"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let image = layer_image(&scratch, "notes", "MCP ./none");
+    let found = under(&image, &format!("{}/", mcp_dir("./none")));
+    assert!(found.contains_key("server.sh"), "{found:?}");
 }
 
 // spec(PLUGIN): The same holds for a server that breaks the format of the file that an [`MCP`](#mcp) source is read from.
@@ -533,7 +577,7 @@ fn an_mcp_server_finds_a_file_in_its_source_by_an_argument_or_the_plugin_root() 
         assert_eq!(stderr(&output), "", "{harness}");
 
         let file = configured(&scratch, "notes", path).expect("no MCP file");
-        let at = |rest: &str| format!("\"{}/{rest}\"", mcp_dir(1));
+        let at = |rest: &str| format!("\"{}/{rest}\"", mcp_dir("./servers"));
         assert_eq!(file.matches(&at("dist/index.js")).count(), 2, "{file}");
         assert_eq!(file.matches(&at("config.json")).count(), 2, "{file}");
         for value in ["server.sh", "data", "link.js"] {
@@ -660,7 +704,7 @@ fn an_mcp_server_starts_in_the_directory_its_cwd_names() {
                 let server = json_server(&file, keys, name);
                 assert_eq!(
                     server.get("cwd").and_then(extensions::json::Value::as_str),
-                    Some(below(&mcp_dir(1), at).as_str()),
+                    Some(below(&mcp_dir("./servers"), at).as_str()),
                     "{name}: {file}"
                 );
             }
@@ -673,7 +717,7 @@ fn an_mcp_server_starts_in_the_directory_its_cwd_names() {
                 let start = file.find(&table).unwrap_or_else(|| panic!("{file}"));
                 let rest = &file[start + table.len()..];
                 let table = &rest[..rest.find("\n[").unwrap_or(rest.len())];
-                let cwd = format!("cwd = \"{}\"\n", below(&mcp_dir(1), at));
+                let cwd = format!("cwd = \"{}\"\n", below(&mcp_dir("./servers"), at));
                 assert!(table.contains(&cwd), "{name}: {file}");
             }
             continue;
@@ -690,7 +734,7 @@ fn an_mcp_server_starts_in_the_directory_its_cwd_names() {
                 .and_then(|servers| servers.get(name)))
             .unwrap_or_else(|| panic!("{name}: {file}"));
             let text = |value: &extensions::json::Value| {
-                value.as_str().unwrap().replace(&mcp_dir(1), host)
+                value.as_str().unwrap().replace(&mcp_dir("./servers"), host)
             };
             let command = text(server.get("command").unwrap());
             assert_eq!(command, "/bin/sh", "{name}: {file}");
@@ -736,7 +780,7 @@ fn a_variable_in_a_cwd_is_a_warning_on_codex() {
     assert!(message.starts_with("Agentfile:3: warning: "), "{message}");
     assert!(message.contains("`notes`"), "{message}");
     let file = configured(&scratch, "notes", CODEX_MCP).expect("no MCP file");
-    let cwd = format!("cwd = \"{}/${{NOTES_DIR}}\"\n", mcp_dir(1));
+    let cwd = format!("cwd = \"{}/${{NOTES_DIR}}\"\n", mcp_dir("./servers"));
     assert!(file.contains(&cwd), "{file}");
 }
 
@@ -823,14 +867,14 @@ fn an_mcp_server_gets_a_plugin_data_directory() {
             let (more, served) = (server("more"), server("notes"));
             assert_eq!(
                 text(more.get("command").unwrap()),
-                format!("{}/server.sh", mcp_dir(1))
+                format!("{}/server.sh", mcp_dir("./more"))
             );
             assert!(more.get("args").is_none(), "{file}");
             let env = more.get("env").unwrap().as_object().unwrap();
             assert_eq!(env.len(), 2, "{file}");
             for (key, value) in [
                 ("PLUGIN_DATA", MORE_DATA),
-                ("PLUGIN_ROOT", mcp_dir(1).as_str()),
+                ("PLUGIN_ROOT", mcp_dir("./more").as_str()),
             ] {
                 assert_eq!(text(more.get("env").unwrap().get(key).unwrap()), value);
             }
@@ -839,7 +883,7 @@ fn an_mcp_server_gets_a_plugin_data_directory() {
             let args: Vec<String> = (served.get("args").unwrap().as_array().unwrap().iter())
                 .map(text)
                 .collect();
-            let command = format!("{}/server.sh", mcp_dir(2));
+            let command = format!("{}/server.sh", mcp_dir("./servers"));
             assert_eq!(args[3..], [&index, &command, "--data", &notes], "{file}");
             let env = served.get("env").unwrap();
             for key in ["NOTES_DIR", "PLUGIN_DATA"] {
@@ -859,7 +903,7 @@ fn an_mcp_server_gets_a_plugin_data_directory() {
             let (more, served) = (server("more"), server("notes"));
             assert_eq!(
                 text(more.get("command").unwrap()),
-                format!("{}/server.sh", mcp_dir(1))
+                format!("{}/server.sh", mcp_dir("./more"))
             );
             assert!(more.get("args").is_none(), "{file}");
             assert_eq!(
@@ -868,7 +912,7 @@ fn an_mcp_server_gets_a_plugin_data_directory() {
             );
             assert_eq!(
                 text(served.get("command").unwrap()),
-                format!("{}/server.sh", mcp_dir(2))
+                format!("{}/server.sh", mcp_dir("./servers"))
             );
             let args: Vec<String> = (served.get("args").unwrap().as_array().unwrap().iter())
                 .map(text)
@@ -888,20 +932,23 @@ fn an_mcp_server_gets_a_plugin_data_directory() {
                 let value = server.get(key).unwrap_or_else(|| panic!("{key}: {file}"));
                 extensions::json::text(value, extensions::json::Layout::Spaced)
             };
-            let more = format!("[\"{}/server.sh\"]", mcp_dir(1));
+            let more = format!("[\"{}/server.sh\"]", mcp_dir("./more"));
             assert_eq!(member("more", "command"), more);
             let more = format!(
                 "{{\"PLUGIN_DATA\": \"{MORE_DATA}\", \"PLUGIN_ROOT\": \"{}\"}}",
-                mcp_dir(1)
+                mcp_dir("./more")
             );
             assert_eq!(member("more", "environment"), more);
-            let command = format!("[\"{}/server.sh\", \"--data\", \"{notes}\"]", mcp_dir(2));
+            let command = format!(
+                "[\"{}/server.sh\", \"--data\", \"{notes}\"]",
+                mcp_dir("./servers")
+            );
             assert_eq!(member("notes", "command"), command);
             assert_eq!(member("notes", "cwd"), format!("\"{index}\""));
             let env = format!(
                 "{{\"NOTES_DIR\": \"{SERVERS_DATA}\", \"PLUGIN_DATA\": \"{SERVERS_DATA}\", \
                  \"PLUGIN_ROOT\": \"{}\"}}",
-                mcp_dir(2)
+                mcp_dir("./servers")
             );
             assert_eq!(member("notes", "environment"), env);
             continue;
@@ -916,7 +963,7 @@ fn an_mcp_server_gets_a_plugin_data_directory() {
         let more = format!(
             "command = \"{0}/server.sh\"\n\
              env = {{ \"PLUGIN_DATA\" = \"{MORE_DATA}\", \"PLUGIN_ROOT\" = \"{0}\" }}\n",
-            mcp_dir(1)
+            mcp_dir("./more")
         );
         assert_eq!(table("more"), more, "{file}");
         let notes = [
@@ -925,7 +972,7 @@ fn an_mcp_server_gets_a_plugin_data_directory() {
             format!(
                 "env = {{ \"NOTES_DIR\" = \"{SERVERS_DATA}\", \"PLUGIN_DATA\" = \"{SERVERS_DATA}\", \
                  \"PLUGIN_ROOT\" = \"{}\" }}\n",
-                mcp_dir(2)
+                mcp_dir("./servers")
             ),
         ];
         let served = table("notes");
@@ -977,7 +1024,7 @@ fn an_mcp_server_gets_every_plugin_variable_its_format_defines() {
 
         let file = configured(&scratch, "notes", path).expect("no MCP file");
         assert!(!file.contains("${"), "{harness}: {file}");
-        let (servers, more) = (mcp_dir(1), mcp_dir(2));
+        let (servers, more) = (mcp_dir("./servers"), mcp_dir("./more"));
         for value in [
             format!("\"{SERVERS_DATA}/bin/serve\""),
             format!("\"--data={SERVERS_DATA}/notes\""),
@@ -1098,9 +1145,10 @@ fn a_remote_mcp_source_registers_its_servers_at_the_locked_commit() {
     );
     let locked = |commit: &str| [format!("SOURCE {url} HEAD refs/heads/main {commit}")];
     assert_eq!(source_lines(&dir), locked(remote.head()));
+    let at = mcp_dir(&remote_mcp(&url, "", "HEAD"));
     let captured = || {
         let image = layer_image(&scratch, "notes", &label);
-        under(&image, &format!("{}/", mcp_dir(1)))
+        under(&image, &format!("{at}/"))
     };
     let found = captured();
     let paths: Vec<&str> = found.keys().map(String::as_str).collect();
@@ -1117,7 +1165,7 @@ fn a_remote_mcp_source_registers_its_servers_at_the_locked_commit() {
         found["server.sh"],
         common::erofs::Entry::File(0o755, b"#!/bin/sh\nexec cat\n".to_vec())
     );
-    let command = format!("\"command\": \"{}/server.sh\"", mcp_dir(1));
+    let command = format!("\"command\": \"{at}/server.sh\"");
     let file = configured(&scratch, "notes", CLAUDE_MCP).expect("no MCP file");
     assert!(file.contains(&command), "{file}");
 
@@ -1175,14 +1223,16 @@ fn a_remote_mcp_source_with_a_subdirectory_and_a_ref_captures_only_its_files() {
     let github = "https://github.com/served/many";
 
     let dir = scratch.project("notes", "");
-    for (line, locked, script) in [
+    for (line, reference, locked, script) in [
         (
             "MCP served/many/external/notes@v1",
+            "v1",
             format!("SOURCE {github} v1 refs/tags/v1 {first}"),
             "#!/bin/sh\nexec cat\n",
         ),
         (
             "MCP https://github.com/served/many/tree/main/external/notes",
+            "main",
             format!("SOURCE {github} main refs/heads/main {main}"),
             script,
         ),
@@ -1191,10 +1241,8 @@ fn a_remote_mcp_source_with_a_subdirectory_and_a_ref_captures_only_its_files() {
         let output = build(&dir);
         assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
         assert!(source_lines(&dir).contains(&locked), "{locked}");
-        let found = under(
-            &layer_image(&scratch, "notes", line),
-            &format!("{}/", mcp_dir(1)),
-        );
+        let at = mcp_dir(&remote_mcp(github, "external/notes", reference));
+        let found = under(&layer_image(&scratch, "notes", line), &format!("{at}/"));
         let paths: Vec<&str> = found.keys().map(String::as_str).collect();
         assert_eq!(paths, [".mcp.json", "server.sh"]);
         assert_eq!(file_text(&found, "server.sh"), script);
@@ -1218,7 +1266,7 @@ fn a_remote_mcp_source_with_a_subdirectory_and_a_ref_captures_only_its_files() {
 
 /// The same directory from a local and a remote source is the same layer,
 /// byte for byte, under every harness, and configures its servers the same
-/// way, but for the name of its plugin data directory.
+/// way, but for the names of the directories of its files and plugin data.
 // spec(MCP): A source with both files is read from `.mcp.json` for `claude`, and from `mcp.json`, Agent Plugins 1.0's file, for any other harness.
 // spec(MCP): A stdio server's `command` with a `/` that starts with neither `/` nor `$` names a file in it, and a bare name is looked up on `PATH`, as the harness does.
 // spec(MCP): `${CLAUDE_PLUGIN_ROOT}` in a stdio server's `command`, `args`, or `env` names the source's directory on every harness, as it names a plugin's directory in Claude Code.
@@ -1251,7 +1299,7 @@ fn a_remote_mcp_source_is_read_as_a_local_one_is() {
     };
     let remote = plugin_remote(&scratch, "served/three", fill);
     let via = PathBuf::from(common::git_server::Proxy::start(remote.server.port).url());
-    // The name of the plugin data directory of a source, by its `<id>`.
+    // The name of a directory for a source, by its `<id>`.
     let id = |source: String| store::sha256(source.as_bytes())[..16].to_string();
     for agent in [
         "claude:2.1.3",
@@ -1271,16 +1319,28 @@ fn a_remote_mcp_source_is_read_as_a_local_one_is() {
             fill(&dir);
             let output = scratch.ap_with(&dir, &["build"], &[("https_proxy", &via)]);
             assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
-            let layers: Vec<_> = (lines.iter())
-                .map(|line| common::erofs::read_image(&layer_image(&scratch, &name, line)))
-                .collect();
-            let image = layer_image(&scratch, &name, "harness configuration");
+            // A remote source's directory for its files is named with its
+            // ref, and its data directory without it.
             let renamed = |text: &str| {
                 sources.iter().fold(text.to_string(), |text, source| {
-                    let remote = id(format!("https://github.com/served/three/{source}"));
-                    text.replace(&remote, &id(format!("./{source}")))
+                    let github = "https://github.com/served/three";
+                    let local = id(format!("./{source}"));
+                    text.replace(&id(remote_mcp(github, source, "HEAD")), &local)
+                        .replace(&id(format!("{github}/{source}")), &local)
                 })
             };
+            let layers: Vec<_> = (lines.iter())
+                .map(|line| {
+                    let image = layer_image(&scratch, &name, line);
+                    let (found, owners) = common::erofs::read_image(&image);
+                    let found = found
+                        .into_iter()
+                        .map(|(path, entry)| (renamed(&path), entry));
+                    let owners = owners.into_iter().map(|(path, id)| (renamed(&path), id));
+                    (BTreeMap::from_iter(found), BTreeMap::from_iter(owners))
+                })
+                .collect();
+            let image = layer_image(&scratch, &name, "harness configuration");
             let (found, owners) = common::erofs::read_image(&image);
             let found: BTreeMap<String, String> = (found.iter())
                 .map(|(path, entry)| {
@@ -1300,8 +1360,12 @@ fn a_remote_mcp_source_is_read_as_a_local_one_is() {
         }
         assert_eq!(built[0], built[1], "{agent}");
         let written: String = built[1].1.values().cloned().collect();
-        for (n, file) in [(1, "dist/index.js"), (2, ""), (3, "server.sh")] {
-            let at = below(&mcp_dir(n), file);
+        for (source, file) in [
+            ("files", "dist/index.js"),
+            ("cwd", ""),
+            ("data", "server.sh"),
+        ] {
+            let at = below(&mcp_dir(&format!("./{source}")), file);
             assert!(written.contains(&at), "{agent}: {at}: {written}");
         }
     }

@@ -1,7 +1,7 @@
 use super::antigravity_plugins::{ANTIGRAVITY_PLUGINS, antigravity_plugin};
 use super::mcp::CODEX_MCP;
 use super::plugins::{
-    CLAUDE_PLUGINS, CODEX_PLUGINS, agent_plugin, claude_plugin, file_text, plugin_files,
+    CODEX_PLUGINS, agent_plugin, claude_at, claude_plugin, file_text, plugin_files,
 };
 use super::skills::skill;
 use super::*;
@@ -525,7 +525,7 @@ fn a_codex_plugin_s_hook_finds_its_plugin_in_single_quotes_under_claude_code() {
     .unwrap();
     let output = scratch.ap(&dir, &["build", "--strict"]);
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
-    let found = plugin_files(&scratch, "notes", line, &format!("{CLAUDE_PLUGINS}/1"));
+    let found = plugin_files(&scratch, "notes", line, &claude_at(1, "hooked"));
     let hooks = extensions::json::parse(&file_text(&found, "hooks/hooks.json")).unwrap();
     let groups = hooks.get("hooks").and_then(|it| it.get("Stop")).unwrap();
     let handlers = groups.as_array().unwrap()[0].get("hooks").unwrap();
@@ -918,7 +918,7 @@ fn hook_folders() -> [(&'static str, &'static str, String, &'static str); 2] {
         (
             "claude",
             "Claude Code",
-            format!("{CLAUDE_PLUGINS}/1"),
+            claude_at(1, "tools"),
             "cd \"$CLAUDE_PLUGIN_ROOT\" || exit 1; export PLUGIN_ROOT=\"$CLAUDE_PLUGIN_ROOT\" \
              PLUGIN_DATA=\"$CLAUDE_PLUGIN_DATA\"; ",
         ),

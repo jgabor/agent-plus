@@ -239,7 +239,7 @@ fn each_effort_reaches_the_harness_with_a_model_ap_doesnt_know() {
             let settings = agentfile::Settings::read(&instructions).unwrap();
             let headless = Taking::Headless;
             let run = (&settings, None, false);
-            let arguments = adapter::run_arguments(run, version, headless, (false, 0), &[], None);
+            let arguments = adapter::run_arguments(run, version, headless, (false, &[]), &[], None);
             let given = arguments.windows(2).any(|pair| pair == given);
             assert!(given, "{agent} {level}: {arguments:?}");
         }
@@ -398,7 +398,7 @@ fn claude_code_gets_its_mode_and_nothing_that_overrides_a_projects_settings() {
         let instructions = agentfile::parse(&source).unwrap();
         let settings = agentfile::Settings::read(&instructions).unwrap();
         let given = (&settings, None, false);
-        adapter::run_arguments(given, version, taking, (false, 0), &[], None)
+        adapter::run_arguments(given, version, taking, (false, &[]), &[], None)
     };
     for (mode, value) in [
         (Mode::Read, "plan"),
@@ -2217,12 +2217,14 @@ fn plugin_layer(
 /// The listing that [`plugin_layer`] says, for the plugin `./tools` in `root`.
 fn installed_plugin(root: &Path, harness: agentfile::Harness) -> Vec<u8> {
     let host = ap::paths::HostPath::resolve("./tools", root, root).unwrap();
-    let (layer, found) = ap::add::Layer::plugins("./tools", &[], &host, harness, 1).unwrap();
+    let (layer, found) = ap::add::Layer::plugins("./tools", &[], &host, harness).unwrap();
     let warnings = layer.warnings.clone();
     let mut listing = listed(&layer.image().unwrap());
     match harness {
         agentfile::Harness::Claude => {
-            let arguments = claude::plugin_arguments(found.len()).join(" ");
+            let directory = claude::plugin_dir(1, &found[0].name);
+            let directory = format!("{}/{directory}", claude::PLUGINS);
+            let arguments = claude::plugin_arguments(&[directory]).join(" ");
             listing.push_str(&format!("=== arguments\n{arguments}\n"));
         }
         agentfile::Harness::Codex | agentfile::Harness::OpenCode => {
@@ -2242,6 +2244,48 @@ fn installed_plugin(root: &Path, harness: agentfile::Harness) -> Vec<u8> {
         listing.push_str(&format!("=== warning\n{warning}\n"));
     }
     listing.into_bytes()
+}
+
+// An `ap` before this one named each directory only by a number, which counted
+// from the agent's first plugin.
+#[test]
+fn a_run_finds_claude_code_s_plugins_in_the_order_of_the_agentfile() {
+    let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join("adapter-plugin-dirs");
+    let _ = fs::remove_dir_all(&root);
+    let layer = |instruction: &str, names: &[&str]| {
+        let dir = |entries| erofs::Dir {
+            mode: 0o755,
+            entries,
+        };
+        let mut plugins = BTreeMap::new();
+        for name in names {
+            let plugin = erofs::Node::Dir(dir(BTreeMap::new()));
+            plugins.insert(name.as_bytes().to_vec(), plugin);
+        }
+        let mut top = dir(plugins);
+        for name in ["plugins", "ap", "etc"] {
+            let inner = (name.as_bytes().to_vec(), erofs::Node::Dir(top));
+            top = dir(BTreeMap::from([inner]));
+        }
+        let mut image = Vec::new();
+        erofs::write(top, &mut image).unwrap();
+        store::Layer {
+            key: String::new(),
+            digest: store::Layers::new(&root).put(&image, 3).unwrap(),
+            instruction: instruction.to_owned(),
+        }
+    };
+    let layers = [
+        layer("PLUGIN ./market b c a", &["1-b", "2-c", "10-a"]),
+        layer("ADD ./plugins /etc/ap/plugins", &["1-x"]),
+        layer("PLUGIN ./other", &["1-o"]),
+        layer("PLUGIN ./older x y", &["9", "10"]),
+    ];
+    let dirs = |harness| ap::adapter::plugin_dirs(harness, &root, &layers).unwrap();
+    let expected = ["1-b", "2-c", "10-a", "1-o", "9", "10"];
+    let expected = expected.map(|name| format!("/etc/ap/plugins/{name}"));
+    assert_eq!(dirs(agentfile::Harness::Claude), expected);
+    assert!(dirs(agentfile::Harness::Codex).is_empty());
 }
 
 // spec(PLUGIN): `ap` renders a plugin's skills, commands, subagents, hooks, and MCP servers for the harness version in the lockfile, as a plugin in the harness's own format.
@@ -3855,7 +3899,7 @@ fn each_harness_has_an_adapter() {
         assert_eq!(settings.agent.harness, harness);
         let start = |taking| {
             let given = (&settings, None, false);
-            adapter::run_arguments(given, "2.1.323", taking, (false, 0), &[], None)
+            adapter::run_arguments(given, "2.1.323", taking, (false, &[]), &[], None)
         };
         // The prompt follows a headless start, and `--` or the flag that
         // takes it comes last, so no prompt reads as a flag.

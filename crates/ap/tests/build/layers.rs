@@ -1,5 +1,5 @@
 use super::mcp::{CLAUDE_MCP, CODEX_MCP, MORE_MCP, json_server, mcp_source};
-use super::plugins::{CLAUDE_PLUGINS, agent_plugin, claude_plugin, file_text, plugin_files};
+use super::plugins::{agent_plugin, claude_at, claude_plugin, file_text, plugin_files};
 use super::remote_plugins::plugin_remote;
 use super::repo::check_clone;
 use super::skills::{CLAUDE_SKILLS, skill, skill_names};
@@ -84,7 +84,7 @@ fn the_example_builds_into_an_image_that_holds_what_it_names() {
         &scratch,
         "notes",
         &format!("PLUGIN {tree}/context7"),
-        &format!("{CLAUDE_PLUGINS}/1"),
+        &claude_at(1, "context7"),
     );
     assert!(
         file_text(&plugin, ".mcp.json").contains("https://mcp.context7.com/mcp"),

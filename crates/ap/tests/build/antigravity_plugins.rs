@@ -1,7 +1,7 @@
 use super::hooks::{SESSION_START_WARNING, tool_hook_warning};
 use super::mcp::mcp_source;
 use super::plugins::{
-    CLAUDE_PLUGINS, agent_plugin, claude_plugin, file_text, plugin_files, plugin_script,
+    agent_plugin, claude_at, claude_plugin, file_text, plugin_files, plugin_script,
 };
 use super::*;
 
@@ -572,12 +572,7 @@ fn an_antigravity_plugin_is_installed_as_it_is_under_antigravity() {
         "Agentfile:3: warning: `ap` leaves out the plugin `tools`'s rules in `rules`, because \
          `ap` renders none for Claude Code\n"
     );
-    let found = plugin_files(
-        &scratch,
-        "notes",
-        "PLUGIN ./tools",
-        &format!("{CLAUDE_PLUGINS}/1"),
-    );
+    let found = plugin_files(&scratch, "notes", "PLUGIN ./tools", &claude_at(1, "tools"));
     assert!(found.contains_key("agents/review.md"), "{found:?}");
     assert!(found.contains_key(".mcp.json"), "{found:?}");
 }

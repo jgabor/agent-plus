@@ -90,17 +90,19 @@ use ruzstd::decoding::{FrameDecoder, StreamingDecoder};
 /// build yet.
 const NOT_BUILT: [&str; 1] = ["SEAL"];
 
-/// Where the `n`th `MCP` line with a source is captured, as
-/// `<MCP_SOURCES>/<n>`. It is outside the agent's home, so a rebuild's files
-/// reach a persisted home, and `ADD` can't land in it.
+/// Where an `MCP` line with a source is captured, as `<MCP_SOURCES>/<id>`,
+/// with the `<id>` that [`source_id`] gives [`whole_source`]. No other line
+/// changes it, so the line's layer stays a hit when one before it goes. It is
+/// outside the agent's home, so a rebuild's files reach a persisted home, and
+/// `ADD` can't land in it.
 const MCP_SOURCES: &str = "/usr/local/lib/ap/mcp";
 
 /// Where the plugin data directory of an `MCP` line with a source is, as
-/// `<MCP_DATA>/<id>`, from SPEC.md's MCP section: `<id>` is the first 16 hex
-/// digits of the SHA-256 of a local source as written, or of what
-/// [`remote_directory`] gives for a remote one, so the directory stays with
-/// the source when its line or its commit moves. It is in the agent's home,
-/// so `PERSIST home` keeps it through a rebuild.
+/// `<MCP_DATA>/<id>`, from SPEC.md's MCP section: `<id>` is what [`source_id`]
+/// gives a local source as written, or what [`remote_directory`] gives for a
+/// remote one, so the directory stays with the source when its line or its
+/// commit moves. It is in the agent's home, so `PERSIST home` keeps it through
+/// a rebuild.
 const MCP_DATA: &str = "/home/agent/.local/share/ap/mcp";
 
 /// Where the prompt goes in the harness configuration layer. The harness gets
@@ -1715,6 +1717,28 @@ fn remote_directory(remote: &agentfile::Remote) -> String {
     }
 }
 
+/// The source of an `MCP` line, as text that no two different ones share: a
+/// local one as written, or a remote one's repository, subdirectory, and ref,
+/// each after its length, because each can hold any separator.
+fn whole_source(source: &Source) -> String {
+    match source {
+        Source::Local(path) => path.clone(),
+        Source::Remote(remote) => {
+            let subdirectory = remote.subdirectory.as_deref().unwrap_or_default();
+            let reference = remote.reference.as_deref().unwrap_or(source::DEFAULT);
+            [&remote.repository, subdirectory, reference]
+                .map(|part| format!("{}:{part}", part.len()))
+                .concat()
+        }
+    }
+}
+
+/// The name of a directory for the `MCP` source `source`: the first 16 hex
+/// digits of its SHA-256.
+fn source_id(source: &str) -> String {
+    ::store::sha256(source.as_bytes())[..16].to_owned()
+}
+
 /// Formats a remote source for messages, and for a `not checked` row in `ap
 /// lint --cost`.
 fn remote_source(remote: &agentfile::Remote) -> String {
@@ -2371,7 +2395,6 @@ fn plan(
     // has.
     let mut made = Vec::new();
     let harness = settings.agent.harness;
-    let mut captured = 0;
     for mcp in &sources.mcp {
         let (line, found) = match mcp {
             Mcp::Remote { line, name, url } => {
@@ -2384,8 +2407,7 @@ fn plan(
             }
             Mcp::Declared { line, source } => {
                 let line = *line;
-                captured += 1;
-                let dir = format!("{MCP_SOURCES}/{captured}");
+                let dir = format!("{MCP_SOURCES}/{}", source_id(&whole_source(source)));
                 let format = ap::adapter::mcp_format(harness);
                 let limit = resolved.limit();
                 // The source as messages show it, and what its data directory
@@ -2414,7 +2436,7 @@ fn plan(
                         (layer, remote_source(remote), remote_directory(remote))
                     }
                 };
-                let data = format!("{MCP_DATA}/{}", &::store::sha256(place.as_bytes())[..16]);
+                let data = format!("{MCP_DATA}/{}", source_id(&place));
                 let (layer, found) = match layer {
                     Ok(read) => read,
                     Err(error) => {
@@ -2481,7 +2503,6 @@ fn plan(
     let mut registered_servers: Vec<(usize, Option<String>, Server)> = Vec::new();
     for plugin in &sources.plugin {
         let line = plugin.line;
-        let first = plugins.len() + 1;
         let limit = resolved.limit();
         let mut fetched = |resolved: &mut Resolved, remote: &agentfile::Remote| {
             fetched(resolved, cached, &mut left_out, line, "PLUGIN", remote)
@@ -2504,7 +2525,6 @@ fn plan(
                         &plugin.names,
                         &host,
                         harness,
-                        first,
                         limit,
                         &mut elsewhere,
                     )
@@ -2522,7 +2542,6 @@ fn plan(
                     &plugin.names,
                     &directory,
                     harness,
-                    first,
                     limit,
                     &mut |remote| {
                         others.push(remote.clone());
@@ -3952,6 +3971,40 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         dir.canonicalize().unwrap()
+    }
+
+    // The parts of each pair but the third join to one text, with `/` between
+    // the first two and a line break before the ref.
+    #[test]
+    fn two_mcp_sources_never_share_the_directory_of_their_files() {
+        let commit = "0123456789abcdef0123456789abcdef01234567";
+        let of_commit = [
+            format!("https://git.example.com/a/b/src/commit/{commit}/c"),
+            format!("https://git.example.com/a/b/c@{commit}"),
+        ];
+        let pairs = [
+            [
+                "https://git.example.com/a/b/c/src/branch/main/d",
+                "https://git.example.com/a/b/src/branch/main/c/d",
+            ],
+            [&of_commit[0], &of_commit[1]],
+            ["a/b/c@v1", "a/b/c@v2"],
+            [
+                "https://git.example.com/a/b/src/commit/y/x%0Ac",
+                "https://git.example.com/a/b/src/commit/c%0Ay/x",
+            ],
+        ];
+        for pair in pairs {
+            let ids = pair.map(|source| {
+                let instructions = agentfile::parse(&format!("AGENT claude\nMCP {source}\n"));
+                let sources = Sources::read(&instructions.unwrap()).unwrap();
+                match &sources.mcp[..] {
+                    [Mcp::Declared { source, .. }] => source_id(&whole_source(source)),
+                    other => panic!("{source}: {other:?}"),
+                }
+            });
+            assert_ne!(ids[0], ids[1], "{pair:?}");
+        }
     }
 
     /// What [`read`] returns for the agent in `root/agent`, whose Agentfile is

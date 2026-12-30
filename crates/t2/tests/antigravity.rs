@@ -1230,11 +1230,11 @@ fn antigravity_lists_installed_skills_and_mcp_servers_with_no_credentials() {
     let notes = servers.get("notes").expect(&config_text);
     assert_eq!(
         notes.get("command").and_then(Value::as_str),
-        Some("/usr/local/lib/ap/mcp/1/server.sh")
+        Some("/usr/local/lib/ap/mcp/f56d815f619c9404/server.sh")
     );
     assert_eq!(
         notes.get("cwd").and_then(Value::as_str),
-        Some("/usr/local/lib/ap/mcp/1/work")
+        Some("/usr/local/lib/ap/mcp/f56d815f619c9404/work")
     );
     let args: Vec<&str> = notes
         .get("args")
@@ -1596,7 +1596,8 @@ fn antigravity_calls_mcp_tools_across_modes_and_sessions_and_persisted_home_rebu
     let ran = headless(&scratch, &upstream, "agy-mcp-full");
     ran.assert_answered("notes full");
     let info = noted(&ran);
-    let expected = "PWD=/usr/local/lib/ap/mcp/1/work; ARGS=--root /home/agent/notes; TOKEN=";
+    let expected =
+        "PWD=/usr/local/lib/ap/mcp/f56d815f619c9404/work; ARGS=--root /home/agent/notes; TOKEN=";
     assert!(info.starts_with(expected), "{info}");
     assert!(!info.contains(NOTES_TOKEN), "{info}");
     assert!(!info.contains("${NOTES_TOKEN}"), "{info}");

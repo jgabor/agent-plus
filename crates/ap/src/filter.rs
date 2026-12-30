@@ -27,9 +27,11 @@
 //! `ESC SP G` and DECSCL, which can make a terminal reply with 8-bit controls,
 //! which look like the coordinates in a mouse report.
 //! It removes an image for kitty (`ESC _ G`) that names a file or shared memory,
-//! which the terminal would look up on the host. It removes every other APC,
-//! SOS, and PM string, because Ghostty reads all three as an APC, and in one it
-//! drops some characters past ASCII and takes others for 8-bit controls.
+//! which the terminal would look up on the host, and every OSC 20, which names a
+//! file for mlterm and rxvt-unicode to open as a background picture. It removes
+//! every other APC, SOS, and PM string, because Ghostty reads all three as an
+//! APC, and in one it drops some characters past ASCII and takes others for 8-bit
+//! controls.
 //!
 //! It removes a DCS, and an ESC with intermediates such as `ESC (`, that holds
 //! a character past ASCII. WezTerm and Ghostty read those a byte at a time, and
@@ -575,7 +577,7 @@ const ITERM2_CLIPBOARD_KEYS: [&[u8]; 2] = [b"Copy", b"EndCopy"];
 fn is_removed(held: &[u8]) -> bool {
     let mut digits = held.iter().filter(|byte| byte.is_ascii_digit());
     let padded = digits.next() == Some(&b'0') && digits.next().is_some();
-    padded || matches!(code(held), 21 | 52 | 720 | 721 | 5379..=5383 | 5522)
+    padded || matches!(code(held), 20 | 21 | 52 | 720 | 721 | 5379..=5383 | 5522)
 }
 
 /// Whether a whole query is held, but for its end. Every one ends in `?` but

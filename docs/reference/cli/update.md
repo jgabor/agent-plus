@@ -63,7 +63,8 @@ session used, so the next session records the model again.
 | Status | When |
 |---|---|
 | 0 | It resolved the agent again, and rebuilt it |
-| other than 0 | It failed, as `ap build` can, or it couldn't write its output, as with `ap build` |
+| other than 0 | It failed, as `ap build` can |
+| 1 | It updated the agent, and kept it and its `Agentfile.lock`, but couldn't write its output. It says so on standard error |
 
 ## Examples
 

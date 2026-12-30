@@ -458,7 +458,7 @@ fn an_ap_api_that_can_t_write_its_path_removes_its_socket_and_fails() {
 // spec(The socket): If what reads the path goes away, it says nothing about it and goes on serving.
 #[test]
 fn an_ap_api_whose_path_nothing_reads_serves() {
-    let scratch = Scratch::new("unread", true);
+    let scratch = Scratch::new("path-unread", true);
     let mut command = scratch.command(&["api"]);
     command.stdout(unread()).stderr(Stdio::piped());
     let mut api = Api {

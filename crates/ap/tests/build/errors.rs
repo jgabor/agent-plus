@@ -656,6 +656,11 @@ fn a_build_that_can_t_write_its_output_fails_and_keeps_the_agent() {
     let scratch = Scratch::new("output-full");
     for command in ["build", "update"] {
         let dir = scratch.project(command, "AGENT claude:2.1.3\nOS minimal\n");
+        // The lockfile names no OS image yet, so the build writes it.
+        let path = dir.join("Agentfile.lock");
+        let lock = fs::read_to_string(&path).unwrap();
+        let harness = common::locked_harness(&lock);
+        fs::write(&path, format!("LOCK 1\n{harness}\n")).unwrap();
         let mut build = scratch.command(&dir, &[command], &[], "");
         let output = build.stdout(full()).output().unwrap();
         assert_eq!(
@@ -665,8 +670,7 @@ fn a_build_that_can_t_write_its_output_fails_and_keeps_the_agent() {
         );
         assert_eq!(output.status.code(), Some(1), "{command}");
         assert!(!scratch.agent(command).layers.is_empty(), "{command}");
-        let lock = fs::read_to_string(dir.join("Agentfile.lock")).unwrap();
-        assert!(lock.contains("\nOS minimal "), "{command}: {lock}");
+        assert_eq!(fs::read_to_string(&path).unwrap(), lock, "{command}");
     }
 }
 

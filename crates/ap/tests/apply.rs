@@ -2572,6 +2572,33 @@ fn a_run_that_made_no_commits_makes_no_branch() {
     }
 }
 
+/// From #3887: the agent's `HEAD` names a branch whose name, or whose path, is
+/// too long for your host, so no file can hold it, and it has no commit yet.
+/// What the agent wrote lands as the first one.
+// spec(SHARE): The files the agent wrote but didn't commit land as one last commit on the branch.
+#[test]
+fn a_head_that_names_a_branch_too_long_for_your_host_has_no_commit_yet() {
+    for (name, branch) in [
+        ("long-head-name", "b".repeat(300)),
+        ("long-head-path", ["b"; 2100].join("/")),
+    ] {
+        let repository = Repository::new(name, true, &[]);
+        let head = format!("ref: refs/heads/{branch}\n");
+        fs::write(repository.guest.join(".git/HEAD"), &head).unwrap();
+        write(&repository.pending, ".git/HEAD", 0o644, head.as_bytes());
+        write(&repository.pending, "a", 0o644, b"a\n");
+
+        let (output, times) = repository.apply_timed();
+
+        assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+        let tree = format!("{}^{{tree}}", repository.branch());
+        let tree = repo::run(repository.share(), &["rev-parse", &tree]);
+        let held = repo::run(repository.share(), &["ls-tree", "--name-only", &tree]);
+        assert_eq!(held, "a");
+        repository.assert_last_commit(&tree, times);
+    }
+}
+
 // spec(SHARE): Before the agent's objects or the branch move in, `ap apply` writes the objects to a quarantine directory and runs your host's `git fsck --strict` on them, against your repository.
 // spec(SHARE): It never runs `git` on anything else the agent wrote.
 // spec(SHARE): If the branch import fails, everything stays pending.

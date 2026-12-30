@@ -725,6 +725,38 @@ fn the_first_line_says_how_many_commits_the_branch_would_carry() {
     assert!(shown.ends_with("+++ b/c\n@@ -0,0 +1 @@\n+c\n"), "{shown}");
 }
 
+/// From #3887: the agent's `HEAD` names a branch whose name, or whose path, is
+/// too long for your host, so no file can hold it, and it has no commit yet.
+// spec(SHARE): It counts the commits the agent's `HEAD` reaches that your repository doesn't have.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_head_that_names_a_branch_too_long_for_your_host_counts_no_commits() {
+    let scratch = Scratch::new("long-head");
+    let share = &scratch.share;
+    repo::run(share, &["init", "-q"]);
+    repo::commit(share, "README", "hello\n", "start");
+    let (run, pending) = scratch.run("notes", 1);
+    repo::capture(share, &pending);
+    write(&pending, "a", 0o644, b"a\n");
+
+    for branch in ["b".repeat(300), ["b"; 2100].join("/")] {
+        let head = format!("ref: refs/heads/{branch}\n");
+        write(&pending, ".git/HEAD", 0o644, head.as_bytes());
+
+        let output = scratch.ap(&["diff", &run]);
+
+        assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+        assert_eq!(
+            stdout(&output),
+            format!(
+                "branch ap/notes/{run} would carry 0 commits\n\
+                 diff --git a/a b/a\nnew file mode 100644\n\
+                 --- /dev/null\n+++ b/a\n@@ -0,0 +1 @@\n+a\n"
+            )
+        );
+    }
+}
+
 /// From #1878: your home is a symlink, so the path of the store goes through
 /// one.
 // spec(SHARE): For a share whose root holds a `.git` directory, the first line says how many commits the branch would carry.

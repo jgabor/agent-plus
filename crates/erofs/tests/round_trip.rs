@@ -1714,12 +1714,9 @@ fn compositor_packages(root: &Path) -> (BTreeSet<String>, BTreeSet<PathBuf>) {
     let tree = Command::new(var("CARGO"))
         .current_dir(root)
         .args(["tree", "--frozen", "--package", "compositor"])
-        .args([
-            "--edges",
-            "normal,build",
-            "--target",
-            "x86_64-unknown-linux-gnu",
-        ])
+        .args(["--edges", "normal,build"])
+        .args(["--target", "x86_64-unknown-linux-gnu"])
+        .args(["--target", "aarch64-unknown-linux-gnu"])
         .args(["--prefix", "none", "--format", "{p} [{f}]"])
         .output()
         .expect("run cargo tree");

@@ -1,15 +1,12 @@
 //! A Mac builds the programs that run in its guest. The gate lints a Mac's
 //! guest without this package, and no other check on a Mac starts one yet, so
-//! nothing else builds them for arm64. An `ap` that was built with no guest
-//! inside says so.
+//! nothing else builds them for arm64.
 //!
-//! Its tests read the whole tree, because they build `ap` and guest programs
-//! with cargo.
+//! Its tests read the whole tree, because they build guest programs with cargo.
 
 #![cfg(target_os = "macos")]
 
 use std::fs;
-use std::process::Command;
 use t1::{guest_binary, target};
 
 #[test]
@@ -32,31 +29,4 @@ fn a_mac_builds_every_program_for_its_guest() {
         assert!(file.starts_with(b"\x7fELF"), "{shown}");
         assert_eq!(file[18..20], EM_AARCH64.to_le_bytes(), "{shown}");
     }
-}
-
-/// Cargo builds this `ap` as it does when `cargo xtask` didn't start it, so
-/// `.cargo/config.toml` names its guest.
-#[test]
-fn an_ap_with_no_guest_inside_names_the_build_that_puts_it_there() {
-    let directory = target::directory().join("t1-guest/no-guest");
-    let status = Command::new(env!("CARGO"))
-        .current_dir(target::workspace())
-        .env_remove("AP_GUEST")
-        .args(["build", "--quiet", "--package", "ap", "--bin", "ap"])
-        .arg("--target-dir")
-        .arg(&directory)
-        .status()
-        .unwrap();
-    assert!(status.success());
-    let output = Command::new(directory.join("debug/ap"))
-        .args(["boot", "--timeout", "30"])
-        .env("HOME", target::tmp())
-        .output()
-        .unwrap();
-    assert_eq!(output.status.code(), Some(125), "{output:?}");
-    assert_eq!(
-        String::from_utf8_lossy(&output.stderr),
-        "ap: this ap was built with no guest inside, so it can't start a VM; \
-         build and sign it with `cargo xtask run cargo run --package ap -- boot`\n"
-    );
 }

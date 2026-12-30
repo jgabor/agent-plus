@@ -31,9 +31,11 @@ each step in more depth.
 
 ### Install
 
-There is no release yet. On Linux x86_64, you can build `ap` from `main` with
-[Rust](https://rustup.rs). First add the standard library of the target that
-`ap` is built for:
+There is no release yet. You can build `ap` from `main` with
+[Rust](https://rustup.rs) on Linux x86_64 or macOS on Apple Silicon.
+
+On Linux x86_64, first add the standard library of the target that `ap` is
+built for:
 
 ```sh
 rustup target add x86_64-unknown-linux-musl
@@ -48,6 +50,21 @@ cargo install --git https://github.com/jgabor/agent-plus --locked \
 
 Keep `--target`. `ap` also runs inside each machine, as its first program, so
 it has to be static. What Cargo builds without the flag isn't.
+
+On macOS on Apple Silicon, build from `main` in a clone of this repository
+(whose `rust-toolchain.toml` and `.cargo/config.toml` supply the targets and
+`rust-lld`). First build the static arm64 Linux `ap` that runs inside the
+guest, then install the Mac `ap` with `AP_GUEST` pointing to it, and give the
+installed binary an ad hoc signature with the Hypervisor entitlement:
+
+```sh
+cargo install --path crates/ap --locked \
+  --target aarch64-unknown-linux-musl --root target/guest-ap
+AP_GUEST="$PWD/target/guest-ap/bin/ap" \
+  cargo install --path crates/ap --locked
+codesign --force --sign - --entitlements crates/ap/ap.entitlements \
+  "${CARGO_HOME:-$HOME/.cargo}/bin/ap"
+```
 
 From the first release, `ap` will ship as one binary for each supported host:
 

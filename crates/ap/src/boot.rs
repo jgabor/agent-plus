@@ -49,9 +49,10 @@ use crate::store::Store;
 #[cfg(target_os = "macos")]
 use crate::targz::GzipReader;
 
-/// The guest's `ap`, as a gzip file, because a Linux guest can't run a Mac's.
-/// `cargo xtask run` builds it first, and names it in `AP_GUEST`. In any
-/// other build, `.cargo/config.toml` names an empty file.
+/// The guest's `ap`, as a gzip file or a raw static arm64 ELF, because a Linux
+/// guest can't run a Mac's. `cargo xtask run` builds and packs it first, and
+/// names it in `AP_GUEST`. In any other build, `.cargo/config.toml` names an
+/// empty file.
 #[cfg(target_os = "macos")]
 pub static GUEST: &[u8] = include_bytes!(env!(
     "AP_GUEST",
@@ -105,6 +106,8 @@ const FAILED_STATUS: u8 = 125;
 const ELF_MAGIC: &[u8] = b"\x7fELF";
 const PT_INTERP: u32 = 3;
 const PROGRAM_HEADER_MIN: usize = 56;
+#[cfg(target_os = "macos")]
+const EM_AARCH64: u16 = 183;
 
 /// How long a request to open a URL, or for a computer-use tool, may take to
 /// arrive whole, from when the guest opens its connection. The vsock device
@@ -627,8 +630,8 @@ impl fmt::Display for Error {
             Error::NoGuest => write!(
                 f,
                 "this ap was built with no guest inside, so it can't start a VM; \
-                 build and sign it with \
-                 `cargo xtask run cargo run --package ap -- boot`"
+                 build the guest ap for `aarch64-unknown-linux-musl` and pass it \
+                 in `AP_GUEST` when building ap, or run it through `cargo xtask run`"
             ),
             Error::Kvm(error) => write!(f, "can't open {KVM}: {error}"),
             Error::TimedOut => write!(f, "the guest didn't finish before the timeout"),
@@ -686,17 +689,30 @@ fn guest_init() -> Result<Vec<u8>, Error> {
     unpack_guest(GUEST)
 }
 
-/// Unpacks `guest`, which is [`GUEST`], or empty in an `ap` that was built
-/// without it.
+/// Unpacks `guest`, which is [`GUEST`] as a gzip-compressed or raw static
+/// arm64 ELF, or empty in an `ap` that was built without it.
 #[cfg(target_os = "macos")]
 pub fn unpack_guest(guest: &[u8]) -> Result<Vec<u8>, Error> {
     if guest.is_empty() {
         return Err(Error::NoGuest);
     }
-    let mut init = Vec::new();
-    GzipReader::new(guest)
-        .and_then(|mut reader| reader.read_to_end(&mut init))
-        .map_err(|error| failed("can't unpack the guest's ap", error))?;
+    let init = if guest.starts_with(ELF_MAGIC) {
+        guest.to_vec()
+    } else {
+        let mut init = Vec::new();
+        GzipReader::new(guest)
+            .and_then(|mut reader| reader.read_to_end(&mut init))
+            .map_err(|error| failed("can't unpack the guest's ap", error))?;
+        init
+    };
+    if !is_static(&init) || init.get(18..20) != Some(&EM_AARCH64.to_le_bytes()) {
+        return Err(Error::Failed(
+            "the guest's ap isn't a static aarch64 Linux binary; \
+             build it with `--target aarch64-unknown-linux-musl` \
+             and pass it in `AP_GUEST`"
+                .to_string(),
+        ));
+    }
     Ok(init)
 }
 

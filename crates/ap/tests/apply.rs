@@ -4,8 +4,6 @@
 //! and makes a run active the way a run process does, by holding the lock on
 //! its record.
 
-#![cfg(target_os = "linux")]
-
 mod common;
 #[path = "../../git/tests/plant/mod.rs"]
 #[allow(dead_code, reason = "the tests here plant only reftables")]
@@ -13,6 +11,7 @@ mod plant;
 
 use common::repo;
 
+#[cfg(target_os = "linux")]
 use std::collections::BTreeSet;
 use std::fs;
 use std::io::Write;
@@ -88,6 +87,7 @@ impl Scratch {
 
     /// Runs `ap` with `args`, which must succeed, and returns `strace`'s
     /// output of each program it ran and each rename, removal, and sync.
+    #[cfg(target_os = "linux")]
     fn traced(&self, args: &[&str]) -> String {
         let calls = "execve,?unlink,unlinkat,?rmdir,?rename,?renameat,renameat2,fsync,fdatasync";
         let trace = format!("trace={calls}");
@@ -98,6 +98,7 @@ impl Scratch {
 
     /// Runs `ap` with `args`, and kills it, or the `git` it runs, before the
     /// `nth` of the system calls `calls` that one of them makes on `paths`.
+    #[cfg(target_os = "linux")]
     fn killed(&self, args: &[&str], calls: &str, nth: usize, paths: &[PathBuf]) {
         let trace = format!("trace={calls}");
         let inject = format!("inject={calls}:signal=KILL:when={nth}");
@@ -115,6 +116,7 @@ impl Scratch {
     /// garbled record. If it had synced any, it could change your files from
     /// then on, so each of the agent's `copies` that it hadn't synced is left
     /// empty. Says whether it got there.
+    #[cfg(target_os = "linux")]
     fn loses_power(
         &self,
         args: &[&str],
@@ -161,6 +163,7 @@ impl Scratch {
 
     /// Runs `ap` with `args` under `strace` with `options`, which writes to
     /// `trace`.
+    #[cfg(target_os = "linux")]
     fn strace(&self, options: &[&str], args: &[&str]) -> Output {
         repo::strace(&self.command(args), options, &self.root.join("trace"))
             .output()
@@ -169,6 +172,7 @@ impl Scratch {
 
     /// Runs `ap apply` on `run`, and returns what it printed, and how many
     /// bytes were read of the files at `paths`, as `repo::bytes_read` says.
+    #[cfg(target_os = "linux")]
     fn apply_counted(&self, run: &str, paths: &[PathBuf]) -> (Output, u64) {
         let trace = self.root.join("trace");
         repo::bytes_read(&self.command(&["apply", run]), &trace, paths)
@@ -823,6 +827,7 @@ fn a_directory_you_make_while_apply_replaces_yours_stays() {
 /// neither its note that it removed your directory nor the agent's file
 /// lands. The next one still knows that you changed nothing, and lands the
 /// file.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_directory_apply_removed_on_a_full_disk_is_no_change_on_your_side() {
     let scratch = Scratch::new("removed-full");
@@ -2437,6 +2442,7 @@ fn a_branch_in_reftable_is_found() {
 // spec(SHARE): | Each object, each pack index, `HEAD`, each loose ref, `packed-refs`, and the list of the tables in the reftable | 512 MiB each; nothing of a larger file, and only the start of a larger object |
 // spec(SHARE): Past any of these limits, or at an entry in the tree of `HEAD` whose name is empty, `.`, or `..`, or holds a `/`, `ap diff`'s first line says why, and `ap apply` refuses the branch import, says why, and everything stays pending.
 // spec(SHARE): | All the pack indexes, all the tables in the reftable, and all the ref names in those tables, with each name counted in full | 512 MiB for each of the three; none of the pack indexes when they are larger than that in all |
+#[cfg(target_os = "linux")]
 #[test]
 fn a_reftable_larger_than_the_limit_stays_pending() {
     let cases = [
@@ -2638,6 +2644,7 @@ fn a_branch_with_a_path_too_long_for_one_call_is_imported() {
 
 /// From #3994: a power loss once the branch is written can't have emptied the
 /// ref that the agent's `HEAD` names, even where one call can't take its path.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_ref_with_a_path_too_long_for_one_call_is_synced_before_the_branch_is_written() {
     let repository = Repository::new("deep-synced", true, &[]);
@@ -3077,6 +3084,7 @@ fn a_failed_write_leaves_your_file_as_it_was() {
 /// within seconds, and a file's data can take 30, so a crash between them
 /// would leave the file empty, with nothing pending to bring it back. So
 /// its data is synced first, before the file's rename.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_file_apply_lands_is_synced_before_its_pending_copy_goes() {
     let scratch = Scratch::new("synced");
@@ -3113,6 +3121,7 @@ fn a_file_apply_lands_is_synced_before_its_pending_copy_goes() {
 
 /// From #2179: what `ap apply` landed is on disk before the records let go
 /// of it, and the records are before their copies go.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_crash_can_t_undo_a_rename_in_a_share_s_pending_directory() {
     let scratch = Scratch::new("synced-records");
@@ -3157,6 +3166,7 @@ fn a_crash_can_t_undo_a_rename_in_a_share_s_pending_directory() {
 /// A stopped `ap apply` may have synced nothing that it changed, so the
 /// next one does, where it landed a file, deleted one, and left a partial
 /// copy.
+#[cfg(target_os = "linux")]
 #[test]
 fn what_a_stopped_apply_landed_is_synced_by_the_next() {
     let scratch = Scratch::new("synced-later");
@@ -3197,6 +3207,7 @@ fn what_a_stopped_apply_landed_is_synced_by_the_next() {
 
 /// Nothing names a partial copy once the journal is gone, so its removal
 /// is on disk before that.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_crash_can_t_undo_the_removal_of_a_partial_copy_by_discard() {
     let scratch = Scratch::new("synced-discard");
@@ -3217,6 +3228,7 @@ fn a_crash_can_t_undo_the_removal_of_a_partial_copy_by_discard() {
 
 /// An `ap discard` killed once it removed a partial copy may not have synced
 /// that, so the next one does, though it finds no copy.
+#[cfg(target_os = "linux")]
 #[test]
 fn what_a_killed_discard_removed_is_synced_by_the_next() {
     let scratch = Scratch::new("synced-discard-later");
@@ -3236,6 +3248,7 @@ fn what_a_killed_discard_removed_is_synced_by_the_next() {
 
 /// A branch's objects, and the note of its commit, are on disk before git
 /// writes it, and the branch is before the records let go of its changes.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_crash_can_t_undo_the_note_of_a_branch_that_was_written() {
     let files = [
@@ -3289,6 +3302,7 @@ fn a_crash_can_t_undo_the_note_of_a_branch_that_was_written() {
 /// after a crash, for a share and its pending directory, without
 /// one that repeats the step before it. Git's own renames and removals
 /// aren't steps.
+#[cfg(target_os = "linux")]
 fn steps(text: &str, share: &Path, pending: &Path) -> Vec<String> {
     let git = share.join(".git");
     let step = |(call, paths): (&str, Vec<PathBuf>)| {
@@ -3334,6 +3348,7 @@ fn steps(text: &str, share: &Path, pending: &Path) -> Vec<String> {
 /// A line of `strace -y`'s output, as the call's name and each path it
 /// names. A descriptor's path is joined to the name that follows it, and
 /// stands alone when none does.
+#[cfg(target_os = "linux")]
 fn traced(line: &str) -> Option<(&str, Vec<PathBuf>)> {
     // With `-f`, each line starts with the id of the process that called.
     let line = line.trim_start_matches(|c: char| c.is_ascii_digit() || c == ' ');
@@ -3682,6 +3697,7 @@ fn a_file_stays_pending_while_its_partial_copy_can_t_be_removed() {
 /// An `ap apply` that can't write a file, and then can't remove the copy it
 /// made of it either, as when the filesystem turns read-only, leaves the
 /// copy for a later one to remove.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_copy_that_a_failed_write_leaves_goes_with_a_later_apply() {
     let scratch = Scratch::new("stuck-copy-new");
@@ -3726,6 +3742,7 @@ fn a_copy_that_a_failed_write_leaves_goes_with_a_later_apply() {
 /// From #3189: it can empty each of the agent's copies that wasn't synced.
 // spec(SHARE): When an `ap apply` was stopped, neither `ap diff` nor the next `ap apply` of the run reports a file it applied as changed on your side, unless you changed it since.
 // spec(SHARE): A file of yours that it was about to apply counts as one it applied if it is the same as the agent's or, where you can't read it, if it took the place of what you had, with the agent's permission bits and size.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_power_loss_at_any_step_leaves_no_file_that_landed_changed_on_your_side() {
     let files = [
@@ -3851,6 +3868,7 @@ fn a_file_you_can_t_read_counts_as_landed_only_if_it_replaced_yours() {
 /// it landed, and not one that it left for you, though you made that the
 /// same as the agent's too.
 // spec(SHARE): A file of yours that it was about to apply counts as one it applied if it is the same as the agent's or, where you can't read it, if it took the place of what you had, with the agent's permission bits and size.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_file_you_made_the_agent_s_counts_as_landed_only_if_it_was_about_to() {
     let scratch = Scratch::new("made-the-same");
@@ -4073,6 +4091,7 @@ fn an_interrupted_apply_lands_a_file_where_it_removed_your_directory() {
 /// leaves each one as it was then. The next one lands the agent's file in
 /// place of the directory you left as it was, and keeps it pending where
 /// you changed a file in it since.
+#[cfg(target_os = "linux")]
 #[test]
 fn an_interrupted_apply_that_emptied_your_directory_in_part_goes_on() {
     for (nth, left) in [(4, &["y"][..]), (5, &[])] {
@@ -4208,29 +4227,26 @@ fn an_interrupted_apply_keeps_what_you_changed_pending() {
 #[test]
 fn the_last_commit_keeps_what_is_under_git() {
     let path = "sub/.g\u{200c}it/config";
-    let before = |share: &Path| {
-        repo::commit(share, path, "[core]\n", "your file");
-    };
-    let repository = Repository::with(
-        "branch-git",
-        true,
-        Setup {
-            before: Some(&before),
-            ..Setup::default()
-        },
-    );
-    delete(repository.share(), &repository.pending, path);
-    write(&repository.pending, "new", 0o644, b"new\n");
-    repository.land();
+    let scratch = Scratch::new("branch-git");
+    repo::run(&scratch.share, &["init", "-q"]);
+    // macOS git defaults to `core.protectHFS=true`, which refuses `.g\u{200c}it`.
+    repo::run(&scratch.share, &["config", "core.protectHFS", "false"]);
+    repo::commit(&scratch.share, "README", "hello\n", "start");
+    repo::commit(&scratch.share, path, "[core]\n", "your file");
+    let (run, pending) = scratch.run("notes", 1);
+    repo::capture(&scratch.share, &pending);
+    delete(&scratch.share, &pending, path);
+    write(&pending, "new", 0o644, b"new\n");
 
-    let output = repository.apply();
+    let output = scratch.ap_with_git(&["apply", &run]);
 
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
     let skipped = "skipped \"sub/.g\\342\\200\\214it/config\": it is under .git\n";
     assert!(stdout(&output).contains(skipped), "{}", stdout(&output));
+    let branch = format!("ap/notes/{run}");
     let show = |path: &str| {
-        let file = format!("{}:{path}", repository.branch());
-        repo::run(repository.share(), &["show", &file])
+        let file = format!("{branch}:{path}");
+        repo::run(&scratch.share, &["show", &file])
     };
     assert_eq!(show(path), "[core]");
     assert_eq!(show("new"), "new");
@@ -4667,6 +4683,7 @@ fn an_apply_stopped_once_it_wrote_the_branch_goes_on() {
 /// pending, and the next one writes the whole branch. The kill hits the
 /// process that moves the file, which may be the `git` that `ap` runs.
 // spec(SHARE): An `ap apply` stopped before it wrote the branch leaves everything pending, and a later one imports the whole branch or none of it.
+#[cfg(target_os = "linux")]
 #[test]
 fn an_apply_killed_while_it_moves_the_objects_leaves_the_next_a_whole_branch() {
     let repository = Repository::new("killed-move", true, &[]);
@@ -4733,6 +4750,7 @@ fn an_apply_killed_while_it_moves_the_objects_leaves_the_next_a_whole_branch() {
 /// An `ap apply` killed once the agent's objects are in your repository, but
 /// before it synced their names, leaves that to the next one, which has
 /// nothing more to move.
+#[cfg(target_os = "linux")]
 #[test]
 fn what_a_stopped_apply_moved_is_synced_before_the_next_writes_the_branch() {
     let repository = Repository::new("moved-unsynced", true, &[]);
@@ -5333,7 +5351,9 @@ fn large_uncommitted_files_land_in_less_memory_than_they_hold() {
 
     let path = std::env::var_os("PATH").unwrap();
     let mut command = repository.scratch.command(&["apply", &repository.run]);
-    repo::limit_memory(command.env("PATH", path), 256 << 20);
+    command.env("PATH", path);
+    #[cfg(target_os = "linux")]
+    repo::limit_memory(&mut command, 256 << 20);
     let (output, during) = timed(|| command.output().unwrap());
 
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
@@ -5385,6 +5405,7 @@ fn an_uncommitted_file_that_can_t_be_written_keeps_everything_pending() {
 // spec(SHARE): | Each object, each pack index, `HEAD`, each loose ref, `packed-refs`, and the list of the tables in the reftable | 512 MiB each; nothing of a larger file, and only the start of a larger object |
 // spec(SHARE): Past any of these limits, or at an entry in the tree of `HEAD` whose name is empty, `.`, or `..`, or holds a `/`, `ap diff`'s first line says why, and `ap apply` refuses the branch import, says why, and everything stays pending.
 // spec(SHARE): | All the pack indexes, all the tables in the reftable, and all the ref names in those tables, with each name counted in full | 512 MiB for each of the three; none of the pack indexes when they are larger than that in all |
+#[cfg(target_os = "linux")]
 #[test]
 fn an_object_or_pack_index_larger_than_the_limit_stays_pending() {
     const LARGER: u64 = (512 << 20) + 1;
@@ -5480,6 +5501,7 @@ fn nested_trees_that_name_one_missing_file_many_times_stay_pending() {
     let path = std::env::var_os("PATH").unwrap();
     let mut command = repository.scratch.command(&["apply", &repository.run]);
     repo::limit_cpu(command.env("PATH", path), 600);
+    #[cfg(target_os = "linux")]
     repo::limit_memory(&mut command, 128 << 20);
     let output = command.output().unwrap();
 
@@ -5495,6 +5517,7 @@ fn nested_trees_that_name_one_missing_file_many_times_stay_pending() {
 /// reads none of it.
 // spec(SHARE): | Each object, each pack index, `HEAD`, each loose ref, `packed-refs`, and the list of the tables in the reftable | 512 MiB each; nothing of a larger file, and only the start of a larger object |
 // spec(SHARE): Past any of these limits, or at an entry in the tree of `HEAD` whose name is empty, `.`, or `..`, or holds a `/`, `ap diff`'s first line says why, and `ap apply` refuses the branch import, says why, and everything stays pending.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_ref_file_larger_than_the_limit_stays_pending() {
     let files = ["HEAD", "refs/heads/main", "packed-refs"];
@@ -5534,6 +5557,7 @@ fn a_ref_file_larger_than_the_limit_stays_pending() {
 /// `ap apply` applies `notes` alone, reads none of the others, and nothing
 /// stays pending.
 // spec(SHARE): `ap diff` and `ap apply` skip each file the agent wrote that is larger than 512 MiB, say why, and read none of it.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_file_larger_than_the_limit_is_skipped_unread() {
     let scratch = Scratch::new("too-large-file");
@@ -5564,6 +5588,7 @@ fn a_file_larger_than_the_limit_is_skipped_unread() {
 /// file and `disk` with a symlink, and `ap apply` lands both, and reads none
 /// of yours.
 // spec(SHARE): Neither it nor `ap apply` reads such a file to compare it with the agent's.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_file_of_yours_larger_than_the_limit_is_replaced_unread() {
     let scratch = Scratch::new("yours-too-large");
@@ -5595,6 +5620,7 @@ fn a_file_of_yours_larger_than_the_limit_is_replaced_unread() {
 /// none of the files it skips.
 // spec(SHARE): `ap diff` and `ap apply` skip each file the agent wrote that is larger than 512 MiB, say why, and read none of it.
 // spec(SHARE): A file that the agent never changed or removed, or that `ap apply` skips, git-ignored ones included, is in the last commit as the agent's `HEAD` holds it, so a change you made to it during the run is left out.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_file_larger_than_the_limit_is_left_out_of_the_last_commit() {
     let repository = Repository::new("too-large-file-commit", true, &[]);
@@ -6075,7 +6101,8 @@ fn names_and_paths_too_long_for_your_host_don_t_stop_the_apply() {
 fn a_symlink_through_one_of_yours_past_the_longest_path_is_skipped() {
     let scratch = Scratch::new("through-too-long");
     let share = &scratch.share;
-    let [above, below] = ["a", "b"].map(|name| vec![name.repeat(200); 12].join("/"));
+    let depth = libc::PATH_MAX as usize / 400 + 1;
+    let [above, below] = ["a", "b"].map(|name| vec![name.repeat(200); depth].join("/"));
     fs::create_dir_all(share.join(&above)).unwrap();
     fs::create_dir_all(share.join(&below)).unwrap();
     symlink("/etc", share.join(&below).join("out")).unwrap();
@@ -6101,6 +6128,8 @@ fn a_symlink_through_one_of_yours_past_the_longest_path_is_skipped() {
 /// stays.
 // spec(SHARE): Git-ignored files are neither shown nor applied.
 // spec(SHARE): Your `.gitignore` files in the share decide which files are git-ignored, and ones the agent wrote don't.
+// `Gitignore::load` uses Linux `/proc/self/fd` past `PATH_MAX` (#4081).
+#[cfg(target_os = "linux")]
 #[test]
 fn a_directory_of_yours_past_the_longest_path_doesn_t_stop_the_apply() {
     let applied = |share: &Path, pending: &Path, apply: &dyn Fn() -> Output| {

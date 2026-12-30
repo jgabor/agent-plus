@@ -223,6 +223,7 @@ fn a_source_with_both_files_is_read_from_the_targets_own() {
         ("claude", CLAUDE_MCP, "notes"),
         ("codex:0.171.0", CODEX_MCP, "plugins"),
         ("antigravity:1.5.30", ANTIGRAVITY_MCP, "plugins"),
+        ("opencode:2.5.1", OPENCODE_MCP, "plugins"),
     ] {
         let scratch = Scratch::new(&format!("mcp-both-{}", &harness[..5]));
         let dir = scratch.project(

@@ -25,6 +25,7 @@ use std::io::{BufRead, ErrorKind, Read, Write};
 use std::num::NonZeroU16;
 use std::os::fd::OwnedFd;
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
+use std::os::unix::net::UnixStream;
 use std::panic;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
@@ -144,6 +145,17 @@ macro_rules! longest_data {
 macro_rules! run {
     () => {
         "\u{e000}"
+    };
+}
+
+/// A call that is under way until the app has sent all that it sends.
+macro_rules! slow_call {
+    () => {
+        concat!(
+            r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","#,
+            r#""params":{"name":"launch","arguments":{"command":["x"]}}}"#,
+            "\n",
+        )
     };
 }
 
@@ -4002,12 +4014,14 @@ const TARGETS: [Target; 59] = [
             concat!(
                 r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}"#,
                 "\n",
-                r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"ui_tree","arguments":{"window":1}}}"#,
+                r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"launch","arguments":{"command":["x"]}}}"#,
                 "\n",
                 r#"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":2}}"#,
                 "\n",
                 r#"{"jsonrpc":"2.0","id":2,"method":"ping"}"#,
             ),
+            // As many calls as are carried out at once, and one more.
+            concat!(four!(four!(slow_call!())), slow_call!()),
             // A batch, one that a step stops, and one that calls an agent.
             concat!(
                 r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"batch","arguments":{"steps":[{"name":"click","arguments":{"x":1,"y":2}},{"name":"type","arguments":{"text":"h"}},{"name":"screenshot"}]}}}"#,
@@ -4067,7 +4081,7 @@ const TARGETS: [Target; 59] = [
             concat!(modern!(), ","),
             "2025-11-25",
             "2025-06-18",
-            "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{\"name\":\"screenshot\"}}\n",
+            slow_call!(),
             "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/cancelled\",\"params\":{\"requestId\":1}}\n",
             "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/cancelled\",\"params\":{\"requestId\":4}}\n",
         ],
@@ -7263,21 +7277,71 @@ impl BufRead for Pieces<'_> {
     }
 }
 
+/// How long a slow tool waits at most: a guard against a hang, once the
+/// thread that reads what the app sends has panicked.
+const SLOW: Duration = Duration::from_secs(300);
+
+/// The other ends of the connections that slow tools wait on, until the app
+/// has sent all that it sends.
+type Waiting = Mutex<Option<Vec<UnixStream>>>;
+
+/// What an app sends, whose end ends each slow tool.
+struct AppSends<'a>(Pieces<'a>, &'a Waiting);
+
+impl Read for AppSends<'_> {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        self.0.read(buffer)
+    }
+}
+
+impl BufRead for AppSends<'_> {
+    fn fill_buf(&mut self) -> std::io::Result<&[u8]> {
+        let piece = self.0.piece();
+        if piece.is_empty() {
+            *self.1.lock().unwrap() = None;
+        }
+        Ok(piece)
+    }
+
+    fn consume(&mut self, amount: usize) {
+        self.0.consume(amount);
+    }
+}
+
+/// Holds up `call`, until the app cancels it or has sent all that it sends.
+fn hold_up(call: &ap::app::Call, waiting: &Waiting) {
+    let (mut ours, theirs) = UnixStream::pair().unwrap();
+    ours.set_read_timeout(Some(SLOW)).unwrap();
+    if !call.waits_for(&ours).unwrap() {
+        return;
+    }
+    match waiting.lock().unwrap().as_mut() {
+        Some(waiting) => waiting.push(theirs),
+        None => return,
+    }
+    let _ = ours.read(&mut [0]);
+}
+
 /// Serves `input`, as [`wire`] reads it, as what an app sends `ap mcp`. Each
 /// answer is one line that serde_json reads as a JSON-RPC 2.0 response. Each
 /// request, and each line that is no message, gets one answer, but for a
 /// request that the app cancels, which gets one at most, and nothing else
-/// gets any. No tool that calls an agent is asked for. Returns how many
-/// results and how many errors the app got.
+/// gets any. No tool that calls an agent is asked for. A launch is slow, so
+/// that calls pile up, and the app cancels some that are under way. Returns
+/// how many results and how many errors the app got.
 fn app_input(input: &str) -> (usize, usize) {
     let sent = wire(input);
+    let waiting = Mutex::new(Some(Vec::new()));
     let mut answered = Vec::new();
     ap::app::serve(
-        Pieces(&sent),
+        AppSends(Pieces(&sent), &waiting),
         &mut answered,
-        &|_, tool| {
+        &|call, tool| {
             assert!(!matches!(tool, Tool::Call(_)), "an app called an agent");
             carriable(tool);
+            if let Tool::Launch(_) = tool {
+                hold_up(call, &waiting);
+            }
             carried_out(tool)
         },
         |error| panic!("an app that reads everything is gone: {error}"),
@@ -11305,24 +11369,21 @@ mod tests {
     #[test]
     fn the_ap_mcp_corpus_gets_both_results_and_errors() {
         let target = TARGETS.iter().find(|t| t.name == "ap-mcp").unwrap();
-        let mut got: Vec<(usize, usize)> = target.corpus.iter().map(|i| app_input(i)).collect();
-        // The call that is cancelled may get its result first.
-        let (results, errors) = got.remove(3);
-        assert!(
-            (2..=3).contains(&results) && errors == 0,
-            "{results}, {errors}"
-        );
+        let got: Vec<(usize, usize)> = target.corpus.iter().map(|i| app_input(i)).collect();
         assert_eq!(
             got,
             [
                 (0, 0),
                 (3, 0),
                 (3, 0),
+                // The cancelled call gets nothing.
+                (2, 0),
+                (16, 1),
                 (3, 0),
                 (0, 2),
                 (0, 5),
                 (1, 1),
-                (0, 2)
+                (0, 2),
             ]
         );
     }

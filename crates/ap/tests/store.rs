@@ -69,6 +69,7 @@ fn agent(directory: &str, lines: &str) -> ::store::Agent {
         name: "notes".to_owned(),
         edition: ::store::DEFAULT_EDITION,
         directory: directory.to_owned(),
+        directory_id: None,
         agentfile: format!("{directory}/Agentfile"),
         layers: vec![
             layer("os", "OS minimal"),

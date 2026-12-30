@@ -2113,6 +2113,7 @@ fn session_model_recorder(args: &Args, run: &str, model_lock: ModelLock) -> Opti
         ModelRecorder::new(
             run.to_owned(),
             &model_lock.directory,
+            model_lock.directory_id,
             model_lock.harness,
             model_lock.configured,
         )
@@ -2761,6 +2762,7 @@ fn keep_pending(
 /// What a session's [`ModelRecorder`] needs to read and update `Agentfile.lock`.
 struct ModelLock {
     directory: PathBuf,
+    directory_id: Option<String>,
     harness: Harness,
     configured: Option<String>,
 }
@@ -3656,6 +3658,7 @@ fn start_image(
             true => PathBuf::new(),
             false => PathBuf::from(&record.directory),
         },
+        directory_id: record.directory_id.clone(),
         harness: settings.agent.harness,
         configured: settings.model.clone(),
     };
@@ -4715,6 +4718,7 @@ mod tests {
                 name: "notes".to_owned(),
                 edition: ::store::DEFAULT_EDITION,
                 directory: "/builder/notes".to_owned(),
+                directory_id: None,
                 agentfile: "/builder/notes/Agentfile".to_owned(),
                 layers: vec![::store::Layer {
                     key: "harness".to_owned(),
@@ -6464,6 +6468,7 @@ mod tests {
             name: "notes".to_owned(),
             edition: ::store::DEFAULT_EDITION,
             directory: "/work/notes".to_owned(),
+            directory_id: None,
             agentfile: "/work/notes/Agentfile".to_owned(),
             layers: Vec::new(),
             kinds: Vec::new(),
@@ -6874,6 +6879,9 @@ mod tests {
                     "helper-1",
                     ModelLock {
                         directory: lock_dir.to_path_buf(),
+                        directory_id: Some(
+                            ap::paths::directory_id(&File::open(lock_dir).unwrap()).unwrap(),
+                        ),
                         harness: Harness::Claude,
                         configured: Some("opus".to_owned()),
                     },

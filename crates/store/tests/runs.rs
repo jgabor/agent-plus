@@ -300,6 +300,7 @@ fn a_run_never_takes_an_agent_s_name() {
                 name: "k3x9q2mf".to_owned(),
                 edition: store::DEFAULT_EDITION,
                 directory: "/work/k3x9q2mf".to_owned(),
+                directory_id: None,
                 agentfile: "/work/k3x9q2mf/Agentfile".to_owned(),
                 layers: Vec::new(),
                 kinds: Vec::new(),

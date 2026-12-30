@@ -7,7 +7,7 @@ use std::fs::File;
 use std::io::{self, Write};
 use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
 
@@ -108,9 +108,16 @@ impl HostPath {
     /// fails instead of following it. Read the path only through the handle.
     /// The handle is nonblocking, which matters only for a special file.
     pub fn open(&self) -> io::Result<File> {
+        self.open_with_parent().map(|(_, file)| file)
+    }
+
+    /// Opens the canonical path as `open` does, and returns the directory that
+    /// it was opened in, as `open_parent` does, and then its handle.
+    pub fn open_with_parent(&self) -> io::Result<(File, File)> {
         let (parent, name) = self.open_parent()?;
         // Nonblocking, so a FIFO can't hang it.
-        self.open_at(&parent, &name, libc::O_RDONLY | libc::O_NONBLOCK)
+        let file = self.open_at(&parent, &name, libc::O_RDONLY | libc::O_NONBLOCK)?;
+        Ok((parent, file))
     }
 
     /// Opens the directory that holds the canonical path the way `open`
@@ -393,6 +400,46 @@ fn openat(dir: &File, name: &CStr, flags: libc::c_int) -> io::Result<File> {
     }
     // SAFETY: `openat` returned a new descriptor that nothing else owns.
     Ok(unsafe { File::from_raw_fd(fd) })
+}
+
+/// What tells the open directory `dir` from another one that takes its path:
+/// its inode number, and on Linux its creation time where the filesystem keeps
+/// one, because each btrfs subvolume has the same number, and ext4 gives a
+/// number out again. The device number is left out, because it can change when
+/// the host starts again.
+pub fn directory_id(dir: &File) -> io::Result<String> {
+    let inode = dir.metadata()?.ino();
+    #[cfg(target_os = "linux")]
+    if let Some((seconds, nanoseconds)) = created(dir)? {
+        return Ok(format!("{inode}:{seconds}.{nanoseconds:09}"));
+    }
+    Ok(inode.to_string())
+}
+
+/// When `file` was created, in seconds and nanoseconds, or `None` if its
+/// filesystem doesn't say. The standard library can't tell with musl.
+#[cfg(target_os = "linux")]
+fn created(file: &File) -> io::Result<Option<(i64, u32)>> {
+    let mut stat = std::mem::MaybeUninit::<libc::statx>::zeroed();
+    // SAFETY: the descriptor is open, the name is a valid C string, and
+    // `statx` writes one `struct statx` through the pointer.
+    let read = unsafe {
+        libc::syscall(
+            libc::SYS_statx,
+            file.as_raw_fd(),
+            c"".as_ptr(),
+            libc::AT_EMPTY_PATH,
+            libc::STATX_BTIME,
+            stat.as_mut_ptr(),
+        )
+    };
+    if read != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: the struct started zeroed, and holds only integers.
+    let stat = unsafe { stat.assume_init() };
+    let created = stat.stx_btime;
+    Ok((stat.stx_mask & libc::STATX_BTIME != 0).then_some((created.tv_sec, created.tv_nsec)))
 }
 
 fn c_name(name: &[u8]) -> io::Result<CString> {

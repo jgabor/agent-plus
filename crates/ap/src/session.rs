@@ -433,6 +433,7 @@ impl Drop for Session {
 pub struct ModelRecorder {
     run: String,
     lockfile: Option<PathBuf>,
+    directory_id: Option<String>,
     harness: Harness,
     configured: Option<String>,
     handled: bool,
@@ -440,11 +441,13 @@ pub struct ModelRecorder {
 }
 
 impl ModelRecorder {
-    /// A recorder for the run `run` of an agent built from `directory` with
-    /// `harness` and `configured` (from `MODEL`, or `None` for none).
+    /// A recorder for the run `run` of an agent built from `directory`, whose
+    /// record holds `directory_id` for it, with `harness` and `configured`
+    /// (from `MODEL`, or `None` for none).
     pub fn new(
         run: String,
         directory: &Path,
+        directory_id: Option<String>,
         harness: Harness,
         configured: Option<String>,
     ) -> Self {
@@ -453,6 +456,7 @@ impl ModelRecorder {
         Self {
             run,
             lockfile,
+            directory_id,
             harness,
             configured,
             handled: false,
@@ -479,7 +483,13 @@ impl ModelRecorder {
         };
         self.model = Some(reported.to_owned());
         let lockfile = self.lockfile.as_deref()?;
-        match record_model(lockfile, self.harness, self.configured.as_deref(), reported) {
+        match record_model(
+            lockfile,
+            self.directory_id.as_deref(),
+            self.harness,
+            self.configured.as_deref(),
+            reported,
+        ) {
             Ok(ModelRecord::Recorded) => {
                 let path = agentfile::printable(&lockfile.display().to_string());
                 Some(format!(
@@ -1434,6 +1444,17 @@ mod tests {
 
     use crate::lock::tests::Scratch;
 
+    /// A recorder for an agent that was built from `directory` as it is now.
+    fn recorder(
+        run: String,
+        directory: &Path,
+        harness: Harness,
+        configured: Option<String>,
+    ) -> ModelRecorder {
+        let id = std::fs::File::open(directory).and_then(|dir| crate::paths::directory_id(&dir));
+        ModelRecorder::new(run, directory, id.ok(), harness, configured)
+    }
+
     fn base_lock(harness: &str) -> String {
         let sha = "a".repeat(64);
         format!("LOCK 1\nHARNESS {harness} 2.1.3 x86_64 {sha} arm64 {sha}\n")
@@ -1456,7 +1477,7 @@ mod tests {
         std::fs::write(&lockfile, &base).unwrap();
 
         // First session records the first model and ignores a later switch in the same run.
-        let mut first = ModelRecorder::new(
+        let mut first = recorder(
             "coder-1".to_owned(),
             &scratch.0,
             Harness::Claude,
@@ -1481,7 +1502,7 @@ mod tests {
 
         // Matching model changes nothing (same inode) and says nothing.
         let inode = std::fs::symlink_metadata(&lockfile).unwrap().ino();
-        let mut second = ModelRecorder::new(
+        let mut second = recorder(
             "coder-2".to_owned(),
             &scratch.0,
             Harness::Claude,
@@ -1492,7 +1513,7 @@ mod tests {
 
         // Differing model prints one line naming run, both models, and `ap update`,
         // leaving the lockfile unchanged.
-        let mut third = ModelRecorder::new(
+        let mut third = recorder(
             "coder-3".to_owned(),
             &scratch.0,
             Harness::Claude,
@@ -1515,7 +1536,7 @@ mod tests {
 
         // Lockfile updated on disk (e.g. after `git pull`) BEFORE the harness reports:
         // session reads it when the harness reports, with no rebuild.
-        let mut pulled = ModelRecorder::new(
+        let mut pulled = recorder(
             "coder-4".to_owned(),
             &scratch.0,
             Harness::Claude,
@@ -1532,8 +1553,7 @@ mod tests {
         let default_dir = Scratch::new("default-model");
         let default_lock = default_dir.0.join("Agentfile.lock");
         std::fs::write(&default_lock, &base).unwrap();
-        let mut default_run =
-            ModelRecorder::new("coder-5".to_owned(), &default_dir.0, Harness::Claude, None);
+        let mut default_run = recorder("coder-5".to_owned(), &default_dir.0, Harness::Claude, None);
         assert!(default_run.report(b"claude-sonnet-5-5").is_some());
         assert_eq!(
             std::fs::read_to_string(&default_lock).unwrap(),
@@ -1550,7 +1570,7 @@ mod tests {
 
         // No lockfile in directory -> writes nothing, says nothing.
         let missing = Scratch::new("missing");
-        let mut rec = ModelRecorder::new(
+        let mut rec = recorder(
             "coder-1".to_owned(),
             &missing.0,
             Harness::Claude,
@@ -1560,8 +1580,7 @@ mod tests {
         assert!(!missing.0.join("Agentfile.lock").exists());
 
         // Empty build directory -> writes nothing, says nothing.
-        let mut no_ctx =
-            ModelRecorder::new("coder-2".to_owned(), Path::new(""), Harness::Claude, None);
+        let mut no_ctx = recorder("coder-2".to_owned(), Path::new(""), Harness::Claude, None);
         assert_eq!(no_ctx.report(b"claude-opus-5-5"), None);
 
         // Wrong harness, missing HARNESS line, or mismatched MODEL name / `-` -> unmatched, silent.
@@ -1596,7 +1615,7 @@ mod tests {
             ),
         ] {
             std::fs::write(&lockfile, &contents).unwrap();
-            let mut rec = ModelRecorder::new(
+            let mut rec = recorder(
                 "coder-3".to_owned(),
                 &unmatched.0,
                 harness,
@@ -1611,7 +1630,7 @@ mod tests {
         let lockfile = broken.0.join("Agentfile.lock");
         let conflict = "<<<<<<< HEAD\nHARNESS claude 2.1.3\n=======\n>>>>>>> main\n";
         std::fs::write(&lockfile, conflict).unwrap();
-        let mut rec = ModelRecorder::new(
+        let mut rec = recorder(
             "coder-4".to_owned(),
             &broken.0,
             Harness::Claude,
@@ -1631,7 +1650,7 @@ mod tests {
         let base = base_lock("claude");
         std::fs::write(&lockfile, &base).unwrap();
         std::fs::set_permissions(&ro.0, std::fs::Permissions::from_mode(0o555)).unwrap();
-        let mut rec = ModelRecorder::new(
+        let mut rec = recorder(
             "coder-5".to_owned(),
             &ro.0,
             Harness::Claude,
@@ -1684,7 +1703,7 @@ mod tests {
                     if !starts_first {
                         replace();
                     }
-                    let mut rec = ModelRecorder::new(
+                    let mut rec = recorder(
                         "notes-1".to_owned(),
                         &at("agents/notes"),
                         Harness::Claude,
@@ -1727,7 +1746,7 @@ mod tests {
             &[0xff, 0xfe],
             &too_long,
         ] {
-            let mut rec = ModelRecorder::new(
+            let mut rec = recorder(
                 "coder-1".to_owned(),
                 &scratch.0,
                 Harness::Claude,
@@ -1749,7 +1768,7 @@ mod tests {
         }
 
         // Verify the exact approval-prompt escape format for control & bidi characters.
-        let mut rec = ModelRecorder::new(
+        let mut rec = recorder(
             "coder-2".to_owned(),
             &scratch.0,
             Harness::Claude,
@@ -1760,7 +1779,7 @@ mod tests {
 
         // Boundary: 1 byte and 256 bytes of printable non-space ASCII are accepted.
         let max_valid = "m".repeat(MAX_MODEL_BYTES);
-        let mut rec = ModelRecorder::new(
+        let mut rec = recorder(
             "coder-3".to_owned(),
             &scratch.0,
             Harness::Claude,
@@ -2443,8 +2462,7 @@ mod tests {
             (Some(b"bad\nmodel".as_slice()), None),
         ];
         for (raw, expected) in valid_cases {
-            let mut recorder =
-                ModelRecorder::new("r1".to_owned(), &scratch.0, Harness::Claude, None);
+            let mut recorder = recorder("r1".to_owned(), &scratch.0, Harness::Claude, None);
             if let Some(raw) = raw {
                 recorder.report(raw);
             }

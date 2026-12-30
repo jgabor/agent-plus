@@ -51,6 +51,7 @@ fn agent(name: &str, directory: &str, layers: Vec<Layer>) -> Agent {
         name: name.to_string(),
         edition: DEFAULT_EDITION,
         directory: directory.to_string(),
+        directory_id: None,
         agentfile: format!("{directory}/Agentfile"),
         layers,
         kinds: Vec::new(),
@@ -145,6 +146,7 @@ fn a_record_is_written_in_the_agentfile_line_syntax() {
     let root = store_root("syntax");
     let agents = Agents::new(&root);
     let mut recorded = agent("notes", "/home/me/my notes", Vec::new());
+    recorded.directory_id = Some("7:1798572471.5".to_string());
     recorded.layers = vec![Layer {
         key: "key src".to_string(),
         digest: Layers::new(&root).put(b"src", 3).unwrap(),
@@ -167,7 +169,7 @@ fn a_record_is_written_in_the_agentfile_line_syntax() {
         fs::read_to_string(root.join("agents/notes")).unwrap(),
         format!(
             "EDITION 1\n\
-             DIRECTORY \"/home/me/my notes\"\n\
+             DIRECTORY \"/home/me/my notes\" 7:1798572471.5\n\
              AGENTFILE \"/home/me/my notes/Agentfile\"\n\
              LAYER \"key src\" {digest} \"ADD ./src /work\"\n\
              KIND ./out directory\n\
@@ -176,6 +178,7 @@ fn a_record_is_written_in_the_agentfile_line_syntax() {
              ENV TAB=a\\u{{9}}b\n"
         )
     );
+    assert_eq!(agents.get("notes").unwrap(), Some(recorded));
 }
 
 #[test]
@@ -210,6 +213,9 @@ fn a_record_that_is_not_in_the_syntax_is_an_error() {
         "DIRECTORY /work/notes\nAGENTFILE Agentfile\n".to_string(),
         "DIRECTORY /a\nDIRECTORY /b\n".to_string(),
         "DIRECTORY relative\n".to_string(),
+        "DIRECTORY relative 7:1\n".to_string(),
+        "DIRECTORY /work/notes \"\"\nAGENTFILE /work/notes/Agentfile\n".to_string(),
+        "DIRECTORY /work/notes 7:1 7:1\nAGENTFILE /work/notes/Agentfile\n".to_string(),
     ] {
         fs::write(&path, &text).unwrap();
         let error = agents.get("notes").unwrap_err();

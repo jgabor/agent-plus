@@ -245,6 +245,9 @@ pub struct Located {
     pub path: PathBuf,
     /// The build context: the canonical directory that holds the Agentfile.
     pub context: PathBuf,
+    /// What [`ap::paths::directory_id`] gave for the build context that the
+    /// Agentfile was read in.
+    pub context_id: String,
     /// The Agentfile's text.
     pub source: String,
 }
@@ -321,7 +324,16 @@ fn locate_inner(dir: Option<&Path>, limit: Option<usize>) -> Result<Option<Locat
         _ => (path, given),
     };
     let shown = path.display();
-    let bytes = read_bounded(&agentfile, limit)
+    // From the directory that the Agentfile is read in, so that one that takes
+    // its place is never recorded as the one that the agent was built from.
+    let (context_id, bytes) = agentfile
+        .open_with_parent()
+        .and_then(|(dir, file)| {
+            Ok((
+                ap::paths::directory_id(&dir)?,
+                read_file_bounded(file, limit)?,
+            ))
+        })
         .map_err(|error| failed(format_args!("{shown}: {error}")))?;
     if limit.is_some_and(|max| bytes.len() > max) {
         return Ok(None);
@@ -332,6 +344,7 @@ fn locate_inner(dir: Option<&Path>, limit: Option<usize>) -> Result<Option<Locat
         agentfile,
         path,
         context,
+        context_id,
         source,
     }))
 }
@@ -1075,6 +1088,7 @@ fn build(args: &Args) -> Result<(String, Vec<String>), String> {
             name: name.clone(),
             edition: ap::store::SUPPORTED_EDITION,
             directory: directory.to_string(),
+            directory_id: Some(located.context_id.clone()),
             agentfile: agentfile_path.clone(),
             layers: built,
             kinds: kinds.clone(),

@@ -1004,9 +1004,12 @@ pub fn settle(
 /// name that is empty or `-`. Opens the directory that holds `path`, which is
 /// canonical, and fails if a symlink is on the way there. Reads the lockfile
 /// in it non-blockingly as a regular file, and writes any new `MODEL` line
-/// there atomically without following a symlink at `path`.
+/// there atomically without following a symlink at `path`. Fails instead of
+/// writing one unless [`paths::directory_id`] gives `directory_id` for
+/// that directory.
 pub fn record_model(
     path: &Path,
+    directory_id: Option<&str>,
     harness: Harness,
     configured: Option<&str>,
     reported: &str,
@@ -1045,6 +1048,12 @@ pub fn record_model(
     }
     match &lock.model {
         None => {
+            let found = paths::directory_id(&dir).map_err(failed)?;
+            if directory_id != Some(found.as_str()) {
+                return Err(failed(io::Error::other(
+                    "can't tell that this directory is the one the agent was built from. If it is, build the agent again",
+                )));
+            }
             lock.model = Some(Model {
                 name: configured.map(str::to_string),
                 resolved: reported.to_string(),
@@ -1667,6 +1676,17 @@ pub(crate) mod tests {
         }
     }
 
+    /// Records a model as an agent that was built from `path`'s directory.
+    fn record_model(
+        path: &Path,
+        harness: Harness,
+        configured: Option<&str>,
+        reported: &str,
+    ) -> io::Result<ModelRecord> {
+        let id = paths::directory_id(&fs::File::open(path.parent().unwrap()).unwrap()).unwrap();
+        super::record_model(path, Some(&id), harness, configured, reported)
+    }
+
     #[test]
     fn record_model_validates_compares_and_updates_atomically() {
         use std::os::unix::fs::{MetadataExt, symlink};
@@ -1708,6 +1728,12 @@ pub(crate) mod tests {
             record_model(&path, Harness::Codex, Some("opus"), "gpt-5.5").unwrap(),
             ModelRecord::Unmatched
         );
+        assert_eq!(fs::read_to_string(&path).unwrap(), base);
+
+        // An agent's record from before builds recorded the directory.
+        let error = super::record_model(&path, None, Harness::Claude, Some("opus"), "x");
+        let error = error.unwrap_err().to_string();
+        assert!(error.contains("build the agent again"), "{error}");
         assert_eq!(fs::read_to_string(&path).unwrap(), base);
 
         // First session records MODEL line atomically, leaving no temp file.

@@ -7,7 +7,7 @@
 //!
 //! ```text
 //! EDITION 1
-//! DIRECTORY /home/me/notes
+//! DIRECTORY /home/me/notes 1835021:1798572471.086059590
 //! AGENTFILE /home/me/notes/Agentfile
 //! LAYER 0b1f63c4… 9829b1f2… "ADD ./src /work"
 //! KIND ./out directory
@@ -17,7 +17,8 @@
 //!
 //! `EDITION` is the Agentfile edition the agent was built with; records from
 //! before editions were recorded have no `EDITION` line and default to edition
-//! `1`. `DIRECTORY` is the directory the agent was built from, and `AGENTFILE` is
+//! `1`. `DIRECTORY` is the directory the agent was built from, and what tells
+//! it from another one at that path, which older records lack. `AGENTFILE` is
 //! the canonical path of the Agentfile that the build read, which keys its
 //! approval. Each `KIND` holds a `SHARE` source, as written, and whether it
 //! was a `file` or a `directory` at build time. Each `LAYER` holds
@@ -70,6 +71,9 @@ pub struct Agent {
     pub edition: u32,
     /// The canonical directory the agent was built from.
     pub directory: String,
+    /// What tells that directory from another one that takes its path, or
+    /// `None` in a record from before builds recorded it.
+    pub directory_id: Option<String>,
     /// The canonical path of the Agentfile the build read. Its approval is
     /// kept with this path.
     pub agentfile: String,
@@ -643,7 +647,10 @@ fn record_text(agent: &Agent) -> io::Result<String> {
     }
     let mut text = Text::default();
     text.line("EDITION", &[&agent.edition.to_string()]);
-    text.line("DIRECTORY", &[&agent.directory]);
+    let directory: Vec<&str> = std::iter::once(agent.directory.as_str())
+        .chain(agent.directory_id.as_deref())
+        .collect();
+    text.line("DIRECTORY", &directory);
     text.line("AGENTFILE", &[&agent.agentfile]);
     for layer in &agent.layers {
         if layer.key.is_empty() || layer.instruction.is_empty() {
@@ -696,6 +703,7 @@ impl Text {
 fn read_record(name: &str, text: &str) -> Result<Agent, String> {
     let mut edition = None;
     let mut directory = None;
+    let mut directory_id = None;
     let mut agentfile = None;
     let mut layers = Vec::new();
     let mut kinds = Vec::new();
@@ -726,6 +734,10 @@ fn read_record(name: &str, text: &str) -> Result<Agent, String> {
             "DIRECTORY" => match arguments.as_slice() {
                 _ if directory.is_some() => return Err(fail("a second `DIRECTORY`".to_string())),
                 [path] if path.starts_with('/') => directory = arguments.pop(),
+                [path, id] if path.starts_with('/') && !id.is_empty() => {
+                    directory_id = arguments.pop();
+                    directory = arguments.pop();
+                }
                 _ => return Err(fail("`DIRECTORY` takes a canonical path".to_string())),
             },
             "AGENTFILE" => match arguments.as_slice() {
@@ -791,6 +803,7 @@ fn read_record(name: &str, text: &str) -> Result<Agent, String> {
         name: name.to_string(),
         edition,
         directory,
+        directory_id,
         agentfile,
         layers,
         kinds,

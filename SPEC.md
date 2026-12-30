@@ -2311,6 +2311,11 @@ harnesses](#agent-across-harnesses)), so that you see when an alias such as
 - When a symlink has taken the place of that directory since the build, or of
   one above it, `ap` neither reads nor writes a lockfile through it, says on
   standard error that the path changed, and goes on with the run.
+- When another directory has taken the place of that one since the build, and
+  its lockfile has no `MODEL` line, `ap` adds none, says so on standard error,
+  and goes on with the run. Where the lockfile there has one, the session
+  compares the model with it. A directory that you made again, such as by
+  cloning its repository again, is another one until you build the agent again.
 - When `ap` can't read the lockfile or write the line, it says so on
   standard error, and the run goes on.
 - A session reads the lockfile when its harness reports, so it compares with

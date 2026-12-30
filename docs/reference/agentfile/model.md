@@ -106,6 +106,12 @@ A session neither records nor compares a model:
   from, or of one above it. `ap` says on standard error that the path
   changed, and the run goes on.
 
+When another directory has taken the place of the one the agent was built
+from, and its lockfile has no `MODEL` line, `ap` adds none, and says so on
+standard error. The session still compares the model with a line that is
+already there. A directory you made again, such as by cloning its repository
+again, is another one until you build the agent again.
+
 ### The line and builds
 
 A lockfile holds one `MODEL` line at most, and a build records no model.

@@ -9,7 +9,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 
-use ap::paths::{HostPath, NewFile, replace_in};
+use ap::paths::{HostPath, NewFile, directory_id, replace_in};
 
 /// A test's own directory, holding a build context and a home directory.
 struct Scratch {
@@ -340,4 +340,26 @@ fn a_new_file_needs_a_name_that_nothing_has() {
         assert_eq!(refused, Some(expected), "{name}");
     }
     assert!(!scratch.root.join("new").exists());
+}
+
+#[test]
+fn a_directory_that_is_made_again_has_another_id() {
+    let scratch = Scratch::new("directory-id");
+    let [first, moved, second] = ["first", "moved", "second"].map(|name| scratch.root.join(name));
+    let id = |dir: &Path| directory_id(&fs::File::open(dir).unwrap()).unwrap();
+    fs::create_dir(&first).unwrap();
+    let made = id(&first);
+    fs::rename(&first, &moved).unwrap();
+    fs::write(moved.join("file"), "").unwrap();
+    assert_eq!(id(&moved), made);
+    fs::create_dir(&second).unwrap();
+    assert_ne!(id(&second), made);
+
+    // The time comes from the kernel, wherever the standard library reads it.
+    #[cfg(target_os = "linux")]
+    if let Ok(created) = fs::metadata(&moved).unwrap().created() {
+        let time = created.duration_since(std::time::UNIX_EPOCH).unwrap();
+        let time = format!(":{}.{:09}", time.as_secs(), time.subsec_nanos());
+        assert!(made.ends_with(&time), "{made} {time}");
+    }
 }

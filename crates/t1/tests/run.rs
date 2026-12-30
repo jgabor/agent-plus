@@ -5899,6 +5899,37 @@ fn replay_killed_run_leaves_no_transcript() {
 
 // spec(PERSIST): `ap run --resume <agent>` resumes the harness's latest session for that directory, by session ID, so a headless session counts too.
 #[test]
+fn ap_run_resume_passes_over_a_session_deleted_just_before_a_kill() {
+    let scratch = scratch("resume-deleted");
+    scratch.build("kept", &fake("PERSIST sessions\n"));
+    scratch.run(&["kept", "-p", "say first"]);
+    let report = scratch.run(&["kept", "-p", "say second"]);
+    let first = session_holding(&report, "first");
+    let history = state(&scratch, "kept").join("sessions/claude/agent");
+    let second = fs::read_dir(history.join("tree/-home-agent"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .find(|name| name.ends_with(".jsonl") && !name.starts_with(&first))
+        .unwrap();
+    // The share server records a removal before it removes the file, so one
+    // that was killed in between leaves both.
+    let mut records = File::options()
+        .append(true)
+        .open(history.join("records"))
+        .unwrap();
+    writeln!(records, "DELETE \"-home-agent/{second}\"").unwrap();
+    let resumed = scratch.run(&["--resume", "kept", "-p", "say third"]);
+    assert!(
+        (array(&resumed, &["arguments"]).windows(2)).any(|pair| pair == ["--resume", &first]),
+        "{resumed}"
+    );
+    assert_eq!(session_holding(&resumed, "first"), first, "{resumed}");
+    let third = scratch.run(&["kept", "-p", PROMPT]);
+    assert_eq!(session_holding(&third, "third"), first, "{third}");
+}
+
+// spec(PERSIST): `ap run --resume <agent>` resumes the harness's latest session for that directory, by session ID, so a headless session counts too.
+#[test]
 fn ap_run_resume_starts_codex_with_its_latest_session() {
     let scratch = scratch("resume-codex");
     scratch.build("kept", &fake_codex("PERSIST sessions\n"));

@@ -289,12 +289,14 @@ const CODEX_EVENTS: [&str; 14] = [
     "Interrupt",
 ];
 
-/// The types of hook handler Codex has, as `HookHandlerConfig` in
-/// `codex-rs/protocol/src/hooks.rs` lists them at tags `rust-v0.171.0` and
-/// `rust-v0.172.0`. Codex reads a hooks file as one, so a handler of another
-/// type fails the file, and `append_plugin_hook_file` in
+/// The types of hook handler Codex runs, of the four that `HookHandlerConfig`
+/// in `codex-rs/protocol/src/hooks.rs` lists at tags `rust-v0.171.0` and
+/// `rust-v0.172.0`. Codex reads the other two, `prompt` and `agent`, and
+/// `codex-rs/hooks/src/engine/discovery.rs` skips each with a warning that
+/// they aren't supported yet. Codex reads a hooks file as one, so a handler of
+/// any fifth type fails the file, and `append_plugin_hook_file` in
 /// `codex-rs/core-plugins/src/loader.rs` then loads none of its hooks.
-const CODEX_HANDLERS: [&str; 4] = ["command", "mcp_tool", "prompt", "agent"];
+const CODEX_HANDLERS: [&str; 2] = ["command", "mcp_tool"];
 
 /// The fields that Codex reads in a `command` handler, each with whether it
 /// needs the field and which values it parses, as `HookHandlerConfig` says.
@@ -309,7 +311,7 @@ const CODEX_COMMAND_FIELDS: [CodexField; 7] = [
     ("additionalContextLimit", false, is_whole_or_null),
 ];
 
-/// The same in an `mcp_tool` handler. Codex reads no field of the others.
+/// The same in an `mcp_tool` handler.
 const CODEX_MCP_TOOL_FIELDS: [CodexField; 5] = [
     ("server", true, is_text),
     ("tool", true, is_text),
@@ -447,7 +449,7 @@ fn unfired(harness: Harness, event: &str) -> Option<(String, String)> {
 
 /// Why Codex or Antigravity doesn't run `handler`, of a hook on `event`, as
 /// written, and what that is about in a plugin: it has a type that they don't
-/// have, a field that Codex can't parse, or an `if`, which Codex 0.171.0 and
+/// run, a field that Codex can't parse, or an `if`, which Codex 0.171.0 and
 /// Antigravity 1.5.30 ignore.
 fn unrun(harness: Harness, event: &str, handler: &Value) -> Option<(String, String)> {
     let known: &[&str] = match harness {
@@ -489,7 +491,8 @@ fn unrun(harness: Harness, event: &str, handler: &Value) -> Option<(String, Stri
 }
 
 /// The first field that keeps Codex from parsing `handler`, whose value it
-/// doesn't take, or which it needs and `handler` lacks.
+/// doesn't take, or which it needs and `handler` lacks. A `type` with text is
+/// one of [`CODEX_HANDLERS`].
 fn unparsed(handler: &Value) -> Option<&'static str> {
     // Codex reads both as one field, and fails on a second one.
     let both = ["commandWindows", "command_windows"].map(|field| handler.get(field).is_some());
@@ -499,7 +502,6 @@ fn unparsed(handler: &Value) -> Option<&'static str> {
         }
         Some(Value::String(kind)) if kind == "command" => &CODEX_COMMAND_FIELDS,
         Some(Value::String(kind)) if kind == "mcp_tool" => &CODEX_MCP_TOOL_FIELDS,
-        Some(Value::String(_)) => &[],
         _ => return Some("type"),
     };
     (fields.iter())

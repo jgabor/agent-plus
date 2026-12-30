@@ -3973,7 +3973,8 @@ mod tests {
         dir.canonicalize().unwrap()
     }
 
-    // Each pair joins to one URL and ref, and names two directories.
+    // The parts of each pair but the third join to one text, with `/` between
+    // the first two and a line break before the ref.
     #[test]
     fn two_mcp_sources_never_share_the_directory_of_their_files() {
         let commit = "0123456789abcdef0123456789abcdef01234567";

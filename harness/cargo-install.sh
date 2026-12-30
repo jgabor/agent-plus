@@ -39,7 +39,7 @@ case $command in
     ;;
 esac
 
-# A run that is killed can't delete its directory, which holds gigabytes, so
+# A killed run can't delete its directory, with all that Cargo built there, so
 # its name has the run's process ID, and the next run deletes it.
 for left in /tmp/cargo-install.*.*; do
   pid=${left#/tmp/cargo-install.}

@@ -56,9 +56,8 @@
 //! (1 to 256 bytes of printable ASCII, with no space). A lockfile holds one
 //! `MODEL` line at most. Any other line is an error.
 //!
-//! [`settle`] resolves what `AGENT` names, downloads the harness into the
-//! download cache, and writes the lockfile, from the [`ORIGINS`] each
-//! harness is published at.
+//! [`settle`] resolves what `AGENT` names, and downloads the harness into the
+//! download cache, from the [`ORIGINS`] each harness is published at.
 
 use std::ffi::OsStr;
 use std::fmt;
@@ -869,9 +868,14 @@ impl Lock {
         }
     }
 
-    /// Replaces the lockfile at `path` with this lock.
-    pub fn write(&self, path: &Path) -> io::Result<()> {
-        write(path, &self.text())
+    /// Whether this lock can replace `now`, which the lockfile holds, and lose
+    /// no pin that another `ap`, or a `git pull`, wrote there since it held
+    /// `earlier`. The harness, the OS image, and the sources are each what
+    /// they were, or what this lock has.
+    pub fn replaces(&self, now: &Lock, earlier: &Lock) -> bool {
+        (now.harness == earlier.harness || now.harness == self.harness)
+            && (now.os == earlier.os || now.os == self.os)
+            && (now.sources == earlier.sources || now.sources == self.sources)
     }
 
     /// The text of the lockfile.
@@ -938,10 +942,8 @@ impl Lock {
 /// have is an error. Each file for that guest is downloaded into `cache`,
 /// unless `cache` holds it or `stored` says the store has the harness layer. A
 /// file whose digest isn't the lock's is an error, and isn't stored. A changed
-/// lock checks a file the cache already holds, and only then replaces the
-/// lockfile `path`.
+/// lock checks a file the cache already holds, and it is the caller's to write.
 pub fn settle(
-    path: &Path,
     lock: &mut Lock,
     agent: &Agent,
     client: &Client,
@@ -973,7 +975,7 @@ pub fn settle(
     for (what, sha256, url) in files(&locked, origins) {
         let file = store.path(sha256)?;
         // The build checks that whatever is at the path is the locked file,
-        // but only after a changed lock is written.
+        // but only after the caller writes a changed lock.
         let cached = fs::symlink_metadata(&file).is_ok();
         if cached && changed && !stored {
             check_file(&file, sha256, &what)?;
@@ -985,15 +987,8 @@ pub fn settle(
             })?;
         }
     }
-    if !changed {
-        return Ok(false);
-    }
-    if lock.harness.as_ref().map(|earlier| earlier.harness) != Some(locked.harness) {
-        lock.model = None;
-    }
     lock.harness = Some(locked);
-    write(path, &lock.text())?;
-    Ok(true)
+    Ok(changed)
 }
 
 /// Records or compares the model `reported` by a session's harness against

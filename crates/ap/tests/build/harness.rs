@@ -219,7 +219,8 @@ impl Settling {
     }
 
     /// Settles the harness the Agentfile names against `server`, from the
-    /// lockfile on disk, as `ap build` does after approval.
+    /// lockfile on disk, and writes a lock that changed, as `ap build` does
+    /// after approval.
     pub(super) fn settle(&self, server: &common::Server) -> std::io::Result<bool> {
         self.settle_with(server, false, false)
     }
@@ -251,8 +252,7 @@ impl Settling {
         } else {
             lock.retain_model(agent.harness, settings.model.as_deref());
         }
-        ap::lock::settle(
-            &path,
+        let changed = ap::lock::settle(
             &mut lock,
             &agent,
             &common::trusting_client(),
@@ -268,7 +268,11 @@ impl Settling {
             },
             &self.cache,
             |_| stored,
-        )
+        )?;
+        if changed {
+            ap::lock::write(&path, &lock.text())?;
+        }
+        Ok(changed)
     }
 
     pub(super) fn lockfile(&self) -> Option<String> {
@@ -1053,8 +1057,6 @@ fn a_codex_file_in_the_cache_or_store_is_not_downloaded_again() {
     let second = first
         .scratch
         .project("two", "AGENT codex:latest\nOS minimal\n");
-    fs::remove_file(second.join("Agentfile.lock")).unwrap();
-    let path = second.join("Agentfile.lock");
     let source = fs::read_to_string(second.join("Agentfile")).unwrap();
     let instructions = agentfile::parse(&source).unwrap();
     let agent = agentfile::Settings::read(&instructions).unwrap().agent;
@@ -1071,15 +1073,9 @@ fn a_codex_file_in_the_cache_or_store_is_not_downloaded_again() {
     let mut lock = ap::lock::Lock::default();
     let client = common::trusting_client();
     assert!(
-        ap::lock::settle(
-            &path,
-            &mut lock,
-            &agent,
-            &client,
-            &origins,
-            &first.cache,
-            |_| false
-        )
+        ap::lock::settle(&mut lock, &agent, &client, &origins, &first.cache, |_| {
+            false
+        })
         .unwrap()
     );
     // And one whose store has the harness layer needs no cached file.
@@ -1096,7 +1092,7 @@ fn a_codex_file_in_the_cache_or_store_is_not_downloaded_again() {
         ]
     );
     assert_eq!(
-        fs::read_to_string(path).unwrap(),
+        lock.text(),
         format!(
             "LOCK 1\nHARNESS codex 0.169.0 {}\n",
             listed(&format!("{digest} - -"))

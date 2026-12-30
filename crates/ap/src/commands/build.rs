@@ -7,13 +7,13 @@
 //! The agent's bottom layers are the layers of its tier's OS image that
 //! `Agentfile.lock` pins, or else the ones `ap` pins, as
 //! [`ap::lock::Lock::image`] says, each downloaded only if the store doesn't
-//! have it. The lock records them before the layers are planned for the last
-//! time, because a layer can capture the lockfile, and a build that fails
-//! puts the lock back. The harness layer
+//! have it. The harness layer
 //! comes from the file that `Agentfile.lock` pins. After approval, a lock that
-//! doesn't resolve `AGENT` resolves again, the file is downloaded into the
-//! download cache unless it holds it, and a changed lock is written, as
-//! `ap::lock::settle` says. Each
+//! doesn't resolve `AGENT` resolves again, and the file is downloaded into the
+//! download cache unless it holds it, as `ap::lock::settle` says. A changed
+//! lock is written before the layers are planned for the last time, because a
+//! layer can capture the lockfile, and a build that fails puts back the OS
+//! image it recorded. Each
 //! `REPO` the lock doesn't pin resolves then too, as `ap::source` says, and
 //! its layer fetches the commit, unless the store has the layer or the
 //! download cache has the commit. Each of those fetches without credentials
@@ -594,11 +594,9 @@ struct Checked {
     /// Whether `Agentfile.lock` on disk lacked a `LOCK 1` header and should
     /// be converted to `LOCK 1` on a successful build.
     legacy_lock: bool,
-    /// What the lockfile on disk pins, before `ap update` forgets it.
-    on_disk: Vec<lock::Source>,
-    /// Whether `lock.model` was dropped from the lockfile on disk, by
-    /// `ap update` or because the Agentfile's `MODEL` or harness changed.
-    model_dropped: bool,
+    /// The lock that `Agentfile.lock` on disk holds, with what `ap update`
+    /// forgets, and a `MODEL` line that isn't the Agentfile's.
+    on_disk: Lock,
     /// The layers of the OS image the layers are built with, lowest first.
     image: Vec<lock::Image>,
     resolved: Resolved,
@@ -676,11 +674,10 @@ pub fn read(
     }
     let (mut lock, legacy_lock, unread) = match locked {
         ReadLock::Missing => (Lock::default(), false, None),
-        ReadLock::Read(lock, format) => (*lock, format == lock::Format::Legacy, None),
+        ReadLock::Read(lock, format, _) => (*lock, format == lock::Format::Legacy, None),
         ReadLock::Unread(why) => (Lock::default(), false, Some(why)),
     };
-    let on_disk = lock.sources.clone();
-    let had_model = lock.model.is_some();
+    let on_disk = lock.clone();
     // The OS image the layers are built with: the one the lock records for
     // the tier, or for `ap update` the one `ap` pins. The lock keeps the
     // image it records until the build writes it. Without settings,
@@ -709,7 +706,6 @@ pub fn read(
             false => lock.image(settings.os),
         };
     }
-    let model_dropped = had_model && lock.model.is_none();
     if let Some(error) = (image.iter()).find_map(|layer| layer.unsupported(Arch::HOST)) {
         let error = agentfile::printable(&format!("{}: {error}", lockfile.display()));
         return Err(beside(Vec::new(), error));
@@ -757,7 +753,6 @@ pub fn read(
         lock,
         legacy_lock,
         on_disk,
-        model_dropped,
         image,
         resolved,
         plan,
@@ -844,7 +839,6 @@ fn build(args: &Args) -> Result<(String, Vec<String>), String> {
         mut lock,
         legacy_lock,
         on_disk,
-        model_dropped,
         image,
         mut resolved,
         plan: first,
@@ -945,13 +939,12 @@ fn build(args: &Args) -> Result<(String, Vec<String>), String> {
     };
     let whole = first.left_out.is_none();
     let sources = settle(&elsewhere, whole, &lock, &mut approving)?;
-    let sources_changed = sources != on_disk;
+    let sources_changed = sources != on_disk.sources;
     // Whether the sources settled differently from the lock the first plan
     // used, which for `ap update` holds no source.
     let plan_stale = sources != lock.sources;
     lock.sources = sources;
     let harness_changed = lock::settle(
-        &lock_path,
         &mut lock,
         &agent,
         &Client::new(),
@@ -963,10 +956,25 @@ fn build(args: &Args) -> Result<(String, Vec<String>), String> {
         },
     )
     .map_err(|error| at(agent_line, &error))?;
-    if sources_changed {
-        lock.write(&lock_path).map_err(failed)?;
+    // A layer can capture the lockfile, so it is written before the layers
+    // are planned, and put back if the build fails, as when the store can't
+    // get the OS image it records. What was resolved stays, so that the next
+    // build doesn't resolve it again.
+    let resolved_again = harness_changed || sources_changed;
+    let os_changed = lock.os != image;
+    let model_dropped = lock.model != on_disk.model;
+    lock.os = image.clone();
+    let mut lockfile = Lockfile {
+        path: &lock_path,
+        context,
+        known: on_disk,
+        model: (!args.update).then_some((agent.harness, settings.model.as_deref())),
+        before: None,
+    };
+    let rewritten = resolved_again || os_changed || legacy_lock || model_dropped;
+    if rewritten {
+        lockfile.write(&mut lock, resolved_again)?;
     }
-    let changed = harness_changed || sources_changed || plan_stale;
     if let Some(error) = lock
         .harness
         .as_ref()
@@ -981,25 +989,11 @@ fn build(args: &Args) -> Result<(String, Vec<String>), String> {
         warn(&[warning])?;
     }
 
-    // A layer can capture the lockfile, so it is written before the layers
-    // are planned, and put back if the build fails, as when the store can't
-    // get the OS image it records.
-    let mut lockfile = Lockfile {
-        path: &lock_path,
-        before: None,
-    };
-    let os_changed = lock.os != image;
-    lock.os = image.clone();
-    let rewritten =
-        os_changed || ((legacy_lock || model_dropped) && !harness_changed && !sources_changed);
-    if rewritten {
-        lockfile.write(&lock)?;
-    }
     // A changed lock plans the layers again, with the harness it locks and
     // the lockfile as it is now, and so does a plan that left out a remote
     // `SKILL`, `PLUGIN`, or `MCP` that only now is in the download cache.
     let mut planned =
-        (!changed && !rewritten && whole).then_some((first.layers, first.prompted, first.hints));
+        (!rewritten && !plan_stale && whole).then_some((first.layers, first.prompted, first.hints));
     let mut use_cache = true;
     let (lines, hints) = loop {
         // The first try uses the planned layers. A retry plans them again.
@@ -1071,7 +1065,7 @@ fn build(args: &Args) -> Result<(String, Vec<String>), String> {
             if fetch {
                 lock.sources = settle(&elsewhere, true, &lock, &mut approving)?;
             }
-            lockfile.write(&lock)?;
+            lockfile.write(&mut lock, false)?;
             if fetch || resolved.reads(&lock_path) {
                 continue;
             }
@@ -1146,22 +1140,52 @@ const NAME_RULE: &str = "A name is 1 to 63 lowercase letters, digits, and `-`, s
 /// or the build is done and took that away.
 struct Lockfile<'a> {
     path: &'a Path,
+    context: &'a Path,
+    /// What the file held when the build last read or wrote it.
+    known: Lock,
+    /// The harness and the `MODEL` whose recorded model a build keeps, or
+    /// `None` for `ap update`, which keeps none.
+    model: Option<(Harness, Option<&'a str>)>,
     /// The text to put back, and the text that the last write left.
     before: Option<(String, String)>,
 }
 
 impl Lockfile<'_> {
-    fn write(&mut self, lock: &Lock) -> Result<(), String> {
-        let now = fs::read_to_string(self.path)
-            .map_err(|error| failed(format_args!("{}: {error}", self.path.display())))?;
+    /// Writes `lock`, which takes the model that the file holds by now,
+    /// because a session can record one at any time. Fails, and leaves the
+    /// file, if something else changed a pin there since the build knew it.
+    /// With `resolved_again`, the first write puts back only the OS image.
+    fn write(&mut self, lock: &mut Lock, resolved_again: bool) -> Result<(), String> {
+        let (mut now, found) = match read_lock(self.path, self.context, &Reach::All)? {
+            ReadLock::Read(now, _, text) => (*now, text),
+            ReadLock::Missing | ReadLock::Unread(_) => (Lock::default(), String::new()),
+        };
+        if !lock.replaces(&now, &self.known) {
+            return Err(failed(format_args!(
+                "{}: its pins changed while this ran, so the file stays as it is, and nothing was built. Run the command again",
+                self.path.display()
+            )));
+        }
+        match self.model {
+            Some((harness, configured)) => {
+                now.retain_model(harness, configured);
+            }
+            None => now.model = None,
+        }
+        lock.model = now.model;
         let text = lock.text();
         lock::write(self.path, &text).map_err(failed)?;
         let before = match self.before.take() {
-            Some((before, written)) if written == now => before,
-            // The first write, or something else changed the file since.
-            _ => now,
+            Some((before, written)) if written == found => before,
+            None if resolved_again => {
+                let os = now.os;
+                Lock { os, ..lock.clone() }.text()
+            }
+            // The first write, or a session recorded its model since.
+            _ => found,
         };
         self.before = Some((before, text));
+        self.known = lock.clone();
         Ok(())
     }
 }
@@ -1874,7 +1898,8 @@ struct Cached<'a> {
 /// `not checked` warning.
 enum ReadLock {
     Missing,
-    Read(Box<Lock>, lock::Format),
+    /// The lock, its format, and the text that holds them.
+    Read(Box<Lock>, lock::Format, String),
     Unread(String),
 }
 
@@ -1911,7 +1936,7 @@ fn read_lock(path: &Path, context: &Path, reach: &Reach) -> Result<ReadLock, Str
     let text =
         String::from_utf8(bytes).map_err(|_| failed(format_args!("{shown} isn't UTF-8 text")))?;
     Lock::read_with_format(&text)
-        .map(|(lock, format)| ReadLock::Read(Box::new(lock), format))
+        .map(|(lock, format)| ReadLock::Read(Box::new(lock), format, text))
         .map_err(|error| error.format_at(agentfile::printable(&shown.to_string())))
 }
 
@@ -4043,31 +4068,43 @@ mod tests {
     }
 
     /// A build that fails puts back what was there before it wrote, or what
-    /// something else put there between two of its writes.
+    /// a session put there between two of its writes.
     #[test]
     fn a_failed_build_puts_back_what_its_last_change_replaced() {
-        let root = scratch("lockfile-back");
+        let root = scratch("lockfile-back").canonicalize().unwrap();
         let path = root.join("Agentfile.lock");
-        for changed in [None, Some("pulled")] {
-            fs::write(&path, "before").unwrap();
+        let digest = "0".repeat(64);
+        let old = format!("HARNESS claude 2.1.3 {digest}\nSOURCE url HEAD - {COMMIT}\n");
+        for model in ["", "MODEL - claude-opus-5-5\n"] {
+            fs::write(&path, &old).unwrap();
+            let mut lock = Lock::read(&old).unwrap();
             let mut lockfile = Lockfile {
                 path: &path,
+                context: &root,
+                known: lock.clone(),
+                model: Some((Harness::Claude, None)),
                 before: None,
             };
-            let mut lock = Lock::default();
-            lockfile.write(&lock).unwrap();
-            if let Some(text) = changed {
-                fs::write(&path, text).unwrap();
-            }
-            lock.model = Some(lock::Model {
-                name: None,
-                resolved: "claude-opus-5-5".to_string(),
-            });
-            lockfile.write(&lock).unwrap();
-            assert_eq!(fs::read_to_string(&path).unwrap(), lock.text());
+            lockfile.write(&mut lock, false).unwrap();
+            let changed = format!("{}{model}", lock.text());
+            fs::write(&path, &changed).unwrap();
+            lock.sources[0].credentials = true;
+            lockfile.write(&mut lock, false).unwrap();
+            let written = fs::read_to_string(&path).unwrap();
+            assert_eq!(
+                written,
+                changed.replace(COMMIT, &format!("{COMMIT} credentials"))
+            );
             drop(lockfile);
             let left = fs::read_to_string(&path).unwrap();
-            assert_eq!(left, changed.unwrap_or("before"));
+            assert_eq!(
+                left,
+                if model.is_empty() {
+                    old.as_str()
+                } else {
+                    &changed
+                }
+            );
         }
         fs::remove_dir_all(&root).unwrap();
     }

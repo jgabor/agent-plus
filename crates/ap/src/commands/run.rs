@@ -1185,30 +1185,27 @@ fn run_agent(
     // What the network process said comes before its report.
     drop(said);
     let blocked = ap::network::report(network, &reports);
-    let after = output::after_guest();
-    say_last(blocked, held_back, &after, &mut output::stderr());
+    let terminal = output::stderr().is_terminal();
+    say_last(blocked, held_back, terminal, &mut output::stderr());
     ended
 }
 
 /// Writes the hosts that a run `blocked`, then what its called runs wrote,
-/// to `terminal`, after `after`, from [`output::after_guest`]. It writes
-/// nothing if there is neither. As with the run's own output, a failed write
-/// doesn't change how the run ends.
+/// to `stderr`, as [`output::after_guest`] writes them. `terminal` says
+/// whether it is one. It writes nothing if there is neither. As with the
+/// run's own output, a failed write doesn't change how the run ends.
 fn say_last(
     blocked: Option<String>,
     held_back: Option<HeldBack>,
-    after: &str,
-    terminal: &mut impl Write,
+    terminal: bool,
+    stderr: &mut impl Write,
 ) {
     let mut last = blocked.unwrap_or_default().into_bytes();
     // Last, so that nothing of this run's own reads as a called run's.
     if let Some(held_back) = held_back {
         held_back.show(&mut last);
     }
-    if !last.is_empty() {
-        let _ = terminal.write_all(after.as_bytes());
-        let _ = terminal.write_all(&last);
-    }
+    let _ = stderr.write_all(&output::after_guest(&last, terminal));
 }
 
 /// The status that `ap run` exits with, which goes in the run's record when
@@ -2634,17 +2631,13 @@ fn wrapped(text: &str, columns: u16) -> Vec<String> {
 /// The row `row` of a terminal, cleared, with `line`, from [`wrapped`], on
 /// it. It first ends what the guest left open. Next it saves the cursor and how
 /// text is drawn, and puts them back after. In between, the cursor's position
-/// counts from the top of the screen, and text is drawn plain, but white on
-/// black. A Linux console doesn't save the font with the cursor, so
-/// [`output::PLAIN`]'s isn't put back. The colors are exact, because the
-/// guest can redefine your terminal's default colors (OSC 10 and 11) and its
-/// palette (OSC 4), and could make the text one color with what is behind it.
+/// counts from the top of the screen, and text is drawn plain, but in
+/// [`output::EXACT_COLORS`]. A Linux console doesn't save the font with the
+/// cursor, so [`output::PLAIN`]'s isn't put back.
 fn line_on(row: u16, line: &str) -> String {
     let (end_open, plain) = (output::END_OPEN, output::PLAIN);
-    format!(
-        "{end_open}\x1b7\x1b[?6l{plain}\x1b[{row};1H\x1b[2K\
-         \x1b[38;2;255;255;255;48;2;0;0;0m{line}\x1b8"
-    )
+    let exact = output::EXACT_COLORS;
+    format!("{end_open}\x1b7\x1b[?6l{plain}\x1b[{row};1H\x1b[2K{exact}{line}\x1b8")
 }
 
 /// Writes output to the run's log, then shows it on `terminal`, so that
@@ -5340,21 +5333,27 @@ mod tests {
     // spec(Agents calling agents): On a terminal, what the first run's guest left open is ended and reset before it, as before those hosts.
     #[test]
     fn what_a_run_says_last_comes_after_what_ends_its_guest_s_output() {
-        let said = |blocked: Option<&str>, written: &[u8]| {
+        let said = |blocked: Option<&str>, written: &[u8], terminal: bool| {
             let (held_back, mut saying) = HeldBack::start().unwrap();
             saying.write_all(written).unwrap();
             drop(saying);
-            let mut terminal = Vec::new();
+            let mut stderr = Vec::new();
             let blocked = blocked.map(str::to_owned);
-            say_last(blocked, Some(held_back), "<after>", &mut terminal);
-            String::from_utf8(terminal).unwrap()
+            say_last(blocked, Some(held_back), terminal, &mut stderr);
+            String::from_utf8(stderr).unwrap()
         };
         let held = "ap: held back while the agent had your terminal:\none\n";
-        assert_eq!(said(None, b""), "");
-        assert_eq!(said(None, b"one\n"), format!("<after>{held}"));
-        assert_eq!(said(Some("hosts\n"), b""), "<after>hosts\n");
-        let both = said(Some("hosts\n"), b"one\n");
-        assert_eq!(both, format!("<after>hosts\n{held}"));
+        for (blocked, written, says) in [
+            (None, "", String::new()),
+            (None, "one\n", held.to_owned()),
+            (Some("hosts\n"), "", "hosts\n".to_owned()),
+            (Some("hosts\n"), "one\n", format!("hosts\n{held}")),
+        ] {
+            assert_eq!(said(blocked, written.as_bytes(), false), says);
+            let on_a_terminal = output::after_guest(says.as_bytes(), true);
+            let shown = said(blocked, written.as_bytes(), true);
+            assert_eq!(shown.as_bytes(), on_a_terminal);
+        }
     }
 
     // spec(Run): The question shows the URL escaped as approval prompts are (see [Grants](#grants)), on one line at the bottom of your terminal, and no is the default.

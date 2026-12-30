@@ -10,7 +10,7 @@
 //! filtered it.
 
 use std::fmt::{self, Display};
-use std::io::{self, IsTerminal, Write};
+use std::io::{self, Write};
 
 /// Ends what a guest's output can leave open, in which your terminal would
 /// show nothing of what follows. ST ends any string sequence, and comes
@@ -25,14 +25,40 @@ pub const END_OPEN: &str = "\x1b\\\x1b[?2026l";
 /// of each letter, even after SI.
 pub const PLAIN: &str = "\x1b[0;10m\x1b(B\x0f";
 
-/// What `ap` writes to standard error before it says something after a
-/// guest's output, so that nothing in that output hides it. It is empty when
-/// standard error isn't a terminal, because a file or a pipe shows it all.
-pub fn after_guest() -> String {
-    match stderr().is_terminal() {
-        true => [END_OPEN, PLAIN].concat(),
-        false => String::new(),
+/// Draws what follows white on black. The colors are exact, because the
+/// guest can redefine your terminal's default colors (OSC 10 and 11) and its
+/// palette (OSC 4), and could make the text one color with what is behind it.
+pub const EXACT_COLORS: &str = "\x1b[38;2;255;255;255;48;2;0;0;0m";
+
+/// Makes the whole screen the scroll region, and turns origin mode off. Each
+/// moves the cursor to the top, so this saves the cursor and restores it. If
+/// origin mode was on, that turns it on again.
+pub const REGION_OFF: &str = "\x1b7\x1b[?6l\x1b[r\x1b8";
+
+/// `text`, which `ap` says on standard error after a guest's output, as it
+/// writes it there. On a `terminal`, nothing in that output hides it. A file
+/// or a pipe shows it all, so there it is as it was. Autowrap goes on after
+/// [`REGION_OFF`], because some terminals restore it with the cursor. Each
+/// line ends in your terminal's own colors, because a terminal can fill a row
+/// that it scrolls in with the color behind the text.
+pub fn after_guest(text: &[u8], terminal: bool) -> Vec<u8> {
+    if !terminal || text.is_empty() {
+        return text.to_vec();
     }
+    let mut shown = [END_OPEN, REGION_OFF, "\x1b[?7h", PLAIN]
+        .concat()
+        .into_bytes();
+    for line in text.split_inclusive(|&byte| byte == b'\n') {
+        let (words, newline) = match line.strip_suffix(b"\n") {
+            Some(words) => (words, &b"\n"[..]),
+            None => (line, &b""[..]),
+        };
+        if !words.is_empty() {
+            shown.extend([EXACT_COLORS.as_bytes(), words, b"\x1b[0m"].concat());
+        }
+        shown.extend(newline);
+    }
+    shown
 }
 
 /// `value`, which a source, an agent, or a remote chose, as a message shows
@@ -111,6 +137,19 @@ mod tests {
             let shown = chosen(format!("a{c}b")).to_string();
             assert_eq!(shown, format!("a\\u{{{:x}}}b", u32::from(c)));
         }
+    }
+
+    #[test]
+    fn what_follows_a_guest_s_output_is_reset_once_and_each_line_colored() {
+        let text = b"one\n\ntwo";
+        assert_eq!(after_guest(text, false), text);
+        assert_eq!(after_guest(b"", true), b"");
+        let colored = |line| format!("\x1b[38;2;255;255;255;48;2;0;0;0m{line}\x1b[0m");
+        let reset = "\x1b\\\x1b[?2026l\x1b7\x1b[?6l\x1b[r\x1b8\x1b[?7h\x1b[0;10m\x1b(B\x0f";
+        assert_eq!(
+            String::from_utf8(after_guest(text, true)).unwrap(),
+            format!("{reset}{}\n\n{}", colored("one"), colored("two"))
+        );
     }
 
     #[test]

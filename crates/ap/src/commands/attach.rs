@@ -76,11 +76,6 @@ const LEAVE_ALTERNATE: &[u8] = b"\x1b[?6l\x1b[?1049l";
 const MODES_OFF: &[u8] =
     b"\x1b[?1;9;1000;1002;1003;1004;1005;1006;1015;1016;1047;2004l\x1b>\x1b[?25h";
 
-/// Makes the whole screen the scroll region, and turns origin mode off. Each
-/// moves the cursor to the top, so this saves the cursor and restores it. If
-/// origin mode was on, that turns it on again.
-const REGION_OFF: &[u8] = b"\x1b7\x1b[?6l\x1b[r\x1b8";
-
 /// Turns origin mode off, and moves the cursor to the last row, because
 /// turning it off moves the cursor to the top, over what the harness drew.
 const ORIGIN_OFF: &[u8] = b"\x1b[?6l\x1b[999H";
@@ -282,7 +277,7 @@ fn put_back(drawn: Option<&Drawn>) {
         back.extend(LEAVE_ALTERNATE);
     }
     terminal.process(&back);
-    back.extend([MODES_OFF, KEYBOARD_OFF, REGION_OFF].concat());
+    back.extend([MODES_OFF, KEYBOARD_OFF, output::REGION_OFF.as_bytes()].concat());
     if has_origin_mode(terminal) {
         back.extend(ORIGIN_OFF);
     }

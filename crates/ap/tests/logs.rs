@@ -230,10 +230,8 @@ fn what_the_output_left_open_hides_no_decision_on_a_terminal() {
             decision(log);
         });
         let shown = scratch.logs_on_a_terminal(&run);
-        assert_eq!(
-            shown,
-            format!("{output}\x1b\\\x1b[?2026l\x1b[0;10m\x1b(B\x0f\r\n{decided}\r\n")
-        );
+        let line = drawn::in_exact_colors(decided);
+        assert_eq!(shown, format!("{output}{}\r\n{line}", drawn::RESET));
 
         // A pipe gets nothing more than the output and the decision.
         let piped = scratch.ap(&["logs", &run]);
@@ -243,7 +241,7 @@ fn what_the_output_left_open_hides_no_decision_on_a_terminal() {
     }
 }
 
-// spec(ap logs): On a terminal, it first ends and resets what the output left, as `ap run` does before it lists the hosts it blocked (see [Run](#run)).
+// spec(ap logs): There, the decisions are in the colors of that list.
 #[cfg(target_os = "linux")]
 #[test]
 fn the_output_s_colors_hide_no_decision_on_a_terminal() {

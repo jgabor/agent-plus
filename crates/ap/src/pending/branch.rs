@@ -605,15 +605,8 @@ fn read_beneath(dir: &Path, path: &str) -> io::Result<Option<Content>> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error),
     };
-    let name = CString::new(path).map_err(io::Error::other)?;
-    // With `O_PATH` and `O_NOFOLLOW`, a symlink at the end opens as itself.
-    let flags = O_PATH | libc::O_NOFOLLOW;
-    let fd = match openat2(dir.as_raw_fd(), &name, flags, BENEATH) {
-        Ok(fd) => fd,
-        Err(error) => match error.raw_os_error() {
-            Some(libc::ENOENT | libc::ENOTDIR | libc::ELOOP | libc::EXDEV) => return Ok(None),
-            _ => return Err(error),
-        },
+    let Some(fd) = open_in(&dir, path.as_bytes(), O_PATH)? else {
+        return Ok(None);
     };
     let metadata = File::from(fd.try_clone()?).metadata()?;
     if metadata.is_symlink() {

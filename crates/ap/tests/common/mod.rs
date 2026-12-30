@@ -574,7 +574,7 @@ pub fn waits_for_a_lock(pid: u32, on: Option<&Path>) -> bool {
 /// Writes `data` at `path` beneath `dir`, even where that is too long to open
 /// in one call. So each directory on the way is made around what it holds,
 /// from the last one up.
-fn write_deep(dir: &Path, path: &str, data: &[u8]) {
+pub fn write_deep(dir: &Path, path: &str, data: &[u8]) {
     let (inner, outer) = (dir.join(".inner"), dir.join(".outer"));
     fs::write(&inner, data).unwrap();
     let (first, below) = path.split_once('/').unwrap();

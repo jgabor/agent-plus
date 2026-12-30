@@ -2572,6 +2572,59 @@ fn a_run_that_made_no_commits_makes_no_branch() {
     }
 }
 
+/// From #3887: the agent's `HEAD` names a branch with a name too long for your
+/// host, so no file can hold it, or with a path too long to open in one call,
+/// and no file there. The branch has no commit yet, and what the agent wrote
+/// lands as the first one.
+// spec(SHARE): The files the agent wrote but didn't commit land as one last commit on the branch.
+#[test]
+fn a_head_that_names_a_branch_too_long_for_your_host_has_no_commit_yet() {
+    for (name, branch) in [
+        ("long-head-name", "b".repeat(300)),
+        ("long-head-path", vec!["b".repeat(200); 21].join("/")),
+    ] {
+        let repository = Repository::new(name, true, &[]);
+        let head = format!("ref: refs/heads/{branch}\n");
+        fs::write(repository.guest.join(".git/HEAD"), &head).unwrap();
+        write(&repository.pending, ".git/HEAD", 0o644, head.as_bytes());
+        write(&repository.pending, "a", 0o644, b"a\n");
+
+        let (output, times) = repository.apply_timed();
+
+        assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+        let tree = format!("{}^{{tree}}", repository.branch());
+        let tree = repo::run(repository.share(), &["rev-parse", &tree]);
+        let held = repo::run(repository.share(), &["ls-tree", "--name-only", &tree]);
+        assert_eq!(held, "a");
+        repository.assert_last_commit(&tree, times);
+    }
+}
+
+/// From #3887, from review: the agent's `HEAD` names a branch whose file has a
+/// path too long to open in one call.
+// spec(SHARE): When the share's root on your host holds a `.git` directory, the agent's commits, and the files it wrote but didn't commit, land as a new branch, `ap/<agent>/<run>`, imported as git objects and checked with `git fsck`.
+#[test]
+fn a_branch_with_a_path_too_long_for_one_call_is_imported() {
+    let repository = Repository::new("deep-branch", true, &[]);
+    let commit = repository.commit("README", "hello, world\n");
+    repository.land();
+    let branch = vec!["b".repeat(200); 21].join("/");
+    let head = format!("ref: refs/heads/{branch}\n");
+    write(&repository.pending, ".git/HEAD", 0o644, head.as_bytes());
+    let heads = repository.pending.join("tree/.git/refs/heads");
+    common::write_deep(&heads, &branch, format!("{commit}\n").as_bytes());
+    let file = format!("FILE \".git/refs/heads/{branch}\" 644");
+    record(&repository.pending, &file);
+
+    let output = repository.apply();
+
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(
+        repo::history(repository.share(), &repository.branch()),
+        repo::history(&repository.guest, "HEAD")
+    );
+}
+
 // spec(SHARE): Before the agent's objects or the branch move in, `ap apply` writes the objects to a quarantine directory and runs your host's `git fsck --strict` on them, against your repository.
 // spec(SHARE): It never runs `git` on anything else the agent wrote.
 // spec(SHARE): If the branch import fails, everything stays pending.

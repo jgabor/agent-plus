@@ -7444,18 +7444,19 @@ fn app_line(line: &[u8]) -> AppLine {
     }
 }
 
-/// The most that the host may hold while it reads a tool's answer: twice the
-/// longest answer, because a vector that grows can double, the longest
-/// message of the run, which is one of ACP's, and 2 MiB for the shorter one
-/// before it and for a part of the answer.
-const MAX_HELD: usize = 2 * guest::mcp::MAX_PNG + MAX_ACP + (2 << 20);
+/// The most that the host may hold while it reads what a guest answers a
+/// tool with: twice the longest answer, because a vector that grows can
+/// double, and 2 MiB for the message that it reads. An input can hold more.
+const MAX_HELD: usize = 2 * guest::mcp::MAX_PNG + (2 << 20);
+const _: () = assert!(MAX_HELD < MAX_WIRE);
 
 /// Reads `input`, as [`wire`] reads it, as what a guest answers an app's
-/// tool with: as the output of the run, in pieces of varying length, and as
-/// all that comes from the run. The host takes only what the tool asks for,
-/// within its limits, and holds no more than [`MAX_HELD`] meanwhile. Returns
-/// whether it takes a capture, a list of windows, a UI tree, a launch's
-/// window, and a change.
+/// tool with, which comes as the output of the run, in pieces of varying
+/// length. The host takes only what the tool asks for, within its limits,
+/// and holds no more than [`MAX_HELD`] meanwhile. Then reads it as all that
+/// comes from the run, whose messages the guest doesn't choose, so only the
+/// limits on what is taken hold. Returns whether either way takes a capture,
+/// a list of windows, a UI tree, a launch's window, and a change.
 fn answer_input(input: &str) -> [bool; 5] {
     let bytes = wire(input);
     let mut output = Vec::new();
@@ -7475,9 +7476,7 @@ fn answer_input(input: &str) -> [bool; 5] {
     ]
     .map(|tool| {
         let takes = |stream: &[u8]| {
-            let (answer, held) =
-                counting_alloc::peak(|| ap::app::read_answer(Pieces(stream), &tool));
-            assert!(held <= MAX_HELD, "{tool:?} held {held} bytes");
+            let answer = ap::app::read_answer(Pieces(stream), &tool);
             match (&tool, answer) {
                 (_, Err(_)) => return false,
                 (Tool::Compositor(ToCompositor::Capture(_)), Ok(Carried::Png(png))) => {
@@ -7495,8 +7494,9 @@ fn answer_input(input: &str) -> [bool; 5] {
             }
             true
         };
-        // Both are read, whatever the first gives.
-        takes(&output) | takes(&bytes)
+        let (took, held) = counting_alloc::peak(|| takes(&output));
+        assert!(held <= MAX_HELD, "{tool:?} held {held} bytes");
+        takes(&bytes) || took
     })
 }
 
@@ -11204,7 +11204,9 @@ fn run_all(targets: &[Target], seconds: u64, seed: u64) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::BufReader;
     use std::sync::atomic::{AtomicU64, Ordering};
+    use std::thread;
 
     const CLEAN: Target = Target {
         name: "clean",
@@ -11402,33 +11404,36 @@ mod tests {
     }
 
     #[test]
-    fn an_app_that_cancels_many_calls_leaves_no_file_open() {
-        let cancel =
-            r#"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":4}}"#;
-        // More calls than a process may have files open.
-        let input = format!("{}{cancel}\n", slow_call!().repeat(16)).repeat(512);
-        app_input(&input);
-    }
-
-    #[test]
-    fn the_run_s_longest_message_after_the_longest_png_is_within_the_limit() {
-        let mut answer = Vec::new();
-        let mut left = guest::mcp::MAX_PNG;
-        while left > 0 {
-            let part = left.min(MAX_BODY - 1);
-            FromCompositor::Png(vec![b' '; part])
-                .write(&mut answer)
-                .unwrap();
-            left -= part;
-        }
-        // The longest message that the run's output comes in is 1 MiB.
-        let mut sent = Vec::new();
-        for part in answer.rchunks(1 << 20).rev() {
-            ap::runs::send_to_exec(&mut sent, &FromRun::Stdout(part.to_vec())).unwrap();
-        }
-        ap::runs::send_to_exec(&mut sent, &FromRun::Acp(vec![0; MAX_ACP])).unwrap();
-        let sent: String = sent.into_iter().map(char::from).collect();
-        assert_eq!(answer_input(&sent), [false; 5]);
+    fn a_cancelled_launch_leaves_no_file_open() {
+        let waiting: Waiting = Mutex::new(Some(Vec::new()));
+        let open = || waiting.lock().unwrap().as_ref().map(Vec::len);
+        let left = OnceLock::new();
+        let (sent, mut app) = std::io::pipe().unwrap();
+        thread::scope(|scope| {
+            scope.spawn(|| {
+                ap::app::serve(
+                    BufReader::new(sent),
+                    std::io::sink(),
+                    &|call, tool| {
+                        hold_up(call, &waiting);
+                        left.set(open()).unwrap();
+                        carried_out(tool)
+                    },
+                    |error| panic!("{error}"),
+                );
+            });
+            app.write_all(slow_call!().as_bytes()).unwrap();
+            // The call is under way before the app cancels it.
+            while open() == Some(0) {
+                thread::yield_now();
+            }
+            app.write_all(
+                br#"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":4}}"#,
+            )
+            .unwrap();
+            drop(app);
+        });
+        assert_eq!(left.get(), Some(&Some(0)));
     }
 
     #[test]

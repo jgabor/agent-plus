@@ -31,6 +31,8 @@ use t1::scratch::{Run, Scratch, opened_once};
 use t1::started::{Started, descendants, stopped, wait_until};
 use t1::{guest_binary, os, reserve, running, server, sha256, upstream};
 
+#[path = "../../ap/tests/common/drawn.rs"]
+mod drawn;
 #[expect(dead_code, reason = "a push needs only some of this module")]
 #[path = "../../ap/tests/common/git_server.rs"]
 mod git_server;
@@ -1871,8 +1873,9 @@ fn an_interactive_run_shows_all_of_the_grant_that_a_called_run_asks_for() {
     assert_eq!(run.exit_status().code(), Some(STATUS));
     let screen = run.wait_for("or start the agent yourself with `ap run helper`");
     assert!(!screen.contains("[y/N]"), "{screen:?}");
-    let denied = "\nap: denied what agent helper asked in run ";
-    assert!(screen.contains(denied), "{screen:?}");
+    let denied = "ap: denied what agent helper asked in run ";
+    let denied = format!("\n{}{denied}", drawn::LINE);
+    assert!(screen.contains(&denied), "{screen:?}");
 
     // On 24 lines, the screen shows the whole grant, and a yes approves it.
     let mut run = Interactive::start(&scratch, &["boss"], size(24, 80));
@@ -1910,17 +1913,73 @@ fn what_the_guest_left_open_hides_no_blocked_host_on_a_terminal() {
     run.wait_for(left);
     run.type_line("exit");
     assert_eq!(run.exit_status().code(), Some(STATUS));
-    let list = "ap: NETWORK blocked 1 host. The rule beside each would allow it:\r\n  \
-                blocked.example  NETWORK +blocked.example\r\n";
-    let screen = run.wait_for(list);
+    let list = blocks("blocked.example");
+    let screen = run.wait_for(&list);
     let (_, after) = screen.split_once(left).unwrap();
-    let (guest, _) = after.split_once(list).unwrap();
-    let guest = guest.strip_suffix("\x1b\\\x1b[?2026l\x1b[0;10m\x1b(B\x0f");
+    let (guest, _) = after.split_once(&list).unwrap();
+    let guest = guest.strip_suffix(drawn::RESET);
     // Nothing before that ends the title.
     assert!(
         guest.is_some_and(|guest| !guest.contains("\x1b\\")),
         "{screen:?}"
     );
+}
+
+// spec(Run): It also resets the scroll region, turns on autowrap, and clears the screen after the cursor, and the list is white on black, in exact colors that the guest can't change.
+#[test]
+fn the_guest_s_colors_hide_no_blocked_host_on_a_terminal() {
+    hides_no_blocked_host("blocked-colors", drawn::ONE_COLOR);
+}
+
+// spec(Run): It also resets the scroll region, turns on autowrap, and clears the screen after the cursor, and the list is white on black, in exact colors that the guest can't change.
+#[test]
+fn the_guest_s_scroll_region_hides_no_blocked_host_on_a_terminal() {
+    hides_no_blocked_host("blocked-region", drawn::TWO_ROWS);
+}
+
+// spec(Run): It also resets the scroll region, turns on autowrap, and clears the screen after the cursor, and the list is white on black, in exact colors that the guest can't change.
+#[test]
+fn the_guest_s_autowrap_mode_hides_no_blocked_host_on_a_terminal() {
+    hides_no_blocked_host("blocked-autowrap", drawn::NO_WRAP);
+}
+
+/// Fails if a guest that writes `set` hides any of the hosts that `ap run`
+/// says it blocked.
+#[track_caller]
+fn hides_no_blocked_host(test: &str, set: &str) {
+    let scratch = scratch(test);
+    scratch.build("notes", &fake(""));
+    let screen = size(24, 80);
+    let mut run = Interactive::start(&scratch, &["notes"], screen);
+    run.wait_for_report();
+    // Each line of the list is wider than the terminal, and there are more
+    // than the scroll region has rows.
+    let hosts: Vec<String> = (0..5)
+        .map(|host| format!("blocked{host}.{}.example", "x".repeat(40)))
+        .collect();
+    let connect = "for host; do (exec 3<>/dev/tcp/$host/443); done; true";
+    let mut connecting = vec!["bash", "-c", connect, "bash"];
+    connecting.extend(hosts.iter().map(String::as_str));
+    let connected = scratch.exec(&only_run(&scratch), &connecting, b"");
+    assert_eq!(connected.status.code(), Some(0), "{connected:?}");
+
+    run.type_line(set);
+    run.wait_for(&format!("typed {set}"));
+    run.type_line("exit");
+    assert_eq!(run.exit_status().code(), Some(STATUS));
+    let shown = run.wait_for(&format!("  NETWORK +{}", hosts[4]));
+    let says = "ap: NETWORK blocked 5 hosts. The rule beside each would allow it:";
+    let mut lines = vec![says.to_owned()];
+    lines.extend((hosts.iter()).map(|host| format!("  {host}  NETWORK +{host}")));
+    drawn::shows_in_exact_colors(&shown, screen, &lines);
+}
+
+/// What a run writes to a terminal once it has blocked only `host`.
+fn blocks(host: &str) -> String {
+    let says = "ap: NETWORK blocked 1 host. The rule beside each would allow it:";
+    [says.to_owned(), format!("  {host}  NETWORK +{host}")]
+        .map(|line| drawn::in_exact_colors(&line))
+        .concat()
 }
 
 /// An MCP server that writes a line to standard error, in red, and opens a
@@ -1980,6 +2039,7 @@ fn shows_none(screen: &str) {
 // spec(Agents calling agents): When the first run is an interactive `ap run`, what its called runs write to standard error, such as their harnesses' errors and the hosts that their `NETWORK` blocked, waits until the first run has ended and your terminal's modes are put back.
 // spec(Agents calling agents): So does what `ap` warns of as it answers a call.
 // spec(Agents calling agents): All of it then shows on standard error, escaped as approval prompts are, after the hosts that the first run's `NETWORK` blocked and a line that says it was held back.
+// spec(Agents calling agents): There, all of it is in the colors of those hosts.
 #[test]
 fn what_a_called_run_writes_shows_once_an_interactive_run_has_ended() {
     let scratch = scratch("called-output");
@@ -1987,25 +2047,22 @@ fn what_a_called_run_writes_shows_once_an_interactive_run_has_ended() {
     run.type_line("exit");
     assert_eq!(run.exit_status().code(), Some(STATUS));
     // In raw mode, a line would end with no carriage return.
-    let blocked = |host: &str| {
-        format!(
-            "ap: NETWORK blocked 1 host. The rule beside each would allow it:\r\n  \
-             {host}  NETWORK +{host}\r\n"
-        )
-    };
-    let held = format!("\\u{{1b}}[31mloud\r\n{}", blocked("blocked.example"));
+    let loud = drawn::in_exact_colors("\\u{1b}[31mloud");
+    let held = format!("{loud}{}", blocks("blocked.example"));
     let screen = run.wait_for(&held);
-    let says = "ap: held back while the agent had your terminal:\r\n";
+    let says = drawn::in_exact_colors("ap: held back while the agent had your terminal:");
     let (before, after) = screen
-        .split_once(says)
+        .split_once(&says)
         .unwrap_or_else(|| panic!("{screen:?}"));
     shows_none(before);
-    assert!(before.ends_with(&blocked("own.example")), "{screen:?}");
+    assert!(before.ends_with(&blocks("own.example")), "{screen:?}");
     let warned = after.strip_suffix(&held);
     let warned = warned.unwrap_or_else(|| panic!("{screen:?}"));
-    assert!(warned.starts_with("ap: warning: "), "{screen:?}");
-    assert!(warned.contains("broken"), "{screen:?}");
-    assert!(warned.ends_with("\r\n"), "{screen:?}");
+    let warning = warned.find("ap: warning: ").map(|at| &warned[at..]);
+    let warning = warning.and_then(|warning| warning.strip_suffix("\x1b[0m\r\n"));
+    let warning = warning.unwrap_or_else(|| panic!("{screen:?}"));
+    assert!(warning.contains("broken"), "{screen:?}");
+    assert_eq!(warned, drawn::in_exact_colors(warning), "{screen:?}");
 }
 
 // spec(Agents calling agents): When a signal ends the first run, none of it shows.

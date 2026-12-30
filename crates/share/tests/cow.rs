@@ -1701,6 +1701,28 @@ fn the_captured_refs_are_synced_before_the_first_fsync_is_answered() {
     assert_eq!(log.take(), ["sync tree/z", "sync tree", "sync records"]);
 }
 
+/// From #3992: your `HEAD` names a branch with a name too long for your host,
+/// or with a path too long to open in one call, and no file there. The branch
+/// has no commit yet.
+// spec(SHARE): The exception is the `.git` directory at the root of a copy-on-write share: everything in it except objects is captured when the run starts, so commits you make during the run don't move `HEAD` under the agent.
+#[test]
+fn a_head_that_names_a_branch_too_long_for_your_host_is_captured_with_no_commit() {
+    let host = Tree::new("cow-long-head");
+    fs::create_dir_all(host.root.join(".git/refs/heads")).unwrap();
+    for (name, branch) in [
+        ("name", "b".repeat(300)),
+        ("path", vec!["b".repeat(200); 21].join("/")),
+    ] {
+        let head = format!("ref: refs/heads/{branch}\n");
+        fs::write(host.root.join(".git/HEAD"), head).unwrap();
+        let pending = host.base.join(name);
+
+        drop(Guest::cow(&host.root, &pending));
+
+        assert_eq!(fs::read(pending.join("head")).unwrap(), b"none\n", "{name}");
+    }
+}
+
 // The agent syncs nothing here, or nothing more, so a power loss after the
 // run would lose what the server didn't sync once the VMM hung up.
 // spec(SHARE): It also writes the list of the agent's changes there, deletions and renames included, so that `ap diff` still shows them after a power loss.

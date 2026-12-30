@@ -50,12 +50,16 @@ fi
 
 # Every file and directory in the store, with what a write would change.
 snapshot() {
-  find "$store" -exec stat -c '%n %i %s %y' {} + | sort
+  if stat -c '%n %i %s %y' "$store" >/dev/null 2>&1; then
+    find "$store" -exec stat -c '%n %i %s %y' {} + | sort
+  else
+    find "$store" -exec stat -f '%N %i %z %Fm' {} + | sort
+  fi
 }
 
 snapshot >before
 ap build --approve=grants notes >second
-if [ "$(grep -c '^hit ' second)" -ne 5 ] || grep -q '^built \|^fetched ' second; then
+if [ "$(grep -c '^hit ' second)" -ne 5 ] || grep -Eq '^built |^fetched ' second; then
   echo "a rebuild with nothing changed wasn't a hit for every layer:" >&2
   cat second >&2
   exit 1
@@ -69,7 +73,7 @@ fi
 
 echo "two" >notes/data
 ap build --approve=grants notes >third
-if [ "$(grep -c '^built \|^fetched ' third)" -ne 1 ] ||
+if [ "$(grep -Ec '^built |^fetched ' third)" -ne 1 ] ||
   ! grep -q '^built ADD ./data$' third; then
   echo "changing one added file didn't rebuild only its layer:" >&2
   cat third >&2

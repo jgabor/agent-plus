@@ -76,7 +76,7 @@ echo "NETWORK +crates.io" >>notes/Agentfile
 build_fails notes
 says "ap: notes/Agentfile asks for more than you approved:"
 says "  NETWORK +crates.io"
-if grep -q 'PATH\|github' err; then
+if grep -Eq 'PATH|github' err; then
   echo "a wider grant listed more than what changed:" >&2
   cat err >&2
   exit 1

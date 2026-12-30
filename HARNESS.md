@@ -187,9 +187,16 @@ fn missing_src_fails() { /* ... */ }
 **Score:** passing steps divided by all steps.
 
 A step is a script that drives an installed release binary in a clean
-environment. The binary is statically linked for
-`x86_64-unknown-linux-musl`, so the same file can run as the guest's `/init`.
-A step counts only if every step in its `needs` also passes.
+environment. On Linux, `ap` and the fakes are statically linked for
+`x86_64-unknown-linux-musl`, so the same `ap` runs as the guest's `/init`. On
+macOS on Apple Silicon, `cargo xtask journey` builds and packs the guest's `ap`
+for `aarch64-unknown-linux-musl` with `--release --locked` and `CC=false` /
+`CXX=false`, builds the host `ap` for release with `AP_GUEST` pointing to that
+packed file and `CC=false` / `CXX=false`, and signs the host `ap` ad hoc with
+`crates/ap/ap.entitlements` when that file exists. It builds `fake-harness`
+statically for `aarch64-unknown-linux-musl`, and builds `fake-upstream` and
+`fake-client` for the host. A step counts only if every step in its `needs`
+also passes.
 
 A step marked `spend` makes a real model call. The merge sequence leaves it,
 and any step that needs it, out of the run and the score. The nightly job runs

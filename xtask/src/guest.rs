@@ -2,15 +2,15 @@
 //! so its init can't be the Mac's own file. The Mac's build reads the file
 //! that `AP_GUEST` names, so it needs no build script.
 
+use crate::Problem;
 use crate::workspace::{self, Package, no_cargo};
-use crate::{Problem, lock};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 /// The target of a Mac's guest, which has the Mac's own architecture.
-const TARGET: &str = "aarch64-unknown-linux-musl";
+pub const TARGET: &str = "aarch64-unknown-linux-musl";
 /// Names the packed guest to the Mac's build. `.cargo/config.toml` names an
 /// empty one, for a build that isn't given this.
 pub const VARIABLE: &str = "AP_GUEST";
@@ -72,30 +72,42 @@ fn named<'a>(arguments: &[&'a str]) -> Vec<&'a str> {
 
 /// Builds the guest's `ap` for `command`, which builds the Mac's, and packs
 /// it. Returns the packed file, or `None` if it doesn't compile.
-pub fn build(root: &Path, command: &[&str]) -> Result<Option<PathBuf>, Problem> {
-    let target = lock::target(root);
+pub fn build(root: &Path, target: &Path, command: &[&str]) -> Result<Option<PathBuf>, Problem> {
     let passed: Vec<&str> = own(command)
         .iter()
         .copied()
         .filter(|argument| PASSED.contains(argument))
         .collect();
-    let status = Command::new("cargo")
+    build_packed(root, target, &passed, false)
+}
+
+/// Builds the guest's `ap` into `target` with `flags` and packs it beside
+/// itself. Sets `CC=false` and `CXX=false` when `no_c` is true. Returns
+/// `None` if it doesn't compile.
+pub fn build_packed(
+    root: &Path,
+    target: &Path,
+    flags: &[&str],
+    no_c: bool,
+) -> Result<Option<PathBuf>, Problem> {
+    let mut cargo = Command::new("cargo");
+    cargo
         .args(["build", "--package", "ap", "--bin", "ap"])
         .args(["--target", TARGET])
-        .args(&passed)
+        .args(flags)
         .arg("--target-dir")
-        .arg(&target)
+        .arg(target)
         .current_dir(root)
         .stdin(Stdio::null())
-        .stdout(Stdio::from(io::stderr()))
-        .status()
-        .map_err(no_cargo)?;
+        .stdout(Stdio::from(io::stderr()));
+    if no_c {
+        cargo.env("CC", "false").env("CXX", "false");
+    }
+    let status = cargo.status().map_err(no_cargo)?;
     if !status.success() {
         return Ok(None);
     }
-    let release = passed
-        .iter()
-        .any(|flag| matches!(*flag, "--release" | "-r"));
+    let release = flags.iter().any(|flag| matches!(*flag, "--release" | "-r"));
     let profile = if release { "release" } else { "debug" };
     pack(&target.join(TARGET).join(profile).join("ap")).map(Some)
 }

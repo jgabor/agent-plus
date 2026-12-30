@@ -3,15 +3,6 @@
 //! Its tests read the whole tree, because they run `xtask`, cargo, and git
 //! on it.
 
-#![cfg_attr(
-    not(target_os = "linux"),
-    expect(
-        dead_code,
-        unused_imports,
-        reason = "the tests that use them need Linux"
-    )
-)]
-
 use std::fs;
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
@@ -29,7 +20,7 @@ const HANGS: &str =
     "#!/bin/sh\necho the step started >&2\n(sleep 120; echo the step survived >&2) &\nsleep 121\n";
 /// As `HANGS`, but it also leaves running a group of its own, as GNU
 /// `timeout` makes one, which writes to the output if it outlives the step.
-const HANGS_IN_TWO_GROUPS: &str = "#!/bin/sh\necho the step started >&2\n(sleep 120; echo the step survived >&2) &\ntimeout 130 sh -c 'sleep 122; echo its timeout survived >&2' &\nsleep 121\n";
+const HANGS_IN_TWO_GROUPS: &str = "#!/bin/sh\necho the step started >&2\n(sleep 120; echo the step survived >&2) &\nif command -v timeout >/dev/null; then\n  timeout 130 sh -c 'sleep 122; echo its timeout survived >&2' &\nelse\n  /bin/bash -c 'set -m; sh -c \"sleep 122; echo its timeout survived >&2\" & wait' &\nfi\nsleep 121\n";
 /// Replaces the limit on how long a step may run.
 const STEP_SECONDS: &str = "XTASK_JOURNEY_STEP_SECONDS";
 /// The milestone that every step from `step` is in.
@@ -100,7 +91,6 @@ fn assert_journey(root: &Path, expected: &str) {
     assert_eq!(stdout(&output), expected, "{}", stderr(&output));
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn a_passing_step_counts() {
     let root = workspace(
@@ -111,7 +101,6 @@ fn a_passing_step_counts() {
     assert_journey(&root, "pass step 1\njourney 1 of 1\n");
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn a_step_finds_the_fake_harness_beside_ap() {
     let manifest = common::manifest("fake-harness");
@@ -128,9 +117,39 @@ fn a_step_finds_the_fake_harness_beside_ap() {
         ],
     );
     assert_journey(&root, "pass step 1\njourney 1 of 1\n");
+    let installed = fs::read(root.join("target/journey/bin/fake-harness")).unwrap();
+    assert!(!has_interpreter(&installed));
+    let expected_machine: u16 = if cfg!(target_os = "macos") { 183 } else { 62 };
+    assert_eq!(installed[18..20], expected_machine.to_le_bytes());
 }
 
-#[cfg(target_os = "linux")]
+#[test]
+fn host_fakes_run_beside_ap() {
+    let upstream = common::manifest("fake-upstream");
+    let client = common::manifest("fake-client");
+    let root = workspace(
+        "host-fakes",
+        &step(1, "", "harness/journey/one.sh"),
+        &[
+            ("crates/fake-upstream/Cargo.toml", &upstream),
+            (
+                "crates/fake-upstream/src/main.rs",
+                "fn main() {\n    println!(\"upstream ok\");\n}\n",
+            ),
+            ("crates/fake-client/Cargo.toml", &client),
+            (
+                "crates/fake-client/src/main.rs",
+                "fn main() {\n    println!(\"client ok\");\n}\n",
+            ),
+            (
+                "harness/journey/one.sh",
+                "#!/bin/sh\nset -eu\n[ \"$(fake-upstream)\" = \"upstream ok\" ]\n[ \"$(fake-client)\" = \"client ok\" ]\n",
+            ),
+        ],
+    );
+    assert_journey(&root, "pass step 1\njourney 1 of 1\n");
+}
+
 #[test]
 fn a_failing_step_does_not_count() {
     let root = workspace(
@@ -141,7 +160,6 @@ fn a_failing_step_does_not_count() {
     assert_journey(&root, "fail step 1\njourney 0 of 1\n");
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn a_step_with_no_script_yet_fails() {
     let root = workspace("no-script", &step(1, "", "harness/journey/one.sh"), &[]);
@@ -150,7 +168,6 @@ fn a_step_with_no_script_yet_fails() {
     assert!(stderr(&output).contains("one.sh"), "{}", stderr(&output));
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn a_step_is_skipped_unless_every_need_passes() {
     let toml = format!(
@@ -173,7 +190,6 @@ fn a_step_is_skipped_unless_every_need_passes() {
     );
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn a_spend_step_and_what_needs_it_do_not_run() {
     let toml = format!(
@@ -192,7 +208,6 @@ fn a_spend_step_and_what_needs_it_do_not_run() {
     assert!(!root.join("target/journey/ran").exists());
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn a_step_naming_a_floor_fails_while_its_check_does_not_exist() {
     let toml = "[[step]]\nid = 1\nname = \"s\"\nmilestone = \"m\"\nneeds = []\nscript = \"harness/journey/one.sh\"\nfloor = \"floor_guest_host\"\n";
@@ -206,7 +221,6 @@ fn a_step_naming_a_floor_fails_while_its_check_does_not_exist() {
     );
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn a_step_naming_a_floor_passes_once_its_check_exists() {
     let toml = "[[step]]\nid = 1\nname = \"s\"\nmilestone = \"m\"\nneeds = []\nscript = \"harness/journey/one.sh\"\nfloor = \"floor_guest_host\"\n";
@@ -226,7 +240,6 @@ fn a_step_naming_a_floor_passes_once_its_check_exists() {
     assert_journey(&root, "pass step 1\njourney 1 of 1\n");
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn a_step_that_runs_past_its_limit_fails_and_the_journey_goes_on() {
     let toml = format!(
@@ -265,7 +278,6 @@ fn a_step_that_runs_past_its_limit_fails_and_the_journey_goes_on() {
     assert!(!stderr.contains("survived\n"), "{stderr}");
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn a_step_stops_when_the_journey_dies() {
     let root = workspace(
@@ -294,7 +306,6 @@ fn a_step_stops_when_the_journey_dies() {
 /// before its watcher starts can't be forced from outside. This is the order
 /// that rules it out: its first line finds that the step's group already has
 /// its watcher, which leads it.
-#[cfg(target_os = "linux")]
 #[test]
 fn a_step_starts_once_its_watcher_runs() {
     let script = "#!/bin/sh\nps -o args= -p $(ps -o pgid= -p $$) >&2\n";
@@ -306,10 +317,14 @@ fn a_step_starts_once_its_watcher_runs() {
     let output = journey(&root);
     let stderr = stderr(&output);
     assert_eq!(stdout(&output), "pass step 1\njourney 1 of 1\n", "{stderr}");
-    assert!(stderr.contains("read _; env kill -KILL"), "{stderr}");
+    let expected = if cfg!(target_os = "macos") {
+        "read _; set -m;"
+    } else {
+        "read _; env kill -KILL"
+    };
+    assert!(stderr.contains(expected), "{stderr}");
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn a_step_runs_the_installed_release_binary() {
     let script = "#!/bin/sh\n[ \"$(ap)\" = \"ap test\" ] || exit 1\ncase \"$(command -v ap)\" in */target/journey/bin/ap) ;; *) exit 1 ;; esac\n";
@@ -321,7 +336,6 @@ fn a_step_runs_the_installed_release_binary() {
     assert_journey(&root, "pass step 1\njourney 1 of 1\n");
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn a_step_gets_a_clean_environment() {
     let script = "#!/bin/sh\n[ -z \"${JOURNEY_LEAK:-}\" ] || exit 1\ncase \"$HOME\" in */target/journey/*) ;; *) exit 1 ;; esac\n[ -d \"$HOME\" ] || exit 1\n[ -z \"$(ls -A \"$PWD\")\" ] || exit 1\n";
@@ -335,7 +349,6 @@ fn a_step_gets_a_clean_environment() {
 
 // Only step 29 runs cargo on your host. The one it gets is a toolchain's own,
 // because rustup's finds no toolchain in the step's new home.
-#[cfg(target_os = "linux")]
 #[test]
 fn only_step_29_gets_the_cargo_that_runs_xtask() {
     let without = "#!/bin/sh\n[ -z \"${CARGO-}\" ]\n";
@@ -355,7 +368,6 @@ fn only_step_29_gets_the_cargo_that_runs_xtask() {
     assert_journey(&root, "pass step 1\npass step 29\njourney 2 of 2\n");
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn each_run_starts_clean() {
     let script =
@@ -369,7 +381,6 @@ fn each_run_starts_clean() {
     assert_journey(&root, "pass step 1\njourney 1 of 1\n");
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn steps_share_a_download_cache_and_each_starts_with_an_empty_store() {
     // The first step downloads into the cache and fills its store. The second
@@ -452,6 +463,7 @@ fn guest_workspace(
 ) -> PathBuf {
     let base_pin =
         format!("version = \"1\"\nurl = \"https://example.com/os\"\nsha256 = \"{OS_DIGEST}\"\n");
+    let kernel_pin = format!("{base_pin}\n[arm64]\n{base_pin}");
     let os_pin = format!("{base_pin}{extra_os_pins}");
     let script = format!(
         "#!/bin/sh\nset -eu\n\
@@ -463,12 +475,13 @@ fn guest_workspace(
          desktop={DESKTOP_DIGEST}\n\
          compositor={COMPOSITOR_DIGEST}\n\
          stale={STALE_DIGEST}\n\
+         ino() {{ stat -c '%i' \"$1\" 2>/dev/null || stat -f '%i' \"$1\"; }}\n\
          seeded() {{\n\
            d=$1; body=$2\n\
            [ \"$(cat \"$store/plain-layers/$d\")\" = \"$body\" ]\n\
            [ \"$(cat \"$store/zstd-layers/$d\")\" = frame ]\n\
-           [ \"$(stat -c '%i' \"$store/plain-layers/$d\")\" = \"$(stat -c '%i' \"$guest/os-$d/plain-layers/$d\")\" ]\n\
-           [ \"$(stat -c '%i' \"$store/zstd-layers/$d\")\" = \"$(stat -c '%i' \"$guest/os-$d/zstd-layers/$d\")\" ]\n\
+           [ \"$(ino \"$store/plain-layers/$d\")\" = \"$(ino \"$guest/os-$d/plain-layers/$d\")\" ]\n\
+           [ \"$(ino \"$store/zstd-layers/$d\")\" = \"$(ino \"$guest/os-$d/zstd-layers/$d\")\" ]\n\
          }}\n\
          absent() {{\n\
            d=$1\n\
@@ -485,7 +498,7 @@ fn guest_workspace(
     owned.extend(upper_files.iter().cloned());
     let mut files: Vec<(&str, &str)> = vec![
         ("guest/os/pin.toml", os_pin.as_str()),
-        ("guest/kernel/pin.toml", base_pin.as_str()),
+        ("guest/kernel/pin.toml", kernel_pin.as_str()),
         ("harness/journey/os.sh", script.as_str()),
     ];
     for (path, content) in &owned {
@@ -525,25 +538,36 @@ fn upper_os_workspace(
 }
 
 /// Installs a `sha256sum` wrapper under `root/tools` that appends its arguments
-/// to a log file before delegating to the real `sha256sum`.
+/// to a log file before delegating to the real `sha256sum` (or `shasum -a 256`
+/// on macOS when `sha256sum` is absent).
 fn sha256sum_logger(root: &Path) -> (std::ffi::OsString, PathBuf) {
-    let real_sha256sum = std::env::split_paths(&std::env::var_os("PATH").expect("PATH is set"))
+    let path_dirs: Vec<PathBuf> =
+        std::env::split_paths(&std::env::var_os("PATH").expect("PATH is set")).collect();
+    let delegate = if let Some(real) = path_dirs
+        .iter()
         .map(|dir| dir.join("sha256sum"))
         .find(|path| path.is_file())
-        .expect("sha256sum is on PATH");
+    {
+        format!("exec '{}' \"$@\"", real.display())
+    } else {
+        let shasum = path_dirs
+            .iter()
+            .map(|dir| dir.join("shasum"))
+            .find(|path| path.is_file())
+            .expect("sha256sum or shasum is on PATH");
+        format!("exec '{}' -a 256 \"$@\"", shasum.display())
+    };
     let tools = root.join("tools");
     fs::create_dir_all(&tools).unwrap();
     let log = root.join("sha256sum.log");
     let wrapper = format!(
-        "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\nexec '{}' \"$@\"\n",
-        log.display(),
-        real_sha256sum.display()
+        "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\n{delegate}\n",
+        log.display()
     );
     common::write_tool(&tools.join("sha256sum"), &wrapper);
     (common::path(&[&tools]), log)
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn every_step_but_the_fifth_starts_with_the_os_layer_from_the_tree() {
     // Step 5 proves that `ap build` fetches the layer, so its store starts
@@ -561,7 +585,6 @@ fn every_step_but_the_fifth_starts_with_the_os_layer_from_the_tree() {
     assert_eq!(fs::read_to_string(tree).unwrap(), "os\n");
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn each_step_starts_with_an_empty_store_when_the_tree_holds_no_os_layer() {
     let root = os_workspace("no-os", None, "[ ! -e \"$store\" ]\n");
@@ -571,7 +594,6 @@ fn each_step_starts_with_an_empty_store_when_the_tree_holds_no_os_layer() {
     );
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn a_copy_of_the_os_layer_that_does_not_match_its_pin_is_not_used() {
     let root = os_workspace("wrong-os", Some("other\n"), "[ ! -e \"$store\" ]\n");
@@ -581,7 +603,6 @@ fn a_copy_of_the_os_layer_that_does_not_match_its_pin_is_not_used() {
     );
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn upper_os_layers_are_hard_linked_when_the_walk_includes_step_16() {
     let upper = all_upper_os_seeds();
@@ -600,7 +621,7 @@ else
   seeded \"$desktop\" desktop
   seeded \"$compositor\" compositor
   [ \"$(cat \"$store/layers/$minimal\")\" = os ]
-  [ \"$(stat -c '%i' \"$store/layers/$minimal\")\" = \"$(stat -c '%i' \"$guest/vmlinux\")\" ]
+  [ \"$(ino \"$store/layers/$minimal\")\" = \"$(ino \"$guest/vmlinux\")\" ]
 fi
 ";
     let root = upper_os_workspace("upper-valid", &steps, &upper, script);
@@ -613,7 +634,6 @@ fi
     assert_eq!(stdout(&output), "pass step 1\npass step 5\npass step 16\n");
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn a_walk_without_upper_os_steps_skips_hashing_and_seeding_upper_layers() {
     let upper = all_upper_os_seeds();
@@ -650,7 +670,6 @@ absent \"$compositor\"
     }
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn a_walk_with_step_16_hashes_each_upper_os_layer_once() {
     let upper = all_upper_os_seeds();
@@ -691,7 +710,6 @@ fi
     }
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn partial_upper_os_layer_copies_are_omitted_while_complete_ones_are_seeded() {
     // `standard` lacks its zstd frame, `desktop` lacks its plain copy, and
@@ -723,7 +741,6 @@ fi
     assert_journey(&root, "pass step 5\npass step 16\njourney 2 of 2\n");
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn stale_and_corrupt_upper_os_layer_copies_are_not_used() {
     // `standard` has corrupt plain bytes, `desktop` has only a stale digest
@@ -760,7 +777,6 @@ fi
     assert_journey(&root, "pass step 5\npass step 16\njourney 2 of 2\n");
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn absent_upper_os_layer_copies_leave_step_16_with_only_minimal_and_kernel() {
     let steps = format!(
@@ -821,7 +837,6 @@ fn harness_workspace(
     root
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn pinned_harnesses_from_the_shared_store_are_seeded_into_the_journey_cache() {
     let pins = format!(
@@ -861,7 +876,6 @@ fn pinned_harnesses_from_the_shared_store_are_seeded_into_the_journey_cache() {
     }
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn corrupt_and_missing_shared_harness_entries_are_omitted_while_valid_ones_are_seeded() {
     let pins = format!(
@@ -913,7 +927,6 @@ fn corrupt_and_missing_shared_harness_entries_are_omitted_while_valid_ones_are_s
     assert!(!err.contains(CODEX_HOST_DIGEST), "{err}");
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn missing_shared_harness_store_leaves_the_journey_cache_empty() {
     let pins = format!("HARNESS claude 2.0.0 {CLAUDE_DIGEST}\n");
@@ -936,7 +949,6 @@ fn missing_shared_harness_store_leaves_the_journey_cache_empty() {
     assert!(!err.contains("harness:"), "{err}");
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn steps_run_in_id_order() {
     let toml = format!(
@@ -965,7 +977,6 @@ fn marked(root: &Path) -> Vec<String> {
     ran
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn a_named_step_runs_with_the_steps_it_needs_and_no_other() {
     let toml = format!(
@@ -988,7 +999,6 @@ fn a_named_step_runs_with_the_steps_it_needs_and_no_other() {
     assert_eq!(marked(&root), ["step-1", "step-2", "step-4"]);
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn a_named_step_that_fails_exits_1() {
     let toml = format!(
@@ -1010,7 +1020,6 @@ fn a_named_step_that_fails_exits_1() {
     assert_eq!(marked(&root), ["step-1"]);
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn a_named_step_whose_need_fails_is_skipped_and_exits_1() {
     let toml = format!(
@@ -1032,7 +1041,6 @@ fn a_named_step_whose_need_fails_is_skipped_and_exits_1() {
     assert!(marked(&root).is_empty());
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn a_named_step_that_spends_is_skipped_and_exits_1() {
     let toml = format!(
@@ -1046,6 +1054,25 @@ fn a_named_step_that_spends_is_skipped_and_exits_1() {
     assert_eq!(marked(&root), ["step-1"]);
 }
 
+/// Asserts that no cargo target or journey install directory exists under
+/// `root/target` (leaving `target/xtask`, which holds the lock when the
+/// workspace has no `.git`).
+#[track_caller]
+fn assert_nothing_built(root: &Path) {
+    let target = root.join("target");
+    if !target.exists() {
+        return;
+    }
+    let entries: Vec<String> = fs::read_dir(&target)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    assert!(
+        entries.iter().all(|name| name == "xtask"),
+        "expected nothing built under target/, found {entries:?}"
+    );
+}
+
 #[test]
 fn a_named_step_that_does_not_exist_is_a_problem_before_anything_builds() {
     let root = workspace(
@@ -1056,7 +1083,7 @@ fn a_named_step_that_does_not_exist_is_a_problem_before_anything_builds() {
     let output = journey_with(&root, &["7"]);
     assert_eq!(output.status.code(), Some(2), "{}", stdout(&output));
     assert!(stderr(&output).contains("step 7"), "{}", stderr(&output));
-    assert!(!root.join("target/x86_64-unknown-linux-musl").exists());
+    assert_nothing_built(&root);
 }
 
 #[test]
@@ -1110,10 +1137,7 @@ fn a_journey_takes_only_a_step_id() {
     for args in [&["--nope"][..], &["1", "2"]] {
         let output = journey_with(&root, args);
         assert_eq!(output.status.code(), Some(2), "{args:?}");
-        assert!(
-            !root.join("target/x86_64-unknown-linux-musl").exists(),
-            "{args:?}"
-        );
+        assert_nothing_built(&root);
     }
 }
 
@@ -1172,7 +1196,6 @@ fn a_mistyped_floor_is_a_problem() {
     assert!(stderr(&output).contains("floor"), "{}", stderr(&output));
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn a_comment_is_not_a_floor_check() {
     let toml = "[[step]]\nid = 1\nname = \"s\"\nmilestone = \"m\"\nneeds = []\nscript = \"harness/journey/one.sh\"\nfloor = \"floor_guest_host\"\n";
@@ -1210,7 +1233,6 @@ fn assert_problem(name: &str, toml: &str, word: &str) {
     assert!(stderr(&output).contains(word), "{}", stderr(&output));
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn steps_in_several_milestones_run() {
     let toml = format!(
@@ -1405,7 +1427,59 @@ fn the_installed_binary_is_statically_linked() {
     assert!(!has_interpreter(&installed));
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(target_os = "macos")]
+#[test]
+fn on_macos_ap_embeds_the_guest_and_is_signed_with_entitlements() {
+    const EM_AARCH64: u16 = 183;
+    let ap_src = "#[cfg(target_os = \"macos\")]\n\
+        static GUEST: &[u8] = include_bytes!(env!(\"AP_GUEST\"));\n\
+        #[cfg(not(target_os = \"macos\"))]\n\
+        static GUEST: &[u8] = b\"\";\n\
+        fn main() {\n\
+            std::io::Write::write_all(&mut std::io::stdout(), GUEST).unwrap();\n\
+        }\n";
+    let entitlements = fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../crates/ap/ap.entitlements"),
+    )
+    .unwrap();
+    let root = workspace(
+        "macos-guest-signed",
+        &step(1, "", "harness/journey/one.sh"),
+        &[
+            ("crates/ap/src/main.rs", ap_src),
+            ("crates/ap/ap.entitlements", &entitlements),
+            (
+                "harness/journey/one.sh",
+                "#!/bin/sh\nap >\"$HOME/guest.gz\"\n",
+            ),
+        ],
+    );
+    assert_journey(&root, "pass step 1\njourney 1 of 1\n");
+
+    let packed = root.join("target/journey/step-1/home/guest.gz");
+    let guest = Command::new("gzip")
+        .args(["--decompress", "--stdout"])
+        .arg(&packed)
+        .output()
+        .unwrap();
+    assert!(guest.status.success(), "{guest:?}");
+    assert!(!has_interpreter(&guest.stdout));
+    assert_eq!(guest.stdout[18..20], EM_AARCH64.to_le_bytes());
+
+    let installed = root.join("target/journey/bin/ap");
+    let signature = Command::new("codesign")
+        .args(["--display", "--entitlements", "-", "--xml"])
+        .arg(&installed)
+        .output()
+        .unwrap();
+    assert!(signature.status.success(), "{signature:?}");
+    let xml = String::from_utf8_lossy(&signature.stdout);
+    assert!(
+        xml.contains("com.apple.security.hypervisor"),
+        "{signature:?}"
+    );
+}
+
 #[test]
 fn the_binary_is_built_without_a_c_compiler() {
     let script = "fn main() {\n    for name in [\"CC\", \"CXX\"] {\n        assert_eq!(std::env::var(name).as_deref(), Ok(\"false\"));\n    }\n}\n";

@@ -4666,7 +4666,9 @@ writing a new copy and moving it over the old one, and writes others in place.
   file as the session goes on.
 - Under Claude Code and Codex, when the working directory goes through a
   symlink in a share, `ap run --resume` looks for a session in the directory
-  that the symlink leads to when the run starts.
+  that the symlink leads to when the run starts. It does the same for a symlink
+  from the image, such as one that a `REPO` checks out, and for one that the
+  agent made in a home from `PERSIST home`.
 - Under Claude Code and Codex, `ap run --resume` also finds a session that ran
   in the same host directory when that had another path in the guest, such as
   before you renamed it and ran `ap build --replace`, and the session goes on at

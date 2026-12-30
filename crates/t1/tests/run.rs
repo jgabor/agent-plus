@@ -6190,46 +6190,81 @@ fn a_resumed_session_goes_on_after_its_directory_was_renamed() {
     }
 }
 
+/// Checks that `resumed`, the report of a run with `--resume`, is of the
+/// session that said `first`, in `directory`.
+fn resumed_first_in(resumed: &str, directory: &str) {
+    assert_eq!(string(resumed, &["directory"]), directory, "{resumed}");
+    let first = session_holding(resumed, "first");
+    assert!(array(resumed, &["arguments"]).contains(&first), "{resumed}");
+}
+
 /// Checks that `ap run --resume` finds the session of the directory that the
 /// working directory's symlink leads to. `agentfile` gives an agent's lines
-/// from the ones it adds.
-fn resumes_through_a_symlink(scratch: &Scratch, agentfile: impl Fn(&str) -> String) {
-    let lines = format!("PERSIST sessions\n{}", linked_work(scratch, "kept"));
-    scratch.build("kept", &agentfile(&lines));
+/// from the ones it adds, and `brings` is the instruction that brings the
+/// symlink into the guest.
+fn resumes_through_a_symlink(scratch: &Scratch, agentfile: impl Fn(&str) -> String, brings: &str) {
+    let lines = linked_work(scratch, "kept").replace("SHARE", brings);
+    let agentfile = agentfile(&format!("PERSIST sessions\n{lines}"));
     let work = scratch.root.join("kept/work");
     fs::create_dir(work.join("repos/other")).unwrap();
     let link = |target: &str| {
         fs::remove_file(work.join("current")).unwrap();
         std::os::unix::fs::symlink(target, work.join("current")).unwrap();
+        // `ADD` copies the symlink as the build finds it.
+        scratch.build("kept", &agentfile);
     };
+    link("repos/app");
     scratch.run(&["kept", "-p", "say first"]);
-    // The share's history has a later session, in another directory.
+    // The history has a later session, in another directory.
     link("repos/other");
     scratch.run(&["kept", "-p", "say elsewhere"]);
     link("repos/app");
     let resumed = scratch.run(&["--resume", "kept", "-p", "say again"]);
-    assert_eq!(
-        string(&resumed, &["directory"]),
-        "/home/agent/work/repos/app",
-        "{resumed}"
-    );
-    let first = session_holding(&resumed, "first");
-    assert!(
-        array(&resumed, &["arguments"]).contains(&first),
-        "{resumed}"
-    );
+    resumed_first_in(&resumed, "/home/agent/work/repos/app");
 }
 
 // spec(PERSIST across harnesses): Under Claude Code and Codex, when the working directory goes through a symlink in a share, `ap run --resume` looks for a session in the directory that the symlink leads to when the run starts.
 #[test]
 fn ap_run_resume_finds_claude_codes_session_through_a_symlink() {
-    resumes_through_a_symlink(&scratch("resume-link"), fake);
+    resumes_through_a_symlink(&scratch("resume-link"), fake, "SHARE");
 }
 
 // spec(PERSIST across harnesses): Under Claude Code and Codex, when the working directory goes through a symlink in a share, `ap run --resume` looks for a session in the directory that the symlink leads to when the run starts.
 #[test]
 fn ap_run_resume_finds_codexs_session_through_a_symlink() {
-    resumes_through_a_symlink(&scratch("resume-link-codex"), fake_codex);
+    resumes_through_a_symlink(&scratch("resume-link-codex"), fake_codex, "SHARE");
+}
+
+// spec(PERSIST across harnesses): It does the same for a symlink from the image, such as one that a `REPO` checks out, and for one that the agent made in a home from `PERSIST home`.
+#[test]
+fn ap_run_resume_finds_claude_codes_session_through_an_image_s_symlink() {
+    resumes_through_a_symlink(&scratch("resume-image-link"), fake, "ADD");
+}
+
+// spec(PERSIST across harnesses): It does the same for a symlink from the image, such as one that a `REPO` checks out, and for one that the agent made in a home from `PERSIST home`.
+#[test]
+fn ap_run_resume_finds_codexs_session_through_an_image_s_symlink() {
+    resumes_through_a_symlink(&scratch("resume-image-link-codex"), fake_codex, "ADD");
+}
+
+// spec(PERSIST across harnesses): It does the same for a symlink from the image, such as one that a `REPO` checks out, and for one that the agent made in a home from `PERSIST home`.
+#[test]
+fn ap_run_resume_finds_a_session_through_a_symlink_that_the_agent_made() {
+    let scratch = scratch("resume-home-link");
+    let lines = linked_work(&scratch, "kept").replace("SHARE", "ADD");
+    let agentfile = fake(&format!("PERSIST home\n{lines}"));
+    scratch.build("kept", &format!("{agentfile}ENV FAKE_HARNESS_SLEEP 300\n"));
+    let (mut run, name, _) = start_reporting(&scratch, "kept", &[]);
+    // In place of the image's, which leads to `repos/app`.
+    let made = "mkdir /home/agent/made && ln -sfn /home/agent/made /home/agent/work/current";
+    printed(&scratch.exec(&name, &["sh", "-c", made], b""), "");
+    printed(&scratch.ap(&["stop", &name]), "");
+    wait_within(&mut run, Duration::from_secs(60));
+
+    scratch.build("kept", &agentfile);
+    scratch.run(&["kept", "-p", "say first"]);
+    let resumed = scratch.run(&["--resume", "kept", "-p", "say again"]);
+    resumed_first_in(&resumed, "/home/agent/made");
 }
 
 // spec(PERSIST): It fails if that directory has no session, or if another run of the agent is active in it.

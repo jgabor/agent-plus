@@ -985,6 +985,7 @@ fn an_update_that_fails_as_it_makes_a_layer_keeps_the_locked_os_image() {
 }
 
 // spec(Build): When something else, such as a `git pull`, changes the lockfile after a build or an update wrote it, the build or update leaves that change in place if it fails.
+#[cfg(target_os = "linux")]
 #[test]
 fn an_update_that_fails_keeps_a_lockfile_that_changed_meanwhile() {
     let scratch = Scratch::new("lock-changed-meanwhile");

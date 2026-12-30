@@ -1152,13 +1152,14 @@ impl Lockfile<'_> {
     fn write(&mut self, lock: &Lock) -> Result<(), String> {
         let now = fs::read_to_string(self.path)
             .map_err(|error| failed(format_args!("{}: {error}", self.path.display())))?;
-        lock.write(self.path).map_err(failed)?;
+        let text = lock.text();
+        lock::write(self.path, &text).map_err(failed)?;
         let before = match self.before.take() {
             Some((before, written)) if written == now => before,
             // The first write, or something else changed the file since.
             _ => now,
         };
-        self.before = Some((before, lock.text()));
+        self.before = Some((before, text));
         Ok(())
     }
 }

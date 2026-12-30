@@ -172,6 +172,49 @@ impl<'a> Stream<'a> {
     }
 }
 
+/// What a stream inflates to, a byte at a time, until it ends or fails.
+pub(crate) struct Bytes<'a> {
+    stream: Stream<'a>,
+    /// What was inflated last, how much of it there is, and what is next.
+    piece: Vec<u8>,
+    filled: usize,
+    next: usize,
+    ended: bool,
+    /// Why it stopped before the stream ended, if it did.
+    pub(crate) failed: Option<Why>,
+}
+
+impl<'a> Bytes<'a> {
+    /// Inflates at most `piece` bytes of `stream` at a time, which isn't 0.
+    pub(crate) fn new(stream: Stream<'a>, piece: usize) -> Bytes<'a> {
+        Bytes {
+            stream,
+            piece: vec![0; piece],
+            filled: 0,
+            next: 0,
+            ended: false,
+            failed: None,
+        }
+    }
+}
+
+impl Iterator for Bytes<'_> {
+    type Item = u8;
+
+    fn next(&mut self) -> Option<u8> {
+        if self.next == self.filled && !self.ended {
+            self.next = 0;
+            (self.filled, self.ended) = self.stream.next(&mut self.piece).unwrap_or_else(|why| {
+                self.failed = Some(why);
+                (0, true)
+            });
+        }
+        let byte = self.piece[..self.filled].get(self.next).copied();
+        self.next += usize::from(byte.is_some());
+        byte
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

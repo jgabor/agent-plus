@@ -136,6 +136,41 @@ fn a_delta_whose_result_is_larger_than_the_limit_is_refused_before_it_applies() 
     assert_eq!(read.unwrap().unwrap().data.len(), LARGE);
 }
 
+/// The start of an object past the limit, loose, packed whole, and at the end of
+/// a chain whose first bytes are the last of a base past the limit.
+#[test]
+fn the_start_of_an_object_holds_little_more_than_itself() {
+    const START: usize = 0x10000;
+    let root = scratch("start");
+    let git = root.join(".git");
+    let mut data = vec![0; LARGE];
+    data[LARGE - START..].fill(7);
+    let last = [
+        &delta_header(LARGE, LARGE)[..],
+        // The last 64 KiB, and then the first of them until it is as large.
+        &[0x8f],
+        &((LARGE - START) as u32).to_le_bytes(),
+        &vec![0x80; LARGE / START - 1],
+    ]
+    .concat();
+    let mut entries = vec![(id(1), whole(3, &data)), (id(2), ref_delta(&id(1), &last))];
+    for n in 3..=20 {
+        let same = [delta_header(LARGE, LARGE), vec![0x80; LARGE / START]].concat();
+        entries.push((id(n), ref_delta(&id(n - 1), &same)));
+    }
+    plant_pack(&root, &entries);
+    let kind = Kind::Blob;
+    let loose = Repository::at(&git).write(&Object { kind, data }).unwrap();
+    for (id, byte) in [(loose, 0), (id(1), 0), (id(2), 7), (id(20), 7)] {
+        let repo = Repository::at(&git).with_limit(LIMIT);
+        assert_corrupt(repo.object(&id));
+        let (start, held) = peak(|| repo.object_start(&id, START));
+        assert!(start.unwrap().unwrap().data == vec![byte; START], "{id}");
+        // Itself, a piece of the file, and what that inflates to.
+        assert!(held < LIMIT / 2, "held {held} bytes for {id}");
+    }
+}
+
 #[test]
 fn a_chain_of_deltas_is_applied_one_delta_at_a_time() {
     let root = scratch("chain");
@@ -234,6 +269,13 @@ fn each_read_counts_toward_the_total_with_the_chain_beneath_it() {
                 false => assert_corrupt(repo.object(last)),
             }
         }
+    }
+    // The start of one counts each entry that it reads, and here that is all
+    // that the whole of it counts.
+    for (id, counts) in reads {
+        let start = |total| (Repository::at(&git).with_total(total)).object_start(&id, 4);
+        assert_eq!(start(counts).unwrap().unwrap().data.len(), 4);
+        assert_corrupt(start(counts - 1));
     }
 }
 

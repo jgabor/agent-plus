@@ -262,7 +262,7 @@ impl Layer {
         let shown = host.path().display().to_string();
         let at = |path: &str| host.path().join(path).display().to_string();
         let (walk, mode, mut entries) = source_dir(host, limit)?;
-        let (found, installed, texts) = {
+        let (found, installed, texts, warnings) = {
             let mut files = BTreeMap::new();
             list_files(&entries, &mut Vec::new(), &mut files);
             let reader = Reader::new(&files, Origin::Host(&walk));
@@ -288,7 +288,8 @@ impl Layer {
                     )?);
                 }
             }
-            let texts = texts(&found, |path| reader.bytes(path, true));
+            let mut texts = texts(&found, |path| reader.bytes(path, true));
+            texts.retain(|(_, text)| read_by_lint(harness, text));
             let mut kept = Vec::with_capacity(found.len());
             let mut kept_installed = 0;
             for (index, one) in found.into_iter().enumerate() {
@@ -300,7 +301,9 @@ impl Layer {
                 }
             }
             one_name_each(&kept, &shown)?;
-            (kept, kept_installed, texts)
+            let size = |path: &str| reader.bytes(path, true).map_or(0, |text| text.len());
+            let warnings = skill_warnings(&mut kept, None, harness, at, size);
+            (kept, kept_installed, texts, warnings)
         };
         let mut placed = BTreeMap::new();
         for one in &found[..installed] {
@@ -317,8 +320,7 @@ impl Layer {
             field(hash, source.as_bytes());
             field_each(hash, names);
         });
-        let broken = broken_skills(&found, None, harness, at);
-        layer.warnings.extend(broken);
+        layer.warnings.extend(warnings);
         layer.texts = texts;
         Ok((layer, found))
     }
@@ -961,10 +963,15 @@ fn place_plugin(
     let within = |one: &extensions::skill::Skill| {
         !reader.past_size(&inside(&extensions::skill::skill_md(&one.directory)))
     };
-    let sized = plugin.skills.iter().filter(|skill| within(skill));
-    let broken = broken_skills(sized, Some(&plugin.name), harness, |path| at(&inside(path)));
-    plugins.warnings.extend(broken);
     let as_written = |path: &str| bytes(path, true);
+    let sized = plugin.skills.iter_mut().filter(|skill| within(skill));
+    plugins.warnings.extend(skill_warnings(
+        sized,
+        Some(&plugin.name),
+        harness,
+        |path| at(&inside(path)),
+        |path| as_written(path).map_or(0, |text| text.len()),
+    ));
     let mut plugin_texts = texts(&plugin.skills, as_written);
     let mut component_files = BTreeMap::new();
     if limited {
@@ -1357,23 +1364,57 @@ pub fn read_skills(
     })
 }
 
-/// The warning for each of `skills`, those of `plugin` if it names one, that
-/// breaks the Agent Skills specification, and that `harness` loads all the
-/// same. `at` shows a path in the tree they were found in.
-pub fn broken_skills<'a>(
-    skills: impl IntoIterator<Item = &'a extensions::skill::Skill>,
+/// The most bytes of a `SKILL.md` that `harness` loads, if a skill whose own
+/// has `size` bytes is past that, in a plugin if `in_plugin`.
+fn too_long(harness: Harness, in_plugin: bool, size: usize) -> Option<usize> {
+    let most = match harness {
+        Harness::Claude => crate::adapter::claude::longest_skill_md(in_plugin),
+        Harness::Codex | Harness::Antigravity | Harness::OpenCode => return None,
+    };
+    (size > most).then_some(most)
+}
+
+/// Whether `ap lint` reads a skill that `SKILL` installs, by the head of its
+/// `SKILL.md`: one that `harness` loads, or one past [`lint::MAX_FILE`],
+/// which it says it didn't read.
+pub fn read_by_lint(harness: Harness, head: &[u8]) -> bool {
+    head.len() > lint::MAX_FILE || too_long(harness, false, head.len()).is_none()
+}
+
+/// The warning for each of `skills`, those of `plugin` if it names one, whose
+/// `SKILL.md` is too long for `harness` to load, or that breaks the Agent
+/// Skills specification, and that `harness` loads all the same. `at` shows a
+/// path in the tree they were found in, and `size` gives the length of the
+/// file there. One that is too long is left with no allowed tools, because
+/// nothing checks those of a skill that the harness doesn't take.
+pub fn skill_warnings<'a>(
+    skills: impl IntoIterator<Item = &'a mut extensions::skill::Skill>,
     plugin: Option<&str>,
     harness: Harness,
     at: impl Fn(&str) -> String,
+    size: impl Fn(&str) -> usize,
 ) -> Vec<String> {
     let of = plugin.map_or(String::new(), |plugin| format!(" of the plugin `{plugin}`"));
-    let warning = |skill: &extensions::skill::Skill| {
+    let harness_name = crate::adapter::name(harness);
+    let warning = |skill: &mut extensions::skill::Skill| {
+        // The caller warns about a skill that the harness skips for its name.
+        if plugin.is_none() && crate::adapter::unloaded(harness, &skill.name).is_some() {
+            return None;
+        }
+        let file = extensions::skill::skill_md(&skill.directory);
+        let name = &skill.name;
+        if let Some(most) = too_long(harness, plugin.is_some(), size(&file)) {
+            skill.allowed_tools = None;
+            return Some(format!(
+                "{}: it is over {most} bytes, so {harness_name} never loads the skill \
+                 `{name}`{of}",
+                at(&file)
+            ));
+        }
         let fault = skill.fault.as_ref()?;
         Some(format!(
-            "{}: {fault}. `ap` installs the skill `{}`{of}, because {} loads it",
-            at(&extensions::skill::skill_md(&skill.directory)),
-            skill.name,
-            crate::adapter::name(harness)
+            "{}: {fault}. `ap` installs the skill `{name}`{of}, because {harness_name} loads it",
+            at(&file)
         ))
     };
     skills.into_iter().filter_map(warning).collect()

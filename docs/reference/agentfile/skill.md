@@ -41,6 +41,9 @@ SKILL ./skills/my-skill
   names you give limit the set.
 - With `AGENT claude`, a skill named `synced` gets a build warning,
   because Claude Code skips it. It is installed all the same.
+- With `AGENT claude`, a skill whose `SKILL.md` is over 1,000,000 bytes
+  gets a build warning, because Claude Code never loads it. It is
+  installed all the same.
 - With `AGENT claude`, a skill that breaks the Agent Skills specification
   gets a build warning, and is installed under its folder's name, because
   Claude Code loads it.

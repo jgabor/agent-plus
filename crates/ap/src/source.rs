@@ -1720,7 +1720,7 @@ pub struct Skills {
     /// Each skill with `allowed-tools`: its name, the path of its `SKILL.md`
     /// in the repository, and the tools it allows.
     allowed_tools: Vec<(String, String, Vec<String>)>,
-    /// What [`crate::add::broken_skills`] says of the skills.
+    /// What [`crate::add::skill_warnings`] says of the skills.
     warnings: Vec<String>,
     /// The bare repository the fetch wrote.
     fetched: PathBuf,
@@ -1865,13 +1865,16 @@ impl Skills {
             }
         }
         let mut read_mds = read_mds.into_inner();
+        let sizes: BTreeMap<String, usize> = (read_mds.iter())
+            .map(|(path, text)| (path.clone(), text.len()))
+            .collect();
         let mut texts = Vec::with_capacity(found.len());
         let mut kept = Vec::with_capacity(found.len());
         let mut kept_installed = 0;
         for (index, one) in found.into_iter().enumerate() {
             let text = read_mds.remove(&extensions::skill::skill_md(&one.directory));
             let past = limit.is_some_and(|max| text.as_ref().is_some_and(|data| data.len() > max));
-            if let Some(text) = text {
+            if let Some(text) = text.filter(|text| crate::add::read_by_lint(harness, text)) {
                 texts.push((one.name.clone(), text));
             }
             if !past {
@@ -1882,7 +1885,8 @@ impl Skills {
             }
         }
         crate::add::one_name_each(&kept, &shown)?;
-        let warnings = crate::add::broken_skills(&kept, None, harness, at);
+        let size = |path: &str| sizes[path];
+        let warnings = crate::add::skill_warnings(&mut kept, None, harness, at, size);
         let allowed_tools = kept
             .iter()
             .filter_map(|one| {
@@ -1945,7 +1949,8 @@ impl Skills {
         &self.allowed_tools
     }
 
-    /// The warning for each broken skill that the harness loads.
+    /// The warning for each skill that is too long for the harness to load, or
+    /// that is broken, and that the harness loads all the same.
     pub fn warnings(&self) -> &[String] {
         &self.warnings
     }

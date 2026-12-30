@@ -449,6 +449,10 @@ pub enum Problem {
     /// A marketplace entry adds subagents to a plugin that has some in
     /// folders of `agents/`, whose names a manifest can't give.
     Folders,
+    /// A marketplace entry sets this key, and the files in the plugin's
+    /// folders that the manifest then has to list have paths that take more
+    /// than [`mcp::MAX_FILE`] in all.
+    Listed(&'static str),
 }
 
 /// Reads the plugin in a directory named `directory`, whose files are
@@ -475,7 +479,18 @@ pub fn read<'a, R: io::Read>(
     target: Harness,
     open: impl FnMut(&str) -> io::Result<R>,
 ) -> Result<Plugin, Error> {
-    let mut source = Source::new(directory, target, paths.into_iter().collect(), open);
+    read_from(Source::new(
+        directory,
+        target,
+        paths.into_iter().collect(),
+        open,
+    ))
+}
+
+/// Reads the plugin in `source`, as [`read`] says.
+fn read_from<R: io::Read, O: FnMut(&str) -> io::Result<R>>(
+    mut source: Source<'_, O>,
+) -> Result<Plugin, Error> {
     let Manifests {
         found,
         root,
@@ -524,6 +539,9 @@ struct Source<'a, O> {
     /// The harness the plugin is being read for.
     target: Harness,
     files: BTreeSet<&'a str>,
+    /// The manifest that `ap` made of the plugin's own and its marketplace
+    /// entry, if it made one.
+    merged: Option<&'a Merged>,
     open: O,
     /// The files, and the folders of skills, that manifests named. One named
     /// again adds nothing.
@@ -578,6 +596,7 @@ impl<'a, R: io::Read, O: FnMut(&str) -> io::Result<R>> Source<'a, O> {
             directory,
             target,
             files,
+            merged: None,
             open,
             named: BTreeSet::new(),
             taken: BTreeSet::new(),
@@ -1460,20 +1479,31 @@ impl<'a, R: io::Read, O: FnMut(&str) -> io::Result<R>> Source<'a, O> {
         Ok(self.named.insert(path.clone()).then_some(path))
     }
 
+    /// The manifest that `ap` made, if it is the file at `path`.
+    fn merged(&self, path: &str) -> Option<&'a Merged> {
+        self.merged.filter(|merged| merged.file == path)
+    }
+
     /// The first bytes of the file at `path`, as many as it has up to
     /// `max + 1`.
     fn bytes(&mut self, path: &str, max: usize) -> Result<Vec<u8>, Error> {
-        let file = (self.open)(path).and_then(|file| crate::bounded(file, max));
+        let file = match self.merged(path) {
+            Some(merged) => crate::bounded(&*merged.manifest, max),
+            None => (self.open)(path).and_then(|file| crate::bounded(file, max)),
+        };
         file.map_err(|error| Error::Read {
             path: path.to_string(),
             error,
         })
     }
 
-    /// The JSON object in the file at `path`.
+    /// The JSON object in the file at `path`. A file that a publisher wrote
+    /// has a limit, and [`Components::merge`] bounds the one that `ap` made.
     fn json(&mut self, path: &str) -> Result<Value, Error> {
-        let bytes = self.bytes(path, mcp::MAX_FILE)?;
-        json::object(&bytes, mcp::MAX_FILE).map_err(|refusal| invalid(path, refusal.into()))
+        let made = self.merged(path).map(|merged| merged.manifest.len());
+        let max = made.unwrap_or(mcp::MAX_FILE);
+        let bytes = self.bytes(path, max)?;
+        json::object(&bytes, max).map_err(|refusal| invalid(path, refusal.into()))
     }
 }
 
@@ -1915,6 +1945,11 @@ impl fmt::Display for Problem {
             Problem::Folders => write!(
                 f,
                 "the plugin keeps subagents in folders of `agents/`, so the entry can't add any"
+            ),
+            Problem::Listed(key) => write!(
+                f,
+                "the paths of the `{key}` files in the plugin's folders are longer than {max} \
+                 bytes in all, so the entry can't add any"
             ),
         }
     }

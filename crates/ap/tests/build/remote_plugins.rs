@@ -1053,8 +1053,8 @@ fn a_remote_plugin_whose_skills_nest_fails_within_a_bound() {
 
 /// Below 480 nested folders, the source has 30,752 Markdown files that are one
 /// empty blob. The `skills` of its Claude Code manifest names each folder, and
-/// then the `commands` of its entry in a marketplace does, which makes a
-/// manifest that is too long. `ap build` lists the files about once either way.
+/// then the `commands` of its entry in a marketplace does, which makes a list
+/// of files that is too long. `ap build` lists the files about once either way.
 /// The CPU limit is far above what that takes, and far below what listing them
 /// again for each folder does.
 #[cfg(target_os = "linux")]

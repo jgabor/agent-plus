@@ -35,10 +35,11 @@ use std::io;
 use agentfile::Harness;
 
 use super::{
-    CLAUDE_CODE, CODEX, Error, Format, HOOKS, Kind, Origin, Problem, Source, below, events,
-    invalid, once, path, paths, stem,
+    CLAUDE_CODE, CODEX, Error, Format, HOOKS, Kind, Origin, Plugin, Problem, Source, below, events,
+    invalid, once, path, paths, read_from, stem,
 };
 use crate::json::{self, Layout, Value};
+use crate::mcp;
 
 /// The keys that add to the components a plugin has.
 const ADDED: [&str; 6] = [
@@ -87,6 +88,28 @@ pub struct Merged {
     pub removed: Vec<String>,
 }
 
+impl Merged {
+    /// Reads the plugin that this makes of the one whose files are `paths`,
+    /// as [`super::read`] reads any other. The manifest can be longer than
+    /// [`mcp::MAX_FILE`], and `open` isn't asked for it.
+    pub fn read<'a, R: io::Read>(
+        &'a self,
+        directory: &'a str,
+        paths: impl IntoIterator<Item = &'a str>,
+        target: Harness,
+        open: impl FnMut(&str) -> io::Result<R>,
+    ) -> Result<Plugin, Error> {
+        let mut files: BTreeSet<&str> = paths.into_iter().collect();
+        for path in &self.removed {
+            files.remove(path.as_str());
+        }
+        files.insert(self.file);
+        let mut source = Source::new(directory, target, files, open);
+        source.merged = Some(self);
+        read_from(source)
+    }
+}
+
 impl Components {
     /// What `entry`, in a Claude Code marketplace, adds to its plugin, which
     /// is the marketplace's `root` or isn't, or `None` if it adds nothing.
@@ -121,6 +144,9 @@ impl Components {
     /// The plugin whose files are `paths`, relative to its root, and are
     /// opened as [`super::read`] opens them for `target`, with these
     /// components. `None` if they change nothing.
+    ///
+    /// The manifest is about as long as what publishers wrote, whose files
+    /// each have a limit, and what [`listed`] bounds.
     pub fn merge<'a, R: io::Read>(
         &self,
         target: Harness,
@@ -186,8 +212,6 @@ impl Components {
     }
 }
 
-/// The manifest is compact, because the reader's limit counts its spaces, and
-/// the publisher wrote none of them.
 fn merged(file: &'static str, manifest: &Value, removed: Vec<String>) -> Merged {
     let mut manifest = json::text(manifest, Layout::Compact);
     manifest.push('\n');
@@ -225,6 +249,16 @@ fn set(manifest: &mut Value, key: &str, to: Value) {
     }
 }
 
+/// Fails when `files`, which the manifest has to list for its `key`, have
+/// paths that take more than [`mcp::MAX_FILE`] in all. A folder holds them, so
+/// a short entry can make the list very long.
+fn listed<'a>(key: &'static str, files: impl Iterator<Item = &'a String>) -> Result<(), Problem> {
+    match files.map(String::len).sum::<usize>() > mcp::MAX_FILE {
+        true => Err(Problem::Listed(key)),
+        false => Ok(()),
+    }
+}
+
 /// `path`, relative to the plugin's root, as a manifest names it.
 fn dotted(path: &str) -> Value {
     Value::String(format!("./{path}"))
@@ -259,6 +293,7 @@ impl<'a, R: io::Read, O: FnMut(&str) -> io::Result<R>> Source<'a, O> {
                 if agents.iter().any(|(folders, _)| !folders.is_empty()) {
                     return Err(Problem::Folders);
                 }
+                listed("agents", agents.iter().map(|(_, file)| file))?;
                 agents.iter().map(|(_, file)| dotted(file)).collect()
             }
             (None, "outputStyles") => folder("output-styles"),
@@ -350,6 +385,8 @@ impl<'a, R: io::Read, O: FnMut(&str) -> io::Result<R>> Source<'a, O> {
             }
         }
         files.extend(self.take_commands(&folders));
+        let in_folders = files.iter().filter(|(name, _)| name.is_some());
+        listed("commands", in_folders.map(|(_, file)| file)).map_err(at)?;
         let mut by_file = BTreeMap::new();
         let mut inline = Vec::new();
         for (name, command) in said {

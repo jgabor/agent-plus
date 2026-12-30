@@ -4245,7 +4245,8 @@ fn marketplace_input(input: &str) -> usize {
     took
 }
 
-/// The manifest that `components` make of a small plugin gives no key twice.
+/// The manifest that `components` make of a small plugin gives no key twice,
+/// and isn't too long to read.
 fn merges(components: &extensions::plugin::Components) {
     let files = [
         (extensions::plugin::CLAUDE_CODE, r#"{"name": "own"}"#),
@@ -4259,14 +4260,21 @@ fn merges(components: &extensions::plugin::Components) {
     ];
     for files in [&files[..], &files[1..]] {
         let paths = files.iter().map(|(path, _)| *path);
-        let merged = components.merge(agentfile::Harness::Claude, paths, |path| {
+        let open = |path: &str| {
             let found = files.iter().find(|(file, _)| *file == path);
             Ok(found.expect("a file of the plugin").1.as_bytes())
-        });
+        };
+        let target = agentfile::Harness::Claude;
+        let merged = components.merge(target, paths.clone(), open);
         if let Ok(Some(merged)) = merged {
             let manifest = extensions::json::object(&merged.manifest, usize::MAX);
             let manifest = manifest.expect("the merged manifest is an object");
             assert_eq!(manifest.repeated(), None, "{components:?}");
+            let read = merged.read("fuzz", paths, target, open);
+            let problem = extensions::plugin::Problem::TooLong;
+            if let Err(extensions::plugin::Error::Invalid { problem: found, .. }) = read {
+                assert_ne!(found, problem, "{components:?}");
+            }
         }
     }
 }

@@ -1968,7 +1968,9 @@ fn serve(
         (served, asked) if served == asked => Some(shares),
         _ => return Err(lost(bad_message())),
     };
-    let off = || drop(output.off());
+    let off = || {
+        output.off();
+    };
     let output = Arc::clone(output);
     let report = move |from_guest: FromGuest| {
         let mut message = Vec::new();

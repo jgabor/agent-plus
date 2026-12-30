@@ -118,15 +118,30 @@ impl Scratch {
             format!("HARNESS {harness} {version} x86_64 {locked} arm64 {locked}\n{lock}"),
         )
         .unwrap();
+        self.build_in(&dir, agentfile, &[])
+    }
+
+    /// Renames the directory of the agent `name` to `to`, beside it, and
+    /// builds the agent there again.
+    pub fn rename(&self, name: &str, to: &str) {
+        let dir = self.root.join(to);
+        fs::rename(self.root.join(name), &dir).unwrap();
+        let agentfile = fs::read_to_string(dir.join("Agentfile")).unwrap();
+        self.build_in(&dir, &agentfile, &["--replace", "-t", name]);
+    }
+
+    /// Builds the agent whose `agentfile` is in `dir`, with `options`,
+    /// approving the grants it asks for, and returns what the build printed.
+    fn build_in(&self, dir: &Path, agentfile: &str, options: &[&str]) -> String {
         let instructions = agentfile::parse(agentfile).unwrap();
         let grants = ap::approval::grants(&instructions, |text| {
-            ap::paths::HostPath::resolve(text, &dir, &self.home)
+            ap::paths::HostPath::resolve(text, dir, &self.home)
         })
         .unwrap();
         let approved = self.root.join("approved-grants");
         fs::write(&approved, grants.to_string()).unwrap();
         let approve = format!("--approve={}", approved.display());
-        let built = self.ap(&["build", &approve, dir.to_str().unwrap()]);
+        let built = self.ap(&[&["build", &approve], options, &[dir.to_str().unwrap()]].concat());
         assert_eq!(built.status.code(), Some(0), "{built:?}");
         let stdout = String::from_utf8(built.stdout.clone()).unwrap();
         // The store starts with the OS layers, so no build downloads one.

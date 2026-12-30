@@ -1002,24 +1002,19 @@ fn codex() -> bool {
 /// for its path with each character that isn't an ASCII letter or digit as
 /// `-`, once for each UTF-16 unit, though not shortened past 200
 /// characters, as the real one is. Codex keeps one file for a session,
-/// whose name ends in `-<id>.jsonl`, in a directory for the day it started,
-/// and goes on writing that file. A new one is named `new`.
+/// whose name ends in `-<id>.jsonl`, in a directory for the day it started.
+/// Each goes on writing a session's file where it is, whatever directory it
+/// works in. Codex's new one is named `new`.
 fn session_file(id: &str, new: String) -> Result<PathBuf, String> {
     let history = history();
+    let mut kept = Vec::new();
+    super::list_files(&history, "", &mut kept);
+    let ending = format!("{}{id}.jsonl", if codex() { "-" } else { "/" });
+    if let Some(found) = kept.iter().find(|path| path.ends_with(&ending)) {
+        return Ok(history.join(found));
+    }
     match codex() {
-        true => {
-            let ending = format!("-{id}.jsonl");
-            let mut kept = Vec::new();
-            super::list_files(&history, "", &mut kept);
-            let found = kept.iter().find(|path| {
-                (Path::new(path).file_name())
-                    .is_some_and(|name| name.to_string_lossy().ends_with(&ending))
-            });
-            Ok(match found {
-                Some(found) => history.join(found),
-                None => history.join(now().0).join(new),
-            })
-        }
+        true => Ok(history.join(now().0).join(new)),
         false => {
             let directory = env::current_dir().map_err(|e| e.to_string())?;
             let mut named = String::new();

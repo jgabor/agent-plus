@@ -388,15 +388,22 @@ pub fn serve(
         let follower = (start.session_files.as_ref())
             .filter(|_| started.is_ok())
             .and_then(|session_files| {
-                let path = resolve_session_files(session_files, &start.directory);
-                Follower::before_run(&path, session_files.format)
-                    .inspect_err(|error| {
-                        eprintln!(
-                            "ap: can't follow the sessions in {}: {error}",
-                            path.display()
-                        );
-                    })
-                    .ok()
+                let (path, resumed) = resolve_session_files(session_files, &start.directory);
+                let failed = |path: &Path, error: &io::Error| {
+                    eprintln!(
+                        "ap: can't follow the sessions in {}: {error}",
+                        path.display()
+                    );
+                };
+                let mut follower = Follower::before_run(&path, session_files.format)
+                    .inspect_err(|error| failed(&path, error))
+                    .ok()?;
+                if let Some(folder) = resumed
+                    && let Err(error) = follower.also_beside(&folder)
+                {
+                    failed(&path.with_file_name(folder), &error);
+                }
+                Some(follower)
             });
         // Start listening for `ap stop` before any pre-run replay snapshot so
         // `ap stop` ends a stalled snapshot promptly as well as the harness
@@ -1977,32 +1984,32 @@ fn emit_replay(
     Ok(())
 }
 
-/// Resolves the watched session-file directory for `session_files`. When
-/// `directory` resolves through a symlink and Claude Code's session folder was
-/// derived from the unresolved path, Claude Code writes under the resolved
-/// working directory's folder instead.
-fn resolve_session_files(session_files: &SessionFiles, directory: &[u8]) -> PathBuf {
+/// Resolves the watched session-file directory for `session_files`, and the
+/// name of a folder beside it to watch too, if there is one. Claude Code
+/// writes a new session under the folder of the working directory that
+/// `directory` resolves to. A folder that `session_files` names for any other
+/// directory holds the session that the run resumes, which Claude Code goes on
+/// writing there.
+fn resolve_session_files(
+    session_files: &SessionFiles,
+    directory: &[u8],
+) -> (PathBuf, Option<OsString>) {
     let raw = PathBuf::from(OsStr::from_bytes(&session_files.directory));
     if session_files.format != SessionFormat::Claude {
-        return raw;
+        return (raw, None);
     }
     let dir = Path::new(OsStr::from_bytes(directory));
-    let Ok(real) = fs::canonicalize(dir) else {
-        return raw;
+    let real = fs::canonicalize(dir);
+    let (Some(dir), Ok(Some(real))) = (dir.to_str(), real.as_ref().map(|real| real.to_str()))
+    else {
+        return (raw, None);
     };
-    if real.as_os_str() == dir.as_os_str() {
-        return raw;
-    }
-    let (Some(dir_str), Some(real_str)) = (dir.to_str(), real.to_str()) else {
-        return raw;
+    let (Some(named), Some(above)) = (raw.file_name(), raw.parent()) else {
+        return (raw, None);
     };
-    let expected = claude_trace::session_directory(dir_str);
-    if raw.file_name().and_then(OsStr::to_str) == Some(expected.as_str())
-        && let Some(parent) = raw.parent()
-    {
-        return parent.join(claude_trace::session_directory(real_str));
-    }
-    raw
+    let [dir, real] = [dir, real].map(claude_trace::session_directory);
+    let resumed = (named != dir.as_str() && named != real.as_str()).then(|| named.to_owned());
+    (above.join(real), resumed)
 }
 
 /// Passes the turns that `follower` reads to `updates`, until the program
@@ -3986,17 +3993,21 @@ mod tests {
             };
             resolve_session_files(&files, directory.as_os_str().as_bytes())
         };
+        let only = |folder: PathBuf| (folder, None);
         let (real, link) = (root.join("real"), root.join("link"));
         let claude = SessionFormat::Claude;
-        assert_eq!(resolved(folder(&link), claude, &link), folder(&real));
-        assert_eq!(resolved(folder(&real), claude, &real), folder(&real));
-        // Any other folder, format, or directory stays as the host named it.
+        assert_eq!(resolved(folder(&link), claude, &link), only(folder(&real)));
+        assert_eq!(resolved(folder(&real), claude, &real), only(folder(&real)));
+        // Any other folder holds the session that the run resumes.
         let other = PathBuf::from("/projects/other");
-        assert_eq!(resolved(other.clone(), claude, &link), other);
+        let both = (folder(&real), Some(OsString::from("other")));
+        assert_eq!(resolved(other.clone(), claude, &link), both);
+        assert_eq!(resolved(other, claude, &real), both);
+        // Any other format or directory stays as the host named it.
         let passed = SessionFormat::PassThrough;
-        assert_eq!(resolved(folder(&link), passed, &link), folder(&link));
+        assert_eq!(resolved(folder(&link), passed, &link), only(folder(&link)));
         let gone = root.join("gone");
-        assert_eq!(resolved(folder(&gone), claude, &gone), folder(&gone));
+        assert_eq!(resolved(folder(&gone), claude, &gone), only(folder(&gone)));
         fs::remove_dir_all(&root).unwrap();
     }
 }

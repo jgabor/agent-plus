@@ -137,6 +137,9 @@ working directory. With Claude Code and Codex, that is the one whose session
 file changed last.
 
 - It needs `PERSIST sessions` or `PERSIST home`.
+- With Claude Code and Codex, a session from before you renamed the
+  directory and ran `ap build --replace` counts too, and goes on at the new
+  path.
 - With Antigravity, the latest session is the latest in the history,
   whatever directory in it the conversation ran in.
 - With OpenCode, the latest session is the one that OpenCode updated last in

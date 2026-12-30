@@ -203,15 +203,28 @@ impl Scratch {
         fs::create_dir_all(&dir).unwrap();
         fs::write(dir.join("Agentfile"), agentfile).unwrap();
         fs::write(dir.join("Agentfile.lock"), lock).unwrap();
+        self.build_in(&dir, agentfile, &[]);
+    }
+
+    /// Renames the directory of the agent `name` to `to`, beside it, and
+    /// builds the agent there again.
+    pub fn rename(&self, name: &str, to: &str) {
+        let dir = self.root.join(to);
+        fs::rename(self.root.join(name), &dir).unwrap();
+        let agentfile = fs::read_to_string(dir.join("Agentfile")).unwrap();
+        self.build_in(&dir, &agentfile, &["--replace", "-t", name]);
+    }
+
+    fn build_in(&self, dir: &Path, agentfile: &str, options: &[&str]) {
         let instructions = agentfile::parse(agentfile).unwrap();
         let grants = ap::approval::grants(&instructions, |text| {
-            ap::paths::HostPath::resolve(text, &dir, &self.home)
+            ap::paths::HostPath::resolve(text, dir, &self.home)
         })
         .unwrap();
         let approved = self.root.join("approved-grants");
         fs::write(&approved, grants.to_string()).unwrap();
         let approve = format!("--approve={}", approved.display());
-        let built = self.ap(&["build", &approve, dir.to_str().unwrap()]);
+        let built = self.ap(&[&["build", &approve], options, &[dir.to_str().unwrap()]].concat());
         assert_eq!(built.status.code(), Some(0), "{built:?}");
     }
 }

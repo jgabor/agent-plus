@@ -3583,6 +3583,18 @@ fn history(harness: agentfile::Harness) -> Vec<(String, String)> {
     }
 }
 
+/// The ID of the latest session in the one directory `directory`, by
+/// [`ap::adapter::latest_session`].
+fn latest_session(
+    harness: agentfile::Harness,
+    history: &Path,
+    keeps: &dyn Fn(&Path) -> bool,
+    directory: &str,
+) -> std::io::Result<Option<String>> {
+    let latest = ap::adapter::latest_session(harness, history, keeps, &[directory.to_owned()])?;
+    Ok(latest.map(|(id, _)| id))
+}
+
 /// What `--resume` reads in a [`history`] of `harness`, in the order its
 /// files changed: the session each file is, by [`ap::adapter::session`],
 /// or `none`, then the latest session in [`RESUMED_IN`], by
@@ -3609,7 +3621,7 @@ fn resume_start(harness: agentfile::Harness, name: &str) -> String {
         let found = ap::adapter::session(harness, name.as_bytes(), held.as_bytes(), RESUMED_IN);
         lines.push_str(&format!("{path}: {}\n", found.as_deref().unwrap_or("none")));
     }
-    let latest = ap::adapter::latest_session(harness, &root, &|_| true, RESUMED_IN)
+    let latest = latest_session(harness, &root, &|_| true, RESUMED_IN)
         .unwrap()
         .unwrap();
     lines.push_str(&format!("latest in {RESUMED_IN}: {latest}\n"));
@@ -3661,7 +3673,7 @@ fn each_adapter_resumes_the_latest_session_in_the_directory_by_its_id() {
     set_mtime(&older, 10);
     set_mtime(&newer, 20);
     assert_eq!(
-        ap::adapter::latest_session(
+        latest_session(
             agentfile::Harness::Antigravity,
             &agy_wal,
             &|_| true,
@@ -3677,7 +3689,7 @@ fn each_adapter_resumes_the_latest_session_in_the_directory_by_its_id() {
     fs::write(&older_wal, frames).unwrap();
     set_mtime(&older_wal, 30);
     assert_eq!(
-        ap::adapter::latest_session(
+        latest_session(
             agentfile::Harness::Antigravity,
             &agy_wal,
             &|_| true,
@@ -3694,7 +3706,7 @@ fn each_adapter_resumes_the_latest_session_in_the_directory_by_its_id() {
     set_mtime(&target, 40);
     std::os::unix::fs::symlink(&target, &older_wal).unwrap();
     assert_eq!(
-        ap::adapter::latest_session(
+        latest_session(
             agentfile::Harness::Antigravity,
             &agy_wal,
             &|_| true,
@@ -3711,7 +3723,7 @@ fn each_adapter_resumes_the_latest_session_in_the_directory_by_its_id() {
         fs::write(&older_wal, empty).unwrap();
         set_mtime(&older_wal, 50);
         assert_eq!(
-            ap::adapter::latest_session(
+            latest_session(
                 agentfile::Harness::Antigravity,
                 &agy_wal,
                 &|_| true,
@@ -3724,7 +3736,7 @@ fn each_adapter_resumes_the_latest_session_in_the_directory_by_its_id() {
     }
     // Two `WORKDIR`s in the same Antigravity history see the same latest session.
     assert_eq!(
-        ap::adapter::latest_session(
+        latest_session(
             agentfile::Harness::Antigravity,
             &agy_wal,
             &|_| true,
@@ -3749,7 +3761,7 @@ fn each_adapter_resumes_the_latest_session_in_the_directory_by_its_id() {
         fs::write(dir.join(format!("{id}.jsonl")), claude_message(id, cwd)).unwrap();
     }
     let claude = agentfile::Harness::Claude;
-    let latest = ap::adapter::latest_session(claude, &root, &|_| true, &long).unwrap();
+    let latest = latest_session(claude, &root, &|_| true, &long).unwrap();
     assert_eq!(latest.as_deref(), Some(IDS[0]));
     // A history that is missing has no session, and nor does one whose
     // files are all in other directories.
@@ -3760,14 +3772,14 @@ fn each_adapter_resumes_the_latest_session_in_the_directory_by_its_id() {
     ] {
         let missing = Path::new(env!("CARGO_TARGET_TMPDIR")).join("adapter-resume/missing");
         assert_eq!(
-            ap::adapter::latest_session(harness, &missing, &|_| true, RESUMED_IN).unwrap(),
+            latest_session(harness, &missing, &|_| true, RESUMED_IN).unwrap(),
             None
         );
         if harness != agentfile::Harness::Antigravity {
             let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join("adapter-resume/claude");
             let elsewhere = "/home/agent/elsewhere";
             assert_eq!(
-                ap::adapter::latest_session(harness, &root, &|_| true, elsewhere).unwrap(),
+                latest_session(harness, &root, &|_| true, elsewhere).unwrap(),
                 None
             );
         }
@@ -3791,7 +3803,7 @@ fn a_file_that_the_next_share_server_removes_is_no_session_to_resume() {
     let latest = |harness, records: &str| {
         fs::write(state.join("records"), records).unwrap();
         let keeps = ap::pending::keeps(&state).unwrap();
-        ap::adapter::latest_session(harness, &state.join("tree"), &keeps, RESUMED_IN).unwrap()
+        latest_session(harness, &state.join("tree"), &keeps, RESUMED_IN).unwrap()
     };
 
     let dir = claude::session_directory(RESUMED_IN);

@@ -35,6 +35,11 @@
 //! directory before it makes the lock, so the guest looks there then, and knows
 //! that the sessions without a lock are another run's.
 //!
+//! Claude Code goes on writing a session that it resumes in the folder of the
+//! directory where the session started, which can have another path by now, and
+//! keeps a new one in the working directory's. So the guest can watch a folder
+//! beside the one that the host names from the start.
+//!
 //! Claude Code moves its file to another directory's folder, beside the one
 //! that the host names, when it goes on in that directory. The guest then
 //! finds the file there by its name, reads on from where it was, and watches
@@ -341,13 +346,26 @@ impl Follower {
             made: false,
             left: MOST_READ,
         };
-        for (path, metadata) in follower.look(PathBuf::new())? {
-            follower.note_older(&path, &metadata);
-            let reader = reader(name_of(&path), format, &follower.copies);
-            let file = Followed::new(metadata.len(), reader);
-            follower.files.insert(path, file);
-        }
+        follower.start_in(PathBuf::new())?;
         Ok(follower)
+    }
+
+    /// Watches the folder named `name` too, which is beside the directory from
+    /// [`Follower::before_run`], and holds the session that the run resumes.
+    pub fn also_beside(&mut self, name: &OsStr) -> io::Result<()> {
+        self.start_in(Path::new("..").join(name))
+    }
+
+    /// Watches the directory at `path` before the harness starts, so that each
+    /// file there is read from where it ends now.
+    fn start_in(&mut self, path: PathBuf) -> io::Result<()> {
+        for (path, metadata) in self.look(path)? {
+            self.note_older(&path, &metadata);
+            let reader = reader(name_of(&path), self.format, &self.copies);
+            let file = Followed::new(metadata.len(), reader);
+            self.files.insert(path, file);
+        }
+        Ok(())
     }
 
     /// Watches the directory at `path`, and each one below it that can hold a
@@ -1631,6 +1649,27 @@ mod tests {
             assert!(read.is_err(), "{sessions}");
             assert_eq!(got, [ToHost::LeftOut], "{sessions}");
         }
+    }
+
+    // A resumed session goes on in the folder where it started, and one that
+    // the run starts, such as after `/clear`, is in the working directory's.
+    #[test]
+    fn a_session_resumed_in_a_folder_beside_is_read_on_with_a_new_one() {
+        const NEW: &str = "7fcfb75c-1296-44b4-819a-93aed013361c.acp.jsonl";
+        let above = Sessions::new("beside");
+        let (home, former) = (Sessions(above.0.join("b")), Sessions(above.0.join("a")));
+        fs::create_dir(&former.0).unwrap();
+        former.add(SESSION, format!("{PROMPT}\n"));
+        let mut follower = Follower::before_run(&home.0, SessionFormat::Claude).unwrap();
+        // One that can't be watched leaves the rest as it was.
+        assert!(follower.also_beside(OsStr::new("gone")).is_err());
+        follower.also_beside(OsStr::new("a")).unwrap();
+        former.add(SESSION, format!("{SAID}\n"));
+        assert_eq!(sent(&mut follower), [acp(SAID)]);
+        home.add(NEW, format!("{ANSWER}\n"));
+        assert_eq!(sent(&mut follower), [acp(ANSWER)]);
+        former.add(SESSION, format!("{SAID}\n"));
+        assert_eq!(sent(&mut follower), [acp(SAID)]);
     }
 
     // The run resumes a session that another run adds to, and moves it before it

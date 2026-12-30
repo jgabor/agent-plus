@@ -231,6 +231,29 @@ fn history_host(history: &Path) -> PathBuf {
     history.with_extension("host")
 }
 
+/// The file beside `history` that holds each path that [`shown_at`] gives.
+fn history_guests(history: &Path) -> PathBuf {
+    history.with_extension("guests")
+}
+
+/// The guest paths at which runs had the host directory whose history is in
+/// `history`, with that of the run that starts, `guest`, which this adds. A
+/// harness names a session's directory by its path in the guest, and that
+/// path changes with the name of a directory that a `SHARE` with no
+/// destination shares. Each path is appended after a NUL, which no path has in
+/// it, so of two runs that start at once, neither loses the other's.
+pub fn shown_at(history: &Path, guest: &str) -> io::Result<Vec<String>> {
+    let file = history_guests(history);
+    let mut file = (OpenOptions::new().read(true).append(true).create(true)).open(file)?;
+    let mut kept = String::new();
+    file.read_to_string(&mut kept)?;
+    let known = kept.split('\0').skip(1);
+    if !known.clone().any(|known| known == guest) {
+        file.write_all(format!("\0{guest}").as_bytes())?;
+    }
+    Ok(known.chain([guest]).map(str::to_owned).collect())
+}
+
 /// Moves each of `agent`'s histories in the store at `root` for `old`, or a
 /// directory beneath it, to the same path in `new`, where `old` moved. One
 /// stays if the new path has a history that keeps something or that a run is
@@ -260,6 +283,7 @@ pub fn move_sessions(root: &Path, agent: &str, old: &Path, new: &Path) -> io::Re
             // After the history, so that a call that goes on after a killed
             // one doesn't take this lock for one of the new path's.
             absent_ok(fs::rename(state_lock(&from), state_lock(&to)))?;
+            absent_ok(fs::rename(history_guests(&from), history_guests(&to)))?;
             fs::write(history_host(&to), host.as_os_str().as_encoded_bytes())?;
             File::open(history_host(&to))?.sync_all()?;
             fs::remove_file(&file)?;

@@ -5945,9 +5945,9 @@ fn ap_run_resume_starts_codex_with_its_latest_session() {
 fn a_resumed_session_goes_on_after_its_directory_was_renamed() {
     let scratch = scratch("resume-renamed");
     let shares = "SHARE .\nPERSIST sessions\n";
+    let mut seen = Vec::new();
     for (name, agentfile) in [("claude", fake(shares)), ("codex", fake_codex(shares))] {
         scratch.build(name, &agentfile);
-        let mut seen = Vec::new();
         let run = |args: &[&str]| {
             let output = scratch.ap(&[&["run", name], args].concat());
             assert_eq!(output.status.code(), Some(STATUS), "{output:?}");

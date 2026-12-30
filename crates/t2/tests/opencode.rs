@@ -2168,6 +2168,12 @@ fn a_resumed_opencode_session_takes_the_model_and_the_mode_of_a_rebuild() {
     stop(&scratch, &name);
 }
 
+/// Written before a plugin, tells it whether the server that loads it is a
+/// replay's, whose parent is then `opencode acp`.
+const IN_REPLAY: &str = r#"import { readFileSync } from "node:fs"
+const replay = readFileSync(`/proc/${process.ppid}/cmdline`, "utf8").split("\0").includes("acp")
+"#;
+
 /// Where [`WAIT_PLUGIN`] looks for the file that lets OpenCode's configuration
 /// plugins, and so the model from `opencode.json`, finish loading.
 const LIST_MODEL: &str = "/tmp/list-model";
@@ -2189,10 +2195,9 @@ const LIST_MODEL: &str = "/tmp/list-model";
 /// has the interface read them again. A new status for a connection, even one
 /// that no provider has, sends an event at once that does it for the models, and
 /// the copy of that event does it for the agents.
-const WAIT_PLUGIN: &str = r#"import { existsSync, readFileSync } from "node:fs"
+const WAIT_PLUGIN: &str = r#"import { existsSync } from "node:fs"
 import http from "node:http"
-const parent = readFileSync(`/proc/${process.ppid}/cmdline`, "utf8").split("\0")
-if (parent.includes("acp") && !existsSync(gate)) process.kill(process.ppid, "SIGSTOP")
+if (replay && !existsSync(gate)) process.kill(process.ppid, "SIGSTOP")
 const { write } = http.ServerResponse.prototype
 http.ServerResponse.prototype.write = function (chunk, ...rest) {
   const event = this.req.url.startsWith("/api/event") ? Buffer.from(chunk).toString() : ""
@@ -2220,7 +2225,7 @@ fn write_wait_plugin(scratch: &Scratch) {
     fs::create_dir_all(&dir).unwrap();
     fs::write(
         dir.join("wait.js"),
-        format!("const gate = \"{LIST_MODEL}\"\n{WAIT_PLUGIN}"),
+        format!("const gate = \"{LIST_MODEL}\"\n{IN_REPLAY}{WAIT_PLUGIN}"),
     )
     .unwrap();
 }
@@ -2446,14 +2451,22 @@ fn a_resumed_opencode_run_with_no_model_keeps_its_model_when_free_models_list_fi
 }
 
 /// Notes in the shared directory `~/work` whether OpenCode reaches the fake
-/// upstream at `url`, each time that it starts. OpenCode 2.5.1 waits for its
-/// plugins before it runs a turn, or loads a session.
+/// upstream at `url`, each time that it starts.
+///
+/// OpenCode 2.5.1 waits for its plugins before it runs a turn. Before it loads a
+/// session, `opencode acp` waits 5 seconds for them, and the guest ends a replay
+/// once it has the session. So in a replay this stops `opencode acp` until the
+/// note is written. OpenCode imports this before it lists its own agents and
+/// models, and `opencode acp` loads no session without those, so no replay gets
+/// its session before this has stopped it.
 const REACH_PLUGIN: &str = r#"import { appendFileSync } from "node:fs"
+if (replay) process.kill(process.ppid, "SIGSTOP")
 export default {
   id: "reach",
   setup: async () => {
     const reached = await fetch(url).then(() => "reached", () => "no network")
     appendFileSync("/home/agent/work/starts", reached + "\n")
+    if (replay) process.kill(process.ppid, "SIGCONT")
   },
 }
 "#;
@@ -2494,7 +2507,7 @@ fn opencode_headless_and_resumed_runs_have_transcripts() {
     fs::write(work.join("note.txt"), "old line\n").unwrap();
     fs::write(
         scratch.root.join("opencode/reach.js"),
-        format!("const url = \"https://host.ap.internal:{port}/\"\n{REACH_PLUGIN}"),
+        format!("const url = \"https://host.ap.internal:{port}/\"\n{IN_REPLAY}{REACH_PLUGIN}"),
     )
     .unwrap();
     // The project names another model, `other`.

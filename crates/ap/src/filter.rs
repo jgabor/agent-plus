@@ -649,7 +649,7 @@ fn names_nothing(held: &[u8]) -> bool {
 
 /// Whether a whole CSI is a title report, iTerm2's query for its version,
 /// DECSCL, which also says whether your terminal sends 8-bit controls, or a
-/// DECSET that starts Tektronix mode.
+/// DECSET that can start Tektronix mode.
 fn is_removed_csi(held: &[u8]) -> bool {
     let (final_byte, body) = held.split_last().expect("a final byte was just held");
     match (final_byte, &intermediates(body)[..]) {
@@ -658,25 +658,24 @@ fn is_removed_csi(held: &[u8]) -> bool {
             .iter()
             .any(|parameter| parameter == b"1337"),
         (b'p', b"\"") => true,
-        (b'h', b"") => body.contains(&b'?') && sets_tektronix(body),
+        (b'h', b"") => body.contains(&b'?') && starts_tektronix(body),
         _ => false,
     }
 }
 
-/// The fewest parameters that a terminal with Tektronix mode keeps, which is
-/// Tera Term's limit. xterm keeps 30, and mintty 32.
-const FEWEST_KEPT: usize = 16;
+/// As many modes as every terminal with Tektronix mode reads one by one. Tera
+/// Term keeps 16, xterm 30, and mintty 32, and each reads digits after those as
+/// more of the last one, so `3;8` there is 38.
+const MAX_MODES: usize = 16;
 
-/// Whether one of a DECSET's modes is 38. A terminal reads any digits after the
-/// last parameter it keeps as more of that one, and mintty takes the `?`
-/// anywhere, even between two digits.
-fn sets_tektronix(body: &[u8]) -> bool {
-    let modes: Vec<u8> = (body.iter().copied())
-        .filter(|byte| *byte != b'?')
+/// Whether a DECSET can set mode 38. mintty takes the `?` anywhere, even between
+/// two digits, and Tera Term skips the other markers after it.
+fn starts_tektronix(body: &[u8]) -> bool {
+    let unmarked: Vec<u8> = (body.iter().copied())
+        .filter(|byte| !(b'<'..=b'?').contains(byte))
         .collect();
-    let modes = parameters(&modes);
-    modes.iter().any(|mode| mode == b"38")
-        || (FEWEST_KEPT - 1..modes.len()).any(|last| modes[last..].concat() == b"38")
+    let modes = parameters(&unmarked);
+    modes.len() > MAX_MODES || modes.iter().any(|mode| mode == b"38")
 }
 
 /// The parameters of a CSI or a DCS, without the zeros that lead them.

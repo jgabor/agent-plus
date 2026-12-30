@@ -967,13 +967,10 @@ fn a_macro_that_could_hide_a_sequence_is_removed() {
 // spec(Run): Any `CSI ? h` that sets mode 38, alone or with other modes, is removed too, because the Tektronix mode it starts on xterm and mintty could make that question unreadable.
 #[test]
 fn tektronix_mode_is_removed() {
-    // Tera Term, xterm, and mintty keep 16, 30, and 32 parameters, and read any
-    // digits after those as more of the last one.
-    let joined = [16, 30, 32].map(|kept| format!("?{}3;8", "1;".repeat(kept - 1)));
-    let modes = [
-        "?38", "?038", "?1049;38", "?38;1049", "?38:1", "?1:38", "38?", "3?8", "?3\n8", "?3\x7f8",
-    ];
-    for modes in modes.map(str::to_string).iter().chain(&joined) {
+    for modes in [
+        "?38", "?038", "?1049;38", "?38;1049", "?38:1", "?1:38", "38?", "3?8", "?3<8", "?=38",
+        "?38>", "?3\n8", "?3\x7f8",
+    ] {
         for introducer in ["\x1b[", "\u{9b}"] {
             assert_filters(format!("a{introducer}{modes}hb").as_bytes(), b"ab");
         }
@@ -981,6 +978,20 @@ fn tektronix_mode_is_removed() {
     for passed in ["?38l", "?38$p", "38h", "?3;8h", "?138h", "?380h"] {
         assert_passes(format!("\x1b[{passed}").as_bytes());
     }
+}
+
+// spec(Run): A `CSI ? h` with more than 16 modes is removed too, because a terminal can read the last ones together as mode 38.
+#[test]
+fn more_modes_than_a_terminal_keeps_are_removed() {
+    // Tera Term keeps 16 modes, xterm 30, and mintty 32.
+    for kept in [16, 30, 32] {
+        for last in ["3;8", "3;8:1", "1;1"] {
+            let input = format!("a\x1b[?{}{last}hb", "1;".repeat(kept - 1));
+            assert_filters(input.as_bytes(), b"ab");
+        }
+    }
+    assert_passes(format!("\x1b[?{}8h", "1;".repeat(15)).as_bytes());
+    assert_passes(format!("\x1b[?{}8l", "1;".repeat(16)).as_bytes());
 }
 
 // spec(Run): `CSI ? 1010 h` and `CSI ? 1010 l`, which set whether output takes your terminal back to the bottom, pass, because neither scrolls it, so that question can be out of view after you scroll up.

@@ -733,7 +733,9 @@ directory) and writes an image into the local store.
   the macro it defines can hold any sequence in hexadecimal, such as one of
   those commands, for your terminal to read later. Any `CSI ? h` that sets
   mode 38, alone or with other modes, is removed too, because the Tektronix mode
-  it starts on xterm and mintty could make that question unreadable.
+  it starts on xterm and mintty could make that question unreadable. A
+  `CSI ? h` with more than 16 modes is removed too, because a terminal can read
+  the last ones together as mode 38.
   `CSI ? 1010 h` and `CSI ? 1010 l`, which set whether output takes your
   terminal back to the bottom, pass, because neither scrolls it, so that
   question can be out of view after you scroll up. ENQ (0x05),

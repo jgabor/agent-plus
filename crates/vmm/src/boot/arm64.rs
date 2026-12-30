@@ -32,17 +32,24 @@ const DISTRIBUTOR_SIZE: u64 = 0x1_0000;
 pub(crate) const REDISTRIBUTOR: u64 = 0xc200_0000;
 const REDISTRIBUTOR_SIZE: u64 = 0x2_0000;
 pub(crate) const SERIAL: u64 = 0xcf00_0000;
+/// The clock that keeps the date, a PL031, and its 4 KiB of registers.
+pub(crate) const CLOCK: u64 = 0xcf00_1000;
+pub(crate) const CLOCK_SIZE: u64 = PAGE_SIZE;
 
 /// How every command line starts: with the serial port as the console.
 const CONSOLE: &str = "console=ttyS0";
 /// The clock of a PC's serial port, which its divisor counts from.
 const SERIAL_CLOCK: u32 = 1_843_200;
+/// The rate of the clock that drives the registers of a PL031. The kernel's
+/// bus code needs the clock to exist, and never reads its rate.
+const BUS_CLOCK_RATE: u32 = 24_000_000;
 /// How much randomness the kernel gets for its own generator, in place of what
 /// a CPU's instruction would give.
 const SEED_SIZE: usize = 64;
 
-/// What the device tree's other nodes name the interrupt controller by.
+// What the device tree's other nodes name these by.
 const INTERRUPT_CONTROLLER: u32 = 1;
+const BUS_CLOCK: u32 = 2;
 // What an interrupt in the device tree is made of.
 const SHARED: u32 = 0;
 const PER_CPU: u32 = 1;
@@ -66,8 +73,8 @@ pub struct Entry {
 
 /// Loads the `Image` `file` and its device tree into `memory`, which must be
 /// zeroed, as a new [`GuestMemory`] is. Nothing clears the kernel's tail. The
-/// device tree names only the memory the guest boots with, the serial port,
-/// and `devices`, and `arguments` end the kernel's command line.
+/// device tree names only the memory the guest boots with, the serial port, the
+/// clock, and `devices`, and `arguments` end the kernel's command line.
 pub fn load(
     memory: &GuestMemory,
     file: &[u8],
@@ -223,6 +230,22 @@ fn describe(
     tree.property_array_u64("reg", &[SERIAL, u64::from(REGISTERS)])?;
     tree.property_u32("clock-frequency", SERIAL_CLOCK)?;
     tree.end_node(serial)?;
+
+    let bus_clock = tree.begin_node("apb-pclk")?;
+    tree.property_string("compatible", "fixed-clock")?;
+    tree.property_u32("#clock-cells", 0)?;
+    tree.property_u32("clock-frequency", BUS_CLOCK_RATE)?;
+    tree.property_phandle(BUS_CLOCK)?;
+    tree.end_node(bus_clock)?;
+
+    // It has no interrupt, so the kernel sets no alarm on it.
+    let clock = tree.begin_node(&format!("rtc@{CLOCK:x}"))?;
+    let models = ["arm,pl031", "arm,primecell"].map(String::from);
+    tree.property_string_list("compatible", models.into())?;
+    tree.property_array_u64("reg", &[CLOCK, CLOCK_SIZE])?;
+    tree.property_u32("clocks", BUS_CLOCK)?;
+    tree.property_string("clock-names", "apb_pclk")?;
+    tree.end_node(clock)?;
 
     for Device { address, line } in &entry.devices {
         debug_assert!(*line < u32::from(LINES));
@@ -395,6 +418,16 @@ mod tests {
     }
 
     #[test]
+    fn the_device_tree_names_a_clock_that_keeps_the_date() {
+        let memory = memory();
+        load(&memory, &image(OFFSET, KERNEL_SIZE, 0), "", &[]).unwrap();
+        let tree = tree(&memory);
+        assert!(holds(&tree, b"rtc@cf001000\0"));
+        assert!(holds(&tree, b"arm,pl031\0arm,primecell\0"));
+        assert!(holds(&tree, &cells([0xcf00_1000, 0x1000])));
+    }
+
+    #[test]
     fn the_device_tree_has_room_for_every_line_and_the_longest_command_line() {
         let devices: Vec<Device> = (0..u32::from(LINES))
             .map(|line| Device {
@@ -453,6 +486,7 @@ mod tests {
             (DISTRIBUTOR, DISTRIBUTOR_SIZE),
             (REDISTRIBUTOR, 32 << 20),
             (SERIAL, u64::from(REGISTERS)),
+            (CLOCK, CLOCK_SIZE),
         ] {
             assert!(address >= end, "{address:#x} is taken");
             end = address + size;

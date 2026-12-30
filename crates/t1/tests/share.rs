@@ -1,9 +1,6 @@
 //! `ap run` with `ro`, `rw`, and copy-on-write shares: a static `ap` builds
 //! an agent whose harness is the fake one, boots it with its shares mounted,
 //! and looks at them from inside the guest with `ap exec`.
-//!
-//! Its tests read the whole tree, because they build guest programs with
-//! cargo.
 
 #![cfg(target_os = "linux")]
 
@@ -28,7 +25,7 @@ const STATUS: i32 = 3;
 /// A scratch home for the test `test`.
 fn scratch(test: &str) -> Scratch {
     let name = format!("share-{test}");
-    Scratch::new(env!("CARGO_TARGET_TMPDIR"), &name, os::put, TIMEOUT)
+    Scratch::new(&name, os::put, TIMEOUT)
 }
 
 /// An agent of the fake harness, with `more` too.

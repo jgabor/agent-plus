@@ -6,13 +6,17 @@
 //! What the real Antigravity and OpenCode replay is in `golden/antigravity/` and
 //! `golden/opencode/`.
 //!
-//! Its tests read the whole tree, because they build guest programs with cargo.
+//! Its tests read `crates/guest/tests/golden/antigravity/`,
+//! `crates/guest/tests/golden/opencode/`, and
+//! `crates/acp/tests/schema/schema.json`.
 
 #![cfg(target_os = "linux")]
 
 #[path = "../../t1/src/guest_binary.rs"]
 #[allow(dead_code, reason = "the checks here build only the fake harness")]
 mod guest_binary;
+#[path = "../../t1/src/target.rs"]
+mod target;
 #[path = "../../acp/tests/theirs/mod.rs"]
 mod theirs;
 
@@ -42,9 +46,7 @@ fn turn() -> (MutexGuard<'static, ()>, PathBuf) {
 }
 
 fn temp_dir(name: &str) -> PathBuf {
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
-        .join("replay")
-        .join(name);
+    let dir = target::tmp().join("replay").join(name);
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
     dir.canonicalize().unwrap()
@@ -147,7 +149,7 @@ fn acp_command(harness: &Path, replay_dir: &Path, env: &[(&str, &str)]) -> Comma
 }
 
 fn schema() -> Json {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../acp/tests/schema/schema.json");
+    let path = target::workspace().join("crates/acp/tests/schema/schema.json");
     serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap()
 }
 
@@ -1615,8 +1617,8 @@ fn recorded(dir: &Path, name: &str) -> Command {
 }
 
 fn golden(name: &str) -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/golden")
+    target::workspace()
+        .join("crates/guest/tests/golden")
         .join(format!("{name}.txt"))
 }
 

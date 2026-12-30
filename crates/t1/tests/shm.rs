@@ -1,8 +1,5 @@
 //! POSIX shared memory and named semaphores in the guest, running as `agent`,
 //! and sharing the 256 MiB writable memory limit with `/tmp` and the root.
-//!
-//! Its tests read the whole tree, because they build guest programs with
-//! cargo.
 
 #![cfg(target_os = "linux")]
 
@@ -20,7 +17,7 @@ const TIMEOUT: Duration = Duration::from_secs(120);
 // spec(Run): The guest mounts `/dev/shm` for POSIX shared memory and named semaphores, sharing that 256 MiB limit.
 #[test]
 fn agent_uses_posix_shared_memory_and_named_semaphores_within_the_shared_limit() {
-    let scratch = Scratch::new(env!("CARGO_TARGET_TMPDIR"), "shm", os::put, TIMEOUT);
+    let scratch = Scratch::new("shm", os::put, TIMEOUT);
     let probe_dir = scratch.root.join("probe");
     fs::create_dir_all(&probe_dir).unwrap();
     let probe = probe_dir.join("shm-probe");

@@ -4,9 +4,6 @@
 //! static `ap`'s, in a scratch home, and `ap ps`, `ap logs`, `ap exec`, and
 //! `ap stop` take it as they take any run. The client answers the questions
 //! that `ap` asks it.
-//!
-//! Its tests read the whole tree, because they build guest programs with
-//! cargo.
 
 #![cfg(target_os = "linux")]
 
@@ -43,12 +40,7 @@ const AGENTFILE: &str =
 
 /// A scratch home for the test `test`.
 fn scratch(test: &str) -> Scratch {
-    Scratch::new(
-        env!("CARGO_TARGET_TMPDIR"),
-        &format!("session-{test}"),
-        os::put,
-        TIMEOUT,
-    )
+    Scratch::new(&format!("session-{test}"), os::put, TIMEOUT)
 }
 
 /// What the control API needs of your host, with each session's run started

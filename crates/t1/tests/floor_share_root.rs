@@ -11,9 +11,6 @@
 //! for the rest of its life. The share server's own rules against a guest
 //! that sends FUSE requests its kernel never would are the share crate's
 //! tests.
-//!
-//! Its tests read the whole tree, because they build guest programs with
-//! cargo.
 
 #![cfg(target_os = "linux")]
 
@@ -31,7 +28,7 @@ use std::path::{Path, PathBuf};
 use std::process::{self, Command, Stdio};
 use std::time::Duration;
 use t1::started::children;
-use t1::{guest_binary, kernel};
+use t1::{guest_binary, kernel, target};
 use vmm::deadline::Deadline;
 use vmm::initramfs::Entry;
 
@@ -49,8 +46,7 @@ const EROFS: &str = "error 30";
 /// process, because another run of this suite may share the target
 /// directory.
 fn tree() -> PathBuf {
-    let base =
-        Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("floor-share-root-{}", process::id()));
+    let base = target::tmp().join(format!("floor-share-root-{}", process::id()));
     let _ = fs::remove_dir_all(&base);
     let root = base.join("root");
     fs::create_dir_all(root.join("dir")).unwrap();
@@ -207,8 +203,7 @@ fn floor_share_root() {
 
 #[test]
 fn a_machine_with_no_share_starts_no_share_server() {
-    let home =
-        Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("floor-share-none-{}", process::id()));
+    let home = target::tmp().join(format!("floor-share-none-{}", process::id()));
     let _ = fs::remove_dir_all(&home);
     let store = Store::new(home.join(".local/share/ap"));
     store

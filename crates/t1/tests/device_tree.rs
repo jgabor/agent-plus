@@ -1,7 +1,4 @@
 //! The device tree that a Mac's guest gets, as its own kernel reads it.
-//!
-//! Its tests read the whole tree, because they build guest programs with
-//! cargo.
 
 #![cfg(target_os = "macos")]
 

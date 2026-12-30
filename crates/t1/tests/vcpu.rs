@@ -317,10 +317,10 @@ fn a_waker_reaches_a_guest_that_never_exits() {
 mod linux {
     use super::*;
     use std::io::Read;
-    use std::path::Path;
     use std::process::{self, Command, Stdio};
     use std::{env, fs};
     use t1::started::{Started, stopped};
+    use t1::target;
 
     unsafe extern "C" {
         fn pthread_sigmask(how: i32, set: *const [u64; 16], old: *mut [u64; 16]) -> i32;
@@ -393,8 +393,7 @@ mod linux {
     // spec(ap boot): A suspension of `ap boot` by job control for more than two seconds doesn't count toward its timeout.
     #[test]
     fn a_stop_doesn_t_count_toward_a_vcpu_s_deadline() {
-        let report = Path::new(env!("CARGO_TARGET_TMPDIR"))
-            .join(format!("kvm-stopped-guest-{}", process::id()));
+        let report = target::tmp().join(format!("kvm-stopped-guest-{}", process::id()));
         let _ = fs::remove_file(&report);
         let mut child = Started(
             Command::new(env::current_exe().unwrap())

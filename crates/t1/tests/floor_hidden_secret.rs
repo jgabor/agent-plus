@@ -8,9 +8,6 @@
 //! and sends the placeholder to the upstream in each place a request can
 //! hold it. On the host, it reads the environment and arguments of each
 //! process that `ap run` started.
-//!
-//! Its tests read the whole tree, because they build guest programs with
-//! cargo.
 
 #![cfg(target_os = "linux")]
 
@@ -46,7 +43,7 @@ static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
 
 /// A scratch home for the test `test`.
 fn scratch(test: &str) -> Scratch {
-    Scratch::new(env!("CARGO_TARGET_TMPDIR"), test, os::put, TIMEOUT)
+    Scratch::new(test, os::put, TIMEOUT)
 }
 
 /// A harness agent with `lines` too, whose fake harness reports, then sleeps.

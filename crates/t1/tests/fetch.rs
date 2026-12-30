@@ -3,15 +3,15 @@
 //! nightly job runs this, to prove the release still serves what `ap` reads.
 
 use std::fs;
-use std::path::Path;
 
 use ap::fetch::{self, Client};
 use ap::store::Store;
+use t1::target;
 
 #[test]
 #[ignore = "downloads from the real release, which only the nightly job does"]
 fn the_pinned_kernel_downloads_and_matches_its_digest() {
-    let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join("fetch-store");
+    let root = target::tmp().join("fetch-store");
     let _ = fs::remove_dir_all(&root);
     let pin = fetch::kernel();
 

@@ -8,9 +8,6 @@
 //! the guest with `ap exec`. The second confines a process as the network
 //! process confines itself, and makes one attempt in it, as
 //! `floor_vmm_confined` does for the run process.
-//!
-//! Its tests read the whole tree, because they build guest programs with
-//! cargo.
 
 #![cfg(target_os = "linux")]
 
@@ -30,7 +27,7 @@ use std::time::{Duration, Instant};
 use guest::net;
 use t1::scratch::{Run, Scratch};
 use t1::started::{Started, descendants};
-use t1::{one_port, os, running};
+use t1::{one_port, os, running, target};
 
 /// How long `ap` may take before `timeout` stops it, and the VM it holds
 /// with it.
@@ -155,12 +152,7 @@ echo "lookup $?"
 // spec(NETWORK): A bare `NETWORK -` denies every destination that no rule allows.
 #[test]
 fn floor_closed_network() {
-    let scratch = Scratch::new(
-        env!("CARGO_TARGET_TMPDIR"),
-        "floor-closed-network",
-        os::put,
-        TIMEOUT,
-    );
+    let scratch = Scratch::new("floor-closed-network", os::put, TIMEOUT);
     scratch.build("closed", AGENTFILE);
     // The host's loopback listens, on both families, for anything the run
     // sends it.
@@ -282,12 +274,7 @@ const OPENCODE_HOSTS: [&str; 7] = [
 // spec(NETWORK under OpenCode): With no `MODEL`, or with a provider outside that table, OpenCode has no harness host, so under `NETWORK -`, the agent can lose its own model.
 #[test]
 fn floor_closed_network_opencode_opens_only_its_provider_s_hosts() {
-    let scratch = Scratch::new(
-        env!("CARGO_TARGET_TMPDIR"),
-        "floor-closed-network-opencode",
-        os::put,
-        TIMEOUT,
-    );
+    let scratch = Scratch::new("floor-closed-network-opencode", os::put, TIMEOUT);
     let agentfile = AGENTFILE.replace("claude:0.0.0", "opencode:2.5.1");
     // The guest can open a connection only to an address that a rule or the
     // resolver gave it, and the resolver answers for an open host alone.
@@ -528,8 +515,7 @@ fn judge(attempt: Attempt, exit: ExitStatus, said: &[String]) -> Result<(), Stri
 
 /// Makes each attempt in its own process, and returns every failure.
 fn check(label: &str, confine: bool) -> Result<(), String> {
-    let directory = Path::new(env!("CARGO_TARGET_TMPDIR"))
-        .join(format!("floor-closed-network-{label}-{}", process::id()));
+    let directory = target::tmp().join(format!("floor-closed-network-{label}-{}", process::id()));
     let _ = fs::remove_dir_all(&directory);
     fs::create_dir_all(&directory).unwrap();
     let mut failures = Vec::new();

@@ -4,9 +4,6 @@
 //! host, behind a URL rule, and a hidden secret is bound to it. Nothing
 //! reaches the internet. One run serves every check, because Chromium is
 //! slow to start.
-//!
-//! Its tests read the whole tree, because they build guest programs with
-//! cargo.
 
 #![cfg(target_os = "linux")]
 
@@ -96,12 +93,7 @@ process.exit(0);
 // spec(Guest environment): Every run has `HOME`, `USER`, `LOGNAME`, `PATH`, `BROWSER`, and the certificate variables that [SECRET](#secret) names, and a run in the `desktop` tier also has `WAYLAND_DISPLAY`, `XDG_RUNTIME_DIR`, and `DISPLAY`.
 #[test]
 fn chromium_trusts_the_run_s_authority_and_serves_devtools() {
-    let scratch = Scratch::new(
-        env!("CARGO_TARGET_TMPDIR"),
-        "desktop-chromium",
-        os::put_desktop,
-        TIMEOUT,
-    );
+    let scratch = Scratch::new("desktop-chromium", os::put_desktop, TIMEOUT);
     let directory = scratch.root.join("upstream");
     let (_upstream, port) = upstream::start(&directory);
     scratch.trust(&fs::read_to_string(directory.join("ca.pem")).unwrap());

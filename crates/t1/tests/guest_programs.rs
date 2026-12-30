@@ -9,9 +9,8 @@
 #![cfg(target_os = "macos")]
 
 use std::fs;
-use std::path::Path;
 use std::process::Command;
-use t1::guest_binary;
+use t1::{guest_binary, target};
 
 #[test]
 fn a_mac_builds_every_program_for_its_guest() {
@@ -21,7 +20,7 @@ fn a_mac_builds_every_program_for_its_guest() {
         guest_binary::fake_upstream(),
         guest_binary::fake_client(),
     ];
-    let programs = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/bin");
+    let programs = target::workspace().join("crates/t1/src/bin");
     for program in fs::read_dir(programs).unwrap() {
         let program = program.unwrap().path();
         let name = program.file_stem().unwrap().to_str().unwrap();
@@ -39,20 +38,19 @@ fn a_mac_builds_every_program_for_its_guest() {
 /// `.cargo/config.toml` names its guest.
 #[test]
 fn an_ap_with_no_guest_inside_names_the_build_that_puts_it_there() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let target = root.join("target/t1-guest/no-guest");
+    let directory = target::directory().join("t1-guest/no-guest");
     let status = Command::new(env!("CARGO"))
-        .current_dir(&root)
+        .current_dir(target::workspace())
         .env_remove("AP_GUEST")
         .args(["build", "--quiet", "--package", "ap", "--bin", "ap"])
         .arg("--target-dir")
-        .arg(&target)
+        .arg(&directory)
         .status()
         .unwrap();
     assert!(status.success());
-    let output = Command::new(target.join("debug/ap"))
+    let output = Command::new(directory.join("debug/ap"))
         .args(["boot", "--timeout", "30"])
-        .env("HOME", env!("CARGO_TARGET_TMPDIR"))
+        .env("HOME", target::tmp())
         .output()
         .unwrap();
     assert_eq!(output.status.code(), Some(125), "{output:?}");

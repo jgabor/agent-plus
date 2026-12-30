@@ -4,6 +4,8 @@ use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use crate::target;
+
 const PIN: &str = include_str!("../../../guest/kernel/pin.toml");
 
 /// The value of `key` for the kernel of this host's architecture, which is
@@ -26,7 +28,7 @@ pub fn release() -> &'static str {
 /// is named `vmlinux` on arm64 too, where it is a flat image and not an ELF
 /// file.
 pub fn vmlinux() -> PathBuf {
-    vmlinux_in(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/guest"))
+    vmlinux_in(&target::directory().join("guest"))
 }
 
 /// Returns the path of the pinned kernel in `directory`, downloading it if

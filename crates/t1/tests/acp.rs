@@ -5,9 +5,6 @@
 //! signal ends it twice: once as an editor sends it, and once as a Ctrl-C
 //! at your terminal would. Another check ends `ap acp`'s input while it
 //! holds a session's VM back from booting.
-//!
-//! Its tests read the whole tree, because they build guest programs with
-//! cargo.
 
 #![cfg(target_os = "linux")]
 
@@ -44,7 +41,7 @@ const AGENTFILE: &str = "AGENT claude:0.0.0\nOS minimal\nNETWORK -\n";
 // spec(ap acp): Each run it started then ends as `ap stop` would end it, even if the signal reached each process of its job, as a Ctrl-C at your terminal does.
 #[test]
 fn an_editor_takes_turns_in_sessions_of_ap_acp() {
-    let scratch = Scratch::new(env!("CARGO_TARGET_TMPDIR"), "acp-turns", os::put, TIMEOUT);
+    let scratch = Scratch::new("acp-turns", os::put, TIMEOUT);
     scratch.build("sessions", AGENTFILE);
     let project = scratch.root.join("project");
     fs::create_dir(&project).unwrap();
@@ -157,7 +154,7 @@ fn an_editor_takes_turns_in_sessions_of_ap_acp() {
 // spec(ap stop): If the VM hasn't booted yet, the harness gets `SIGTERM` once it has, and the 10 seconds count from then.
 #[test]
 fn a_session_that_ends_before_its_vm_boots_still_ends_on_sigterm() {
-    let scratch = Scratch::new(env!("CARGO_TARGET_TMPDIR"), "acp-boot", os::put, TIMEOUT);
+    let scratch = Scratch::new("acp-boot", os::put, TIMEOUT);
     scratch.build("sessions", AGENTFILE);
     let held = Held::new(&scratch);
     let (mut client, pipe) = start_acp(&scratch, "sessions", |_| {});

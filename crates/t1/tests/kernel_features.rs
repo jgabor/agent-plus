@@ -1,9 +1,6 @@
 //! Boots the pinned kernel, and checks in the guest that it has what a run
 //! mounts and drives, what a harness needs to start and to sandbox its
 //! commands, and the transport for shares.
-//!
-//! Its tests read the whole tree, because they build guest programs with
-//! cargo.
 
 #![cfg(target_os = "linux")]
 
@@ -75,7 +72,7 @@ fn the_guest_kernel_has_what_runs_shares_and_harnesses_need() {
 
 #[test]
 fn agent_can_unshare_user_and_uts_namespaces() {
-    let scratch = Scratch::new(env!("CARGO_TARGET_TMPDIR"), "uts-ns", os::put, RUN_TIMEOUT);
+    let scratch = Scratch::new("uts-ns", os::put, RUN_TIMEOUT);
     scratch.build(
         "uts",
         "AGENT claude:0.0.0\nOS minimal\nNETWORK -\nENV FAKE_HARNESS_SLEEP 300\n",

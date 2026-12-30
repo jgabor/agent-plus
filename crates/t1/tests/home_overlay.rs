@@ -8,9 +8,6 @@
 //!
 //! It reads the host's extended attributes as Linux names them, so it
 //! builds on Linux alone.
-//!
-//! Its tests read the whole tree, because they build guest programs with
-//! cargo.
 
 #![cfg(target_os = "linux")]
 
@@ -241,7 +238,7 @@ fn walk(dir: &Path, out: &mut Vec<(PathBuf, fs::Metadata)>) {
 
 #[test]
 fn the_home_overlay_keeps_its_upper_layer_on_a_share_of_kept_state() {
-    let scratch = Scratch::new(env!("CARGO_TARGET_TMPDIR"), "home-overlay", os::put, BUILD);
+    let scratch = Scratch::new("home-overlay", os::put, BUILD);
     // The directory the share keeps the home's upper layer in.
     fs::create_dir_all(scratch.root.join("state")).unwrap();
     let layers = scratch.build_layers();
@@ -298,7 +295,7 @@ replaced=new.txt
 // spec(PERSIST): With `PERSIST home`, a file or a directory of the image that the agent hasn't changed has an inode number above 2^63 in the home, so a program that reads the number as a double can take two of them for one.
 #[test]
 fn what_the_agent_makes_in_a_persisted_home_keeps_its_inode_number() {
-    let scratch = Scratch::new(env!("CARGO_TARGET_TMPDIR"), "home-inodes", os::put, BUILD);
+    let scratch = Scratch::new("home-inodes", os::put, BUILD);
     fs::create_dir_all(scratch.root.join("state")).unwrap();
     let printed = scratch.boot(&scratch.build_layers(), NUMBERS);
     // The device and the inode number.

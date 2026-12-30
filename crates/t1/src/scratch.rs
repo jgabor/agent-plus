@@ -15,7 +15,7 @@ use ap::fetch;
 use ap::store::Store;
 
 use crate::started::Started;
-use crate::{guest_binary, kernel, sha256};
+use crate::{guest_binary, kernel, sha256, target};
 
 /// The file in the scratch that `SSL_CERT_FILE` names, once it exists.
 const ROOTS: &str = "roots.pem";
@@ -42,16 +42,11 @@ pub struct Scratch {
 }
 
 impl Scratch {
-    /// A scratch named `name` in `directory`, which this process's other
-    /// scratches don't share, with the OS layers that `os` puts in a store,
+    /// A scratch named `name`, which this process's other scratches don't
+    /// share, with the OS layers that `os` puts in a store,
     /// such as [`crate::os::put`]. Each `ap` may take `timeout`.
-    pub fn new(
-        directory: impl AsRef<Path>,
-        name: &str,
-        os: fn(&Path),
-        timeout: Duration,
-    ) -> Scratch {
-        let root = directory.as_ref().join(format!("{name}-{}", process::id()));
+    pub fn new(name: &str, os: fn(&Path), timeout: Duration) -> Scratch {
+        let root = target::tmp().join(format!("{name}-{}", process::id()));
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(&root).unwrap();
         // Share sources and build contexts are canonical, so the check's

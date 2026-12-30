@@ -1,7 +1,4 @@
 //! An agent's layers, stacked under overlayfs as the guest's root.
-//!
-//! Its tests read the whole tree, because they build guest programs with
-//! cargo.
 
 #![cfg(target_os = "linux")]
 
@@ -15,7 +12,7 @@ use std::path::Path;
 use std::process;
 use std::time::Duration;
 use store::Layers;
-use t1::{guest_binary, kernel};
+use t1::{guest_binary, kernel, target};
 use vmm::deadline::Deadline;
 
 const TIMEOUT: Duration = Duration::from_secs(30);
@@ -138,7 +135,7 @@ fn boot_with(init: &[u8], kernel: &[u8], layers: Vec<Layer>) -> BTreeMap<String,
 
 #[test]
 fn the_guest_runs_from_its_layers_under_a_tmpfs_upper_layer() {
-    let store = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("root-{}", process::id()));
+    let store = target::tmp().join(format!("root-{}", process::id()));
     let _ = fs::remove_dir_all(&store);
     let probe = fs::read(guest_binary::build("root-probe")).unwrap();
     let stored = Layers::new(&store);
@@ -194,7 +191,7 @@ fn the_guest_runs_from_its_layers_under_a_tmpfs_upper_layer() {
 #[test]
 fn ten_layers_stack_in_order() {
     const LAYERS: usize = 10;
-    let store = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("root-ten-{}", process::id()));
+    let store = target::tmp().join(format!("root-ten-{}", process::id()));
     let _ = fs::remove_dir_all(&store);
     let probe = fs::read(guest_binary::build("root-probe")).unwrap();
     let [bottom, top] = layers(probe);
@@ -228,7 +225,7 @@ fn ten_layers_stack_in_order() {
 // spec(Run): A write past that fails with a `No space left on device` error.
 #[test]
 fn the_root_and_tmp_share_256_mib() {
-    let store = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("root-fill-{}", process::id()));
+    let store = target::tmp().join(format!("root-fill-{}", process::id()));
     let _ = fs::remove_dir_all(&store);
     let probe = fs::read(guest_binary::build("fill-probe")).unwrap();
     let attached = attach(&store, &layers(probe));
@@ -263,7 +260,7 @@ fn the_root_and_tmp_share_256_mib() {
 #[test]
 fn a_project_s_servers_come_only_from_files_the_agent_can_read() {
     let scratch = format!("root-servers-{}", process::id());
-    let store = Path::new(env!("CARGO_TARGET_TMPDIR")).join(scratch);
+    let store = target::tmp().join(scratch);
     let _ = fs::remove_dir_all(&store);
     let probe = fs::read(guest_binary::build("servers-probe")).unwrap();
     let attached = attach(&store, &layers(probe));

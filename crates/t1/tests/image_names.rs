@@ -5,9 +5,6 @@
 //! host directory mounted there, and starts a script as the harness, which
 //! looks at the directory and writes in it. The guest runs through the API
 //! `ap boot` uses.
-//!
-//! Its tests read the whole tree, because they build guest programs with
-//! cargo.
 
 #![cfg(target_os = "linux")]
 
@@ -184,7 +181,7 @@ impl Boots for Scratch {
 
 #[test]
 fn a_share_over_the_image_shows_the_image_at_listed_names_and_takes_a_file_only_when_absent() {
-    let scratch = Scratch::new(env!("CARGO_TARGET_TMPDIR"), "image-names", os::put, BUILD);
+    let scratch = Scratch::new("image-names", os::put, BUILD);
     let layers = scratch.build_layers();
     // The share has its own file and directory at two of the listed names,
     // and nothing at the third or the fourth. The image has nothing at the

@@ -6,9 +6,6 @@
 //! has a static `ap` build and run an agent of the fake harness with
 //! `OS desktop`, on the layers that `guest/os/pin.toml` pins, which `t1::os`
 //! fetches once.
-//!
-//! Its tests read the whole tree, because they build guest programs with
-//! cargo.
 
 #![cfg(target_os = "linux")]
 
@@ -1168,12 +1165,7 @@ const RUN_TIMEOUT: Duration = Duration::from_secs(180);
 /// A scratch home for the test `test`.
 fn scratch(test: &str) -> Scratch {
     let name = format!("desktop-mcp-{test}");
-    Scratch::new(
-        env!("CARGO_TARGET_TMPDIR"),
-        &name,
-        os::put_desktop,
-        RUN_TIMEOUT,
-    )
+    Scratch::new(&name, os::put_desktop, RUN_TIMEOUT)
 }
 
 /// The fake harness's prompt: it lists the windows, takes a screenshot, and

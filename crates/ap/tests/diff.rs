@@ -725,31 +725,49 @@ fn the_first_line_says_how_many_commits_the_branch_would_carry() {
     assert!(shown.ends_with("+++ b/c\n@@ -0,0 +1 @@\n+c\n"), "{shown}");
 }
 
-/// From #3887: the agent's `HEAD` names a branch whose name, or whose path, is
-/// too long for your host, so no file can hold it, and it has no commit yet.
+/// From #3887: the agent's `HEAD` names a branch with a name too long for your
+/// host, so no file can hold it, or with a path too long to open in one call,
+/// and no file there. The branch has no commit yet. Then a file there names a
+/// commit, which counts.
 // spec(SHARE): It counts the commits the agent's `HEAD` reaches that your repository doesn't have.
 #[cfg(target_os = "linux")]
 #[test]
-fn a_head_that_names_a_branch_too_long_for_your_host_counts_no_commits() {
+fn a_head_that_names_a_branch_too_long_for_your_host_counts_the_commits_there() {
     let scratch = Scratch::new("long-head");
     let share = &scratch.share;
     repo::run(share, &["init", "-q"]);
     repo::commit(share, "README", "hello\n", "start");
     let (run, pending) = scratch.run("notes", 1);
     repo::capture(share, &pending);
+    let guest = scratch.root.join("guest");
+    repo::guest(share, &guest);
+    let commit = repo::commit(&guest, "a", "a\n", "one");
+    repo::land(&guest, share, &pending);
     write(&pending, "a", 0o644, b"a\n");
-
-    for branch in ["b".repeat(300), ["b"; 2100].join("/")] {
+    let diff = |branch: &str| {
         let head = format!("ref: refs/heads/{branch}\n");
         write(&pending, ".git/HEAD", 0o644, head.as_bytes());
+        scratch.ap(&["diff", &run])
+    };
+    let deep = vec!["b".repeat(200); 21].join("/");
 
-        let output = scratch.ap(&["diff", &run]);
+    let long = diff(&"b".repeat(300));
+    let missing = diff(&deep);
+    let heads = pending.join("tree/.git/refs/heads");
+    common::write_deep(&heads, &deep, format!("{commit}\n").as_bytes());
+    record(&pending, &format!("FILE \".git/refs/heads/{deep}\" 644"));
+    let there = diff(&deep);
 
+    for (output, commits) in [
+        (long, "0 commits"),
+        (missing, "0 commits"),
+        (there, "1 commit"),
+    ] {
         assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
         assert_eq!(
             stdout(&output),
             format!(
-                "branch ap/notes/{run} would carry 0 commits\n\
+                "branch ap/notes/{run} would carry {commits}\n\
                  diff --git a/a b/a\nnew file mode 100644\n\
                  --- /dev/null\n+++ b/a\n@@ -0,0 +1 @@\n+a\n"
             )

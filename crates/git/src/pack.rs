@@ -11,7 +11,7 @@ use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use crate::stream::{Bytes, CHUNK, Stream, Total, Why};
+use crate::stream::{Bytes, Stream, Total, Why, piece};
 use crate::{Error, Id, Kind, Object, Reader, corrupt};
 
 /// The start of a version 2 index: a magic number, then the version.
@@ -122,6 +122,13 @@ enum Entry {
 /// The parts of an entry that are still to be read, the first one first: where
 /// each is in what the entry makes, where it goes, and how long it is.
 type Wanted = BinaryHeap<Reverse<(usize, usize, usize)>>;
+
+/// The most parts that [`Opened::start`] looks for, over all the entries of a
+/// chain. The deltas of a small pack can cut what it reads into single bytes,
+/// and then each entry beneath them takes as long as one of 64 KiB. Git copies
+/// at least 16 bytes at a time, and makes a chain of 50 deltas, or of 250 with
+/// `gc --aggressive`, so this is twice what it takes to find 64 KiB there.
+const MAX_PARTS: usize = 1 << 21;
 
 /// Gives `found` each part of `wanted` that is in the `len` bytes from `at`,
 /// and leaves the rest: where it is in them, where it goes, and how long it
@@ -536,11 +543,16 @@ impl Opened<'_> {
         if !data.is_empty() {
             wanted.push(Reverse((0, 0, data.len())));
         }
+        let mut parts = 0;
         // It ends sooner, unless the pack was written again since its kind was
         // read.
         for _ in 0..=self.pack.count() {
             if wanted.is_empty() {
                 return Ok(Object { kind, data });
+            }
+            parts += wanted.len();
+            if parts > MAX_PARTS {
+                return Err(self.bad("has a delta chain that copies too many parts"));
             }
             let (entry, size, at) = self.entry(offset)?;
             total.take(size)?;
@@ -834,13 +846,6 @@ impl Opened<'_> {
         }
         Ok(out)
     }
-}
-
-/// How much of `size` bytes to inflate at a time. A small object needs small
-/// buffers. Zlib adds a few bytes to data it can't compress, and one byte more
-/// than the size is enough to find an entry that is too long.
-fn piece(size: usize) -> usize {
-    (size as u64).saturating_add(64).min(CHUNK) as usize
 }
 
 /// The part of its base that the instruction `op` of a delta copies, whose

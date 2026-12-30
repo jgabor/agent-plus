@@ -32,7 +32,7 @@ pub use index::{IndexEntry, index};
 use pack::{Held, Index, Opened, Pack};
 use reftable::Reftable;
 pub use stream::LEAST;
-use stream::{CHUNK, Stream, Total, Why};
+use stream::{CHUNK, Stream, Total, Why, piece};
 pub use write::Packed;
 
 /// An object's SHA-1 name.
@@ -541,8 +541,9 @@ impl<'a> Loose<'a> {
         }
     }
 
-    /// The first `len` bytes of the contents, which must be as long as the
-    /// header says. It inflates no more than it takes to have those.
+    /// The first `len` bytes of the contents, or all of them, which must then
+    /// be as long as the header says. It inflates no more than it takes to have
+    /// those.
     fn contents(self, hex: &str, len: usize) -> Result<Vec<u8>, Error> {
         let Loose {
             mut stream,
@@ -558,7 +559,7 @@ impl<'a> Loose<'a> {
         // The size bounds the output, but isn't trusted with an allocation.
         let mut data = Vec::with_capacity(size.min(len).min(1 << 20));
         data.extend_from_slice(&rest);
-        let mut output = vec![0; (size as u64).saturating_add(64).min(CHUNK) as usize];
+        let mut output = vec![0; piece(size)];
         while !ended && data.len() < len {
             let written;
             (written, ended) = stream.next(&mut output).map_err(|why| match why {
@@ -976,8 +977,9 @@ impl Repository {
     /// The object named `id`, loose or packed, cut to the first `len` bytes of
     /// its contents, or `None` if there is none. It reads one that is larger
     /// than [`Repository::with_limit`] allows, because it holds no more of it,
-    /// or of what a delta is applied to, than those bytes need. It doesn't
-    /// check that the object holds what its name says.
+    /// or of what a delta is applied to, than those bytes need. What they don't
+    /// need isn't read, so nothing checks it, or that the object holds what
+    /// its name says.
     pub fn object_start(&self, id: &Id, len: usize) -> Result<Option<Object>, Error> {
         match self.loose_start(id, len, usize::MAX)? {
             Some(object) => Ok(Some(object)),

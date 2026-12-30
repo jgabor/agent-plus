@@ -821,7 +821,11 @@ fn a_skill_past_the_size_that_claude_code_never_loads_gets_the_build_s_warning()
 fn a_plugin_s_own_skill_past_the_size_has_the_name_that_the_build_gives_it() {
     let scratch = Scratch::new("own-name");
     let of = |name: &str| padded(skill_md(name, ""), MAX_FILE + 1);
-    let (deploy, first, second) = (of("deploy"), of("first"), of("second"));
+    // Its front matter takes all of the 64 KiB that it may, with `name` last.
+    let deploy = "---\ndescription: d\n#\nname: deploy\n---\n";
+    let deploy = deploy.replace('#', &"#".repeat((64 << 10) - deploy.len() + 1));
+    let deploy = padded(deploy, MAX_FILE + 1);
+    let (first, second) = (of("first"), of("second"));
     let files = [
         (
             "folder/.claude-plugin/plugin.json",
@@ -877,6 +881,16 @@ fn a_plugin_s_own_skill_past_the_size_has_the_name_that_the_build_gives_it() {
             assert_eq!(check, shown("warning: "), "{line}");
         }
     }
+    // Codex takes no name but the folder's, which is an error of the build
+    // alone, because the file is past the size.
+    let line = "PLUGIN skillful/own/folder@main";
+    scratch.write(&[("Agentfile", &format!("AGENT codex\n\n{line}\n"))]);
+    let build = printed(&scratch.ap(&["build"]), 1);
+    assert!(build[0].contains("`name` is `deploy`"), "{build:?}");
+    let check = printed(&scratch.ap(&["check"]), 0);
+    assert_eq!(check, printed(&scratch.ap(&["lint"]), 0));
+    assert_eq!(check.len(), 1, "{check:?}");
+    assert!(check[0].contains("skill-size: "), "{check:?}");
 }
 
 // spec(ap check): It never does what `ap lint` never does, and never reads what `ap lint` never reads, such as a secret's value.

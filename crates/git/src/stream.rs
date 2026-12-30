@@ -172,6 +172,13 @@ impl<'a> Stream<'a> {
     }
 }
 
+/// How much of `size` bytes to inflate at a time. A small object needs small
+/// buffers. Zlib adds a few bytes to data it can't compress, and one byte more
+/// than the size is enough to find a stream that is too long.
+pub(crate) fn piece(size: usize) -> usize {
+    (size as u64).saturating_add(64).min(CHUNK) as usize
+}
+
 /// What a stream inflates to, a byte at a time, until it ends or fails.
 pub(crate) struct Bytes<'a> {
     stream: Stream<'a>,

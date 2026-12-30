@@ -946,9 +946,9 @@ fn place_plugin(
     };
     let open = |path: &str| {
         let is_skill = extensions::skill::holder(&inside(path)).is_some();
-        // Claude Code names some skills by their front matter, and takes one
-        // whose front matter breaks the specification. For any other harness,
-        // that is an error, which a file past the limit doesn't get.
+        // Claude Code names some skills by their front matter, and takes almost
+        // any. For another harness, what breaks the specification there is an
+        // error, which a file past the limit doesn't get.
         match is_skill && harness == Harness::Claude {
             true => reader.front(&inside(path)),
             false => bytes(path, is_skill),

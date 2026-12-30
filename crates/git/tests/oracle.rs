@@ -1769,6 +1769,33 @@ fn the_start_of_a_chain_of_deltas_is_the_start_of_what_git_reads() {
     }
 }
 
+/// The base that a delta names can be a delta itself, which must make as many
+/// bytes as the other says its base has.
+#[test]
+fn a_start_from_a_delta_of_another_size_than_its_base_is_refused() {
+    let ids = ["a", "b", "c"].map(|digit| id(&digit.repeat(40)));
+    let copy = |base, result: u8| {
+        let delta = [delta_header(base, usize::from(result)), vec![0x90, result]];
+        delta.concat()
+    };
+    for (says, fits) in [(5, true), (4, false), (6, false)] {
+        let root = init(&format!("sizes-{says}"));
+        plant_pack(
+            &root,
+            &[
+                (ids[0], whole(3, b"hello world")),
+                (ids[1], ref_delta(&ids[0], &copy(11, 5))),
+                (ids[2], ref_delta(&ids[1], &copy(says, 2))),
+            ],
+        );
+        let start = Repository::at(root.join(".git")).object_start(&ids[2], 2);
+        match fits {
+            true => assert_eq!(start.unwrap().unwrap().data, b"he"),
+            false => assert!(matches!(start, Err(Error::Corrupt(_))), "{start:?}"),
+        }
+    }
+}
+
 /// What the start of an object needs must be there. What is past it isn't
 /// read, so nothing says that it is wrong.
 #[test]

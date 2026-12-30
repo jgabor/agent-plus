@@ -171,6 +171,28 @@ fn the_start_of_an_object_holds_little_more_than_itself() {
     }
 }
 
+/// The last delta copies one byte 65,536 times, and each one beneath it copies
+/// that byte, so a small pack could take minutes to read.
+#[test]
+fn the_start_of_a_chain_that_copies_too_many_parts_is_refused() {
+    const START: usize = 0x10000;
+    let root = scratch("parts");
+    let one = [delta_header(1, 1), vec![0x90, 1]].concat();
+    let many = [delta_header(1, START), [0x90, 1].repeat(START)].concat();
+    let mut entries = vec![(id(0), whole(3, b"a"))];
+    for n in 1..=100 {
+        entries.push((id(n), ref_delta(&id(n - 1), &one)));
+    }
+    entries.push((id(101), ref_delta(&id(8), &many)));
+    entries.push((id(102), ref_delta(&id(100), &many)));
+    plant_pack(&root, &entries);
+    let repo = Repository::at(root.join(".git"));
+    let start = repo.object_start(&id(101), START).unwrap().unwrap();
+    assert!(start.data == vec![b'a'; START]);
+    let why = "has a delta chain that copies too many parts";
+    assert_corrupt_as(repo.object_start(&id(102), START), why);
+}
+
 #[test]
 fn a_chain_of_deltas_is_applied_one_delta_at_a_time() {
     let root = scratch("chain");
@@ -554,6 +576,19 @@ fn the_sizes_of_a_delta_are_read_no_further_than_its_header_says() {
         }
         other => panic!("{other:?}"),
     }
+}
+
+/// The sizes of the delta are in its first block, and what comes after what
+/// that inserts isn't zlib.
+#[test]
+fn the_start_of_an_object_that_stops_being_zlib_is_refused_for_that() {
+    let root = scratch("start-zlib");
+    let sizes = [&delta_header(4, 2)[..], &[2, b'x']].concat();
+    let header = entry_header(7, sizes.len() + 1);
+    let delta = [header, id(1).0.to_vec(), stored(&[&sizes], &[0xff])].concat();
+    plant_pack(&root, &[(id(1), whole(3, b"four")), (id(2), delta)]);
+    let start = Repository::at(root.join(".git")).object_start(&id(2), 2);
+    assert_corrupt_as(start, "has an entry that isn't zlib");
 }
 
 /// The length of a sparse file, far more than the limit.

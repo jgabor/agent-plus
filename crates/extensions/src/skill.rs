@@ -12,6 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::io;
 
+use agentfile::Harness;
 use yaml_rust2::parser::{Event, Parser};
 use yaml_rust2::scanner::TScalarStyle;
 
@@ -38,6 +39,11 @@ const MAX_COMPATIBILITY: usize = 500;
 /// has it, with the plugin's name and the colon before a skill's own.
 const MAX_CLAUDE_NAME: usize = 256;
 
+/// The skill name Claude Code keeps for the skills it downloads from
+/// claude.ai, so it skips a skill you author with it, as
+/// <https://code.claude.com/docs/en/skills> says.
+pub const CLAUDE_SYNCED: &str = "synced";
+
 /// One skill, with the front matter keys that the specification defines.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Skill {
@@ -54,8 +60,8 @@ pub struct Skill {
     /// The name of each field that its front matter gives a value, a harness's
     /// own included.
     pub fields: Vec<String>,
-    /// How it breaks the specification, when it is a plugin's for Claude Code,
-    /// which loads it all the same. Then the rest is what Claude Code reads,
+    /// How it breaks the specification, when it is for Claude Code, which
+    /// loads it all the same. Then the rest is what Claude Code reads,
     /// with an empty `description` when it has none, and no `metadata`.
     pub fault: Option<Problem>,
 }
@@ -230,18 +236,22 @@ pub fn find<'a, R: io::Read>(
     find_with(root, paths, names, open, parse)
 }
 
-/// As [`find`] without names, for skills of `plugin`, the name of a plugin for
-/// Claude Code: one that breaks the specification is read as [`as_claude`]
-/// says.
-pub(crate) fn claude_find<'a, R: io::Read>(
-    plugin: &str,
+/// As [`find`], for skills that `harness` gets from a `SKILL`, or from the
+/// plugin named `plugin`. For Claude Code, one that breaks the specification
+/// is read as [`as_claude`] says.
+pub fn find_for<'a, R: io::Read>(
+    harness: Harness,
+    plugin: Option<&str>,
     root: &str,
     paths: impl IntoIterator<Item = &'a str>,
+    names: &[&str],
     open: impl FnMut(&str) -> io::Result<R>,
 ) -> Result<Vec<Skill>, Error> {
-    find_with(root, paths, &[], open, |directory, name, bytes| {
-        parse(directory, name, bytes)
-            .or_else(|fault| as_claude(plugin, directory, name, bytes, fault))
+    find_with(root, paths, names, open, |directory, name, bytes| {
+        parse(directory, name, bytes).or_else(|fault| match harness {
+            Harness::Claude => as_claude(plugin, directory, name, bytes, fault),
+            Harness::Codex | Harness::Antigravity | Harness::OpenCode => Err(fault),
+        })
     })
 }
 
@@ -405,14 +415,13 @@ fn parse(directory: &str, name: &str, bytes: &[u8]) -> Result<Skill, Problem> {
     Ok(skill)
 }
 
-/// Reads the `SKILL.md` of a skill of `plugin` that has `fault` as Claude Code
-/// 2.1.323 does, from the skill's `directory`, whose last part is `folder`, and
-/// the file's first bytes. It loads one whatever its front matter holds, and
-/// names it after `folder`, or, when it looks for skills in the skill's own
-/// folder, after its `name`, without the plugin's name before it. It loads none
-/// whose shown name is longer than [`MAX_CLAUDE_NAME`].
+/// Reads the `SKILL.md` of a skill that has `fault` as Claude Code 2.1.323
+/// does, from the skill's `directory`, whose last part is `folder`, and the
+/// file's first bytes. It loads one whatever its front matter holds, unless
+/// it has no name for it. Without a `plugin`, its name is `folder`, and
+/// [`claude_takes`] says whether it loads it.
 fn as_claude(
-    plugin: &str,
+    plugin: Option<&str>,
     directory: &str,
     folder: &str,
     bytes: &[u8],
@@ -420,21 +429,13 @@ fn as_claude(
 ) -> Result<Skill, Problem> {
     let (fields, _) = fields(bytes);
     let text = |key| filled(&fields, key).map(str::to_string);
-    let prefix = format!("{plugin}:");
-    let own = (filled(&fields, "name").filter(|_| directory.is_empty()))
-        .map(str::trim)
-        .map(|name| name.strip_prefix(&prefix).unwrap_or(name))
-        .filter(|name| !name.is_empty());
-    // JavaScript counts and replaces UTF-16 code units.
-    let name: String = (own.unwrap_or(folder).encode_utf16())
-        .map(|unit| match u8::try_from(unit) {
-            Ok(byte) if byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-') => byte.into(),
-            _ => '-',
-        })
-        .collect();
-    if prefix.encode_utf16().count() + name.len() > MAX_CLAUDE_NAME {
+    let name = match plugin {
+        Some(plugin) => claude_plugin_name(plugin, directory, folder, &fields),
+        None => claude_takes(folder).then(|| folder.to_string()),
+    };
+    let Some(name) = name else {
         return Err(fault);
-    }
+    };
     Ok(Skill {
         directory: directory.to_string(),
         name,
@@ -449,6 +450,43 @@ fn as_claude(
         fields: given(&fields),
         fault: Some(fault),
     })
+}
+
+/// Whether Claude Code 2.1.323 loads a skill from the folder `name` in its
+/// skills directory. It keeps some names for the skills it downloads from
+/// claude.ai, and takes none with a character that you can't see but a space,
+/// with a space at either end, or with two in a row.
+fn claude_takes(name: &str) -> bool {
+    let lower = name.to_lowercase();
+    lower.trim_end_matches(['.', ' ']) != CLAUDE_SYNCED
+        && lower.split(':').next() != Some("anthropic-skills")
+        && name.split(' ').all(|part| !part.is_empty())
+        && agentfile::printable(name) == name
+}
+
+/// The name that Claude Code 2.1.323 gives a skill of `plugin` with `fields`,
+/// after the plugin's: after `folder`, or, when it looks for skills in the
+/// skill's own folder, after its `name`, without the plugin's name before it.
+/// It loads none whose shown name is longer than [`MAX_CLAUDE_NAME`].
+fn claude_plugin_name(
+    plugin: &str,
+    directory: &str,
+    folder: &str,
+    fields: &BTreeMap<String, Field>,
+) -> Option<String> {
+    let prefix = format!("{plugin}:");
+    let own = (filled(fields, "name").filter(|_| directory.is_empty()))
+        .map(str::trim)
+        .map(|name| name.strip_prefix(&prefix).unwrap_or(name))
+        .filter(|name| !name.is_empty());
+    // JavaScript counts and replaces UTF-16 code units.
+    let name: String = (own.unwrap_or(folder).encode_utf16())
+        .map(|unit| match u8::try_from(unit) {
+            Ok(byte) if byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-') => byte.into(),
+            _ => '-',
+        })
+        .collect();
+    (prefix.encode_utf16().count() + name.len() <= MAX_CLAUDE_NAME).then_some(name)
 }
 
 /// The `name` in the front matter at the start of `bytes`, if it has front

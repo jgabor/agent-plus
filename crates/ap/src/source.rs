@@ -72,7 +72,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
 
 use ::store::FileLock;
-use agentfile::printable;
+use agentfile::{Harness, printable};
 use git::{Id, Kind, Repository, Target};
 use graviola::hashing::sha2::Sha256Context;
 
@@ -1720,6 +1720,8 @@ pub struct Skills {
     /// Each skill with `allowed-tools`: its name, the path of its `SKILL.md`
     /// in the repository, and the tools it allows.
     allowed_tools: Vec<(String, String, Vec<String>)>,
+    /// What [`crate::add::broken_skills`] says of the skills.
+    warnings: Vec<String>,
     /// The bare repository the fetch wrote.
     fetched: PathBuf,
     /// The harness's skills directory, where the layer puts them.
@@ -1733,11 +1735,11 @@ impl Skills {
     /// Reads the skills that `SKILL <source> <names>` installs, where
     /// `source` is `remote` and resolved to `commit`, from the bare
     /// repository `fetched`, which your credentials fetched if
-    /// `credentials`. They go in `skills`, the harness's skills directory.
+    /// `credentials`. They go in the skills directory of `harness`.
     /// Only the tree below the source's subdirectory is read, and a
     /// subdirectory the commit doesn't have is an error that names it. The
-    /// skills are found as SPEC.md's `SKILL` says. With `nested`, which
-    /// [`crate::adapter::nested_skills`] gives, each `SKILL.md` file that
+    /// skills are found as SPEC.md's `SKILL` says. When
+    /// [`crate::adapter::nested_skills`] says so, each `SKILL.md` file that
     /// Codex lists inside one is read as a skill too, after the ones it
     /// installs. Two skills with one name are an error. It reads no object
     /// larger than [`MAX_OBJECT`], and fails when finding the skills would
@@ -1749,18 +1751,9 @@ impl Skills {
         names: &[String],
         credentials: bool,
         fetched: &Path,
-        skills: &str,
-        nested: bool,
+        harness: Harness,
     ) -> io::Result<Skills> {
-        Skills::read_limited(
-            remote,
-            commit,
-            names,
-            credentials,
-            fetched,
-            (skills, nested),
-            None,
-        )
+        Skills::read_limited(remote, commit, names, credentials, fetched, harness, None)
     }
 
     /// As [`Skills::read`], except that with `limit` set, no object or pack
@@ -1775,7 +1768,7 @@ impl Skills {
         names: &[String],
         credentials: bool,
         fetched: &Path,
-        (skills, nested): (&str, bool),
+        harness: Harness,
         limit: Option<usize>,
     ) -> io::Result<Skills> {
         let bounded = limit.map(|max| (max, remote.repository.as_str()));
@@ -1828,19 +1821,19 @@ impl Skills {
             "" => path.to_string(),
             subdirectory => format!("{subdirectory}/{path}"),
         };
-        let found =
-            extensions::skill::find(root, files.keys().map(String::as_str), &asked, |path| {
-                match files.get(path) {
-                    Some((0o120000, ..)) => Err(io::Error::other("it is a symlink")),
-                    Some((_, id, _)) => read_md(path, id),
-                    None => Err(io::ErrorKind::NotFound.into()),
-                }
-            });
+        let paths = files.keys().map(String::as_str);
+        let found = extensions::skill::find_for(harness, None, root, paths, &asked, |path| {
+            match files.get(path) {
+                Some((0o120000, ..)) => Err(io::Error::other("it is a symlink")),
+                Some((_, id, _)) => read_md(path, id),
+                None => Err(io::ErrorKind::NotFound.into()),
+            }
+        });
         let shown = commit.to_string();
         let mut found = crate::add::read_skills(found, &shown, at)?;
         let tree = |directory: &str| files[&extensions::skill::skill_md(directory)].2;
         let installed = found.len();
-        if nested {
+        if crate::adapter::nested_skills(harness) {
             // Codex lists each one as a skill, so each counts toward
             // `MAX_SKILLS`.
             let mut inner = Vec::new();
@@ -1889,6 +1882,7 @@ impl Skills {
             }
         }
         crate::add::one_name_each(&kept, &shown)?;
+        let warnings = crate::add::broken_skills(&kept, None, harness, at);
         let allowed_tools = kept
             .iter()
             .filter_map(|one| {
@@ -1908,6 +1902,7 @@ impl Skills {
         let found = (kept.into_iter())
             .map(|one| (one.name, tree(&one.directory)))
             .collect();
+        let skills = crate::adapter::skills(harness);
         let credentials = [u8::from(credentials)];
         let count = (names.len() as u64).to_le_bytes();
         let fields: [&[u8]; 7] = [
@@ -1926,6 +1921,7 @@ impl Skills {
             inner,
             texts,
             allowed_tools,
+            warnings,
             fetched: fetched.to_path_buf(),
             skills: skills.to_string(),
             key: key(fields),
@@ -1947,6 +1943,11 @@ impl Skills {
     /// in the repository, and the tools it allows.
     pub fn allowed_tools(&self) -> &[(String, String, Vec<String>)] {
         &self.allowed_tools
+    }
+
+    /// The warning for each broken skill that the harness loads.
+    pub fn warnings(&self) -> &[String] {
+        &self.warnings
     }
 
     /// The name of each skill it installs, in the order of their

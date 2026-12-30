@@ -301,10 +301,7 @@ fn a_broken_skill_that_claude_code_loads_gets_a_warning_and_is_installed() {
     }
 
     // A name picks one by its folder, and only that one gets a warning.
-    scratch.write_agentfile(
-        &dir,
-        "AGENT claude\nOS minimal\nSKILL ./skills My.Skill\n",
-    );
+    scratch.write_agentfile(&dir, "AGENT claude\nOS minimal\nSKILL ./skills My.Skill\n");
     let output = scratch.ap(&dir, &["build"]);
     let message = stderr(&output);
     assert_eq!(output.status.code(), Some(0), "{message}");

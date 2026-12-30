@@ -2036,9 +2036,7 @@ fn skill_layer(harness: agentfile::Harness) -> Vec<u8> {
         fs::set_permissions(review.join(path), fs::Permissions::from_mode(mode)).unwrap();
     }
     let host = ap::paths::HostPath::resolve("./review", &root, &root).unwrap();
-    let skills = ap::adapter::skills(harness);
-    let nested = ap::adapter::nested_skills(harness);
-    let (layer, _) = ap::add::Layer::skills("./review", &[], &host, skills, nested).unwrap();
+    let (layer, _) = ap::add::Layer::skills("./review", &[], &host, harness).unwrap();
     listed(&layer.image().unwrap()).into_bytes()
 }
 

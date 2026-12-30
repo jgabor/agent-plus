@@ -1052,8 +1052,8 @@ impl<'a, R: io::Read, O: FnMut(&str) -> io::Result<R>> Source<'a, O> {
 
     /// The skills found as `scan` says in `inside`, the paths of `SKILL.md`
     /// files relative to `dir`: each as `skill::codex_find` reads one for
-    /// [`Scan::Deep`], and by `skill::find` for the others. For Claude Code,
-    /// `skill::claude_find` reads them, as skills of `plugin`.
+    /// [`Scan::Deep`], and by `skill::find_for`, as skills of `plugin`, for
+    /// the others.
     fn find(
         &mut self,
         plugin: &str,
@@ -1069,10 +1069,7 @@ impl<'a, R: io::Read, O: FnMut(&str) -> io::Result<R>> Source<'a, O> {
         let mut open = |path: &str| open(&join(dir, path));
         let mut read = |paths: &[&str]| {
             let paths = paths.iter().copied();
-            match self.target {
-                Harness::Claude => skill::claude_find(plugin, name, paths, &mut open),
-                _ => skill::find(name, paths, &[], &mut open),
-            }
+            skill::find_for(self.target, Some(plugin), name, paths, &[], &mut open)
         };
         let found = match scan {
             Scan::Deep => skill::codex_each(inside, "", 0, |path| read(&[path])),

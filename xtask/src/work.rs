@@ -1643,6 +1643,43 @@ mod tests {
         }
     }
 
+    /// #3988 on 2026-12-30: its worker parked it with the reason after the
+    /// state, and each later claim lost to that comment until its lease ended.
+    #[test]
+    fn an_issue_parked_with_a_reason_can_be_claimed() {
+        for state in ["parked, until #4016 closes", "Parked until #4016 closes"] {
+            let forge = Fake::new(vec![held_by("old")]);
+            let body = status_of(state, NOW, "old");
+            assert_eq!(update_status(&forge, 7, "old", &body, NOW).unwrap(), Ok(40));
+            assert!(forge.body_of(40).contains(state));
+            forge.issues.borrow_mut()[0]
+                .labels
+                .retain(|label| label != IN_PROGRESS);
+            assert_eq!(
+                try_claim(&forge),
+                Claim::Won {
+                    comment: 40,
+                    replaced: Some("old".to_string())
+                },
+                "{state}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_working_or_waiting_comment_holds_its_issue_until_its_lease_ends() {
+        for state in ["working", "waiting", "waiting, for the parked #4016"] {
+            let held = |lease| {
+                let comment = comment(40, OWNER, &status(state, lease));
+                Fake::new(vec![issue(vec![comment])])
+            };
+            let lost = Claim::Lost("another claim on #7 won".to_string());
+            assert_eq!(try_claim(&held(NOW + 60)), lost, "{state}");
+            let won = try_claim(&held(NOW));
+            assert!(matches!(won, Claim::Won { comment: 40, .. }), "{state}");
+        }
+    }
+
     fn rival(id: u64, author: &'static str) -> Interference {
         rival_at(0, id, author)
     }

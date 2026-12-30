@@ -177,9 +177,16 @@ impl Credential {
     /// signs it in, and ends with what its harness `said`. The client and the
     /// run's transcript both get it.
     pub fn signed_out(&self, agent: &str, said: &str) -> String {
-        format!(
-            "{agent} isn't signed in. Sign in with `ap run {agent} -p \"\"`. Its run ended with the harness's error: {said}"
-        )
+        let fix = match self {
+            Credential::Login => format!("Sign in with `ap run {agent} -p \"\"`."),
+            Credential::Variable(name) => format!(
+                "Set the environment variable `{name}` on your host to a credential that works."
+            ),
+            Credential::Unkept => {
+                "Add `AUTH login` to its Agentfile, which keeps a sign-in between runs.".to_owned()
+            }
+        };
+        format!("{agent} isn't signed in. {fix} Its run ended with the harness's error: {said}")
     }
 }
 

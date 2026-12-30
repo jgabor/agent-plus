@@ -398,15 +398,7 @@ fn a_skill_too_long_for_claude_code_gets_a_warning_and_is_installed() {
         dir.join("skills").join(file).display().to_string()
     });
 
-    // No rule of `ap lint` flags one, though each has over 500 lines.
-    let output = scratch.ap(&dir, &["lint"]);
-    let printed =
-        String::from_utf8(output.stdout).unwrap() + &String::from_utf8_lossy(&output.stderr);
-    assert!(printed.contains("skill fits has"), "{printed}");
-    assert!(!printed.contains("skill long"), "{printed}");
-    assert!(!printed.contains("skill loose"), "{printed}");
-
-    // From a remote source too, and Codex loads a skill of any length.
+    // From a remote source too, and the limit is only Claude Code's.
     scratch.write_agentfile(&dir, &with_repo(&format!("{line}\n")));
     check_long(&build(&line), MOST, "", |file| format!("skills/{file}"));
     fs::remove_dir_all(dir.join("skills/loose")).unwrap();

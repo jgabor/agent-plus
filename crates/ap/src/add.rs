@@ -288,8 +288,7 @@ impl Layer {
                     )?);
                 }
             }
-            let mut texts = texts(&found, |path| reader.bytes(path, true));
-            texts.retain(|(_, text)| read_by_lint(harness, text));
+            let texts = texts(&found, |path| reader.bytes(path, true));
             let mut kept = Vec::with_capacity(found.len());
             let mut kept_installed = 0;
             for (index, one) in found.into_iter().enumerate() {
@@ -1372,13 +1371,6 @@ fn too_long(harness: Harness, in_plugin: bool, size: usize) -> Option<usize> {
         Harness::Codex | Harness::Antigravity | Harness::OpenCode => return None,
     };
     (size > most).then_some(most)
-}
-
-/// Whether `ap lint` reads a skill that `SKILL` installs, by the head of its
-/// `SKILL.md`: one that `harness` loads, or one past [`lint::MAX_FILE`],
-/// which it says it didn't read.
-pub fn read_by_lint(harness: Harness, head: &[u8]) -> bool {
-    head.len() > lint::MAX_FILE || too_long(harness, false, head.len()).is_none()
 }
 
 /// The warning for each of `skills`, those of `plugin` if it names one, whose

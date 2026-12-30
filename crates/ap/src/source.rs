@@ -1874,7 +1874,7 @@ impl Skills {
         for (index, one) in found.into_iter().enumerate() {
             let text = read_mds.remove(&extensions::skill::skill_md(&one.directory));
             let past = limit.is_some_and(|max| text.as_ref().is_some_and(|data| data.len() > max));
-            if let Some(text) = text.filter(|text| crate::add::read_by_lint(harness, text)) {
+            if let Some(text) = text {
                 texts.push((one.name.clone(), text));
             }
             if !past {

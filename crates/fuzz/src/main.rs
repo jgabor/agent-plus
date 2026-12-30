@@ -2605,6 +2605,16 @@ const TARGETS: [Target; 59] = [
                 "\n",
                 r#"{"method":"turn/completed","params":{"threadId":"t","turn":{"id":"v","status":"completed"}}}"#,
             ),
+            // An answer to `initialize` whose ID is zero in another form.
+            concat!(
+                r#"{"id":-0,"result":{}}"#,
+                "\n",
+                r#"{"id":1,"result":{"thread":{"id":"t"}}}"#,
+                "\n",
+                r#">{"jsonrpc":"2.0","id":1,"method":"session/prompt","params":{"sessionId":"run","prompt":[]}}"#,
+                "\n",
+                r#"{"method":"turn/completed","params":{"threadId":"t","turn":{"id":"u","status":"completed"}}}"#,
+            ),
         ],
         words: &[
             "\"id\":-1,",
@@ -6419,12 +6429,11 @@ impl Coded {
             (None, Some(_)) => None,
             _ => return,
         };
-        let number = |n: &str| *id.unwrap_or(&acp::Value::Null) == acp::Value::Number(n.into());
-        match (self.initialized, self.opened) {
-            (false, _) if number("0") => {
+        match (self.initialized, self.opened, id.and_then(acp::integer)) {
+            (false, _, Some(0)) => {
                 self.initialized = succeeded.is_some();
             }
-            (true, false) if number("1") => {
+            (true, false, Some(1)) => {
                 let thread = succeeded.and_then(|result| result.get("thread"));
                 self.thread = text(thread.and_then(|thread| thread.get("id"))).map(str::to_owned);
                 self.opened = self.thread.is_some();
@@ -12146,7 +12155,8 @@ mod tests {
                 (3, true),
                 (2, true),
                 (0, false),
-                (3, true)
+                (3, true),
+                (1, true)
             ]
         );
     }

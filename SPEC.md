@@ -731,11 +731,12 @@ directory) and writes an image into the local store.
   5383 is removed too, because mlterm takes its own commands from them, such as
   one that scrolls that question out of view. DECDMAC is removed too, because
   the macro it defines can hold any sequence in hexadecimal, such as one of
-  those commands, for your terminal to read later. `CSI ? 1010 h` and
-  `CSI ? 1010 l`, which set whether output takes your terminal back to the
-  bottom, pass, because neither scrolls it, so that question can be out of view
-  after you scroll up. ENQ (0x05),
-  `CSI 1337 n`, `DCS 1000 p`, and `DCS 2000 p` are removed, because some
+  those commands, for your terminal to read later. Any `CSI ? h` that sets
+  mode 38, alone or with other modes, is removed too, because the Tektronix mode
+  it starts on xterm and mintty could make that question unreadable.
+  `CSI ? 1010 h` and `CSI ? 1010 l`, which set whether output takes your
+  terminal back to the bottom, pass, because neither scrolls it, so that
+  question can be out of view after you scroll up. ENQ (0x05), `CSI 1337 n`, `DCS 1000 p`, and `DCS 2000 p` are removed, because some
   terminals, such as PuTTY and iTerm2, reply to them with text that looks
   typed, which could answer that question. `ESC SP G` and DECSCL are removed,
   because the 8-bit controls that they make your terminal send could hide a

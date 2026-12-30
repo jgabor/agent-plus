@@ -964,6 +964,25 @@ fn a_macro_that_could_hide_a_sequence_is_removed() {
     assert_passes(b"\x1b[0*z\x1b[!p\x1bP0;1z\x1b\\\x1bP1!|\x1b\\");
 }
 
+// spec(Run): Any `CSI ? h` that sets mode 38, alone or with other modes, is removed too, because the Tektronix mode it starts on xterm and mintty could make that question unreadable.
+#[test]
+fn tektronix_mode_is_removed() {
+    // Tera Term, xterm, and mintty keep 16, 30, and 32 parameters, and read any
+    // digits after those as more of the last one.
+    let joined = [16, 30, 32].map(|kept| format!("?{}3;8", "1;".repeat(kept - 1)));
+    let modes = [
+        "?38", "?038", "?1049;38", "?38;1049", "?38:1", "?1:38", "38?", "3?8", "?3\n8", "?3\x7f8",
+    ];
+    for modes in modes.map(str::to_string).iter().chain(&joined) {
+        for introducer in ["\x1b[", "\u{9b}"] {
+            assert_filters(format!("a{introducer}{modes}hb").as_bytes(), b"ab");
+        }
+    }
+    for passed in ["?38l", "?38$p", "38h", "?3;8h", "?138h", "?380h"] {
+        assert_passes(format!("\x1b[{passed}").as_bytes());
+    }
+}
+
 // spec(Run): `CSI ? 1010 h` and `CSI ? 1010 l`, which set whether output takes your terminal back to the bottom, pass, because neither scrolls it, so that question can be out of view after you scroll up.
 #[test]
 fn whether_output_takes_the_terminal_back_to_the_bottom_passes() {
@@ -1364,7 +1383,8 @@ fn sixel_graphics_and_other_lookalikes_pass() {
 }
 
 /// What the filter removes after an 8-bit introducer. A CSI ends by itself.
-const REMOVED: [(u8, &str); 28] = [
+const REMOVED: [(u8, &str); 29] = [
+    (0x9b, "?38h"),
     (0x9b, "20t"),
     (0x9b, "21t"),
     (0x9b, "1337n"),

@@ -2528,9 +2528,12 @@ wait until someone looked.
 
 So a scheduled task on the Mac follows `harness/tasks/macos.md` at the Mac
 check time. It moves its checkout to `origin/main`, and runs `cargo test
---workspace --locked --no-fail-fast` there through `cargo xtask run`. That
-runs the tests that [Tests on macOS](#check-tiers) names. It finds a fault
-by the morning after the commit that brought it, and it blocks no PR.
+--workspace --locked --no-fail-fast` and `sh harness/cargo-install.sh` there
+through `cargo xtask run`, both inside the Mac check limit. That runs the tests
+that [Tests on macOS](#check-tiers) names and checks that the README's macOS
+`cargo install` commands build an `ap` that passes journey steps 3 and 4. It
+finds a fault by the morning after the commit that brought it, and it blocks no
+PR.
 
 - When the task runs in Claude Code, its command sandbox refuses the tests'
   sockets and fails `gh`, so the checkout turns it off in
@@ -2558,8 +2561,9 @@ by the morning after the commit that brought it, and it blocks no PR.
   locally instead of using GitHub search. While that issue is open, a later
   failure adds nothing. Otherwise it files one with `host:macos` and no
   `auto:*` label, naming the commit, the failure kind (timeout, failing or
-  hung tests and crashed targets, setup or runner failure preserving `xtask`
-  exit 2, or build failure), and the lines that show how it failed.
+  hung tests, crashed targets, a failing or hung `harness/cargo-install.sh`,
+  setup or runner failure preserving `xtask` exit 2, or build failure), and
+  the lines that show how it failed.
 - `Touches` resolves package paths from rerun arguments, `Doc-tests`, and
   both `target/debug/build/` and `target/debug/deps/` layouts against
   workspace manifests, and keeps them deduplicated. The body stays at 60,000

@@ -6,8 +6,8 @@ params:
   spec: [sources, build, agent, harnesses, host-requirements]
 ---
 
-Agent+ has no release yet. On Linux x86_64, you can build `ap` from `main`
-with `cargo install`, as the
+Agent+ has no release yet. On Linux x86_64 and macOS on Apple Silicon, you
+can build `ap` from `main` with `cargo install`, as the
 [README](https://github.com/jgabor/agent-plus#install) says. The first
 release, v0.1.0, will ship `ap` as one binary for each supported host, and
 this page will say how to install it. Until then, the

@@ -39,12 +39,12 @@ pub const REGION_OFF: &str = "\x1b7\x1b[?6l\x1b[r\x1b8";
 /// writes it there. On a `terminal`, nothing in that output hides it. A file
 /// or a pipe shows it all, so there it is as it was. Autowrap goes on after
 /// [`REGION_OFF`], because some terminals restore it with the cursor. Each
-/// line first clears the screen from the cursor on, because text that the
-/// guest drew there would run on from it. A newline that `text` starts with
-/// comes before that, because output that ended at the right edge can lose
-/// its last character to it. Each line ends in your terminal's own colors,
-/// because a terminal can fill a row that it scrolls in with the color behind
-/// the text.
+/// line that isn't empty first clears the screen from the cursor on, because
+/// text that the guest drew there would run on from it. A newline that `text`
+/// starts with comes before that, because output that ended at the right edge
+/// can lose its last character to it. Such a line ends in your terminal's own
+/// colors, because a terminal can fill a row that it scrolls in with the color
+/// behind the text.
 pub fn after_guest(text: &[u8], terminal: bool) -> Vec<u8> {
     if !terminal || text.is_empty() {
         return text.to_vec();

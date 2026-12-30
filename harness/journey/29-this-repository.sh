@@ -50,15 +50,16 @@ git -C repo/share commit -qm "Plant a bug"
 # agent's, so it doesn't get the key. `XTASK_STARTED` tells the guard of a
 # worker's worktree, which this clone is in, that `xtask` started the build.
 host_test() {
-  git -C check fetch -q ../repo/share "$1"
-  git -C check reset -q --hard FETCH_HEAD
+  commit=$1
   shift
-  (
-    unset ANTHROPIC_API_KEY
-    cd check
-    PATH="${CARGO%/*}:$PATH" XTASK_STARTED=1 \
-      timeout -k 10 300 cargo test --locked -p agentfile "$@"
-  ) >check.out 2>&1
+  git -C check fetch -q ../repo/share "$commit" &&
+    git -C check reset -q --hard FETCH_HEAD &&
+    (
+      unset ANTHROPIC_API_KEY
+      cd check
+      PATH="${CARGO%/*}:$PATH" XTASK_STARTED=1 \
+        timeout -k 10 300 cargo test --locked -p agentfile "$@"
+    ) >check.out 2>&1
 }
 
 # The bug has to break its test before a model is asked to fix it.
@@ -70,16 +71,18 @@ if host_test main --test fmt ||
 fi
 
 # The rules allow only crates.io, for the one crate that the tests of
-# `agentfile` add. `RUSTUP_TOOLCHAIN` picks the Rust that `OS standard` comes
-# with, so rustup doesn't fetch the other targets in `rust-toolchain.toml`.
-# Claude Code stops a command after 2 minutes unless it is told to wait.
-cat >repo/Agentfile <<'EOF'
+# `agentfile` add. `RUSTUP_TOOLCHAIN` names this repository's Rust, which `OS
+# standard` comes with, so rustup doesn't fetch the other targets in
+# `rust-toolchain.toml`. Claude Code stops a command after 2 minutes unless it
+# is told to wait.
+rust=$(sed -n 's/^channel = "\(.*\)"$/\1/p' repo/share/rust-toolchain.toml)
+cat >repo/Agentfile <<EOF
 AGENT claude
 OS standard
 MODEL claude-haiku-5-5
 MODE edit
 AUTH key
-ENV RUSTUP_TOOLCHAIN 1.100.0
+ENV RUSTUP_TOOLCHAIN $rust
 ENV BASH_DEFAULT_TIMEOUT_MS 600000
 NETWORK -
 NETWORK +index.crates.io
@@ -101,12 +104,20 @@ bug in the code. Fix the code, not the test, and run cargo test -p agentfile \
 again to see it pass. Run no other cargo command, and don't run git."
 
 diff_run
-sed -n 's|^diff --git a/.* b/||p' repo.diff >changed
+sed -n 's|^diff --git a/.* b/||p' repo.diff | LC_ALL=C sort >changed
 if [ ! -s changed ] || grep -qv '^crates/agentfile/src/' changed; then
   fail "ap diff doesn't show changes under crates/agentfile/src/ only" repo.diff
 fi
 
 apply_run
+# `ap diff` shows a symlink, a binary file, or a mode in a line of its own, so
+# `git` is the oracle for which files changed.
+git -C repo/share diff --name-only --no-renames "$start" "$branch" >unsorted
+LC_ALL=C sort unsorted >applied
+if ! cmp -s changed applied; then
+  fail "$branch changes other files than ap diff's text changes" applied \
+    repo.diff
+fi
 if ! host_test "$branch"; then
   fail "cargo test -p agentfile fails on $branch" repo.diff check.out
 fi

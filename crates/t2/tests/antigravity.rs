@@ -1310,6 +1310,9 @@ fn plugins_listed(text: &str) -> std::collections::BTreeMap<String, Vec<Vec<Stri
 // spec(PLUGIN under Antigravity): A plugin rendered for Antigravity that keeps a hook on `PreToolUse` or `PostToolUse` gets a build warning that names the event, because a script written only for Claude Code can't read the call, which Antigravity gives it in `toolCall` and not in `tool_name` and `tool_input`, and can't deny it with a `permissionDecision` or with exit code 2.
 // spec(PLUGIN under Antigravity): A plugin rendered for Antigravity that keeps a `SessionStart` hook gets a build warning that names the event, because only an answer in Antigravity's own form, `injectSteps`, reaches the model, and not the plain output or the `additionalContext` that Claude Code gives it.
 // spec(PLUGIN under Antigravity): In a plugin rendered for Antigravity, `${CLAUDE_PLUGIN_ROOT}` in a subagent's file or a skill's `SKILL.md` becomes the plugin's path in the guest, `/home/agent/.gemini/config/plugins/<plugin>`, because Antigravity gives the model each of them as written, and sets no such variable for the model's commands.
+// spec(PLUGIN under Antigravity): In a plugin rendered for Antigravity, `${CLAUDE_PLUGIN_DATA}` in a subagent's file or a skill's `SKILL.md` becomes the plugin's data directory in the guest, `/home/agent/.gemini/antigravity-cli/plugin_data/<plugin>`, which Antigravity makes when it starts.
+// spec(PLUGIN under Antigravity): In a plugin rendered for Antigravity, `${CLAUDE_SKILL_DIR}` in a skill's `SKILL.md` becomes the path of the skill's folder in the guest.
+// spec(SKILL under Antigravity): Under `AGENT antigravity`, `${CLAUDE_SKILL_DIR}` in the `SKILL.md` of a skill from `SKILL` becomes the path of the skill's folder in the guest, `/home/agent/.gemini/config/skills/<skill>`, because Claude Code replaces it and Antigravity gives the model the text as written.
 #[test]
 fn antigravity_lists_a_translated_plugin_as_its_own_import_does() {
     let scratch = Scratch::new("antigravity-plugins");
@@ -1335,7 +1338,8 @@ fn antigravity_lists_a_translated_plugin_as_its_own_import_does() {
     write(
         &tools.join("skills/tidy-plugin/SKILL.md"),
         "---\nname: tidy-plugin\ndescription: Tidies the plugin.\n---\n\
-         Tidy with ${CLAUDE_PLUGIN_ROOT}/stop.sh now.\n",
+         Tidy with ${CLAUDE_PLUGIN_ROOT}/stop.sh now.\n\
+         Log to ${CLAUDE_PLUGIN_DATA}/log.\nRead ${CLAUDE_SKILL_DIR}/more.md.\n",
     );
     write(
         &tools.join("commands/hello.md"),
@@ -1348,7 +1352,8 @@ fn antigravity_lists_a_translated_plugin_as_its_own_import_does() {
     write(
         &tools.join("agents/reviewer.md"),
         "---\nname: reviewer\ndescription: Reviews.\ntools: Read, Bash, TodoWrite\n\
-         model: sonnet\n---\nReview it with ${CLAUDE_PLUGIN_ROOT}/stop.sh now.\n",
+         model: sonnet\n---\nReview it with ${CLAUDE_PLUGIN_ROOT}/stop.sh now.\n\
+         Log to ${CLAUDE_PLUGIN_DATA}/log.\n",
     );
     write(
         &tools.join("agents/unnamed.md"),
@@ -1396,11 +1401,17 @@ fn antigravity_lists_a_translated_plugin_as_its_own_import_does() {
     );
     script(&native.join("server.sh"));
 
+    // A skill of its own.
+    write(
+        &dir.join("solo/SKILL.md"),
+        "---\nname: solo\ndescription: Is alone.\n---\nRead ${CLAUDE_SKILL_DIR}/more.md.\n",
+    );
+
     let upstream = scratch.root.join("upstream");
     let (_upstream, port) = start_upstream(&upstream);
     let fired = dir.join("fired");
     fs::create_dir(&fired).unwrap();
-    let extra = "MODE full\nPLUGIN ./tools\nPLUGIN ./native\nSHARE ./fired rw\n";
+    let extra = "MODE full\nPLUGIN ./tools\nPLUGIN ./native\nSKILL ./solo\nSHARE ./fired rw\n";
     let (_run, name) = start_antigravity(&scratch, &upstream, port, "plugged", extra);
     let exec = |arguments: &[&str]| {
         let mut all = vec!["exec", &name];
@@ -1483,6 +1494,12 @@ fn antigravity_lists_a_translated_plugin_as_its_own_import_does() {
     // Its prompt names the plugin's own file by its path in the guest.
     let own = format!("with {plugins}/tools/stop.sh now.");
     assert!(asked.contains(&format!("Review it {own}")), "{asked}");
+    // It names the plugin's data directory too, which Antigravity made.
+    let data = "/home/agent/.gemini/antigravity-cli/plugin_data/tools";
+    let log = format!("Log to {data}/log.");
+    assert!(asked.contains(&log), "{asked}");
+    let made = exec(&["test", "-d", data]);
+    assert_eq!(made.status.code(), Some(0), "{made:?}");
 
     // Of what the `SessionStart` hooks wrote, only the answer in Antigravity's
     // own form reached the model. That hook waits in its VM for the other two
@@ -1511,17 +1528,28 @@ fn antigravity_lists_a_translated_plugin_as_its_own_import_does() {
         assert!(given.get(key).is_none(), "{given:?}");
     }
 
-    // A skill that the model reads names it by that path too.
-    let skill = format!("{plugins}/tools/skills/tidy-plugin/SKILL.md");
-    let call = format!(
-        r#"{{"name":"read_file","args":{{"Path":{}}}}}"#,
-        json::string(&skill)
-    );
-    set_tool(&upstream, Some(&call));
-    let ran = headless(&scratch, &upstream, "plugged");
-    ran.assert_answered("read a skill");
-    let told = json::text(&Value::Array(ran.told()), Layout::Compact);
-    assert!(told.contains(&format!("Tidy {own}")), "{told}");
+    // A skill that the model reads names them by those paths too, and its own
+    // folder by its path, whether it comes from `PLUGIN` or from `SKILL`.
+    let skills = ap::adapter::antigravity::SKILLS;
+    for (folder, texts) in [
+        (
+            format!("{plugins}/tools/skills/tidy-plugin"),
+            &[format!("Tidy {own}"), log][..],
+        ),
+        (format!("{skills}/solo"), &[]),
+    ] {
+        let call = format!(
+            r#"{{"name":"read_file","args":{{"Path":{}}}}}"#,
+            json::string(&format!("{folder}/SKILL.md"))
+        );
+        set_tool(&upstream, Some(&call));
+        let ran = headless(&scratch, &upstream, "plugged");
+        ran.assert_answered("read a skill");
+        let told = json::text(&Value::Array(ran.told()), Layout::Compact);
+        for text in texts.iter().chain([&format!("Read {folder}/more.md.")]) {
+            assert!(told.contains(text), "{told}");
+        }
+    }
 
     // Antigravity's own import of the Claude Code plugin, with its subagents
     // as `ap` wrote them, lists the same components, and its command as a

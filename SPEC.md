@@ -5740,6 +5740,12 @@ The only channel for `antigravity` is `latest`.
   model's commands. `$CLAUDE_PLUGIN_ROOT`, with no braces, stays as written
   there, as under Claude Code, and so does every variable in a skill's other
   files.
+- In a plugin rendered for Antigravity, `${CLAUDE_PLUGIN_DATA}` in a subagent's
+  file or a skill's `SKILL.md` becomes the plugin's data directory in the guest,
+  `/home/agent/.gemini/antigravity-cli/plugin_data/<plugin>`, which Antigravity
+  makes when it starts.
+- In a plugin rendered for Antigravity, `${CLAUDE_SKILL_DIR}` in a skill's
+  `SKILL.md` becomes the path of the skill's folder in the guest.
 - In the `mcp_config.json` of each plugin from `PLUGIN`, Antigravity expands
   only `${PLUGIN_ROOT}` and `${PLUGIN_DATA}`, so the adapter leaves those two
   as written, and expands any other `${VAR}` and `${VAR:-default}` at every
@@ -5755,6 +5761,11 @@ The only channel for `antigravity` is `latest`.
 - Under `AGENT antigravity`, the harness's skills directory is
   `~/.gemini/config/skills`. Antigravity loads no nested `SKILL.md` inside a
   skill and skips no skill named `synced`.
+- Under `AGENT antigravity`, `${CLAUDE_SKILL_DIR}` in the `SKILL.md` of a skill
+  from `SKILL` becomes the path of the skill's folder in the guest,
+  `/home/agent/.gemini/config/skills/<skill>`, because Claude Code replaces it
+  and Antigravity gives the model the text as written. It stays as written in
+  the skill's other files.
 
 #### MCP under Antigravity
 

@@ -388,6 +388,8 @@ fn a_claude_code_plugin_s_subagents_get_front_matter_that_antigravity_loads() {
 
 // spec(PLUGIN under Antigravity): In a plugin rendered for Antigravity, `${CLAUDE_PLUGIN_ROOT}` in a subagent's file or a skill's `SKILL.md` becomes the plugin's path in the guest, `/home/agent/.gemini/config/plugins/<plugin>`, because Antigravity gives the model each of them as written, and sets no such variable for the model's commands.
 // spec(PLUGIN under Antigravity): `$CLAUDE_PLUGIN_ROOT`, with no braces, stays as written there, as under Claude Code, and so does every variable in a skill's other files.
+// spec(PLUGIN under Antigravity): In a plugin rendered for Antigravity, `${CLAUDE_PLUGIN_DATA}` in a subagent's file or a skill's `SKILL.md` becomes the plugin's data directory in the guest, `/home/agent/.gemini/antigravity-cli/plugin_data/<plugin>`, which Antigravity makes when it starts.
+// spec(PLUGIN under Antigravity): In a plugin rendered for Antigravity, `${CLAUDE_SKILL_DIR}` in a skill's `SKILL.md` becomes the path of the skill's folder in the guest.
 #[test]
 fn a_claude_code_plugin_s_texts_name_its_own_files_by_path_under_antigravity() {
     let scratch = Scratch::new("plugin-texts-to-antigravity");
@@ -398,11 +400,13 @@ fn a_claude_code_plugin_s_texts_name_its_own_files_by_path_under_antigravity() {
     let tools = dir.join("tools");
     claude_plugin(&tools, Some("tools"));
     fs::create_dir_all(tools.join("agents")).unwrap();
-    // Claude Code replaces the variable only in braces.
-    let text = |name: &str, root: &str| {
+    // Claude Code replaces each variable only in braces.
+    let text = |name: &str, [root, data, folder]: [&str; 3]| {
         format!(
             "---\nname: {name}\ndescription: Runs {root}/a.sh.\n---\n\
-             Run {root}/a.sh in {root}, not $CLAUDE_PLUGIN_ROOT/b.sh.\n"
+             Run {root}/a.sh in {root}, not $CLAUDE_PLUGIN_ROOT/b.sh.\n\
+             Log to {data}/log, not $CLAUDE_PLUGIN_DATA/log.\n\
+             Read {folder}/more.md, not $CLAUDE_SKILL_DIR/more.md.\n"
         )
     };
     let files = [
@@ -410,9 +414,10 @@ fn a_claude_code_plugin_s_texts_name_its_own_files_by_path_under_antigravity() {
         ("skills/lint/SKILL.md", "lint"),
         ("skills/lint/more.md", "more"),
     ];
-    let variable = "${CLAUDE_PLUGIN_ROOT}";
+    let folder = "${CLAUDE_SKILL_DIR}";
+    let variables = ["${CLAUDE_PLUGIN_ROOT}", "${CLAUDE_PLUGIN_DATA}", folder];
     for (file, name) in files {
-        fs::write(tools.join(file), text(name, variable)).unwrap();
+        fs::write(tools.join(file), text(name, variables)).unwrap();
     }
 
     let output = scratch.ap(&dir, &["build"]);
@@ -422,15 +427,20 @@ fn a_claude_code_plugin_s_texts_name_its_own_files_by_path_under_antigravity() {
     let helper = file_text(&found, "agents/helper.md");
     let (front, prompt) = helper.split_once("\n---\n").unwrap();
     let description = format!("\ndescription: \"Runs {at}/a.sh.\"\n");
+    let data = "/home/agent/.gemini/antigravity-cli/plugin_data/tools";
     assert!(front.contains(&description), "{helper}");
     assert!(
-        text("helper", &at).ends_with(&format!("\n---\n{prompt}")),
+        // A subagent has no skill's folder, so Claude Code leaves that one.
+        text("helper", [&at, data, folder]).ends_with(&format!("\n---\n{prompt}")),
         "{helper}"
     );
-    assert_eq!(file_text(&found, "skills/lint/SKILL.md"), text("lint", &at));
+    assert_eq!(
+        file_text(&found, "skills/lint/SKILL.md"),
+        text("lint", [&at, data, &format!("{at}/skills/lint")])
+    );
     assert_eq!(
         file_text(&found, "skills/lint/more.md"),
-        text("more", variable)
+        text("more", variables)
     );
 }
 

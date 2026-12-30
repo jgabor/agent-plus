@@ -4,10 +4,11 @@
 //! server sends. It records what each request sent, so a check can tell that a
 //! build made none, which ones had credentials, and what `git` asked for.
 
-use std::io::{self, BufRead, BufReader, Read, Write};
+use std::io::{self, BufRead, BufReader, BufWriter, Read, Write};
 use std::net::TcpListener;
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 
@@ -17,6 +18,9 @@ use rustls::{ServerConfig, ServerConnection, StreamOwned};
 #[derive(Clone, Copy)]
 pub enum Access {
     Public,
+    /// Everyone, and each list of a repository's refs starts with this many
+    /// more, which [`write_refs`] writes.
+    ManyRefs(u32),
     /// No one. Every request gets a 401, as a host answers for a private
     /// repository when a client sends no credentials.
     Private,
@@ -44,6 +48,8 @@ pub struct GitServer {
     pub port: u16,
     /// What each request sent, in order.
     requests: Arc<Mutex<Vec<Sent>>>,
+    /// Whether a client took a whole list of [`Access::ManyRefs`].
+    listed: Arc<AtomicBool>,
 }
 
 impl GitServer {
@@ -55,6 +61,8 @@ impl GitServer {
         let port = listener.local_addr().unwrap().port();
         let requests = Arc::new(Mutex::new(Vec::new()));
         let counted = requests.clone();
+        let listed = Arc::new(AtomicBool::new(false));
+        let sent = listed.clone();
         let root = root.to_path_buf();
         thread::spawn(move || {
             for stream in listener.incoming() {
@@ -62,19 +70,29 @@ impl GitServer {
                 let config = config.clone();
                 let root = root.clone();
                 let counted = counted.clone();
+                let sent = sent.clone();
                 thread::spawn(move || {
                     let connection = ServerConnection::new(config).unwrap();
                     let mut tls = StreamOwned::new(connection, stream);
-                    let _ = serve(&mut tls, &root, access, &counted);
+                    let _ = serve(&mut tls, &root, access, &counted, &sent);
                 });
             }
         });
-        GitServer { port, requests }
+        GitServer {
+            port,
+            requests,
+            listed,
+        }
     }
 
     /// The URL of the repository at `name` under the root.
     pub fn url(&self, name: &str) -> String {
         format!("https://localhost:{}/{name}", self.port)
+    }
+
+    /// Whether a client took a whole list of [`Access::ManyRefs`] so far.
+    pub fn listed(&self) -> bool {
+        self.listed.load(Ordering::Relaxed)
     }
 
     pub fn requests(&self) -> usize {
@@ -91,14 +109,30 @@ impl GitServer {
     /// version 2, such as `ls-refs`, in order.
     pub fn commands(&self, command: &str) -> Vec<String> {
         let requests = self.requests.lock().unwrap();
-        let bodies = requests
-            .iter()
-            .map(|(_, body)| String::from_utf8_lossy(body));
-        let line = format!("command={command}");
-        (bodies.filter(|body| body.contains(&line)))
-            .map(|body| body.into_owned())
+        let bodies = requests.iter().map(|(_, body)| body);
+        (bodies.filter(|body| runs(body, command)))
+            .map(|body| String::from_utf8_lossy(body).into_owned())
             .collect()
     }
+}
+
+/// Whether the request `body` runs `command` of git's protocol version 2.
+fn runs(body: &[u8], command: &str) -> bool {
+    let line = format!("command={command}");
+    body.windows(line.len())
+        .any(|found| found == line.as_bytes())
+}
+
+/// The length of each packet that [`write_refs`] writes: its own length in 4
+/// hex digits, a commit in 40, and ` refs/changes/<8 digits>/1` and a newline.
+const REF_LENGTH: usize = 69;
+
+/// Writes `refs` refs that name `commit`, as a git server lists them.
+pub fn write_refs(out: &mut impl Write, commit: &str, refs: u32) -> io::Result<()> {
+    for change in 0..refs {
+        writeln!(out, "{REF_LENGTH:04x}{commit} refs/changes/{change:08}/1")?;
+    }
+    Ok(())
 }
 
 /// Answers each request on one connection, until the client closes it.
@@ -107,6 +141,7 @@ fn serve(
     root: &Path,
     access: Access,
     requests: &Mutex<Vec<Sent>>,
+    listed: &AtomicBool,
 ) -> io::Result<()> {
     let mut reader = BufReader::new(stream);
     loop {
@@ -156,15 +191,15 @@ fn serve(
         let sent = header("authorization");
         requests.lock().unwrap().push((sent.clone(), body.clone()));
 
+        let refused = |head: String| (head, Vec::new());
         let unauthorized = |challenge: &str| {
-            format!(
-                "HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: {challenge}\r\n\
-                 Content-Length: 0\r\n\r\n"
-            )
-            .into_bytes()
+            refused(format!(
+                "HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: {challenge}\r\n"
+            ))
         };
         let basic = "Basic realm=\"git\"";
-        let reply = match access {
+        let mut more = 0;
+        let (head, content) = match access {
             Access::Private => unauthorized(basic),
             Access::Kerberos => unauthorized("Negotiate"),
             Access::Password(signed_in) | Access::PackfileUris(signed_in)
@@ -172,17 +207,14 @@ fn serve(
             {
                 unauthorized(basic)
             }
-            Access::Forbidden => b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n".to_vec(),
-            Access::Redirect(port) => format!(
-                "HTTP/1.1 302 Found\r\nLocation: https://localhost:{port}{target}\r\n\
-                 Content-Length: 0\r\n\r\n"
-            )
-            .into_bytes(),
+            Access::Forbidden => refused("HTTP/1.1 403 Forbidden\r\n".to_string()),
+            Access::Redirect(port) => refused(format!(
+                "HTTP/1.1 302 Found\r\nLocation: https://localhost:{port}{target}\r\n"
+            )),
             Access::PackfileUris(..) => {
                 // The arguments of git's `fetch` command come after the
                 // packet `0001`.
-                let command = b"command=fetch";
-                let at = (body.windows(command.len()).any(|found| found == command))
+                let at = runs(&body, "fetch")
                     .then(|| body.windows(4).position(|found| found == b"0001"))
                     .flatten();
                 if let Some(at) = at {
@@ -190,24 +222,42 @@ fn serve(
                 }
                 backend(root, &method, &target, &header, &body)?
             }
+            Access::ManyRefs(refs) => {
+                if runs(&body, "ls-refs") {
+                    more = refs;
+                }
+                backend(root, &method, &target, &header, &body)?
+            }
             Access::Public | Access::Password(..) => {
                 backend(root, &method, &target, &header, &body)?
             }
         };
-        let stream = reader.get_mut();
-        stream.write_all(&reply)?;
-        stream.flush()?;
+        let length = more as usize * REF_LENGTH + content.len();
+        let mut out = BufWriter::with_capacity(64 << 10, reader.get_mut());
+        write!(out, "{head}Content-Length: {length}\r\n\r\n")?;
+        if more > 0 {
+            // Each names the commit that the repository's first ref does,
+            // which comes after the length of that ref's packet.
+            let commit = String::from_utf8_lossy(&content[4..44]);
+            write_refs(&mut out, &commit, more)?;
+        }
+        out.write_all(&content)?;
+        out.flush()?;
+        if more > 0 {
+            listed.store(true, Ordering::Relaxed);
+        }
     }
 }
 
-/// What `git http-backend` answers, as an HTTP/1.1 response.
+/// What `git http-backend` answers: the head of an HTTP/1.1 response, without
+/// the length of its content, and the content.
 fn backend(
     root: &Path,
     method: &str,
     target: &str,
     header: &dyn Fn(&str) -> Option<String>,
     body: &[u8],
-) -> io::Result<Vec<u8>> {
+) -> io::Result<(String, Vec<u8>)> {
     let (path, query) = target.split_once('?').unwrap_or((target, ""));
     let mut command = Command::new("git");
     command
@@ -270,13 +320,7 @@ fn backend(
             None => {}
         }
     }
-    let mut response = format!(
-        "HTTP/1.1 {status}\r\n{reply}Content-Length: {}\r\n\r\n",
-        content.len()
-    )
-    .into_bytes();
-    response.extend_from_slice(content);
-    Ok(response)
+    Ok((format!("HTTP/1.1 {status}\r\n{reply}"), content.to_vec()))
 }
 
 /// An HTTPS proxy on loopback that takes every `CONNECT` to the tests' git

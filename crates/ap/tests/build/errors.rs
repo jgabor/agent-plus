@@ -263,8 +263,14 @@ fn no_error_in_the_agentfile_hides_another() {
         // The first line has the error of a missing `AGENT` and its own.
         ("ADD ./data /etc/data\nOS minimal\n", &[1, 1]),
         ("NOPE x\nOS minimal\nADD ./data /etc/data\n", &[1, 1, 3]),
+        // A name that every harness keeps, whichever one `AGENT` would name.
+        ("AGENT bogus\nENV HOME /tmp\n", &[1, 2]),
+        ("AGENT \"codex\nENV HOME /tmp\n", &[1, 2]),
+        ("AGENT codex 0.50.0\nENV HOME /tmp\n", &[1, 2]),
+        ("AGENT bogus\nSECRET HOME visible\n", &[1, 2]),
         // No line gets an error only because another can't be read.
         ("AGENT codex 0.50.0\nAUTH token\n", &[1]),
+        ("AGENT bogus\nENV ANTHROPIC_API_KEY x\n", &[1]),
         ("AGENT opencode\nMODEL acme/x high\nAUTH key\n", &[2]),
         ("AGENT \"claude\nAGENT opencode\nPERSIST home\n", &[1, 2]),
         (

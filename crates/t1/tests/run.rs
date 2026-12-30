@@ -5913,11 +5913,7 @@ fn ap_run_resume_passes_over_a_session_deleted_just_before_a_kill() {
         .unwrap();
     // The share server records a removal before it removes the file, so one
     // that was killed in between leaves both.
-    let mut records = File::options()
-        .append(true)
-        .open(history.join("records"))
-        .unwrap();
-    writeln!(records, "DELETE \"-home-agent/{second}\"").unwrap();
+    record(&history, &format!("DELETE \"-home-agent/{second}\""));
     let resumed = scratch.run(&["--resume", "kept", "-p", "say third"]);
     assert!(
         (array(&resumed, &["arguments"]).windows(2)).any(|pair| pair == ["--resume", &first]),
@@ -6048,6 +6044,13 @@ fn ap_run_resume_fails_while_another_run_is_active_in_the_directory() {
 /// The directory in the store that keeps the persisted state of `agent`.
 fn state(scratch: &Scratch, agent: &str) -> PathBuf {
     scratch.home.join(".local/share/ap/state").join(agent)
+}
+
+/// Adds `line` to the records of the share of kept state in `state`, as its
+/// share server does.
+fn record(state: &Path, line: &str) {
+    let records = File::options().append(true).open(state.join("records"));
+    writeln!(records.unwrap(), "{line}").unwrap();
 }
 
 /// The directory in the store that keeps the sign-in of the agent `agent`
@@ -7204,10 +7207,11 @@ fn persist_sessions_and_resume_for_antigravity_run_one_at_a_time_per_history() {
         "{resumed}"
     );
     // Rebuilt with a `-wal` updating `id1`, `--resume` picks `id1`.
-    let tree = state(&scratch, "kept").join("sessions/antigravity/agent/tree");
-    let wal = tree.join(format!("{id1}.db-wal"));
+    let history = state(&scratch, "kept").join("sessions/antigravity/agent");
+    let wal = history.join(format!("tree/{id1}.db-wal"));
     // A 32-byte header, then a frame.
     fs::write(&wal, [0u8; 64]).unwrap();
+    record(&history, &format!("FILE \"{id1}.db-wal\" 644"));
     fs::File::options()
         .write(true)
         .open(&wal)

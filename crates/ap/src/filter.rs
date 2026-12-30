@@ -22,6 +22,9 @@
 //! It removes DECDMAC, because a macro can hold any of these in hexadecimal.
 //! It removes a `CSI ? h` that sets mode 38, because xterm and mintty then draw
 //! text as a Tektronix terminal does, which could hide a question too.
+//! It removes every CSI that ends in `i`, because mlterm and xterm save the
+//! screen to a file for some, and rxvt-unicode sends what follows `CSI 5 i` to a
+//! print command, a question included.
 //! It removes ENQ, CSI 1337 n, and DCS 1000 p and 2000 p, which some terminals
 //! reply to with text that no sequence frames, so that it looks typed, and
 //! `ESC SP G` and DECSCL, which can make a terminal reply with 8-bit controls,
@@ -650,8 +653,9 @@ fn names_nothing(held: &[u8]) -> bool {
 }
 
 /// Whether a whole CSI is a title report, iTerm2's query for its version,
-/// DECSCL, which also says whether your terminal sends 8-bit controls, or a
-/// DECSET that can start Tektronix mode.
+/// DECSCL, which also says whether your terminal sends 8-bit controls, a DECSET
+/// that can start Tektronix mode, or a command to print, whose intermediates
+/// rxvt-unicode ignores.
 fn is_removed_csi(held: &[u8]) -> bool {
     let (final_byte, body) = held.split_last().expect("a final byte was just held");
     match (final_byte, &intermediates(body)[..]) {
@@ -661,6 +665,7 @@ fn is_removed_csi(held: &[u8]) -> bool {
             .any(|parameter| parameter == b"1337"),
         (b'p', b"\"") => true,
         (b'h', b"") => body.contains(&b'?') && starts_tektronix(body),
+        (b'i', _) => true,
         _ => false,
     }
 }

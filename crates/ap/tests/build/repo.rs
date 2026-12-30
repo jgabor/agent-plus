@@ -955,6 +955,54 @@ fn a_ref_resolves_to_the_commit_it_names() {
     assert!(source_lines(&dir).is_empty());
 }
 
+/// `ap build` asks for the branches and the tags, and for `refs/<ref>`, and
+/// for no other ref. Only a ref that names one of another kind takes a list of
+/// every ref. None of it fetches a commit, even when `refs/<ref>` is there.
+#[test]
+fn a_branch_or_a_tag_resolves_without_a_list_of_every_ref() {
+    let scratch = Scratch::new("repo-ref-prefixes");
+    let remote = Remote::new(&scratch, "tools");
+    let [first, second] = [&remote.commits[0], &remote.commits[1]];
+    let tag = ["tag", "-a", "-m", "v1", "v1", first.as_str()];
+    common::repo::run(&remote.bare, &tag);
+    for (name, commit) in [
+        ("refs/heads/both", first),
+        ("refs/tags/both", second),
+        ("refs/own", first),
+        ("refs/heads/own", second),
+        ("refs/tags/own", second),
+        ("refs/pull/1/head", first),
+    ] {
+        common::repo::run(&remote.bare, &["update-ref", name, commit]);
+    }
+    let url = &remote.url;
+    for (reference, name, commit, lists_all) in [
+        ("main", "refs/heads/main", second, false),
+        ("v1", "refs/tags/v1", first, false),
+        ("both", "refs/tags/both", second, false),
+        ("heads/both", "refs/heads/both", first, false),
+        ("refs/tags/v1", "refs/tags/v1", first, false),
+        ("own", "refs/own", first, true),
+        ("pull/1/head", "refs/pull/1/head", first, true),
+        ("refs/pull/1/head", "refs/pull/1/head", first, true),
+    ] {
+        let source = format!("REPO {url}@{reference}\n");
+        let dir = scratch.project("notes", &with_repo(&source));
+        let lists = remote.server.commands("ls-refs").len();
+        scratch.build(&dir, &[]);
+        assert_eq!(
+            source_lines(&dir),
+            [format!("SOURCE {url} {reference} {name} {commit}")]
+        );
+        let lists = &remote.server.commands("ls-refs")[lists..];
+        assert!(!lists.is_empty(), "{reference}");
+        let all = lists.iter().any(|list| !list.contains("ref-prefix refs/"));
+        assert_eq!(all, lists_all, "{reference}: {lists:?}");
+    }
+    // Each commit was fetched once, to clone it.
+    assert_eq!(remote.server.commands("fetch").len(), 2);
+}
+
 // spec(REPO): A source with a subdirectory is an error, because `REPO` clones a whole repository.
 #[test]
 fn a_repo_source_with_a_subdirectory_fails() {

@@ -8,9 +8,12 @@
 
 use std::cell::Cell;
 use std::collections::BTreeSet;
-use std::fs;
+use std::fs::{self, File};
 use std::io;
-use std::path::{Component, Path};
+#[cfg(target_os = "linux")]
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::{Component, Path, PathBuf};
+use std::rc::Rc;
 
 /// The `.gitignore` files under one directory.
 pub struct Gitignore {
@@ -71,51 +74,44 @@ impl Gitignore {
         changed: impl Iterator<Item = &'a [u8]> + Clone,
     ) -> io::Result<Self> {
         let mut ignore = Gitignore::default();
-        ignore.read(root, &changed, Vec::new())?;
+        // The directories still to read, each with where it is and the open
+        // directory that this may go through. It is a list, because yours can
+        // be deeper than the stack is.
+        let mut left = vec![(root.to_owned(), None, Vec::new())];
+        while let Some((here, held, dir)) = left.pop() {
+            let (here, held) = within_reach(here, held);
+            let file = here.join(".gitignore");
+            if fs::symlink_metadata(&file).is_ok_and(|m| m.is_file()) {
+                ignore.push(dir.clone(), &fs::read(&file)?);
+            }
+            let names = match directories(&here) {
+                Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
+                    let below = changed
+                        .clone()
+                        .filter_map(|path| path.strip_prefix(&dir[..]));
+                    let mut names: BTreeSet<Vec<u8>> = below
+                        .filter_map(|path| path.split(|&b| b == b'/').next())
+                        .filter(|name| !name.is_empty())
+                        .map(<[u8]>::to_vec)
+                        .collect();
+                    names.retain(|name| {
+                        fs::symlink_metadata(here.join(bytes_to_path(name)))
+                            .is_ok_and(|m| m.is_dir())
+                    });
+                    names
+                }
+                names => names?,
+            };
+            for name in names {
+                let mut sub = dir.clone();
+                sub.extend_from_slice(&name);
+                if name != b".git" && !ignore.matches(&sub, true) {
+                    sub.push(b'/');
+                    left.push((here.join(bytes_to_path(&name)), held.clone(), sub));
+                }
+            }
+        }
         Ok(ignore)
-    }
-
-    fn read<'a>(
-        &mut self,
-        root: &Path,
-        changed: &(impl Iterator<Item = &'a [u8]> + Clone),
-        dir: Vec<u8>,
-    ) -> io::Result<()> {
-        let here = root.join(bytes_to_path(&dir));
-        let file = here.join(".gitignore");
-        if fs::symlink_metadata(&file).is_ok_and(|m| m.is_file()) {
-            self.push(dir.clone(), &fs::read(&file)?);
-        }
-        let names = match directories(&here) {
-            Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
-                let below = changed
-                    .clone()
-                    .filter_map(|path| path.strip_prefix(&dir[..]));
-                let mut names: BTreeSet<Vec<u8>> = below
-                    .filter_map(|path| path.split(|&b| b == b'/').next())
-                    .filter(|name| !name.is_empty())
-                    .map(<[u8]>::to_vec)
-                    .collect();
-                names.retain(|name| {
-                    fs::symlink_metadata(here.join(bytes_to_path(name))).is_ok_and(|m| m.is_dir())
-                });
-                names
-            }
-            names => names?,
-        };
-        let mut subdirs = Vec::new();
-        for name in names {
-            let mut sub = dir.clone();
-            sub.extend_from_slice(&name);
-            if name != b".git" && !self.matches(&sub, true) {
-                sub.push(b'/');
-                subdirs.push(sub);
-            }
-        }
-        for sub in subdirs {
-            self.read(root, changed, sub)?;
-        }
-        Ok(())
     }
 
     /// Adds the content of the `.gitignore` in `dir`, which is relative to
@@ -469,6 +465,24 @@ fn class(name: &[u8], c: u8) -> Option<bool> {
         b"xdigit" => c.is_ascii_hexdigit(),
         _ => return None,
     })
+}
+
+/// A path to the directory at `here` that leaves room for any name in it,
+/// because a path as long as `PATH_MAX` can't be opened. Past half of that, it
+/// goes through the open directory returned, and so does each path made from
+/// it, so that one must stay open. `held` is the one that `here` goes through.
+fn within_reach(here: PathBuf, held: Option<Rc<File>>) -> (PathBuf, Option<Rc<File>>) {
+    #[cfg(target_os = "linux")]
+    if here.as_os_str().len() > libc::PATH_MAX as usize / 2 {
+        // You may be able to search it and not list it.
+        let flags = libc::O_PATH | libc::O_DIRECTORY | libc::O_NOFOLLOW;
+        let opened = File::options().read(true).custom_flags(flags).open(&here);
+        // Where this fails, so does what reads the directory, and says why.
+        if let Ok(dir) = opened {
+            return (crate::runs::short_path(&dir, ""), Some(Rc::new(dir)));
+        }
+    }
+    (here, held)
 }
 
 /// The names of the directories in `dir`.

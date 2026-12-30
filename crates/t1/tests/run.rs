@@ -6325,19 +6325,13 @@ fn ap_run_resume_fails_while_another_run_is_active_in_the_directory() {
 #[test]
 fn ap_run_resume_finds_a_session_of_a_share_that_an_image_s_symlink_led_to() {
     let scratch = scratch("resume-share-link");
-    let context = scratch.root.join("kept");
-    for dir in ["work", "links/real"] {
-        fs::create_dir_all(context.join(dir)).unwrap();
-    }
-    std::os::unix::fs::symlink("real", context.join("links/to")).unwrap();
-    let agentfile = |destination: &str| {
-        let lines = format!("PERSIST sessions\nADD ./links\nSHARE ./work {destination}\n");
-        fake(&lines)
-    };
-    scratch.build("kept", &agentfile("~/links/to/old"));
+    fs::create_dir_all(scratch.root.join("kept/work")).unwrap();
+    let agentfile =
+        |destination: &str| fake(&format!("PERSIST sessions\nSHARE ./work {destination}\n"));
+    scratch.build("kept", &agentfile("/var/run/old"));
     let first = scratch.run(&["kept", "-p", "say first"]);
-    let led_to = "/home/agent/links/real/old";
-    assert_eq!(string(&first, &["directory"]), led_to, "{first}");
+    // Debian's `/var/run` is a symlink to `/run`.
+    assert_eq!(string(&first, &["directory"]), "/run/old", "{first}");
     scratch.build("kept", &agentfile("~/new"));
     let resumed = scratch.run(&["--resume", "kept", "-p", "say again"]);
     resumed_first_in(&resumed, "/home/agent/new");

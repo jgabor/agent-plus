@@ -1865,10 +1865,18 @@ its standard input and output, so the app starts it as it starts any local
 MCP server.
 
 - It attaches to a run that is already going, and never starts or stops a VM.
+- It answers a line longer than 4 MiB with an error, and does nothing else
+  with it.
 - It offers the computer-use tools that the guest's built-in MCP server gives
   the agent, the ones that [OS](#os) lists, with the same arguments and
   results.
 - It offers none of the tools that call agents.
+- It carries out at most 16 of the app's calls at once, and answers one past
+  that with an error.
+- It answers no call that the app has cancelled. A pixel-level call that is
+  cancelled before its turn does nothing, and one that has started goes on to
+  its end, so no key or button stays pressed.
+- It finds the run whatever `XDG_RUNTIME_DIR` the app starts it with, if any.
 - If the run's agent has any tier but `desktop`, `ap mcp` names that tier on
   standard error and exits with status 125, before it reads a message.
 - If the run ends while the app is connected, `ap mcp` says so on standard

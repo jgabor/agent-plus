@@ -78,7 +78,9 @@
 //! directory. Each command has its own connection, so one that doesn't read
 //! its input, or whose output isn't read, holds back only itself. A
 //! [`ToGuest::Connect`] there takes the connection in place of a command, as
-//! [`relay`] says.
+//! [`relay`] says. In a boot with a desktop, it keeps one open to the host's
+//! [`TOOL_PORT`] in the same way, and carries out the
+//! [`ToGuest::Tool`] that arrives there, as [`mcp::answer_app`] says.
 //!
 //! Before the harness starts, the init binds its own program at [`OPENER`],
 //! in place of what the root had there. A harness that opens a URL runs it,
@@ -128,7 +130,7 @@ use crate::mcp;
 use crate::protocol::{
     Driver, EXEC_PORT, Exec, GuestFile, KEYS_PORT, MAX_BODY, MAX_KEYMAP, MAX_OUTPUT, OPEN_PORT,
     PassThroughConfig, ProtocolError, Replay, Servers, SessionFiles, SessionFormat, Size, Start,
-    ToCompositor, ToGuest, ToHost,
+    TOOL_PORT, ToCompositor, ToGuest, ToHost,
 };
 use crate::replay;
 use crate::session::{self, Drive, Out};
@@ -349,12 +351,13 @@ pub fn serve(
             }
             ToGuest::Start(start) => (start, None),
             ToGuest::Session(start, driver) => (start, Some(driver)),
-            // A command beside the harness comes on its own connection, and
-            // only a program that runs takes the rest. The answer to a
-            // computer-use request, or to a call, comes on the request's own
-            // connection.
+            // A command beside the harness, or a tool for an app, comes on
+            // its own connection, and only a program that runs takes the
+            // rest. The answer to a computer-use request, or to a call, comes
+            // on the request's own connection.
             ToGuest::Exec(_)
             | ToGuest::Connect(_)
+            | ToGuest::Tool(_)
             | ToGuest::Input(_)
             | ToGuest::EndOfInput
             | ToGuest::Resize(_)
@@ -393,6 +396,9 @@ pub fn serve(
                 if desktop || calls {
                     serve_mcp(offered, Arc::clone(&context))?;
                 }
+                if desktop && connect.is_some() {
+                    offer(TOOL_PORT, Arc::clone(&context), linux::connect_reserved);
+                }
                 let command = harness(&start, driver.is_some(), resolved, save_lock)?;
                 Ok((command, context))
             });
@@ -430,7 +436,7 @@ pub fn serve(
             _ => None,
         };
         if let (Ok((_, context)), Some(connect)) = (&started, connect) {
-            offer_exec(Arc::clone(context), connect);
+            offer(EXEC_PORT, Arc::clone(context), connect);
         }
         // The protocol gives a session no terminal.
         match (started, start.terminal, driver) {
@@ -598,16 +604,18 @@ impl Relays {
     }
 }
 
-/// Opens a connection to the host, and runs the first command it asks for
-/// there, or relays the connection it asks for, after opening the next one.
-/// One that can't open, or that ends before the host asks for anything, is
-/// offered again [`OFFER_RETRY`] later.
-fn offer_exec(context: Arc<Context>, connect: Connect) {
+/// Opens a connection to `port` on the host, and does what it asks for
+/// there, after opening the next one: on [`EXEC_PORT`], it runs a command, or
+/// relays a connection, and on [`TOOL_PORT`], it carries out a tool for an
+/// app. One that can't open, or that ends before the host asks for anything,
+/// is offered again [`OFFER_RETRY`] later.
+fn offer(port: u32, context: Arc<Context>, connect: Connect) {
     thread::spawn(move || {
         let (mut channel, request) = loop {
-            if let Ok(mut channel) = connect(EXEC_PORT)
-                && let Ok(Some(request @ (ToGuest::Exec(_) | ToGuest::Connect(_)))) =
-                    ToGuest::read(&mut channel)
+            if let Ok(mut channel) = connect(port)
+                && let Ok(Some(
+                    request @ (ToGuest::Exec(_) | ToGuest::Connect(_) | ToGuest::Tool(_)),
+                )) = ToGuest::read(&mut channel)
             {
                 break (channel, request);
             }
@@ -617,11 +625,14 @@ fn offer_exec(context: Arc<Context>, connect: Connect) {
             )]
             thread::sleep(OFFER_RETRY);
         };
-        offer_exec(Arc::clone(&context), connect);
+        offer(port, Arc::clone(&context), connect);
         // A host that hung up has nobody left to tell.
         let _ = match request {
             ToGuest::Exec(exec) => run_exec(&exec, &context, &mut channel),
             ToGuest::Connect(port) => relay(port, &mut channel, &context.relays),
+            ToGuest::Tool(tool) => {
+                mcp::answer_app(&tool, &mut channel, &|command| launch(command, &context))
+            }
             _ => Ok(()),
         };
     });
@@ -3347,7 +3358,7 @@ mod tests {
             directory: Vec::new(),
             relays: Relays::new(HANG).unwrap(),
         };
-        offer_exec(Arc::new(context), connect);
+        offer(EXEC_PORT, Arc::new(context), connect);
 
         // The host hangs up before it asks for anything, and the attempt
         // after that fails.

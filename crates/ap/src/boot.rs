@@ -18,8 +18,8 @@ use std::time::{Duration, Instant};
 
 use guest::protocol::{
     Button, CALL_PORT, COMPUTER_PORT, Call, Computer, Driver, EXEC_PORT, KEYS_PORT, MAX_ACP,
-    MAX_BODY, MAX_KEYMAP, MAX_OUTPUT, MEMORY_PORT, OPEN_PORT, PORT, Point, Start, ToGuest, ToHost,
-    frames,
+    MAX_BODY, MAX_KEYMAP, MAX_OUTPUT, MEMORY_PORT, OPEN_PORT, PORT, Point, Start, TOOL_PORT,
+    ToGuest, ToHost, frames, is_reserved,
 };
 #[cfg(target_os = "linux")]
 use guest::{
@@ -326,6 +326,8 @@ fn is_position(device: Kind, events: &[InputEvent]) -> bool {
 /// A command beside the harness, until it ends.
 #[derive(Default)]
 struct Exec {
+    /// Whether it is a [`ToGuest::Tool`] in place of a command.
+    tool: bool,
     /// Frames for the guest, the request first, not yet handed to the vsock
     /// device. The sender holds back what it sends, so this stays small.
     frames: VecDeque<Vec<u8>>,
@@ -383,8 +385,8 @@ impl Input {
 
     /// Queues `message` for the command beside the harness that has this id.
     /// An [`ToGuest::Exec`] starts that command, or a [`ToGuest::Connect`] a
-    /// connection in its place, and nothing else reaches one that hasn't
-    /// started or has ended.
+    /// connection or a [`ToGuest::Tool`] a tool in its place, and nothing else
+    /// reaches one that hasn't started or has ended.
     pub fn send_exec(&self, id: u32, message: &ToGuest) -> Result<(), Error> {
         let mut frame = Vec::new();
         message
@@ -392,12 +394,17 @@ impl Input {
             .map_err(|error| Error::Failed(format!("can't send to the command: {error:?}")))?;
         let mut execs = self.execs();
         match (message, execs.get_mut(&id)) {
-            (ToGuest::Exec(_) | ToGuest::Connect(_), None) => {
-                let mut exec = Exec::default();
-                exec.frames.push_back(frame);
+            (ToGuest::Exec(_) | ToGuest::Connect(_) | ToGuest::Tool(_), None) => {
+                let exec = Exec {
+                    tool: matches!(message, ToGuest::Tool(_)),
+                    frames: VecDeque::from([frame]),
+                    ..Exec::default()
+                };
                 execs.insert(id, exec);
             }
-            (ToGuest::Exec(_) | ToGuest::Connect(_), Some(_)) | (_, None) => return Ok(()),
+            (ToGuest::Exec(_) | ToGuest::Connect(_) | ToGuest::Tool(_), Some(_)) | (_, None) => {
+                return Ok(());
+            }
             (_, Some(exec)) if exec.ended => return Ok(()),
             (_, Some(exec)) => exec.frames.push_back(frame),
         }
@@ -1342,6 +1349,9 @@ struct Machine<'vm, F, I> {
     /// no command has yet. The vsock device bounds them, because
     /// [`Machine::accept`] lets go of each that ended.
     spares: VecDeque<Connection>,
+    /// Connections the init opened for the tools of apps on the host, which
+    /// no tool has yet.
+    tool_spares: VecDeque<Connection>,
     /// Each command's connection, and what it has sent of a frame so far.
     bound: BTreeMap<u32, (Connection, Vec<u8>)>,
     /// The connection that asks to open a URL, what it has sent of its frame
@@ -1541,7 +1551,14 @@ impl<'vm, F: FnMut(FromGuest), I: Line> Machine<'vm, F, I> {
         // grows it when the guest connects to `MEMORY_PORT`.
         let mut ports = vec![PORT];
         if input.is_some() {
-            ports.extend([EXEC_PORT, KEYS_PORT, OPEN_PORT, COMPUTER_PORT, CALL_PORT]);
+            ports.extend([
+                EXEC_PORT,
+                KEYS_PORT,
+                OPEN_PORT,
+                COMPUTER_PORT,
+                CALL_PORT,
+                TOOL_PORT,
+            ]);
         } else if display.is_some() {
             ports.push(COMPUTER_PORT);
         }
@@ -1571,6 +1588,7 @@ impl<'vm, F: FnMut(FromGuest), I: Line> Machine<'vm, F, I> {
             input,
             keys: None,
             spares: VecDeque::new(),
+            tool_spares: VecDeque::new(),
             bound: BTreeMap::new(),
             opening: None,
             computing: None,
@@ -1624,10 +1642,14 @@ impl<'vm, F: FnMut(FromGuest), I: Line> Machine<'vm, F, I> {
     /// to [`EXEC_PORT`] waits for a command, one to [`OPEN_PORT`] asks to
     /// open a URL, unless another still does, each to [`COMPUTER_PORT`]
     /// asks for a computer-use tool, in its turn, each to [`CALL_PORT`]
-    /// asks to call an agent, and each to [`MEMORY_PORT`] asks the
-    /// virtio-mem device to grow. First it lets go of those that ended while
-    /// they waited for a command or for their turn, as all do when the guest
-    /// resets the device, which then takes as many again.
+    /// asks to call an agent, each to [`TOOL_PORT`] waits for the tool of an
+    /// app on the host, and each to [`MEMORY_PORT`] asks the virtio-mem
+    /// device to grow. The agent can connect to any of these, but an app
+    /// must hear from the init alone, so one to [`TOOL_PORT`] has to come
+    /// from a port that only the init can take. First it lets go of those
+    /// that ended while they waited for a command, for a tool, or for their
+    /// turn, as all do when the guest resets the device, which then takes as
+    /// many again.
     fn accept(&mut self) {
         let vsock = &mut self.vsock;
         let mut is_open = |connection: Connection| {
@@ -1638,10 +1660,15 @@ impl<'vm, F: FnMut(FromGuest), I: Line> Machine<'vm, F, I> {
             !ended
         };
         self.spares.retain(|connection| is_open(*connection));
+        self.tool_spares.retain(|connection| is_open(*connection));
         self.waiting.retain(|(connection, _)| is_open(*connection));
         while let Some(connection) = self.vsock.accept() {
             match connection.port() {
                 EXEC_PORT => self.spares.push_back(connection),
+                TOOL_PORT if is_reserved(connection.guest_port()) => {
+                    self.tool_spares.push_back(connection);
+                }
+                TOOL_PORT => self.vsock.reset(connection),
                 KEYS_PORT if self.keys.is_none() => self.keys = Some(connection),
                 KEYS_PORT => self.vsock.close(connection),
                 OPEN_PORT if self.opening.is_none() => {
@@ -1687,6 +1714,7 @@ impl<'vm, F: FnMut(FromGuest), I: Line> Machine<'vm, F, I> {
         let Machine {
             vsock,
             spares,
+            tool_spares,
             bound,
             ..
         } = self;
@@ -1697,7 +1725,11 @@ impl<'vm, F: FnMut(FromGuest), I: Line> Machine<'vm, F, I> {
                 continue;
             }
             if !bound.contains_key(id) {
-                let Some(spare) = spares.pop_front() else {
+                let spare = match exec.tool {
+                    true => tool_spares.pop_front(),
+                    false => spares.pop_front(),
+                };
+                let Some(spare) = spare else {
                     continue;
                 };
                 bound.insert(*id, (spare, Vec::new()));
@@ -2556,6 +2588,7 @@ mod tests {
     use super::*;
     use guest::protocol::Call;
     use guest::protocol::Exec as ExecRequest;
+    use guest::protocol::Tool;
     use std::cell::{Cell, RefCell};
     use std::os::unix::net::{UnixDatagram, UnixStream};
     use std::rc::Rc;
@@ -3980,6 +4013,44 @@ mod tests {
         assert!(input.execs().is_empty());
     }
 
+    /// The guest gives a port below 1024 to root alone, so a connection from
+    /// one is the init's, and the agent can't answer an app from any other.
+    #[test]
+    fn a_tool_for_an_app_goes_only_to_the_init() {
+        let memory = memory();
+        let input = Input::new([-1, -1]);
+        let mut driver = started(&memory, &input);
+        driver.seen();
+        // The agent offers connections first, on each port, and a command's
+        // connection takes no tool either.
+        driver.connect(1024, TOOL_PORT);
+        driver.connect(COMMAND, TOOL_PORT);
+        driver.connect(COMMAND + 100, EXEC_PORT);
+        assert!(driver.was_reset(1024));
+        assert!(driver.was_reset(COMMAND));
+        let tool = ToGuest::Tool(Tool::Host(Computer::Screenshot));
+        input.send_exec(7, &tool).unwrap();
+        driver.woken();
+        assert_eq!(driver.received(COMMAND + 100), b"");
+        assert_eq!(driver.seen(), []);
+
+        driver.connect(1023, TOOL_PORT);
+        driver.woken();
+        assert_eq!(driver.received(1023), frames(&[tool]));
+        assert_eq!(driver.seen(), [Seen::ExecTook(7)]);
+        let answer = [ToHost::Stdout(b"answer".to_vec()), ToHost::Exited(0)];
+        driver.say(1023, TOOL_PORT, &answer);
+        driver.woken();
+        assert_eq!(driver.seen(), answer.map(|message| Seen::Exec(7, message)));
+
+        // And a command takes no connection of the init's for a tool.
+        driver.connect(1022, TOOL_PORT);
+        input.send_exec(8, &exec()).unwrap();
+        driver.woken();
+        assert_eq!(driver.received(1022), b"");
+        assert_eq!(driver.received(COMMAND + 100), frames(&[exec()]));
+    }
+
     #[test]
     fn a_command_s_output_waits_for_room_in_its_window() {
         let memory = memory();
@@ -4057,19 +4128,23 @@ mod tests {
     }
 
     #[test]
-    fn a_command_gets_no_connection_that_the_guest_ended_before_it() {
+    fn a_command_or_a_tool_gets_no_connection_that_the_guest_ended_before_it() {
         let memory = memory();
         let input = Input::new([-1, -1]);
         let mut driver = started(&memory, &input);
-        driver.connect(COMMAND, EXEC_PORT);
-        driver.packet(COMMAND, EXEC_PORT, OP_SHUTDOWN, SHUTDOWN_BOTH, &[]);
-        // The device takes another on the same port once the host let go.
-        driver.connect(COMMAND, EXEC_PORT);
-        driver.seen();
-        input.send_exec(7, &exec()).unwrap();
-        driver.woken();
-        assert_eq!(driver.received(COMMAND), frames(&[exec()]));
-        assert_eq!(driver.seen(), [Seen::ExecTook(7)]);
+        let tool = ToGuest::Tool(Tool::Host(Computer::Screenshot));
+        for (id, from, to, request) in [(7, COMMAND, EXEC_PORT, exec()), (8, 1023, TOOL_PORT, tool)]
+        {
+            driver.connect(from, to);
+            driver.packet(from, to, OP_SHUTDOWN, SHUTDOWN_BOTH, &[]);
+            // The device takes another on the same port once the host let go.
+            driver.connect(from, to);
+            driver.seen();
+            input.send_exec(id, &request).unwrap();
+            driver.woken();
+            assert_eq!(driver.received(from), frames(&[request]));
+            assert_eq!(driver.seen(), [Seen::ExecTook(id)]);
+        }
     }
 
     #[test]
@@ -4869,6 +4944,35 @@ mod tests {
         );
         let outside = refusal("(1280, 799) is outside the 1280 by 800 screen");
         assert_eq!(answer, (outside, true));
+    }
+
+    /// The init asks for an app's click on a connection of its own, so the
+    /// host goes on with it when the app hangs up, and releases the button.
+    // spec(ap mcp): A pixel-level call that is cancelled before its turn does nothing, and one that has started goes on to its end, so no key or button stays pressed.
+    #[test]
+    fn a_click_that_its_app_cancels_is_carried_out_to_its_end() {
+        let memory = memory();
+        let input = Input::new([-1, -1]);
+        let mut driver = started_desktop(&memory, &input);
+        let click = Computer::Click {
+            at: at(1, 1),
+            button: Button::Left,
+            count: 1,
+        };
+        driver.connect(1023, TOOL_PORT);
+        let tool = ToGuest::Tool(Tool::Host(click.clone()));
+        input.send_exec(7, &tool).unwrap();
+        driver.woken();
+        assert_eq!(driver.received(1023), frames(&[tool]));
+        let answer = ask(&mut driver, COMPUTING, click);
+        assert_eq!(answer, (Vec::new(), false));
+        input.exec_hung_up(7);
+        driver.woken();
+        assert!(driver.was_reset(1023));
+        assert!(!driver.was_reset(COMPUTING));
+        driver.ring();
+        assert_eq!(driver.received(COMPUTING), frames(&[ToGuest::Done]));
+        assert!(driver.shut_down(COMPUTING));
     }
 
     /// Fills the keyboard's queue with a window's keys, which its driver,

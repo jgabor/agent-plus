@@ -3,11 +3,11 @@
 //!
 //! Its tests read `SPEC.md`.
 //!
-//! [`answer`] and [`read_http`] read one JSON-RPC 2.0 message, and pick the
-//! protocol version from [`VERSIONS`] per request. [`Request::answer`] lists
-//! the tools that [`Offered`] enables, validates tool arguments, runs `batch`
-//! steps in order, and formats each tool's [`Carried`] result or error as
-//! JSON. Transport framing (HTTP in the guest, stdio in `ap mcp`), tool
+//! [`answer`], [`read_line`], and [`read_http`] read one JSON-RPC 2.0
+//! message, and pick the protocol version from [`VERSIONS`] per request.
+//! [`Request::answer`] lists the tools that [`Offered`] enables, validates
+//! tool arguments, runs `batch` steps in order, and formats each tool's
+//! [`Carried`] result or error as JSON. Transport framing (HTTP in the guest, stdio in `ap mcp`), tool
 //! execution, and what a client's [`Message::Cancelled`] stops live in the
 //! callers, which supply [`Host`].
 
@@ -456,14 +456,19 @@ impl Answer {
 }
 
 /// The answer to the JSON-RPC message in `body`, or `None` for one that
-/// takes none: a notification, or a client's answer. Used by transports
-/// without HTTP headers, such as stdio (`ap mcp`).
+/// takes none: a notification, or a client's answer.
 pub fn answer(body: &[u8], offered: Offered, host: Host) -> Option<Answer> {
-    match read(body, None) {
+    match read_line(body) {
         Message::Request(request) => Some(request.answer(offered, host)),
         Message::Answered(answer) => Some(answer),
         Message::Cancelled(_) | Message::Quiet => None,
     }
+}
+
+/// Reads the JSON-RPC message in `line`, for a transport without HTTP headers,
+/// such as stdio (`ap mcp`).
+pub fn read_line(line: &[u8]) -> Message {
+    read(line, None)
 }
 
 /// Reads the JSON-RPC message in `body` from an HTTP `POST` carrying
@@ -503,6 +508,11 @@ impl Request {
     /// version starts.
     pub fn initializes(&self) -> bool {
         !self.modern && self.method == "initialize"
+    }
+
+    /// Whether it calls a tool, so that its answer may take a while.
+    pub fn calls_tool(&self) -> bool {
+        self.method == "tools/call"
     }
 
     /// The answer, with the tools `offered`, which `host` carries out.
@@ -808,7 +818,7 @@ fn ok(id: &Id, result: &str) -> String {
 }
 
 /// A JSON-RPC error, for the request `id`, as JSON.
-fn error(id: &Id, code: i32, message: &str) -> String {
+pub fn error(id: &Id, code: i32, message: &str) -> String {
     let message = json::string(message);
     format!(r#"{{"jsonrpc":"2.0","id":{id},"error":{{"code":{code},"message":{message}}}}}"#)
 }

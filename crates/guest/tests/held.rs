@@ -162,6 +162,26 @@ fn a_server_that_hasnt_started_is_killed_with_what_it_started_at_the_limit() {
     }
 }
 
+// A session's wait leaves such a server out, but a headless Antigravity 1.5.30
+// holds its own turn for it.
+#[test]
+fn a_server_that_is_off_is_ended_at_the_limit_too() {
+    let run = Run::new("off");
+    run.write(
+        "config/mcp_config.json",
+        r#"{"mcpServers": {
+            "notes": {"command": "./server.sh", "args": ["notes"]},
+            "off": {"command": "./server.sh", "args": ["off"], "disabled": true}
+        }}"#,
+    );
+    fs::create_dir_all(run.0.join("started/notes")).unwrap();
+    run.ends_only(
+        LIMITS[0],
+        &["sh ./server.sh notes"],
+        &["sh ./server.sh off"],
+    );
+}
+
 // spec(MCP): In a headless run and in a session, the first prompt sees each MCP server that starts within 15 seconds of the harness starting its servers, whatever the harness, unless the harness's section under [Harnesses](#harnesses) says otherwise.
 // spec(MCP under Antigravity): When Antigravity first starts a server less than 15 seconds before that limit, or after it, the limit moves to 15 seconds after that start.
 #[test]

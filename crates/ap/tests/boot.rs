@@ -4,7 +4,6 @@
 
 #[cfg(target_os = "macos")]
 #[path = "../../t1/src/target.rs"]
-#[allow(dead_code, reason = "the check here needs no scratch directory")]
 mod target;
 
 use ap::boot;
@@ -164,7 +163,7 @@ fn an_ap_without_a_guest_fails_before_hypervisor_or_fetch() {
         "{signed:?}"
     );
 
-    let home = Path::new(env!("CARGO_TARGET_TMPDIR")).join("no-guest-home");
+    let home = target::tmp().join("no-guest-home");
     let _ = fs::remove_dir_all(&home);
     fs::create_dir_all(&home).unwrap();
     let output = Command::new(&binary)

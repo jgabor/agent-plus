@@ -40,13 +40,17 @@ case $command in
 esac
 
 # A killed run can't delete its directory, with all that Cargo built there, so
-# its name has the run's process ID, and the next run deletes it.
-for left in /tmp/cargo-install.*.*; do
-  pid=${left#/tmp/cargo-install.}
-  kill -0 "${pid%%.*}" 2>/dev/null || rm -rf "$left" || :
+# its name has the run's process ID, and the next run deletes it. A test gives
+# a directory of its own in place of `/tmp`.
+scratch=${1:-/tmp}
+for left in "$scratch"/cargo-install.[0-9]*.*; do
+  pid=${left#"$scratch"/cargo-install.}
+  pid=${pid%%.*}
+  case $pid in *[!0-9]*) continue ;; esac
+  kill -0 "$pid" 2>/dev/null || rm -rf "$left" || :
 done
 
-work=$(mktemp -d "/tmp/cargo-install.$$.XXXXXX")
+work=$(mktemp -d "$scratch/cargo-install.$$.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 trap 'exit 1' HUP INT TERM
 mkdir "$work/home" "$work/steps"

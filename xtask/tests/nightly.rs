@@ -1912,13 +1912,13 @@ fn the_nightly_runs_the_readme_s_cargo_install_command() {
     }
 }
 
-/// Starts the real script with a `cargo` that waits where it would install,
-/// and returns the script and its scratch directory. That `cargo` fails once
-/// the script's stdin closes, which waiting for the script does.
-fn start_cargo_install(name: &str) -> (common::Ends, PathBuf) {
-    let bin = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("cargo-install-{name}"));
-    let _ = fs::remove_dir_all(&bin);
-    fs::create_dir_all(&bin).unwrap();
+/// Starts the real script in `scratch`, with a `cargo` that waits where it
+/// would install, and returns the script and the directory it made. That
+/// `cargo` fails once the script's stdin closes, which waiting for the script
+/// does.
+fn start_cargo_install(scratch: &Path, name: &str) -> (common::Ends, PathBuf) {
+    let bin = scratch.join(name);
+    fs::create_dir(&bin).unwrap();
     common::write_tool(
         &bin.join("cargo"),
         "#!/bin/sh\nd=$(dirname \"$0\")\nmkdir \"$CARGO_HOME\"\necho \"${CARGO_HOME%/*}\" > \"$d/work\"\necho > \"$d/started\"\nread _\nexit 1\n",
@@ -1928,6 +1928,7 @@ fn start_cargo_install(name: &str) -> (common::Ends, PathBuf) {
     let script = common::Ends(
         Command::new("/bin/sh")
             .arg(root.join("harness/cargo-install.sh"))
+            .arg(scratch)
             .env("PATH", common::path(&[&bin]))
             .stdin(Stdio::piped())
             .spawn()
@@ -1939,11 +1940,15 @@ fn start_cargo_install(name: &str) -> (common::Ends, PathBuf) {
 }
 
 /// A killed run can't clean up, so the next one does. It keeps the directory
-/// of a run that still goes on.
+/// of a run that still goes on, and one that no run made.
 #[test]
 fn a_cargo_install_run_deletes_what_a_killed_one_left() {
-    let (mut killed, left) = start_cargo_install("killed");
-    let (mut other, others) = start_cargo_install("other");
+    let scratch = Path::new(env!("CARGO_TARGET_TMPDIR")).join("cargo-install-killed");
+    let _ = fs::remove_dir_all(&scratch);
+    let unrelated = scratch.join("cargo-install.7z.notes");
+    fs::create_dir_all(&unrelated).unwrap();
+    let (mut killed, left) = start_cargo_install(&scratch, "killed");
+    let (mut other, others) = start_cargo_install(&scratch, "other");
     assert!(left.join("cargo").is_dir(), "a live run lost its directory");
     assert_eq!(other.0.wait().unwrap().code(), Some(1));
     assert!(!others.exists(), "{} is left", others.display());
@@ -1951,10 +1956,11 @@ fn a_cargo_install_run_deletes_what_a_killed_one_left() {
     killed.0.kill().unwrap();
     killed.0.wait().unwrap();
     assert!(left.is_dir(), "the kill left nothing to delete");
-    let (mut next, nexts) = start_cargo_install("next");
+    let (mut next, nexts) = start_cargo_install(&scratch, "next");
     assert!(!left.exists(), "{} is left", left.display());
     assert_eq!(next.0.wait().unwrap().code(), Some(1));
     assert!(!nexts.exists(), "{} is left", nexts.display());
+    assert!(unrelated.is_dir(), "a run deleted what no run made");
 }
 
 #[test]

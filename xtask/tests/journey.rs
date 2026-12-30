@@ -20,7 +20,9 @@ const HANGS: &str =
     "#!/bin/sh\necho the step started >&2\n(sleep 120; echo the step survived >&2) &\nsleep 121\n";
 /// As `HANGS`, but it also leaves running a group of its own, as GNU
 /// `timeout` makes one, which writes to the output if it outlives the step.
-const HANGS_IN_TWO_GROUPS: &str = "#!/bin/sh\necho the step started >&2\n(sleep 120; echo the step survived >&2) &\nif command -v timeout >/dev/null; then\n  timeout 130 sh -c 'sleep 122; echo its timeout survived >&2' &\nelse\n  /bin/bash -c 'set -m; sh -c \"sleep 122; echo its timeout survived >&2\" & wait' &\nfi\nsleep 121\n";
+/// Uses `&&` so killing `sleep` before its shell on macOS never prints
+/// `survived` while a true survivor still does.
+const HANGS_IN_TWO_GROUPS: &str = "#!/bin/sh\necho the step started >&2\n(sleep 120 && echo the step survived >&2) &\nif command -v timeout >/dev/null; then\n  timeout 130 sh -c 'sleep 122 && echo its timeout survived >&2' &\nelse\n  /bin/bash -c 'set -m; sh -c \"sleep 122 && echo its timeout survived >&2\" & wait' &\nfi\nsleep 121\n";
 /// Replaces the limit on how long a step may run.
 const STEP_SECONDS: &str = "XTASK_JOURNEY_STEP_SECONDS";
 /// The milestone that every step from `step` is in.

@@ -2440,15 +2440,18 @@ impl Cow {
         }
     }
 
+    fn getattr(&self, node: u64) -> Answer {
+        Ok(attr_out(&self.stat_of(node)?, self.owner))
+    }
+
     /// The attributes of `node`. An `fstat` in the guest names no handle, so
     /// a node that has your file open is that file, and a file share's node
     /// is its file even once your host replaced it. A node that is gone is
     /// the directory that the agent removed, or its copy that any handle on
     /// it holds open.
-    fn getattr(&self, node: u64) -> Answer {
+    fn stat_of(&self, node: u64) -> Result<libc::stat, i32> {
         if let Some(fd) = self.reading(node) {
-            let stat = sys::fstat(fd.as_fd()).map_err(errno)?;
-            return Ok(attr_out(&self.numbered(stat)?, self.owner));
+            return self.numbered(sys::fstat(fd.as_fd()).map_err(errno)?);
         }
         match self.path(node) {
             Ok(path) => {
@@ -2458,18 +2461,17 @@ impl Cow {
                     }
                     (view, _) => view?.stat()?,
                 };
-                Ok(attr_out(&self.numbered(stat)?, self.owner))
+                self.numbered(stat)
             }
             Err(libc::ENOENT) => {
                 if let Some(removed) = self.removed_dir(node) {
-                    return Ok(attr_out(&removed.stat, self.owner));
+                    return Ok(removed.stat);
                 }
                 let open = self.handles_on(node).find_map(|(_, handle)| match handle {
                     Handle::File { fd, .. } => Some(fd),
                     Handle::Dir { .. } => None,
                 });
-                let fd = open.ok_or(libc::ENOENT)?;
-                Ok(attr_out(&self.unnamed(node, fd.as_fd())?, self.owner))
+                self.unnamed(node, open.ok_or(libc::ENOENT)?.as_fd())
             }
             Err(error) => Err(error),
         }
@@ -3329,7 +3331,7 @@ impl Cow {
         if !self.kept() {
             return Ok(false);
         }
-        let (uid, gid) = self.owner.guest(&self.view(&self.path(node)?)?.stat()?);
+        let (uid, gid) = self.owner.guest(&self.stat_of(node)?);
         let word = |at| u32_at(body, at).ok_or(libc::EINVAL);
         Ok((valid & FATTR_UID == 0 || word(76)? == uid)
             && (valid & FATTR_GID == 0 || word(80)? == gid))

@@ -47,8 +47,10 @@
 //! `ap run` sends the layers and how to start the harness. For a harness in
 //! a terminal, it then sends what you type and the terminal's new sizes, on
 //! the other pair. The run process sends the harness's output, unfiltered,
-//! then how the run ended. Each message is a tag byte, a body length as a
-//! little-endian `u32`, and the body.
+//! and once the VM is off, it sends how the run ended back on the other pair,
+//! where no output that `ap run` hasn't read yet can hold it back. Each
+//! message is a tag byte, a body length as a little-endian `u32`, and the
+//! body.
 //!
 //! A session's run starts the same way, from the session process that
 //! [`crate::session`] describes, in place of `ap run`. It sends the
@@ -88,7 +90,10 @@
 //! resumes `ap run` alone, so `ap run` resumes the run's other processes,
 //! every [`RESUME_EVERY`] while it holds the connection: a thread of `ap
 //! run` that found job control not yet ignored can still suspend its whole
-//! job after the first time.
+//! job after the first time. Once the run process has exited, `ap run` also
+//! gives up on what reads its output, if that takes nothing for a second, as
+//! [`output::give_up_on_readers`] says, so that a reader that is paused, or
+//! hangs, doesn't hold back its exit.
 //!
 //! `ap attach` connects too, and asks to attach. `ap run` sends it what it
 //! shows of the run's output from then on, and passes its keys to the
@@ -143,6 +148,7 @@ use vmm::input::{Event as InputEvent, Kind};
 
 use crate::boot::{self, Desktop, EXEC_WINDOW, Error, FromGuest, Input, Layer, Report, Shares};
 use crate::filter::Filter;
+use crate::output;
 use crate::terminal::Terminal;
 
 /// The `argv[0]` that starts `ap` as a run process.
@@ -1392,6 +1398,7 @@ impl Execs {
             (Ok(Some(FromExec::Stop)), _) => {
                 ignore_job_control();
                 if self.send_whole(STOP, &[]).is_ok() {
+                    self.give_up_once_stopped();
                     // Held until `ap stop` hangs up, or this process exits.
                     let _ = hold_resuming(&stream, resume_paused);
                 }
@@ -1439,6 +1446,19 @@ impl Execs {
         // ends in the run process, unless the command has ended already.
         self.clients().remove(&id);
         let _ = self.send(id, HUNG_UP, &[]);
+    }
+
+    /// Has `ap run` give up on a reader that takes none of its output, once
+    /// the run process has exited, and the VM with it. It waits for that on a
+    /// thread of its own, because `ap stop` can hang up first.
+    fn give_up_once_stopped(&self) {
+        let to_run = self.to_run.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Ok(to_run) = to_run.try_clone() {
+            thread::spawn(move || {
+                wait_for(&to_run, 0);
+                output::give_up_on_readers();
+            });
+        }
     }
 
     /// Gives a new command an id and a window, and sends the run process
@@ -1819,8 +1839,11 @@ pub fn run_process(args: &[OsString]) -> u8 {
     else {
         return 125;
     };
-    let output = Arc::new(ToRun::new(output));
     let keys = File::from(keys);
+    let Ok(ends) = keys.try_clone() else {
+        return 125;
+    };
+    let output = Arc::new(ToRun::new(output, ends));
     let end = match serve(
         &stream,
         keys,
@@ -2026,9 +2049,11 @@ fn serve(
 /// What the run process writes to `ap run`: what the run does, then how it
 /// ended. Only the first end is written, and nothing after it. How far the
 /// run has come has a lock of its own, so a write that waits for `ap run`
-/// holds back no stop.
+/// holds back no stop. The end goes to a file of its own, so that it never
+/// waits for `ap run` to read what came before it.
 struct ToRun {
     file: Mutex<File>,
+    ends: File,
     progress: Mutex<Progress>,
     changed: Condvar,
 }
@@ -2054,9 +2079,10 @@ impl Progress {
 }
 
 impl ToRun {
-    fn new(file: File) -> ToRun {
+    fn new(file: File, ends: File) -> ToRun {
         ToRun {
             file: Mutex::new(file),
+            ends,
             progress: Mutex::default(),
             changed: Condvar::new(),
         }
@@ -2099,10 +2125,9 @@ impl ToRun {
         if !self.claim_end() {
             return false;
         }
-        let mut file = self.file.lock().unwrap_or_else(PoisonError::into_inner);
         // A write fails only if `ap run` is gone, and then nobody is left to
         // tell.
-        let _ = file.write_all(message);
+        let _ = (&self.ends).write_all(message);
         true
     }
 
@@ -3489,6 +3514,30 @@ mod tests {
         assert_eq!(calls.map(Some), [read(), read()]);
         assert_eq!(read(), Some(FromRun::End(End::Exited(3))));
         assert_eq!(read(), None);
+    }
+
+    // spec(ap stop): `ap stop` returns once the VM has stopped.
+    #[test]
+    fn the_run_process_says_how_the_run_ended_while_ap_run_reads_no_output() {
+        let (mut full, _unread) = UnixStream::pair().unwrap();
+        full.set_nonblocking(true).unwrap();
+        while full.write(&[b'x'; 4096]).is_ok() {}
+        full.set_nonblocking(false).unwrap();
+        let (ends, mut ap_run) = UnixStream::pair().unwrap();
+        let file = |stream| File::from(OwnedFd::from(stream));
+        let output = ToRun::new(file(full), file(ends));
+        let (done, ended) = mpsc::channel();
+        thread::spawn(move || {
+            let mut message = Vec::new();
+            push_frame(&mut message, EXITED, &[3]);
+            done.send(output.end(&message))
+        });
+        // A guard against a hang.
+        assert_eq!(ended.recv_timeout(Duration::from_secs(60)), Ok(true));
+        assert_eq!(
+            read_from_run(&mut ap_run).unwrap(),
+            Some(FromRun::End(End::Exited(3)))
+        );
     }
 
     // spec(Run): **Terminal output.** Bytes from the guest are filtered before they reach your terminal.

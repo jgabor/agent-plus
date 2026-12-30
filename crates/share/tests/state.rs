@@ -368,14 +368,52 @@ fn a_whiteout_rename_leaves_a_whiteout_and_an_exchange_trades_places() {
     plain(&dir);
 }
 
+// spec(PERSIST): In persisted state, a run can give a file or a directory the owner it already has, which changes nothing, even after that run removes it or renames another over it while a process works in the directory or has the file open.
 #[test]
 fn a_file_takes_the_owner_it_has_and_no_other() {
     let dir = state("owner");
     let mut guest = serve(&dir);
-    let (file, _) = guest.create(1, b"file", 0).unwrap();
-    assert_eq!(chown(&mut guest, file, AGENT, AGENT), 0);
-    assert_eq!(chown(&mut guest, file, 0, AGENT), EPERM);
-    assert_eq!(chown(&mut guest, file, AGENT, 0), EPERM);
+    let check = |guest: &mut Guest, node| {
+        let before = guest.call(GETATTR, node, &[0; 16]);
+        assert_eq!(before.0, 0);
+        assert_eq!(chown(guest, node, AGENT, AGENT), 0);
+        assert_eq!(chown(guest, node, 0, AGENT), EPERM);
+        assert_eq!(chown(guest, node, AGENT, 0), EPERM);
+        assert_eq!(guest.call(GETATTR, node, &[0; 16]), before);
+    };
+    // The share's root, before anything in it has a record.
+    check(&mut guest, 1);
+    let files = [b"file", b"over"].map(|name| guest.create(1, name, 0).unwrap().0);
+    let dirs = [b"work", b"into"].map(|name| guest.mkdir(1, name).unwrap());
+    for node in files.into_iter().chain(dirs) {
+        check(&mut guest, node);
+    }
+    write_new(&mut guest, 1, b"new", b"");
+    guest.mkdir(1, b"sub").unwrap();
+    assert_eq!(guest.remove(UNLINK, 1, b"file"), 0);
+    assert_eq!(guest.remove(RMDIR, 1, b"work"), 0);
+    assert_eq!(guest.rename(1, b"new", 1, b"over", 0), 0);
+    assert_eq!(guest.rename(1, b"sub", 1, b"into", 0), 0);
+    for node in files.into_iter().chain(dirs) {
+        check(&mut guest, node);
+    }
+}
+
+// As the guest's kernel does to clear a setuid bit at a `chown`.
+#[test]
+fn an_owner_and_a_mode_in_one_request_change_the_mode() {
+    let dir = state("owner-and-mode");
+    let mut guest = serve(&dir);
+    let [named, removed] = [b"named", b"other"].map(|name| guest.create(1, name, 0).unwrap().0);
+    assert_eq!(guest.remove(UNLINK, 1, b"other"), 0);
+    for node in [named, removed] {
+        assert_eq!(guest.setattr(node, FATTR_MODE, 0, 0o4755), 0);
+        let mut body = (FATTR_UID | FATTR_GID | FATTR_MODE).to_le_bytes().to_vec();
+        body.resize(68, 0);
+        body.extend([0o755, 0, AGENT, AGENT, 0].map(u32::to_le_bytes).concat());
+        assert_eq!(guest.call(SETATTR, node, &body).0, 0);
+        assert_eq!(mode_of(&mut guest, node), S_IFREG | 0o755);
+    }
 }
 
 #[test]

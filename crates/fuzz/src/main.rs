@@ -23,7 +23,7 @@ use std::env;
 use std::fs::{self, File};
 use std::io::{BufRead, ErrorKind, Read, Write};
 use std::num::NonZeroU16;
-use std::os::fd::OwnedFd;
+use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::os::unix::net::UnixStream;
 use std::panic;
@@ -173,10 +173,11 @@ macro_rules! most_windows {
     };
 }
 
-/// As many bytes as a PNG holds, 8 MiB.
-macro_rules! longest_png {
-    () => {
-        four!(four!(four!(four!(concat!("\x01\u{80}\0\0\x12", run!())))))
+/// As many bytes as a PNG or a UI tree holds, 8 MiB, in parts with the tag
+/// given.
+macro_rules! longest {
+    ($tag:literal) => {
+        four!(four!(four!(four!(concat!("\x01\u{80}\0\0", $tag, run!())))))
     };
 }
 
@@ -4106,9 +4107,11 @@ const TARGETS: [Target; 59] = [
             "\x05\0\0\0\x1e\x03\0\0\0\x01\0\0\0\x13",
             // The guest's refusal.
             "\x0f\0\0\0\x14no window here",
-            // The longest PNG, and one that is a byte longer.
-            concat!(longest_png!(), "\x01\0\0\0\x13"),
-            concat!(longest_png!(), "\x02\0\0\0\x12a\x01\0\0\0\x13"),
+            // The longest PNG and UI tree, and each that is a byte longer.
+            concat!(longest!("\x12"), "\x01\0\0\0\x13"),
+            concat!(longest!("\x12"), "\x02\0\0\0\x12a\x01\0\0\0\x13"),
+            concat!(longest!("\x21"), "\x01\0\0\0\x13"),
+            concat!(longest!("\x21"), "\x02\0\0\0\x21a\x01\0\0\0\x13"),
             // The most windows, and one more.
             concat!(most_windows!(), "\x01\0\0\0\x13"),
             concat!(most_windows!(), window!(), "\x01\0\0\0\x13"),
@@ -7290,7 +7293,9 @@ struct AppSends<'a>(Pieces<'a>, &'a Waiting);
 
 impl Read for AppSends<'_> {
     fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
-        self.0.read(buffer)
+        let read = self.fill_buf()?.read(buffer)?;
+        self.consume(read);
+        Ok(read)
     }
 }
 
@@ -7315,11 +7320,16 @@ fn hold_up(call: &ap::app::Call, waiting: &Waiting) {
     if !call.waits_for(&ours).unwrap() {
         return;
     }
+    let end = theirs.as_raw_fd();
     match waiting.lock().unwrap().as_mut() {
         Some(waiting) => waiting.push(theirs),
         None => return,
     }
     let _ = ours.read(&mut [0]);
+    // A cancelled call leaves no file open.
+    if let Some(waiting) = waiting.lock().unwrap().as_mut() {
+        waiting.retain(|theirs| theirs.as_raw_fd() != end);
+    }
 }
 
 /// Serves `input`, as [`wire`] reads it, as what an app sends `ap mcp`. Each
@@ -7435,9 +7445,10 @@ fn app_line(line: &[u8]) -> AppLine {
 }
 
 /// The most that the host may hold while it reads a tool's answer: twice the
-/// longest answer, because a vector that grows can double, and the message
-/// of the run that it reads from.
-const MAX_HELD: usize = 2 * guest::mcp::MAX_PNG + (4 << 20);
+/// longest answer, because a vector that grows can double, the longest
+/// message of the run, which is one of ACP's, and 2 MiB for the shorter one
+/// before it and for a part of the answer.
+const MAX_HELD: usize = 2 * guest::mcp::MAX_PNG + MAX_ACP + (2 << 20);
 
 /// Reads `input`, as [`wire`] reads it, as what a guest answers an app's
 /// tool with: as the output of the run, in pieces of varying length, and as
@@ -7463,7 +7474,7 @@ fn answer_input(input: &str) -> [bool; 5] {
         Tool::Host(Computer::Key("a".to_owned())),
     ]
     .map(|tool| {
-        [&output, &bytes].into_iter().any(|stream| {
+        let takes = |stream: &[u8]| {
             let (answer, held) =
                 counting_alloc::peak(|| ap::app::read_answer(Pieces(stream), &tool));
             assert!(held <= MAX_HELD, "{tool:?} held {held} bytes");
@@ -7483,7 +7494,9 @@ fn answer_input(input: &str) -> [bool; 5] {
                 (_, Ok(other)) => panic!("{tool:?} got {other:?}"),
             }
             true
-        })
+        };
+        // Both are read, whatever the first gives.
+        takes(&output) | takes(&bytes)
     })
 }
 
@@ -11389,6 +11402,36 @@ mod tests {
     }
 
     #[test]
+    fn an_app_that_cancels_many_calls_leaves_no_file_open() {
+        let cancel =
+            r#"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":4}}"#;
+        // More calls than a process may have files open.
+        let input = format!("{}{cancel}\n", slow_call!().repeat(16)).repeat(512);
+        app_input(&input);
+    }
+
+    #[test]
+    fn the_run_s_longest_message_after_the_longest_png_is_within_the_limit() {
+        let mut answer = Vec::new();
+        let mut left = guest::mcp::MAX_PNG;
+        while left > 0 {
+            let part = left.min(MAX_BODY - 1);
+            FromCompositor::Png(vec![b' '; part])
+                .write(&mut answer)
+                .unwrap();
+            left -= part;
+        }
+        // The longest message that the run's output comes in is 1 MiB.
+        let mut sent = Vec::new();
+        for part in answer.rchunks(1 << 20).rev() {
+            ap::runs::send_to_exec(&mut sent, &FromRun::Stdout(part.to_vec())).unwrap();
+        }
+        ap::runs::send_to_exec(&mut sent, &FromRun::Acp(vec![0; MAX_ACP])).unwrap();
+        let sent: String = sent.into_iter().map(char::from).collect();
+        assert_eq!(answer_input(&sent), [false; 5]);
+    }
+
+    #[test]
     fn the_ap_mcp_answer_corpus_reaches_each_answer_and_each_limit() {
         let target = TARGETS.iter().find(|t| t.name == "ap-mcp-answer");
         let took: Vec<[bool; 5]> = (target.unwrap().corpus.iter())
@@ -11409,6 +11452,8 @@ mod tests {
                 only(3),
                 none,
                 only(0),
+                none,
+                only(2),
                 none,
                 only(1),
                 none,

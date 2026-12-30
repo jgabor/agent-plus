@@ -595,9 +595,10 @@ fn check_kind(id: &Id, named: Kind, kind: Kind) -> Result<(), git::Error> {
 }
 
 /// The regular file or symlink at `path` beneath `dir`, reached with no
-/// symlink on the way from `dir`, or `None` if there is neither there. The
-/// path of `dir` is the store's, which may go through a symlink of yours. A
-/// file longer than `MAX_OBJECT` is refused, as `read_at_most` says.
+/// symlink on the way from `dir`, or `None` if there is neither there, as at
+/// a path too long for your host. The path of `dir` is the store's, which may
+/// go through a symlink of yours. A file longer than `MAX_OBJECT` is refused,
+/// as `read_at_most` says.
 fn read_beneath(dir: &Path, path: &str) -> io::Result<Option<Content>> {
     let name = CString::new(dir.as_os_str().as_bytes()).map_err(io::Error::other)?;
     let dir = match openat2(libc::AT_FDCWD, &name, libc::O_DIRECTORY, 0) {
@@ -611,7 +612,9 @@ fn read_beneath(dir: &Path, path: &str) -> io::Result<Option<Content>> {
     let fd = match openat2(dir.as_raw_fd(), &name, flags, BENEATH) {
         Ok(fd) => fd,
         Err(error) => match error.raw_os_error() {
-            Some(libc::ENOENT | libc::ENOTDIR | libc::ELOOP | libc::EXDEV) => return Ok(None),
+            Some(libc::ENOENT | libc::ENOTDIR | libc::ELOOP | libc::EXDEV | libc::ENAMETOOLONG) => {
+                return Ok(None);
+            }
             _ => return Err(error),
         },
     };

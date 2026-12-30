@@ -699,7 +699,7 @@ fn the_commands_an_entry_makes_ap_list_have_a_limit() {
         let list = |total: usize| {
             let count = total / 128;
             let mut paths: Vec<String> = (0..count)
-                .map(|at| format!("{folder}/{at:0>1$}.md", 128 - folder.len() - 4))
+                .map(|at| format!("{folder}/{at:0>width$}.md", width = 128 - folder.len() - 4))
                 .collect();
             let last = paths.last_mut().expect("there is a file");
             last.insert_str(folder.len() + 1, &"0".repeat(total % 128));

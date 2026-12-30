@@ -681,6 +681,56 @@ fn a_ref_below_a_ref_file_is_missing() {
     assert_eq!(repo.resolve("refs/heads/alias").unwrap(), None);
 }
 
+/// From #3992: a `HEAD` that names a branch with a name too long for the host,
+/// so no file can hold it, names no commit yet.
+#[test]
+fn a_head_that_names_a_branch_too_long_for_the_host_has_no_commit() {
+    let root = init("long-name");
+    commit(&root, "a", b"a\n");
+    let head = format!("ref: refs/heads/{}\n", "b".repeat(300));
+    fs::write(root.join(".git/HEAD"), head).unwrap();
+    let out = output(&root, &["rev-parse", "--verify", "-q", "HEAD"], b"");
+    assert!(!out.status.success());
+    let repo = Repository::at(root.join(".git"));
+    assert_eq!(repo.resolve("HEAD").unwrap(), None);
+}
+
+/// From #3992: a ref whose file has a path too long to open in one call still
+/// reads, and one beside it that isn't there is missing. Git can't open
+/// either.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_ref_with_a_path_too_long_for_one_call_reads() {
+    let root = init("long-path");
+    commit(&root, "a", b"a\n");
+    let main = fs::read(root.join(".git/refs/heads/main")).unwrap();
+    // Each half opens in one call, so the lower one is made, with the ref in
+    // it, before it moves into place.
+    let half = |name: &str| vec![name.repeat(200); 11].join("/");
+    let heads = root.join(".git/refs/heads");
+    fs::create_dir_all(heads.join(half("a"))).unwrap();
+    fs::create_dir_all(heads.join(half("b"))).unwrap();
+    fs::write(heads.join(half("b")).join("held"), &main).unwrap();
+    std::os::unix::fs::symlink("refs/heads/main", heads.join(half("b")).join("link")).unwrap();
+    let first = "b".repeat(200);
+    fs::rename(heads.join(&first), heads.join(half("a")).join(&first)).unwrap();
+    let below = format!("refs/heads/{}/{}", half("a"), half("b"));
+
+    let repo = Repository::at(root.join(".git"));
+    let commit = Some(id(std::str::from_utf8(&main).unwrap()));
+    for (name, expected) in [
+        ("held".to_string(), commit),
+        ("link".to_string(), commit),
+        ("none".to_string(), None),
+        ("held/none".to_string(), None),
+        ("n".repeat(300), None),
+        ("n".repeat(5000), None),
+    ] {
+        fs::write(root.join(".git/HEAD"), format!("ref: {below}/{name}\n")).unwrap();
+        assert_eq!(repo.resolve("HEAD").unwrap(), expected, "{name}");
+    }
+}
+
 #[test]
 fn a_symlinked_ref_reads_as_git_reads_it() {
     let root = init("symlink");

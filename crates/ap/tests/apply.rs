@@ -315,8 +315,7 @@ fn base(share: &Path, path: &str) -> String {
 }
 
 /// Sets the modification time of your file or directory at `path`, in seconds
-/// since the epoch. Whatever changes it later moves its time, even in the
-/// same tick of the kernel's clock.
+/// since the epoch.
 fn set_time(path: &Path, seconds: u64) {
     let time = std::time::UNIX_EPOCH + std::time::Duration::from_secs(seconds);
     fs::File::open(path).unwrap().set_modified(time).unwrap();

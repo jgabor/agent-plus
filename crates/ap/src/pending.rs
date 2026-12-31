@@ -1115,7 +1115,15 @@ impl Host {
         let Some(root) = &self.root else {
             return Ok(Yours::None);
         };
-        Ok(match look_in(root, path)? {
+        let looked = match look_in(root, path) {
+            // One in a directory you can't search fails here too.
+            Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
+                let now = self.stat(path)?;
+                return Ok(now.map_or(Yours::None, |now| Yours::Unreadable(now.mode())));
+            }
+            looked => looked?,
+        };
+        Ok(match looked {
             Looked::None | Looked::Dir => Yours::None,
             Looked::Special => Yours::Special,
             Looked::Symlink(target) => Yours::Symlink(target),
@@ -1267,10 +1275,12 @@ impl Host {
     }
 
     /// Whether your file at `path` is the same as the agent's, which is
-    /// `entry`, with the contents of `from`. One of yours too large to read
-    /// isn't, because `verdict` skips one of the agent's that large.
-    fn same(&self, path: &[u8], entry: &Entry, from: &Path) -> io::Result<bool> {
-        Ok(match (self.yours(path)?, entry) {
+    /// `entry`, with the contents of `from`, or `None` if you can't read
+    /// yours. One of yours too large to read isn't, because `verdict` skips
+    /// one of the agent's that large.
+    fn same(&self, path: &[u8], entry: &Entry, from: &Path) -> io::Result<Option<bool>> {
+        Ok(Some(match (self.yours(path)?, entry) {
+            (Yours::Unreadable(_), _) => return Ok(None),
             (
                 Yours::File {
                     mode: yours,
@@ -1280,16 +1290,16 @@ impl Host {
             ) => yours & 0o7777 == *mode && fs::read(from)? == data,
             (Yours::Symlink(yours), Entry::Symlink { target }) => yours == *target,
             _ => false,
-        })
+        }))
     }
 
     /// Puts the agent's file or symlink at `path`, made at `temp` first,
-    /// from the share's pending directory, `dir`, unless yours is the same
-    /// already, and says whether it did.
+    /// from the share's pending directory, `dir`, unless yours is known to be
+    /// the same already, and says whether it did.
     fn write(&self, records: &Records, path: &[u8], temp: &[u8], dir: &Path) -> io::Result<bool> {
         let from = tree_file(dir, path);
         match records.view(path) {
-            View::Agent(entry) if self.same(path, entry, &from)? => return Ok(false),
+            View::Agent(entry) if self.same(path, entry, &from)? == Some(true) => return Ok(false),
             View::Agent(Entry::File { mode }) => {
                 self.write_file(records, path, temp, *mode, &from)?;
             }
@@ -1964,13 +1974,7 @@ impl Share<'_> {
                         Ok(theirs) => theirs,
                         Err(why) => return Ok(Err(why)),
                     };
-                    let yours = match host.yours(&path) {
-                        Err(error) if error.kind() == io::ErrorKind::PermissionDenied => host
-                            .stat(&path)?
-                            .map_or(Yours::None, |now| Yours::Unreadable(now.mode())),
-                        yours => yours?,
-                    };
-                    texts = render(&mut lines, &path, yours, theirs);
+                    texts = render(&mut lines, &path, host.yours(&path)?, theirs);
                 }
             }
             if lines.is_empty() {
@@ -2623,20 +2627,21 @@ fn landed_by_apply(
         return Ok(false);
     }
     let from = tree_file(dir, path);
-    Ok(match (host.same(path, entry, &from), entry) {
+    // One that can't be compared didn't land, as far as this can tell.
+    // [`Host::write`] compares it again, and only that file fails.
+    let same = host.same(path, entry, &from).unwrap_or(Some(false));
+    Ok(match (same, entry) {
         // The agent can leave a file so that you can't read it. Its mode and
         // size decide then, unless it is the one you had before, or the
         // journal says that it changed since it landed.
-        (Err(error), Entry::File { mode }) if error.kind() == io::ErrorKind::PermissionDenied => {
+        (None, Entry::File { mode }) => {
             let old = records.bases.get(path).copied().flatten();
             noted.is_none()
                 && old.is_none_or(|old| old.ino != now.ino())
                 && now.mode() & 0o7777 == *mode
                 && fs::metadata(from).is_ok_and(|from| from.size() == now.size())
         }
-        // One that can't be compared didn't land, as far as this can tell.
-        // [`Host::write`] compares it again, and only that file fails.
-        (same, _) => same.unwrap_or(false),
+        (same, _) => same == Some(true),
     })
 }
 

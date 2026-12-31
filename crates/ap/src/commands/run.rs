@@ -973,7 +973,6 @@ fn run_agent(
     drop(link);
     drop(their_keys);
     drop(their_layers);
-    drop(their_record);
     drop(their_screen);
     drop(share_sockets);
     // The log is made only once the run process runs, so `ap ps -a` never
@@ -982,6 +981,17 @@ fn run_agent(
         .create_log(&run.name)
         .and_then(runs::Log::new)
         .map_err(fail("can't create the run's log"))?;
+    let transcript_file = runs
+        .create_transcript(&run.name)
+        .map_err(fail("can't create the run's transcript"))?;
+    // `ap trace` takes the last message for one that is still being written
+    // while this is locked, because the run can end before then. The run is
+    // active until it is locked, whatever the run process does.
+    let unfinished = transcript_file
+        .try_clone()
+        .and_then(|file| file.lock().map(|()| file))
+        .map_err(fail("can't lock the run's transcript"))?;
+    drop(their_record);
     let mut recorded = RecordedExit {
         record: &adding,
         status: runs::FAILED_STATUS,
@@ -1031,15 +1041,6 @@ fn run_agent(
             },
         ))
     });
-    let transcript_file = runs
-        .create_transcript(&run.name)
-        .map_err(fail("can't create the run's transcript"))?;
-    // `ap trace` takes the last message for one that is still being written
-    // while this is locked. The run can end before then.
-    let unfinished = transcript_file
-        .try_clone()
-        .and_then(|file| file.lock().map(|()| file))
-        .map_err(fail("can't lock the run's transcript"))?;
     let marks = |mark| {
         let (runs, run) = (::store::Runs::new(root), run.name.clone());
         move || drop(runs.mark_transcript(&run, mark))

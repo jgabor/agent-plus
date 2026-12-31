@@ -3869,11 +3869,13 @@ fn trace_says_nothing_of_a_message_that_an_ended_run_s_ap_run_still_writes() {
     let out = scratch.root.join("brief/out");
     fs::create_dir_all(&out).unwrap();
     scratch.build("brief", &fake("SHARE ./out /out rw\n"));
-    let mut command = run_command(&scratch, "brief", "await /out/end", &[]);
+    // The harness keeps the turn once it says something.
+    let prompt = "await /out/end\ntext done";
+    let mut command = run_command(&scratch, "brief", prompt, &[]);
     let mut run = Run::start(&scratch, &mut command);
     let ap_run = run.process.0.id();
 
-    // The run ends before `ap run` writes the turn's answer.
+    // The run ends before `ap run` writes its turn.
     let held = Stop::new(ap_run);
     let vm = run_process(ap_run);
     fs::write(out.join("end"), "").unwrap();
@@ -3886,24 +3888,20 @@ fn trace_says_nothing_of_a_message_that_an_ended_run_s_ap_run_still_writes() {
     let mut transcript = (File::options().append(true))
         .open(path.join(&run.name))
         .unwrap();
-    let whole = transcript.metadata().unwrap().len();
     transcript.write_all(br#"{"jsonrpc":"2.0","#).unwrap();
-    for args in [&["trace", &run.name][..], &["trace", "--json", &run.name]] {
-        let traced = scratch.ap(args);
-        assert_eq!(traced.status.code(), Some(0), "{args:?}: {traced:?}");
-        assert_eq!(String::from_utf8_lossy(&traced.stderr), "", "{args:?}");
-        let shown = String::from_utf8(traced.stdout).unwrap();
-        assert!(!shown.contains("turn: "), "{shown}");
-        assert!(!shown.contains("stopReason"), "{shown}");
-    }
-    transcript.set_len(whole).unwrap();
+    let totals = "run: - in, - out, - total, cost -\n";
+    printed(&scratch.ap(&["trace", &run.name]), totals);
+    printed(&scratch.ap(&["trace", "--json", &run.name]), "");
+    transcript.set_len(0).unwrap();
 
     drop(held);
     assert_eq!(run.process.0.wait().unwrap().code(), Some(STATUS));
     printed(
         &scratch.ap(&["trace", &run.name]),
-        "> await /out/end\nturn: - in, - out, - total, model -\n\
-         run: - in, - out, - total, cost -\n",
+        &format!(
+            "> await /out/end\n> text done\ndone\n\
+             turn: - in, - out, - total, model -\n{totals}"
+        ),
     );
 }
 

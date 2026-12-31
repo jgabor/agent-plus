@@ -778,6 +778,13 @@ pub fn whole_replay() -> String {
     format!("ENV {} {WITHIN}\n", guest::replay::TEST_SECONDS)
 }
 
+/// A line of `sh` for the start of a script, which notes in the shared
+/// directory `~/work` its name, and whether a run or its replay started it. Only
+/// a replay has no network interface but its loopback.
+pub const NOTE_START: &str = "\
+if grep -v ' lo:' /proc/net/dev | grep -q :; then echo \"$0 run\"; else echo \"$0 replay\"; fi \
+>> /home/agent/work/starts\n";
+
 /// The transcript of `run`, which has one turn.
 pub struct TracedTurn {
     /// The whole transcript, as `ap trace --json` prints it.

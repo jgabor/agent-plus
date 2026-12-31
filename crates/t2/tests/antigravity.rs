@@ -18,10 +18,10 @@ use t1::client::{Client, at};
 
 mod common;
 use common::{
-    Interactive, MCP_SERVER, NEVER, Scratch, TracedTurn, UPSTREAM_LINES, assert_lists_commands,
-    event_kinds, forget_requests, listed, next_run, padded_system, peak_kib, peak_kib_script, pin,
-    plain_text, prompt_end_turn, rendered, requests, start_recording_session, start_upstream,
-    wait_for_exit, whole_replay,
+    Interactive, MCP_SERVER, NEVER, NOTE_START, Scratch, TracedTurn, UPSTREAM_LINES,
+    assert_lists_commands, event_kinds, forget_requests, listed, next_run, padded_system, peak_kib,
+    peak_kib_script, pin, plain_text, prompt_end_turn, rendered, requests, start_recording_session,
+    start_upstream, wait_for_exit, whole_replay,
 };
 
 /// A key in the shape of Google's Gemini API key, which isn't a real one.
@@ -2714,13 +2714,6 @@ fn antigravity_interactive_run_has_a_transcript_once_it_exits() {
         |updates| one_call(updates, ToolKind::Execute),
     );
 }
-
-/// A line of `sh` for the start of a server's script, which notes in the
-/// shared directory `~/work` whether a run or its replay started the server.
-/// Only a replay has no network interface but its loopback.
-const NOTE_START: &str = "\
-if grep -v ' lo:' /proc/net/dev | grep -q :; then echo run; else echo replay; fi \
->> /home/agent/work/starts\n";
 
 // spec(MCP under Antigravity): When `ap` replays an Antigravity run into its [transcript](#ap-trace), it starts none of the agent's MCP servers.
 #[test]

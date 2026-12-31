@@ -5762,10 +5762,10 @@ The only channel for `antigravity` is `latest`.
   case, in `skills/` and directly in its folders, each `.md` file directly in
   `agents/`, each `agent.md`, with `agent` in any case, directly in a folder of
   `agents/`, and, directly in `rules/`, `AGENTS.md`, `GEMINI.md`, and each `.md`
-  file whose front matter has a `trigger`. A symlink at one of the three
-  folders, directly in one, or in place of one of those files goes too. The
-  files of a skill that moves, such as from `skills/group/a/` to `skills/a/`,
-  also stay where they were.
+  file whose front matter has a `trigger` or a merge key, or takes more than 64
+  KiB. A symlink at one of the three folders, directly in one, or in place of
+  one of those files goes too. The files of a skill that moves, such as from
+  `skills/group/a/` to `skills/a/`, also stay where they were.
 - In the `mcp_config.json` of each plugin from `PLUGIN`, Antigravity expands
   only `${PLUGIN_ROOT}` and `${PLUGIN_DATA}`, so the adapter leaves those two
   as written, and expands any other `${VAR}` and `${VAR:-default}` at every

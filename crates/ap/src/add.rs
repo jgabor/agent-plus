@@ -1050,7 +1050,8 @@ fn place_plugin(
         for folder in rendering.sifted.into_iter().filter(|_| !limited) {
             match tree.get_mut(folder.as_bytes()) {
                 Some(Entry::Dir(_, entries)) => sift(origin, entries, folder, 1)?,
-                _ => clear(&mut tree, folder),
+                Some(Entry::Symlink(_)) => clear(&mut tree, folder),
+                _ => {}
             }
         }
         for (from, path, entry) in copied.iter_mut().filter(|_| !limited) {

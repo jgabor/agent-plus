@@ -1710,6 +1710,21 @@ pub fn is_skill_md(name: &str) -> bool {
     (name.strip_suffix(".md")).is_some_and(|stem| stem.eq_ignore_ascii_case("SKILL"))
 }
 
+/// Whether Antigravity 1.5.30 follows the rule whose file starts with `bytes`:
+/// its front matter, which whitespace can come before, sets `trigger`. So does a
+/// merge key, which can bring one, and front matter longer than a reader looks
+/// at, which can have one.
+pub fn has_trigger(bytes: &[u8]) -> bool {
+    let text = String::from_utf8_lossy(bytes);
+    let text = text.trim_start_matches('\u{feff}').trim_start();
+    let (fields, body) = skill::fields(text.as_bytes());
+    let unread = body == 0 && (text.is_empty() || text.starts_with("---"));
+    (unread && bytes.len() > skill::MAX_FRONT_MATTER)
+        || ["trigger", "<<"]
+            .iter()
+            .any(|key| fields.contains_key(*key))
+}
+
 /// The last part of `path`.
 fn last(path: &str) -> &str {
     path.rsplit_once('/').map_or(path, |(_, last)| last)

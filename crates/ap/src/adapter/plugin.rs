@@ -98,7 +98,7 @@ pub fn antigravity_loads<E>(
         "rules" => {
             is_symlink
                 || ["AGENTS.md", "GEMINI.md"].contains(&name)
-                || (name.ends_with(".md") && has_trigger(&text()?))
+                || (name.ends_with(".md") && plugin::has_trigger(&text()?))
         }
         _ if folder.starts_with("skills/") => plugin::is_skill_md(name),
         _ => {
@@ -106,20 +106,6 @@ pub fn antigravity_loads<E>(
                 && (name.strip_suffix(".md")).is_some_and(|it| it.eq_ignore_ascii_case("agent"))
         }
     })
-}
-
-/// Whether the front matter of `rule` has the text `trigger`, in any YAML, as
-/// Antigravity finds the front matter: after a byte order mark and whitespace,
-/// and only with a line that closes it.
-fn has_trigger(rule: &[u8]) -> bool {
-    let rule = String::from_utf8_lossy(rule);
-    let mut lines = (rule.trim_start_matches('\u{feff}').trim_start()).lines();
-    if lines.next().is_none_or(|line| line.trim_end() != "---") {
-        return false;
-    }
-    let lines: Vec<&str> = lines.collect();
-    let end = lines.iter().position(|line| line.trim_end() == "---");
-    end.is_some_and(|end| lines[..end].iter().any(|line| line.contains("trigger")))
 }
 
 /// The events Antigravity 1.5.30 fires a hook on, as the hooks guide it

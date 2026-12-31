@@ -446,7 +446,7 @@ fn a_claude_code_plugin_s_texts_name_its_own_files_by_path_under_antigravity() {
 }
 
 // spec(PLUGIN under Antigravity): In a plugin rendered for Antigravity, `skills/`, `agents/`, and `rules/` keep each file that Antigravity reads no component from, such as `skills/shared/guide.md` or `rules/style.md`, so a text that names one by its path still finds it.
-// spec(PLUGIN under Antigravity): `ap` takes out only each `SKILL.md`, with `SKILL` in any case, in `skills/` and directly in its folders, each `.md` file directly in `agents/`, each `agent.md`, with `agent` in any case, directly in a folder of `agents/`, and, directly in `rules/`, `AGENTS.md`, `GEMINI.md`, and each `.md` file whose front matter has a `trigger`.
+// spec(PLUGIN under Antigravity): `ap` takes out only each `SKILL.md`, with `SKILL` in any case, in `skills/` and directly in its folders, each `.md` file directly in `agents/`, each `agent.md`, with `agent` in any case, directly in a folder of `agents/`, and, directly in `rules/`, `AGENTS.md`, `GEMINI.md`, and each `.md` file whose front matter has a `trigger` or a merge key, or takes more than 64 KiB.
 // spec(PLUGIN under Antigravity): A symlink at one of the three folders, directly in one, or in place of one of those files goes too.
 // spec(PLUGIN under Antigravity): The files of a skill that moves, such as from `skills/group/a/` to `skills/a/`, also stay where they were.
 #[test]
@@ -499,7 +499,22 @@ fn a_plugin_keeps_what_antigravity_reads_no_component_from() {
             ("agents/review/audit.md", &agent("audit")),
             ("agents/review/agent.md", &agent("boss")),
             ("rules/style.md", "# Style\n\n---\ntrigger: none\n---\n"),
-            ("rules/paths.md", "---\npaths: src\n---\nPull no trigger.\n"),
+            (
+                "rules/paths.md",
+                "---\npaths: triggers\n---\nPull no trigger.\n",
+            ),
+            (
+                "rules/merge.md",
+                "---\na: &a {trigger: always_on}\n<<: *a\n---\n",
+            ),
+            (
+                "rules/long.md",
+                &format!("---\n{}\n---\n", "# trigger\n".repeat(7000)),
+            ),
+            (
+                "rules/blank.md",
+                &format!("{}{always}", "\n".repeat(70_000)),
+            ),
             ("rules/open.md", "---\n\nPull no trigger.\n"),
             ("rules/note.txt", always),
             ("rules/deep/AGENTS.md", always),
@@ -526,6 +541,7 @@ fn a_plugin_keeps_what_antigravity_reads_no_component_from() {
             (".claude-plugin/plugin.json", r#"{"name": "linked"}"#),
             ("skills/fmt/SKILL.md", &skill("fmt")),
             ("elsewhere/AGENTS.md", "Be brief.\n"),
+            ("agents", "A file.\n"),
         ],
     );
     link("elsewhere", "linked/rules");
@@ -584,6 +600,7 @@ fn a_plugin_keeps_what_antigravity_reads_no_component_from() {
         [
             ".antigravity-plugin/plugin.json",
             ".claude-plugin/plugin.json",
+            "agents",
             "elsewhere/AGENTS.md",
             "skills/fmt/SKILL.md",
         ]

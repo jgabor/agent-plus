@@ -3146,7 +3146,7 @@ mod tests {
             let drawn = "\x1b[4;7m";
             an_attach_like(
                 &format!("{mode}   a\x1b[2G{drawn}"),
-                &format!("{mode}中a\x1b[2G{drawn}\x1b[@"),
+                &format!("{mode}\x1b[41m中\x1b[ma\x1b[2G{drawn}\x1b[@"),
                 "yz",
             );
             // Clearing the alternate screen erases too.

@@ -400,8 +400,9 @@ impl State {
         let (row, column) = screen.cursor_position();
         let cell = screen.cell(row, column);
         if cell.is_some_and(vt100::Cell::is_wide_continuation) {
-            let attributes = screen.attributes_formatted();
-            push(&mut self.pending, format_args!("\x1b[m\x1b[X{attributes}"));
+            let (attributes, right) = (screen.attributes_formatted(), column + 1);
+            let erased = format_args!("\x1b[{column}G\x1b[m\x1b[2X\x1b[{right}G{attributes}");
+            push(&mut self.pending, erased);
         }
     }
 

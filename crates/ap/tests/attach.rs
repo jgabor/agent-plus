@@ -195,6 +195,8 @@ fn ap_attach_hangs_up_and_exits_with_141_once_the_reader_of_its_output_goes_away
 /// All that `ap attach` adds to what a harness has drawn, when it leaves the
 /// run. `t1` checks it against a harness in a VM.
 // spec(ap attach): This leaves its cursor in place, except that it can move to the last row if the harness turned on origin mode.
+// spec(ap attach): When `ap attach` to an interactive run ends, your terminal also leaves insert mode and reverse screen, and turns off a kitty keyboard protocol that the harness left on for an alternate screen it is no longer on.
+// spec(ap attach): If the harness changed the palette, or the default text, background, or cursor color, each one it changed goes back to the one in your terminal's own settings, and the others stay as they are.
 #[cfg(target_os = "linux")]
 #[test]
 fn ap_attach_puts_a_terminal_back_and_adds_nothing_to_a_pipe() {
@@ -209,25 +211,60 @@ fn ap_attach_puts_a_terminal_back_and_adds_nothing_to_a_pipe() {
     let origin = format!("\x1b[?6h{region}");
     // tmux still has origin mode on once the harness has left this screen.
     let left_origin = format!("\x1b[?1049h\x1b[?6h\x1b[?1049l{region}");
+    // It does once the harness has been on that screen again too.
+    let left_again = format!("\x1b[?1049h\x1b[?6h\x1b[?1049l\x1b[?1049h\x1b[?1049l{region}");
+    // The harness leaves that screen with keyboard flags on it, or without.
+    let left_flags = "\x1b[?1049h\x1b[>1u\x1b[>5u\x1b[<u\x1b[?1049l\x1b[3;3Htext";
+    let set_flags = "\x1b[?1047h\x1b[=5u\x1b[?1047l\x1b[3;3Htext";
+    let no_flags = "\x1b[>1u\x1b[?1049h\x1b[>5u\x1b[<u\x1b[?1049l\x1b[3;3Htext";
+    let unset_flags = "\x1b[?1049h\x1b[=5u\x1b[=0u\x1b[=31;3u\x1b[?1049l\x1b[3;3Htext";
+    // This sets the flags in use to none, and others are still under them.
+    let flags_under = "\x1b[?1049h\x1b[>1u\x1b[>5u\x1b[=0u\x1b[?1049l\x1b[3;3Htext";
+    let flags_off = "\x1b[?2026h\x1b[?1049h\x1b[<9999u\x1b[?1049l\x1b[?2026l";
+    // A second color is for the next code, and `?` asks for one.
+    let colors = "\x1b]4;1;?;2;red\x1b\\\x1b]10;red;?;blue\x07\x1b[3;3Htext";
+    let asked = "\x1b]4;1;?\x1b\\\x1b]10;?\x07\x1b]11;?\x07\x1b]12;?\x07\x1b[3;3Htext";
+    // Ending a color that the harness hasn't ended sets it.
+    let half_a_color = "\x1b[3;3Htext\x1b]11;blue";
+    // A full reset leaves a color set on some terminals, and nothing else.
+    let reset = "\x1b]11;blue\x07\x1b[?6h\x1b[?1049h\x1b[>1u\x1bc\x1b[3;3Htext";
     // An emoji that doesn't fit in the last column, then a wide character
     // where it was.
     let emoji = "\x1b[24;80H\u{2764}\u{fe0f}\x1b[23;79H中\x1b[3;3Htext";
-    // What it adds to leave the alternate screen and origin mode, and where
+    // What it adds for the alternate screen, origin mode, and colors, and where
     // the cursor is then: where the harness left it on the normal screen,
     // unless the harness turned on origin mode and is on that screen.
-    for (drawn, leaves, homes, cursor) in [
-        (title, "", "", (4, 6)),
-        (&alternate, "\x1b[?6l\x1b[?1049l", "", (0, 0)),
-        (region, "", "", (2, 6)),
-        (emoji, "", "", (2, 6)),
-        (&origin, "", "\x1b[?6l\x1b[999H", (23, 0)),
-        (&left_origin, "", "\x1b[?6l\x1b[999H", (23, 0)),
+    let leave = "\x1b[?6l\x1b[?1049l";
+    let last_row = "\x1b[?6l\x1b[999H";
+    for (drawn, leaves, homes, resets, cursor) in [
+        (title, "", "", "", (4, 6)),
+        (&alternate, leave, "", "", (0, 0)),
+        (region, "", "", "", (2, 6)),
+        (emoji, "", "", "", (2, 6)),
+        (&origin, "", last_row, "", (23, 0)),
+        (&left_origin, "", last_row, "", (23, 0)),
+        (&left_again, "", last_row, "", (23, 0)),
+        (left_flags, flags_off, "", "", (2, 6)),
+        (set_flags, flags_off, "", "", (2, 6)),
+        (no_flags, "", "", "", (2, 6)),
+        (unset_flags, "", "", "", (2, 6)),
+        (flags_under, flags_off, "", "", (2, 6)),
+        (
+            colors,
+            "",
+            "",
+            "\x1b]104\x1b\\\x1b]110\x1b\\\x1b]112\x1b\\",
+            (2, 6),
+        ),
+        (asked, "", "", "", (2, 6)),
+        (half_a_color, "", "", "\x1b]111\x1b\\", (2, 6)),
+        (reset, "", "", "\x1b]111\x1b\\", (2, 6)),
     ] {
         let back = format!(
             "\x1b\\\x1b[<9999u\x1b[>4m{leaves}\
              \x1b[?1;9;1000;1002;1003;1004;1005;1006;1015;1016;1047;2004l\x1b>\x1b[?25h\
-             \x1b[<9999u\x1b[>4m\x1b7\x1b[?6l\x1b[?69l\x1b[r\x1b8{homes}\
-             \x1b[m\x1b(B\x1b)B\x0f\x1b[?7h\x1b[0 q"
+             \x1b[<9999u\x1b[>4m\x1b7\x1b[?6l\x1b[?69l\x1b[r\x1b8{homes}{resets}\
+             \x1b[m\x1b(B\x1b)B\x0f\x1b[?5l\x1b[4l\x1b[?7h\x1b[0 q"
         );
         // `vt100` can panic on the emoji, which moves the cursor only until
         // the next sequence puts it somewhere.

@@ -1563,8 +1563,9 @@ fn os_scripts(layer: &str) -> &'static [&'static str] {
 
 /// The guest runs the OS layers that `guest/os/pin.toml` pins, not ones built
 /// here. Its `[scripts]` table has the digest of the scripts that built each
-/// layer, which the layer's release holds, so a change to one here fails until
-/// each layer it builds is published again with it.
+/// layer but the compositor's, which the layer's release holds, so a change to
+/// one here fails until each layer it builds is published again with it. The
+/// `sources` of the compositor's layers cover its scripts.
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #[test]
 fn each_pinned_os_layer_was_built_by_the_scripts_here() {
@@ -1585,6 +1586,7 @@ fn each_pinned_os_layer_was_built_by_the_scripts_here() {
     assert_eq!(found, known, "os_scripts has each script in guest/os/");
 
     let mut stale = String::new();
+    pins.retain(|layer, _| !layer.starts_with("compositor"));
     for (layer, table) in pins {
         let scripts = os_scripts(&layer).iter();
         let files = scripts.map(|name| Path::new("guest/os").join(name));

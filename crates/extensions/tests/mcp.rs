@@ -423,7 +423,8 @@ fn a_variable_that_the_guest_can_t_have_is_missing_from_its_server() {
     let text = r#"{"mcpServers": {
   "a": {"command": "a", "env": {"SET": "s"},
         "env_vars": ["MY-TOKEN", {"name": "FAR", "source": "remote"}, "NEAR", "MY-TOKEN",
-                     {"name": "SET", "source": "remote"}]},
+                     {"name": "SET", "source": "remote"}, {"name": "NEAR", "source": "remote"},
+                     {"name": "BOTH", "source": "remote"}, "BOTH"]},
   "b": {"url": "https://b.example", "bearer_token_env_var": "",
         "http_headers": {"X-Key": "static"}, "env_http_headers": {"X-Key": "1KEY"}}
 }}"#;
@@ -439,7 +440,12 @@ fn a_variable_that_the_guest_can_t_have_is_missing_from_its_server() {
     );
     assert_eq!(
         read[0].transport,
-        stdio("a", &[], &[("NEAR", "${NEAR}"), ("SET", "s")], None)
+        stdio(
+            "a",
+            &[],
+            &[("BOTH", "${BOTH}"), ("NEAR", "${NEAR}"), ("SET", "s")],
+            None
+        )
     );
     assert_eq!(
         read[1].by_name.missing,

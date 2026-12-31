@@ -662,6 +662,7 @@ fn codex_variables(
         if remote {
             by_name.miss(KEY, name);
         } else if let Some(value) = by_name.value(KEY, name, "") {
+            by_name.missing.retain(|(_, missing)| missing != name);
             env.insert(name.to_string(), value);
             by_name.given.insert(name.to_string());
         }

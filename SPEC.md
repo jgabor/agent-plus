@@ -4560,12 +4560,12 @@ Each component of a `PLUGIN` goes where this table says:
 - In a plugin read from `.codex-plugin/plugin.json`, an MCP server's
   `bearer_token_env_var`, `env_http_headers`, and `env_vars` name variables, and
   under every harness, the server gets their values from the guest environment.
-  As in Codex, `env` wins over `env_vars`, and `env_http_headers` and
-  `bearer_token_env_var` win over `http_headers`. A variable that `ap` can't
-  give a server, because its name isn't a letter or `_` and then letters,
-  digits, and `_`, or because its `source` is `remote`, produces a build warning
-  that names the server, the key, and the variable, and the server runs without
-  it.
+  As in Codex, `env` wins over `env_vars`, `env_http_headers` wins over
+  `http_headers`, and `bearer_token_env_var` wins over both. A variable that
+  `ap` can't give a server, because its name isn't a letter or `_` and then
+  letters, digits, and `_`, or because its `source` is `remote`, produces a
+  build warning that names the server, the key, and the variable, and the server
+  runs without it.
 - A hook's command from an Antigravity plugin runs in the plugin's folder
   under Claude Code and Codex too, with `PLUGIN_ROOT` and `PLUGIN_DATA` set,
   as Antigravity runs it. So `ap` writes a `cd` to that folder before the

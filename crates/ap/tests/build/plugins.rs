@@ -1553,7 +1553,7 @@ fn a_codex_plugin_with_a_hook_gets_its_directories_in_its_servers() {
 
 // spec(PLUGIN across harnesses): In a plugin read from `.codex-plugin/plugin.json`, an MCP server's `bearer_token_env_var`, `env_http_headers`, and `env_vars` name variables, and under every harness, the server gets their values from the guest environment.
 // spec(PLUGIN across harnesses): A variable that `ap` can't give a server, because its name isn't a letter or `_` and then letters, digits, and `_`, or because its `source` is `remote`, produces a build warning that names the server, the key, and the variable, and the server runs without it.
-// spec(PLUGIN across harnesses): As in Codex, `env` wins over `env_vars`, and `env_http_headers` and `bearer_token_env_var` win over `http_headers`.
+// spec(PLUGIN across harnesses): As in Codex, `env` wins over `env_vars`, `env_http_headers` wins over `http_headers`, and `bearer_token_env_var` wins over both.
 // spec(PLUGIN under Codex): One with such a server gets it too, because the `mcp.json` beside a root `plugin.json` has no such keys.
 #[test]
 fn a_codex_plugin_s_servers_keep_what_they_name_by_variable() {
@@ -1571,7 +1571,7 @@ fn a_codex_plugin_s_servers_keep_what_they_name_by_variable() {
             r#"{{"mcpServers": {{
                 "docs": {{"url": "https://example.com/mcp", "bearer_token_env_var": "DOCS_TOKEN",
                     "http_headers": {{"X-Tenant": "t", "x-key": "old", "authorization": "old"}},
-                    "env_http_headers": {{"X-Key": "KEY"}}}},
+                    "env_http_headers": {{"X-Key": "KEY", "AUTHORIZATION": "KEY"}}}},
                 "local": {{"command": "node", "env": {{"MODE": "fast"}}, "env_vars": {local}}}
             }}}}"#
         );
@@ -1619,7 +1619,9 @@ fn a_codex_plugin_s_servers_keep_what_they_name_by_variable() {
     ];
 
     // Claude Code, and the adapters of Antigravity and OpenCode, read a `${VAR}`
-    // from the guest environment. Codex reads the plugin's directory from none.
+    // from the guest environment, except that Claude Code and Antigravity each
+    // put the plugin's directory in place of their own name for it. No name is
+    // written as another harness's.
     servers(r#"["KEY", "MODE", "PLUGIN_ROOT", "CLAUDE_PLUGIN_ROOT"]"#);
     for (agent, env) in &harnesses[..3] {
         build(agent, &["--strict"]);
@@ -1674,6 +1676,9 @@ fn a_codex_plugin_s_servers_keep_what_they_name_by_variable() {
         assert_eq!(build(agent, &[]), warnings, "{agent}");
         has(agent, "local", env, r#"{"MODE": "fast"}"#);
     }
+    // Codex was the last.
+    let found = plugin_files(&scratch, "notes", "PLUGIN ./tools", &at);
+    assert!(!file_text(&found, ".mcp.json").contains("env_vars"));
 }
 
 // spec(PLUGIN): When `ap` renders a plugin, it leaves out an MCP server that the plugin turns off, which a plugin read from `.codex-plugin/plugin.json` does with `enabled` set to false, and an Antigravity plugin with `disabled` set to true.

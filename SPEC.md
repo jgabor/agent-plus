@@ -4452,9 +4452,11 @@ and how its counts map to `ap/usage`, at the version pinned for tests:
 What holds for a transcript that is replayed through a harness's ACP server,
 as a headless or an interactive run's is under Antigravity and OpenCode:
 
-- A transcript replayed through a harness's ACP server gives each replay pass
-  at most 8 seconds and ends early on `ap stop`, so a stalled server can't
-  hang the run.
+- After the harness ends, the replay of the run's sessions gets at most 60
+  seconds, so a stalled server can't hang the run.
+- Before the harness starts, the replay of sessions from earlier runs gets at
+  most 8 seconds, because you wait for it.
+- `ap stop` ends a replay early.
 - A replay has no network but a loopback of its own, so neither the harness's
   ACP server nor an MCP server that it starts reaches the internet, your
   network, or a port on your host.

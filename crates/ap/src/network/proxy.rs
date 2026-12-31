@@ -1409,14 +1409,19 @@ mod tests {
                 ..Injection::default()
             }
         };
-        let decryption = "deny   example.com:443  the host's decryption, which only TCP passes";
-        // QUIC to a narrowed host, and to a hidden secret's bound host.
-        assert_eq!(udp_line(&narrowed, Injection::default(), 443), decryption);
-        assert_eq!(udp_line(&host, secret(false), 443), decryption);
-        // A key's host gets no UDP on any port.
+        for port in [443, 53] {
+            let decryption =
+                format!("deny   example.com:{port}  the host's decryption, which only TCP passes");
+            // A narrowed host, a hidden secret's bound host, and a key's.
+            assert_eq!(udp_line(&narrowed, Injection::default(), port), decryption);
+            assert_eq!(udp_line(&host, secret(false), port), decryption);
+            assert_eq!(udp_line(&host, secret(true), port), decryption);
+        }
+        // UDP that no rule allows is denied without it.
+        let on_one_port = ["-", "+example.com:443", "-gist.example.com"];
         assert_eq!(
-            udp_line(&host, secret(true), 53),
-            decryption.replace(":443", ":53")
+            udp_line(&on_one_port, Injection::default(), 53),
+            "deny   example.com:53  the default"
         );
         // A host with URL rules gets none either, by its URL rules.
         let url = ["-", "+example.com", "-https://example.com/secret"];

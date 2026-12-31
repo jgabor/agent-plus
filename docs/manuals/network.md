@@ -182,9 +182,9 @@ lists the metadata and local addresses.
   connection for several names. And it decrypts on the hosts where it puts
   in a secret's value. On a decrypted connection, it checks every request,
   and verifies the server's certificate.
-- **UDP** follows the same rules. QUIC to a host that the proxy must decrypt
-  is blocked, so clients fall back to TCP. **ICMP** isn't carried, so `ping`
-  gets no reply.
+- **UDP** follows the same rules, but a host that the proxy decrypts gets no
+  UDP on any port, so clients that try QUIC fall back to TCP. **ICMP** isn't
+  carried, so `ping` gets no reply.
 
 ## What `NETWORK` can't stop
 

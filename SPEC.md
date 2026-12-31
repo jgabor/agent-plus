@@ -4227,8 +4227,9 @@ address that a name resolves to as one of them.
   only the first 16, but with the first 8 of each family among them, or all
   that a family with fewer has.
 - **UDP** follows the same rules, with names attributed through the
-  resolver. QUIC to a host that needs decrypting is blocked, so clients
-  fall back to TCP. UDP port 443 is denied to a host the proxy decrypts.
+  resolver. The proxy denies UDP on every port to a host that it decrypts on
+  any port, for any reason that **Decryption** gives, so clients that try
+  QUIC fall back to TCP.
   A UDP flow closes after 60 seconds with no datagram either way, as it
   would behind a NAT, and a reply that comes later is dropped.
   A reply larger than one frame reaches the guest in IP fragments.

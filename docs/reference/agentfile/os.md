@@ -75,7 +75,7 @@ For the desktop and its tools in depth, see the
 ## How the images are made
 
 - The userland is Debian 13 ("trixie"), from one snapshot.debian.org
-  timestamp for each `ap` release, so arm64 and x86_64 get the same
+  timestamp for each `ap` release, so arm64 and x86_64 get the same source
   package versions.
 - The kernel and the init are Agent+'s own. There is no systemd, and no
   bootloader.

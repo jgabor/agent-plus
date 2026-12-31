@@ -1336,16 +1336,25 @@ lines are parts of `journey`.
 
 ### Release archive
 
-`cargo xtask dist` empties `target/dist`, and writes three files there:
-`ap-<version>-x86_64-unknown-linux-musl.tar.gz`, the same name with `.sha256`,
-which `sha256sum --check` reads, and `install.sh`. It takes a
+`cargo xtask dist` empties `target/dist`, and writes three files there for the
+host it runs on: `ap-<version>-x86_64-unknown-linux-musl.tar.gz` on Linux
+x86_64, or `ap-<version>-aarch64-apple-darwin.tar.gz` on macOS on Apple
+Silicon, the same name with `.sha256`, which `sha256sum --check` and
+`shasum -a 256 --check` read, and `install.sh`. It takes a
 [place](#check-tiers) while it builds. The archive holds one directory, with
 the archive's name before `.tar.gz`, and these files in it:
 
-- `ap`, the static build that the journey uses on Linux, with nothing added
+- `ap`, the release build that the journey uses (`journey::build_ap`): on
+  Linux, statically linked for `x86_64-unknown-linux-musl`; on macOS, built for
+  `aarch64-apple-darwin` with the packed `aarch64-unknown-linux-musl` guest
+  `ap` embedded and signed ad hoc with `crates/ap/ap.entitlements`, keeping
+  executable mode `0755`
 - `LICENSE`, this repository's
-- `NOTICES`, with the license text of each crate in `ap`, and of what Rust
-  links into every program: its standard library, LLVM's libunwind, and musl
+- `NOTICES`, with the license text of each crate in `ap` (on macOS, the
+  deduplicated crates of both the `aarch64-apple-darwin` host binary and the
+  embedded `aarch64-unknown-linux-musl` guest binary), and of what Rust links
+  into `ap`: its standard library, and, for a musl build, LLVM's libunwind and
+  musl (verified against that musl target's `libc.a`)
 
 A crate that ships no license text fails the command, which names it, unless
 the crate offers Apache-2.0, whose text is `LICENSE`, or `harness/licenses/`
@@ -1365,22 +1374,24 @@ A tag is one of the version in `crates/ap/Cargo.toml` when it is `v` and that
 version, or a candidate for it, such as `v0.1.0-rc.1` for `0.1.0`.
 
 Two builds of one commit give the same bytes, whatever directory each is in.
-Times in the archive are the commit's. Another toolchain, another system
-linker, `tar`, or `gzip`, or another `CARGO_HOME`, whose path is in `ap`'s
-panic messages, can give other bytes.
+`dist` writes POSIX ustar headers directly (with fixed order, owner `0/0`,
+modes, and the commit's timestamp) and pipes them through `gzip -9 --no-name`,
+so host `tar` differences and extended attributes don't change the archive.
+Another toolchain, another system linker, another `gzip`, or another
+`CARGO_HOME`, whose path is in `ap`'s panic messages, can give other bytes.
 
 The [`install.sh`](install.sh) in the repository installs nothing, because its
 `tag`, `version`, and digests are empty. `dist` writes them into the
 release's copy: the tag it was given, or `v` and the version without one, and
-the digest of the archive it built. The Mac's digest stays empty until `dist`
-builds that archive. The copy downloads the archive from the GitHub release
-with that tag. When the digest is right, it puts `ap` in `~/.local/bin`, over
-one that is there. It edits no startup file of your shell. When that directory
-isn't on your `PATH`, it prints the line to add. On any failure, it exits with
-an error, and leaves the `ap` that was there. It runs in any POSIX `sh`, and
-needs only `curl` and `tar` beyond what both hosts have. To install from
-another server, such as a local one in a test, change the one URL in the
-script.
+the digest of the archive it built (`linux=` on Linux, `macos=` on macOS),
+leaving the other host's digest empty. The copy downloads the archive from the
+GitHub release with that tag. When the digest is right, it puts `ap` in
+`~/.local/bin`, over one that is there. It edits no startup file of your shell.
+When that directory isn't on your `PATH`, it prints the line to add. On any
+failure, it exits with an error, and leaves the `ap` that was there. It runs in
+any POSIX `sh`, and needs only `curl` and `tar` beyond what both hosts have. To
+install from another server, such as a local one in a test, change the one URL
+in the script.
 
 A guest artifact and an exported agent hold code that the archive doesn't.
 Each copy has to carry this for what it holds. A program that links other code

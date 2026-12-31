@@ -4,8 +4,6 @@
 //! Its tests read the whole tree, because they run `xtask`, cargo, and git
 //! on checkouts of their own in it.
 
-#![cfg(target_os = "linux")]
-
 use checkout::{Checkout, INSTALLER, NAME, stderr, stdout};
 use std::collections::BTreeMap;
 use std::env;
@@ -24,8 +22,9 @@ mod common;
 
 /// Where the script finds a release, which a test puts its server in place of.
 const RELEASES: &str = "https://github.com/jgabor/agent-plus/releases";
-/// Every program that the script may start on Linux. GNU tar starts `gzip`.
-const TOOLS: [&str; 11] = [
+/// Every program that the script may start on this host. GNU tar starts `gzip`.
+#[cfg(not(target_os = "macos"))]
+const TOOLS: &[&str] = &[
     "chmod",
     "curl",
     "gzip",
@@ -37,6 +36,11 @@ const TOOLS: [&str; 11] = [
     "sha256sum",
     "tar",
     "uname",
+];
+#[cfg(target_os = "macos")]
+const TOOLS: &[&str] = &[
+    "chmod", "curl", "gzip", "mkdir", "mktemp", "mv", "rm", "sh", "shasum", "sw_vers", "sysctl",
+    "tar", "uname",
 ];
 const OLD: &str = "#!/bin/sh\necho old\n";
 /// A `sysctl` on a Mac with Apple Silicon, which says so under Rosetta too.
@@ -255,11 +259,14 @@ fn it_replaces_an_older_ap_that_path_already_finds() {
     let (archive, script) = &*RELEASE;
     let server = Server::sending(archive, archive.len());
     let user = User::with_ap("older");
-    // A Mac can have `shasum` alone.
-    let sha256sum = fs::canonicalize(user.tool("sha256sum")).unwrap();
-    fs::remove_file(user.tool("sha256sum")).unwrap();
-    symlink(sha256sum, user.0.join("sha256sum")).unwrap();
-    user.fake("shasum", "[ \"$*\" = '-a 256' ] && exec ./sha256sum");
+    #[cfg(not(target_os = "macos"))]
+    {
+        // A Mac can have `shasum` alone.
+        let sha256sum = fs::canonicalize(user.tool("sha256sum")).unwrap();
+        fs::remove_file(user.tool("sha256sum")).unwrap();
+        symlink(sha256sum, user.0.join("sha256sum")).unwrap();
+        user.fake("shasum", "[ \"$*\" = '-a 256' ] && exec ./sha256sum");
+    }
     let output = user.pipes(script, &server, &[user.bin()]);
     user.assert_installed(&output);
     assert!(!stdout(&output).contains("PATH"), "{}", stdout(&output));
@@ -269,22 +276,28 @@ fn it_replaces_an_older_ap_that_path_already_finds() {
 fn a_shell_under_rosetta_installs_the_archive_for_apple_silicon() {
     let (archive, script) = &*RELEASE;
     let user = User::new("rosetta");
-    // `dist` builds no archive for a Mac yet, so this one is Linux's, renamed.
     let mac = "ap-0.2.0-aarch64-apple-darwin";
-    fs::write(user.0.join("linux.tar.gz"), archive).unwrap();
-    let renames = format!(
-        "tar -xzf linux.tar.gz; mv {NAME} {mac}; tar -czf mac.tar.gz {mac}; sha256sum mac.tar.gz"
-    );
-    let renamed = Command::new("sh")
-        .args(["-ec", &renames])
-        .current_dir(&user.0)
-        .output()
-        .unwrap();
-    assert!(renamed.status.success(), "{}", stderr(&renamed));
-    let said = stdout(&renamed);
-    let digest = said.split(' ').next().unwrap();
-    let script = script.replace("\nmacos=\n", &format!("\nmacos={digest}\n"));
-    let archive = fs::read(user.0.join("mac.tar.gz")).unwrap();
+    #[cfg(target_os = "macos")]
+    let (archive, script) = (archive.clone(), script.clone());
+    #[cfg(not(target_os = "macos"))]
+    let (archive, script) = {
+        // `dist` on Linux builds only Linux's archive, so this one is Linux's, renamed.
+        fs::write(user.0.join("linux.tar.gz"), archive).unwrap();
+        let renames = format!(
+            "tar -xzf linux.tar.gz; mv {NAME} {mac}; tar -czf mac.tar.gz {mac}; sha256sum mac.tar.gz"
+        );
+        let renamed = Command::new("sh")
+            .args(["-ec", &renames])
+            .current_dir(&user.0)
+            .output()
+            .unwrap();
+        assert!(renamed.status.success(), "{}", stderr(&renamed));
+        let said = stdout(&renamed);
+        let digest = said.split(' ').next().unwrap();
+        let script = script.replace("\nmacos=\n", &format!("\nmacos={digest}\n"));
+        let archive = fs::read(user.0.join("mac.tar.gz")).unwrap();
+        (archive, script)
+    };
     let server = Server::sending(&archive, archive.len());
 
     user.fake("uname", "echo Darwin x86_64");
@@ -379,18 +392,27 @@ fn a_host_with_no_archive_is_refused_with_the_hosts_that_have_one() {
             "and this is Darwin arm64 14.7.2",
         ),
         ("Darwin arm64", "14.7.2", APPLE_SILICON, hosts),
-        // `dist` builds no archive for this one yet.
+        // This build leaves the other host's digest empty.
+        #[cfg(not(target_os = "macos"))]
         (
             "Darwin arm64",
             "15.1",
             APPLE_SILICON,
             "no archive for aarch64-apple-darwin",
         ),
+        #[cfg(not(target_os = "macos"))]
         (
             "Darwin arm64",
             "26.0",
             APPLE_SILICON,
             "no archive for aarch64-apple-darwin",
+        ),
+        #[cfg(target_os = "macos")]
+        (
+            "Linux x86_64",
+            "",
+            INTEL,
+            "no archive for x86_64-unknown-linux-musl",
         ),
     ] {
         user.fake("uname", &format!("echo {host}"));
@@ -407,6 +429,10 @@ fn the_script_in_the_repository_is_of_no_release() {
     let user = User::with_ap("template");
     let server = Server::new(Vec::new());
     let output = user.pipes(INSTALLER, &server, &[]);
-    user.assert_refused(&output, "no archive for x86_64-unknown-linux-musl");
+    #[cfg(target_os = "macos")]
+    let expected = "no archive for aarch64-apple-darwin";
+    #[cfg(not(target_os = "macos"))]
+    let expected = "no archive for x86_64-unknown-linux-musl";
+    user.assert_refused(&output, expected);
     assert_eq!(server.asked(), [""; 0]);
 }

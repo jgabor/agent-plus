@@ -3,17 +3,19 @@
 //! also writes the notices that go with a Rust program in an OS layer.
 
 use crate::workspace::{self, no_cargo};
-use crate::{Problem, Verdict, base, bench, floors, journey, lock};
+use crate::{Problem, Verdict, base, bench, floors, guest, journey, lock};
 use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::fs::{self, File};
-use std::io;
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-/// The host whose archive this builds, which [`journey::build_static_ap`]
-/// builds for.
+/// The Linux host whose archive this builds on Linux, which
+/// [`journey::build_ap`] builds statically.
 const LINUX: &str = journey::STATIC_TARGET;
+/// The macOS host whose archive this builds on macOS on Apple Silicon.
+const MACOS: &str = "aarch64-apple-darwin";
 /// The license that a crate can leave to the archive's own copy, because its
 /// text is the same for everyone.
 const OURS: &str = "Apache-2.0";
@@ -27,13 +29,54 @@ const SPDX: &str = "spdx";
 const INSTALLER: &str = "install.sh";
 /// Texts that nothing we build from ships.
 const LICENSES: &str = "harness/licenses";
+/// Size of one POSIX ustar block.
+const BLOCK: usize = 512;
+/// Exclusive upper bound of an 11-digit octal ustar field.
+const MAX_OCTAL_11: u64 = 1 << 33;
+
+/// What differs between the Linux and macOS release archives.
+struct Host {
+    /// The target triple in the archive's name.
+    target: &'static str,
+    /// The targets whose linked crates go into `NOTICES`.
+    notice_targets: &'static [&'static str],
+    /// The musl target whose `libc.a` is linked into `ap` or its embedded
+    /// guest binary.
+    musl: &'static str,
+    /// The line in `install.sh` that holds this host's digest.
+    digest: &'static str,
+}
+
+fn current_host() -> Result<Host, Problem> {
+    if cfg!(all(target_os = "macos", not(target_arch = "aarch64"))) {
+        return Err(Problem(
+            "`cargo xtask dist` on macOS requires Apple Silicon (aarch64-apple-darwin)".to_string(),
+        ));
+    }
+    Ok(if cfg!(target_os = "macos") {
+        Host {
+            target: MACOS,
+            notice_targets: &[MACOS, guest::TARGET],
+            musl: guest::TARGET,
+            digest: "macos",
+        }
+    } else {
+        Host {
+            target: LINUX,
+            notice_targets: &[LINUX],
+            musl: LINUX,
+            digest: "linux",
+        }
+    })
+}
 
 /// Builds the archive and its installer, and prints the archive's digest and
 /// where it is. Fails when `tag` isn't a tag of `ap`'s version, or a crate in
 /// `ap` has no license text.
 pub fn run(tag: Option<&str>) -> Result<Verdict, Problem> {
+    let host = current_host()?;
     let root = workspace::root()?;
-    let crates = crates_in(&root, "ap", &[], LINUX)?;
+    let crates = crates_in(&root, "ap", &[], host.notice_targets)?;
     let version = crates
         .iter()
         .find(|package| package.name == "ap")
@@ -50,15 +93,15 @@ pub fn run(tag: Option<&str>) -> Result<Verdict, Problem> {
     let Some(mut notices) = Notices::of(&root, &root, &crates, &license)? else {
         return Ok(Verdict::Fail);
     };
-    notices.add_static(&root, &license)?;
+    notices.add_static(&root, &license, host.musl)?;
 
     let _hold = lock::testing(&root)?;
     let target = lock::target(&root);
-    let ap = journey::build_static_ap(&root, &target)?;
+    let ap = journey::build_ap(&root, &target)?;
     let archive = pack(
         &root,
         &target.join("dist"),
-        &format!("ap-{version}-{LINUX}"),
+        &format!("ap-{version}-{}", host.target),
         &ap,
         &license,
         &notices.text(
@@ -72,7 +115,7 @@ pub fn run(tag: Option<&str>) -> Result<Verdict, Problem> {
     // As `sha256sum --check` reads it, beside the archive.
     let sum = archive.with_file_name(format!("{name}.sha256"));
     write(&sum, &format!("{digest}  {name}\n"))?;
-    let values = [("tag", &*tag), ("version", version), ("linux", &digest)];
+    let values = [("tag", &*tag), ("version", version), (host.digest, &digest)];
     write(
         &archive.with_file_name(INSTALLER),
         &fill(installer, &values)?,
@@ -90,7 +133,7 @@ pub fn run_notices(source: &Path, package: &str, features: &[&str]) -> Result<Ve
     let root = workspace::root()?;
     let source = root.join(source);
     let target = format!("{}-unknown-linux-gnu", std::env::consts::ARCH);
-    let crates = crates_in(&source, package, features, &target)?;
+    let crates = crates_in(&source, package, features, &[&target])?;
     let license = read(&root.join("LICENSE"))?;
     let Some(notices) = Notices::of(&root, &source, &crates, &license)? else {
         return Ok(Verdict::Fail);
@@ -141,44 +184,49 @@ struct Package {
 }
 
 /// The crates whose code is in a `program` of the workspace at `root` that is
-/// built for `target`, with the `cargo` arguments `features`, in name order. A
-/// proc macro, a build script, and what they use run only while the program
-/// builds. Of those, a crate named `<library>-src` holds the C source that a
-/// build script compiles into the program, as `openssl-src` does.
+/// built for `targets`, with the `cargo` arguments `features`, deduplicated
+/// and in name order. A proc macro, a build script, and what they use run only
+/// while the program builds. Of those, a crate named `<library>-src` holds the
+/// C source that a build script compiles into the program, as `openssl-src`
+/// does.
 fn crates_in(
     root: &Path,
     program: &str,
     features: &[&str],
-    target: &str,
+    targets: &[&str],
 ) -> Result<Vec<Package>, Problem> {
-    let tree = |edges: &str| {
-        let output = Command::new("cargo")
-            .args(["tree", "--locked", "--package", program, "--target", target])
-            .args(["--edges", edges, "--prefix", "none", "--format", "{p}"])
-            .args(features)
-            .current_dir(root)
-            .output()
-            .map_err(no_cargo)?;
-        if !output.status.success() {
-            return Err(Problem(format!(
-                "`cargo tree` failed: {}",
-                String::from_utf8_lossy(&output.stderr).trim()
-            )));
-        }
-        String::from_utf8_lossy(&output.stdout)
-            .lines()
-            .filter(|line| !line.is_empty())
-            .map(floors::tree_line_key)
-            .collect::<Result<HashSet<_>, _>>()
-    };
-    let mut built = tree("normal,no-proc-macro")?;
+    let mut built = HashSet::new();
     let is_source = |key: &String| key.split(' ').next().is_some_and(|n| n.ends_with("-src"));
-    built.extend(
-        tree("normal,build,no-proc-macro")?
-            .into_iter()
-            .filter(is_source),
-    );
-    let metadata = floors::read_metadata(root, Some(target))?;
+    for target in targets {
+        let tree = |edges: &str| {
+            let output = Command::new("cargo")
+                .args(["tree", "--locked", "--package", program, "--target", target])
+                .args(["--edges", edges, "--prefix", "none", "--format", "{p}"])
+                .args(features)
+                .current_dir(root)
+                .output()
+                .map_err(no_cargo)?;
+            if !output.status.success() {
+                return Err(Problem(format!(
+                    "`cargo tree` failed: {}",
+                    String::from_utf8_lossy(&output.stderr).trim()
+                )));
+            }
+            String::from_utf8_lossy(&output.stdout)
+                .lines()
+                .filter(|line| !line.is_empty())
+                .map(floors::tree_line_key)
+                .collect::<Result<HashSet<_>, _>>()
+        };
+        built.extend(tree("normal,no-proc-macro")?);
+        built.extend(
+            tree("normal,build,no-proc-macro")?
+                .into_iter()
+                .filter(is_source),
+        );
+    }
+    let filter = (targets.len() == 1).then(|| targets[0]);
+    let metadata = floors::read_metadata(root, filter)?;
     let unexpected = |e: String| Problem(format!("unexpected `cargo metadata` output: {e}"));
     let mut known = HashSet::new();
     let mut crates = Vec::new();
@@ -381,13 +429,15 @@ impl Notices {
 
     /// Adds the texts of what the toolchain links into a static program, beside
     /// the standard library. LLVM's license is ours, with an exception.
-    fn add_static(&mut self, root: &Path, ours: &str) -> Result<(), Problem> {
+    fn add_static(&mut self, root: &Path, ours: &str, musl_target: &str) -> Result<(), Problem> {
         let toolchain = sysroot(root)?;
         let exception = read(&toolchain.join("share/doc/rust/licenses/LLVM-exception.txt"))?;
         self.add(format!("LLVM's libunwind ({OURS})"), ours);
         self.add("LLVM's libunwind (LLVM-exception)".to_string(), &exception);
         let (_, version) = MUSL.split_once('-').expect("MUSL has a version");
-        let musl = toolchain.join(format!("lib/rustlib/{LINUX}/lib/self-contained/libc.a"));
+        let musl = toolchain.join(format!(
+            "lib/rustlib/{musl_target}/lib/self-contained/libc.a"
+        ));
         if !read(&musl)?.contains(&format!("{version}\0")) {
             return Err(Problem(format!(
                 "{} isn't {MUSL}, so {LICENSES}/ needs the COPYRIGHT of the musl it is",
@@ -479,10 +529,77 @@ fn write(path: &Path, text: &str) -> Result<(), Problem> {
     fs::write(path, text).map_err(|e| Problem(format!("couldn't write {}: {e}", path.display())))
 }
 
+/// Builds one 512-byte POSIX ustar header with numeric owner `0/0`.
+fn ustar_header(
+    path: &str,
+    mode: u32,
+    size: u64,
+    mtime: u64,
+    kind: u8,
+) -> Result<[u8; BLOCK], Problem> {
+    let bytes = path.as_bytes();
+    if bytes.len() > 100 {
+        return Err(Problem(format!(
+            "archive entry `{path}` exceeds ustar's 100-byte name limit"
+        )));
+    }
+    if size >= MAX_OCTAL_11 {
+        return Err(Problem(format!(
+            "archive entry `{path}` is too large for ustar ({size} bytes)"
+        )));
+    }
+    if mtime >= MAX_OCTAL_11 {
+        return Err(Problem(format!(
+            "commit timestamp {mtime} is out of ustar range"
+        )));
+    }
+    let mut header = [0u8; BLOCK];
+    header[..bytes.len()].copy_from_slice(bytes);
+    header[100..108].copy_from_slice(format!("{mode:07o}\0").as_bytes());
+    header[108..116].copy_from_slice(b"0000000\0");
+    header[116..124].copy_from_slice(b"0000000\0");
+    header[124..136].copy_from_slice(format!("{size:011o}\0").as_bytes());
+    header[136..148].copy_from_slice(format!("{mtime:011o}\0").as_bytes());
+    header[148..156].copy_from_slice(b"        ");
+    header[156] = kind;
+    header[257..263].copy_from_slice(b"ustar\0");
+    header[263..265].copy_from_slice(b"00");
+    let checksum: u32 = header.iter().map(|&byte| u32::from(byte)).sum();
+    header[148..156].copy_from_slice(format!("{checksum:06o}\0 ").as_bytes());
+    Ok(header)
+}
+
+/// Writes one regular file entry to a ustar stream, padded to a 512-byte block.
+fn write_ustar_file(
+    out: &mut impl Write,
+    path: &str,
+    mode: u32,
+    mtime: u64,
+    size: u64,
+    content: &mut impl Read,
+) -> Result<(), Problem> {
+    let header = ustar_header(path, mode, size, mtime, b'0')?;
+    let problem = |e: io::Error| Problem(format!("couldn't write `{path}` to archive: {e}"));
+    out.write_all(&header).map_err(problem)?;
+    let copied = io::copy(content, out).map_err(problem)?;
+    if copied != size {
+        return Err(Problem(format!(
+            "`{path}` changed size while packing ({copied} != {size})"
+        )));
+    }
+    let rem = (size % BLOCK as u64) as usize;
+    if rem != 0 {
+        out.write_all(&[0u8; BLOCK][..BLOCK - rem])
+            .map_err(problem)?;
+    }
+    Ok(())
+}
+
 /// Writes `<name>.tar.gz` in `dist`, which it empties first, with a directory
 /// `name` that holds the release's files. What could differ from one build to
 /// the next is fixed: the order, the owner, the modes, and the time, which is
-/// the commit's.
+/// the commit's. Writing POSIX ustar directly avoids GNU `tar` vs macOS
+/// `bsdtar` differences and host extended attributes.
 fn pack(
     root: &Path,
     dist: &Path,
@@ -496,52 +613,77 @@ fn pack(
     if dist.exists() {
         fs::remove_dir_all(dist).map_err(problem)?;
     }
-    let files = dist.join(name);
-    fs::create_dir_all(&files).map_err(problem)?;
-    fs::copy(ap, files.join("ap")).map_err(problem)?;
-    fs::write(files.join("LICENSE"), license).map_err(problem)?;
-    fs::write(files.join("NOTICES"), notices).map_err(problem)?;
-    // Each of these reads settings that could change what it writes.
+    fs::create_dir_all(dist).map_err(problem)?;
     let unsigned = "log.showSignature=false";
     let time = base::git_text(root, &["-c", unsigned, "log", "-1", "--format=%ct"])?;
-    let mut tar = Command::new("tar")
-        .env_remove("TAR_OPTIONS")
-        .args(["-c", "--format=ustar", "--sort=name"])
-        .args(["--numeric-owner", "--owner=0", "--group=0"])
-        .arg("--mode=u=rwX,go=rX")
-        .arg(format!("--mtime=@{}", time.trim()))
-        .arg("-C")
-        .arg(dist)
-        .arg(name)
-        .stdout(Stdio::piped())
-        .spawn()
-        .map_err(problem)?;
-    let stream = tar.stdout.take().expect("stdout is piped");
-    let packed = Command::new("gzip")
+    let mtime: u64 = time
+        .trim()
+        .parse()
+        .map_err(|e| Problem(format!("couldn't parse commit time `{}`: {e}", time.trim())))?;
+    let mut ap_file =
+        File::open(ap).map_err(|e| Problem(format!("couldn't read {}: {e}", ap.display())))?;
+    let ap_size = ap_file
+        .metadata()
+        .map_err(|e| Problem(format!("couldn't stat {}: {e}", ap.display())))?
+        .len();
+    let mut gzip = Command::new("gzip")
         .env_remove("GZIP")
         .args(["-9", "--no-name"])
-        .stdin(stream)
+        .stdin(Stdio::piped())
         .stdout(File::create(&archive).map_err(problem)?)
-        .status()
+        .spawn()
         .map_err(problem)?;
-    let listed = tar.wait().map_err(problem)?;
-    if !listed.success() || !packed.success() {
+    let write_result = (|| -> Result<(), Problem> {
+        let mut stdin = gzip.stdin.take().expect("stdin is piped");
+        let dir = ustar_header(&format!("{name}/"), 0o755, 0, mtime, b'5')?;
+        stdin.write_all(&dir).map_err(problem)?;
+        write_ustar_file(
+            &mut stdin,
+            &format!("{name}/LICENSE"),
+            0o644,
+            mtime,
+            license.len() as u64,
+            &mut license.as_bytes(),
+        )?;
+        write_ustar_file(
+            &mut stdin,
+            &format!("{name}/NOTICES"),
+            0o644,
+            mtime,
+            notices.len() as u64,
+            &mut notices.as_bytes(),
+        )?;
+        write_ustar_file(
+            &mut stdin,
+            &format!("{name}/ap"),
+            0o755,
+            mtime,
+            ap_size,
+            &mut ap_file,
+        )?;
+        stdin.write_all(&[0u8; BLOCK * 2]).map_err(problem)?;
+        stdin.flush().map_err(problem)?;
+        Ok(())
+    })();
+    let packed = gzip.wait().map_err(problem)?;
+    write_result?;
+    if !packed.success() {
         return Err(Problem(format!(
-            "couldn't write {}: tar {listed}, gzip {packed}",
+            "couldn't write {}: gzip {packed}",
             archive.display()
         )));
     }
-    fs::remove_dir_all(&files).map_err(problem)?;
     Ok(archive)
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        LINUX, MUSL, Notices, Package, covers_the_crate, crates_in, fill, is_tag_of, offers_ours,
-        plain, protocol_notice,
+        LINUX, MACOS, MUSL, Notices, Package, covers_the_crate, crates_in, fill, is_tag_of,
+        offers_ours, plain, protocol_notice, ustar_header,
     };
-    use crate::workspace;
+    use crate::{guest, workspace};
+    use std::collections::HashSet;
     use std::{env, fs};
 
     #[test]
@@ -644,7 +786,7 @@ mod tests {
     #[test]
     fn the_keymap_the_keysyms_and_the_protocols_in_ap_have_their_notices() {
         let root = workspace::root().unwrap();
-        let crates = crates_in(&root, "ap", &[], LINUX).unwrap();
+        let crates = crates_in(&root, "ap", &[], &[LINUX]).unwrap();
         let mut notices = Notices::default();
         let bare = notices.add_crates(&root, &crates, "Ours.").unwrap();
         let bare: Vec<_> = bare.iter().map(|package| &package.name).collect();
@@ -676,9 +818,49 @@ mod tests {
     }
 
     #[test]
+    fn macos_host_and_guest_ap_crates_are_deduplicated_and_all_have_notices() {
+        let root = workspace::root().unwrap();
+        let crates = crates_in(&root, "ap", &[], &[MACOS, guest::TARGET]).unwrap();
+        let mut seen = HashSet::new();
+        for package in &crates {
+            assert!(
+                seen.insert((&package.name, &package.version, &package.directory)),
+                "duplicate package {} {}",
+                package.name,
+                package.version
+            );
+        }
+        let names: HashSet<&str> = crates.iter().map(|p| p.name.as_str()).collect();
+        for required in [
+            "ap",
+            "applevisor-sys",
+            "vm-fdt",
+            "vm-superio",
+            "vmm",
+            "wayrs-client",
+            "wayrs-protocols",
+        ] {
+            assert!(names.contains(required), "missing {required}");
+        }
+        let mut notices = Notices::default();
+        let bare = notices.add_crates(&root, &crates, "Ours.").unwrap();
+        let bare: Vec<_> = bare.iter().map(|package| &package.name).collect();
+        assert!(bare.is_empty(), "{bare:?}");
+    }
+
+    #[test]
+    fn ustar_header_enforces_name_size_and_mtime_limits() {
+        let limit = super::MAX_OCTAL_11;
+        assert!(ustar_header(&"a".repeat(100), 0o644, limit - 1, limit - 1, b'0').is_ok());
+        assert!(ustar_header(&"a".repeat(101), 0o644, 0, 0, b'0').is_err());
+        assert!(ustar_header("a", 0o644, limit, 0, b'0').is_err());
+        assert!(ustar_header("a", 0o644, 0, limit, b'0').is_err());
+    }
+
+    #[test]
     fn each_crate_in_seal_has_a_text_and_cookie_factorys_is_kept_here() {
         let root = workspace::root().unwrap();
-        let crates = crates_in(&root, "seal", &[], LINUX).unwrap();
+        let crates = crates_in(&root, "seal", &[], &[LINUX]).unwrap();
         let notices = Notices::of(&root, &root, &crates, "Ours.").unwrap();
         let notices = notices.expect("each crate has a text").0;
         let covers = "cookie-factory 0.3.3 (LICENSE in its repository)".to_string();
@@ -694,7 +876,7 @@ mod tests {
     fn the_compositors_notices_have_each_crate_in_it_and_no_musl() {
         let root = workspace::root().unwrap();
         for target in ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu"] {
-            let crates = crates_in(&root, "compositor", &[], target).unwrap();
+            let crates = crates_in(&root, "compositor", &[], &[target]).unwrap();
             let notices = Notices::of(&root, &root, &crates, "Ours.").unwrap();
             let text = notices.expect("each crate has a text").text("", &crates);
             for words in [
@@ -759,7 +941,7 @@ mod tests {
         .unwrap();
 
         let crates = |package: &str, features: &[&str]| -> Vec<Package> {
-            crates_in(&root, package, features, LINUX).unwrap()
+            crates_in(&root, package, features, &[LINUX]).unwrap()
         };
         let plain = crates("program", &[]);
         let plain: Vec<_> = plain.iter().map(|package| &package.name).collect();

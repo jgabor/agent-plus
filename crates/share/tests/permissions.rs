@@ -243,6 +243,34 @@ fn check_casefold_shares(mount: &Path) {
     assert_eq!(guest.create(1, ".\u{200b}env".as_bytes(), 0), Err(EACCES));
     drop(guest);
 
+    // Rules that spell a directory in different ways are all for it, whether
+    // or not it is there.
+    let spelled = mount.join("spelled");
+    make_casefold_dir(&spelled);
+    for there in [false, true] {
+        if there {
+            fs::create_dir_all(spelled.join("docs/free")).unwrap();
+        }
+        fs::write(spelled.join("other"), "").unwrap();
+        let rules = [
+            ("-write:3", "Docs"),
+            ("+write:4", "docs/free"),
+            ("-write:5", "DOCS/Free/kept"),
+        ];
+        let mut guest = ruled(direct(&spelled, Mode::ReadWrite), &rules);
+        let made = guest.mkdir(1, b"dOCS").map(drop);
+        assert_eq!(made, Err(EACCES), "there: {there}");
+        if there {
+            let docs = guest.walk("dOCS").unwrap();
+            assert_eq!(guest.create(docs, b"new", 0), Err(EACCES));
+            // The rule for `DOCS/Free/kept` is beneath `docs/free` too.
+            assert_eq!(guest.rename(docs, b"FREE", 1, b"moved", 0), EACCES);
+            let free = guest.walk("docs/FREE").unwrap();
+            assert_eq!(guest.create(free, b"KEPT", 0), Err(EACCES));
+            assert_eq!(guest.rename(1, b"other", free, b"new", 0), 0);
+        }
+    }
+
     // A rule for a path that isn't there covers each spelling the filesystem
     // would open it by: composed or decomposed, with its marks in any order,
     // and folded in full.

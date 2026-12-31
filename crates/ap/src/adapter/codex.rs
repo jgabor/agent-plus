@@ -435,7 +435,7 @@ pub fn unexpanded(transport: &Transport) -> bool {
 
 /// A stdio server's `env`, as Codex takes it: the name of each entry whose
 /// value is that same variable, for `env_vars`, and the other entries.
-fn env(env: &BTreeMap<String, String>) -> (Vec<&str>, Pairs<'_>) {
+pub(super) fn env(env: &BTreeMap<String, String>) -> (Vec<&str>, Pairs<'_>) {
     let mut named = Vec::new();
     let mut rest = Vec::new();
     for (key, value) in env {
@@ -452,7 +452,7 @@ fn env(env: &BTreeMap<String, String>) -> (Vec<&str>, Pairs<'_>) {
 /// `bearer_token_env_var`, when no other header has that name in any case,
 /// each other header that is only a variable, with its name, for
 /// `env_http_headers`, and the other headers.
-fn headers(headers: &BTreeMap<String, String>) -> (Option<&str>, Pairs<'_>, Pairs<'_>) {
+pub(super) fn headers(headers: &BTreeMap<String, String>) -> (Option<&str>, Pairs<'_>, Pairs<'_>) {
     let authorization = |key: &str| key.eq_ignore_ascii_case("Authorization");
     let alone = headers.keys().filter(|key| authorization(key)).count() == 1;
     let mut bearer = None;

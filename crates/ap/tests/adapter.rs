@@ -2291,7 +2291,7 @@ fn a_run_finds_claude_code_s_plugins_in_the_order_of_the_agentfile() {
 
 // spec(PLUGIN): `ap` renders a plugin's skills, commands, subagents, hooks, and MCP servers for the harness version in the lockfile, as a plugin in the harness's own format.
 // spec(PLUGIN under Claude Code): A plugin rendered for Claude Code gets `.claude-plugin/plugin.json`.
-// spec(PLUGIN under Codex): A plugin rendered for Codex gets a root `plugin.json` in the Agent Plugins 1.0 format, unless the plugin has a hook on an event Codex fires.
+// spec(PLUGIN under Codex): A plugin rendered for Codex gets a root `plugin.json` in the Agent Plugins 1.0 format, unless the plugin has a hook on an event Codex fires, or an MCP server that names a variable by a key, as [PLUGIN across harnesses](#plugin-across-harnesses) says.
 #[test]
 fn each_adapter_puts_a_plugin_where_its_harness_loads_it() {
     use agentfile::Harness::{Antigravity, Claude, Codex};
@@ -2589,6 +2589,7 @@ fn no_name_or_value_breaks_the_file_that_opencode_gets_its_mode_from() {
     ];
     let server = |name: &str| extensions::mcp::Server {
         name: name.to_owned(),
+        by_name: Default::default(),
         transport: extensions::mcp::Transport::Stdio {
             command: "cat".to_owned(),
             args: odd.map(String::from).to_vec(),
@@ -2654,6 +2655,7 @@ fn mcp_servers() -> Vec<extensions::mcp::Server> {
     vec![
         Server {
             name: "notes".to_owned(),
+            by_name: Default::default(),
             transport: Transport::Stdio {
                 command: "/usr/local/lib/ap/mcp/1/server.sh".to_owned(),
                 args: vec!["--root".to_owned(), "${NOTES_ROOT}".to_owned()],
@@ -2663,6 +2665,7 @@ fn mcp_servers() -> Vec<extensions::mcp::Server> {
         },
         Server {
             name: "docs".to_owned(),
+            by_name: Default::default(),
             transport: Transport::Http {
                 url: "https://mcp.example.com/mcp".to_owned(),
                 headers: text(&[("Authorization", "Bearer ${DOCS_TOKEN}")]),
@@ -2670,6 +2673,7 @@ fn mcp_servers() -> Vec<extensions::mcp::Server> {
         },
         Server {
             name: "events".to_owned(),
+            by_name: Default::default(),
             transport: Transport::Sse {
                 url: "https://mcp.example.com/sse".to_owned(),
                 headers: text(&[]),
@@ -2714,6 +2718,7 @@ fn each_adapter_writes_mcp_servers_to_its_file() {
     );
     let socket = extensions::mcp::Server {
         name: "live".to_owned(),
+        by_name: Default::default(),
         transport: extensions::mcp::Transport::WebSocket {
             url: "wss://mcp.example.com/ws".to_owned(),
             headers: Default::default(),
@@ -2749,6 +2754,7 @@ fn each_adapter_writes_aps_own_server_where_the_guest_offers_a_tool() {
     use extensions::mcp::{Server, Transport};
     let docs = [Server {
         name: "docs".to_owned(),
+        by_name: Default::default(),
         transport: Transport::Http {
             url: "https://mcp.example.com/mcp".to_owned(),
             headers: Default::default(),
@@ -2819,6 +2825,7 @@ fn each_adapter_lets_the_harness_wait_a_day_for_a_call_to_aps_own_server() {
     use extensions::mcp::{Server, Transport};
     let docs = [Server {
         name: "docs".to_owned(),
+        by_name: Default::default(),
         transport: Transport::Http {
             url: "https://mcp.example.com/mcp".to_owned(),
             headers: Default::default(),
@@ -2920,6 +2927,7 @@ fn opencode_gets_each_variable_expanded() {
     // A server's name and the keys name `${A}` too, which stays there.
     let stdio = |value: &str| Server {
         name: "${A}".to_owned(),
+        by_name: Default::default(),
         transport: Transport::Stdio {
             command: format!("/opt/{value}/serve"),
             args: vec![format!("--root={value}/a")],
@@ -2929,6 +2937,7 @@ fn opencode_gets_each_variable_expanded() {
     };
     let http = |value: &str| Server {
         name: "docs".to_owned(),
+        by_name: Default::default(),
         transport: Transport::Http {
             url: format!("https://mcp.example.com/{value}"),
             headers: text(&[("${A}", &format!("Bearer {value}"))]),
@@ -3482,6 +3491,7 @@ fn codex_reads_a_whole_variable_from_the_guest_environment() {
     };
     let stdio = |name: &str, env| Server {
         name: name.to_owned(),
+        by_name: Default::default(),
         transport: Transport::Stdio {
             command: "tracker".to_owned(),
             args: Vec::new(),
@@ -3491,6 +3501,7 @@ fn codex_reads_a_whole_variable_from_the_guest_environment() {
     };
     let http = |name: &str, headers| Server {
         name: name.to_owned(),
+        by_name: Default::default(),
         transport: Transport::Http {
             url: "https://mcp.example.com/mcp".to_owned(),
             headers,
@@ -5293,6 +5304,7 @@ fn antigravity_mcp_expands_variables_keeps_cwd_and_persisted_home_manages_mcp_co
     let servers = vec![
         Server {
             name: "notes".to_owned(),
+            by_name: Default::default(),
             transport: Transport::Stdio {
                 command: "${BIN_DIR}/server.sh".to_owned(),
                 args: vec![
@@ -5317,6 +5329,7 @@ fn antigravity_mcp_expands_variables_keeps_cwd_and_persisted_home_manages_mcp_co
         },
         Server {
             name: "docs".to_owned(),
+            by_name: Default::default(),
             transport: Transport::Http {
                 url: "https://${DOCS_HOST}/mcp".to_owned(),
                 headers: text(&[("Authorization", "Bearer ${DOCS_TOKEN}")]),

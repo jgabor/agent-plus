@@ -916,8 +916,12 @@ pub fn translate(harness: Harness, plugin: &Plugin) -> Result<Rendering, String>
     }
     // Codex loads hooks only from `.codex-plugin/plugin.json`, which lists
     // each `SKILL.md` below `skills/` as a skill, so a skill that Codex lists
-    // inside another, copied one folder below `skills/`, comes with it.
-    let codex_plugin = harness == Harness::Codex && !events.is_empty();
+    // inside another, copied one folder below `skills/`, comes with it. Only that
+    // manifest's `.mcp.json` has keys that name a variable, too.
+    let by_name =
+        |server: &Server| !server.by_name.given.is_empty() && registers(harness, plugin, server);
+    let codex_plugin =
+        harness == Harness::Codex && (!events.is_empty() || plugin.servers.iter().any(by_name));
     rendering.copied = (plugin.skills.iter())
         .filter(|skill| {
             !codex_plugin
@@ -957,6 +961,16 @@ pub fn translate(harness: Harness, plugin: &Plugin) -> Result<Rendering, String>
                 Err(why) => rendering.warnings.push(left_out(why)),
             },
             Harness::OpenCode => servers.push(for_opencode(server, plugin.format, name)),
+        }
+        if registers(harness, plugin, server) {
+            let missing = server.by_name.missing.iter().map(|(key, variable)| {
+                format!(
+                    "`ap` can't give the plugin `{name}`'s MCP server `{}` the variable \
+                     `{variable}` that its `{key}` names, so the server runs without it",
+                    server.name
+                )
+            });
+            rendering.warnings.extend(missing);
         }
     }
     for command in &plugin.commands {
@@ -2012,11 +2026,7 @@ fn left_out_warning(harness: Harness, name: &str, left_out: &LeftOut) -> String 
 /// `${CLAUDE_PLUGIN_ROOT}`. An Agent Plugins server with no `cwd` starts in
 /// the plugin, as Codex starts it.
 fn for_claude(server: &Server, format: Format) -> Server {
-    let mut transport = renamed(
-        &server.transport,
-        &AGENT_PLUGINS_VARIABLES,
-        &CLAUDE_VARIABLES,
-    );
+    let mut transport = renamed(server, &AGENT_PLUGINS_VARIABLES, &CLAUDE_VARIABLES);
     if let Transport::Stdio { command, cwd, .. } = &mut transport {
         if let Some(path) = in_plugin(command) {
             *command = join(CLAUDE_VARIABLES[0], &path);
@@ -2026,6 +2036,7 @@ fn for_claude(server: &Server, format: Format) -> Server {
     Server {
         name: server.name.clone(),
         transport,
+        by_name: server.by_name.clone(),
     }
 }
 
@@ -2050,11 +2061,7 @@ fn for_codex(server: &Server, places: Option<&[String; 2]>) -> Result<Server, St
     if let Some(why) = no_transport(Harness::Codex, server) {
         return Err(why);
     }
-    let mut transport = renamed(
-        &server.transport,
-        &CLAUDE_VARIABLES,
-        &AGENT_PLUGINS_VARIABLES,
-    );
+    let mut transport = renamed(server, &CLAUDE_VARIABLES, &AGENT_PLUGINS_VARIABLES);
     if let Transport::Stdio { command, .. } = &mut transport {
         let started = match plugin_path(command) {
             Some(path) => format!("./{path}"),
@@ -2072,7 +2079,8 @@ fn for_codex(server: &Server, places: Option<&[String; 2]>) -> Result<Server, St
         && let Some(places) = places
     {
         let places = places.each_ref().map(String::as_str);
-        for value in args.iter_mut().chain(env.values_mut()) {
+        let written = |(key, value)| (!server.by_name.given.contains(key)).then_some(value);
+        for value in (args.iter_mut()).chain(env.iter_mut().filter_map(written)) {
             *value = replaced(value, &AGENT_PLUGINS_VARIABLES, &places);
         }
         cwd.get_or_insert_with(|| ".".to_string());
@@ -2080,6 +2088,7 @@ fn for_codex(server: &Server, places: Option<&[String; 2]>) -> Result<Server, St
     Ok(Server {
         name: server.name.clone(),
         transport,
+        by_name: server.by_name.clone(),
     })
 }
 
@@ -2094,11 +2103,7 @@ fn for_antigravity(server: &Server, format: Format, name: &str) -> Result<Server
     if let Some(why) = no_transport(Harness::Antigravity, server) {
         return Err(why);
     }
-    let mut transport = renamed(
-        &server.transport,
-        &CLAUDE_VARIABLES,
-        &AGENT_PLUGINS_VARIABLES,
-    );
+    let mut transport = renamed(server, &CLAUDE_VARIABLES, &AGENT_PLUGINS_VARIABLES);
     if let Transport::Stdio { command, cwd, .. } = &mut transport {
         if let Some(path) = plugin_path(command) {
             *command = join(&antigravity::plugin_root(name), &path);
@@ -2111,6 +2116,7 @@ fn for_antigravity(server: &Server, format: Format, name: &str) -> Result<Server
     Ok(Server {
         name: server.name.clone(),
         transport,
+        by_name: server.by_name.clone(),
     })
 }
 
@@ -2120,8 +2126,11 @@ fn for_antigravity(server: &Server, format: Format, name: &str) -> Result<Server
 fn for_opencode(server: &Server, format: Format, name: &str) -> Server {
     let places = [opencode_root(name), opencode_data(name)];
     let places = places.each_ref().map(String::as_str);
-    let mut transport = renamed(&server.transport, &CLAUDE_VARIABLES, &places);
-    transport = renamed(&transport, &AGENT_PLUGINS_VARIABLES, &places);
+    let mut server = server.clone();
+    for variables in [&CLAUDE_VARIABLES, &AGENT_PLUGINS_VARIABLES] {
+        server.transport = renamed(&server, variables, &places);
+    }
+    let mut transport = server.transport;
     if let Transport::Stdio { command, cwd, .. } = &mut transport {
         if let Some(path) = in_plugin(command) {
             *command = join(places[0], &path);
@@ -2134,6 +2143,7 @@ fn for_opencode(server: &Server, format: Format, name: &str) -> Server {
     Server {
         name: server.name.clone(),
         transport,
+        by_name: server.by_name.clone(),
     }
 }
 
@@ -2214,16 +2224,19 @@ pub fn replaced(text: &str, from: &[&str; 2], to: &[&str; 2]) -> String {
     (from.iter().zip(to)).fold(text.to_string(), |text, (from, to)| text.replace(from, to))
 }
 
-/// `transport`, with each variable in `from` as the one at its place in `to`,
-/// in every value it has.
-fn renamed(transport: &Transport, from: &[&str; 2], to: &[&str; 2]) -> Transport {
+/// The transport of `server`, with each variable in `from` as the one at its
+/// place in `to`, in every value it has but one that it gets by name.
+fn renamed(server: &Server, from: &[&str; 2], to: &[&str; 2]) -> Transport {
     let rename = |text: &String| replaced(text, from, to);
-    let table = |table: &std::collections::BTreeMap<String, String>| {
+    let table = |table: &Table| {
         (table.iter())
-            .map(|(key, value)| (key.clone(), rename(value)))
+            .map(|(key, value)| match server.by_name.given.contains(key) {
+                true => (key.clone(), value.clone()),
+                false => (key.clone(), rename(value)),
+            })
             .collect()
     };
-    match transport {
+    match &server.transport {
         Transport::Stdio {
             command,
             args,
@@ -2258,7 +2271,7 @@ fn unexpanded_warning(
     server: &Server,
     codex_plugin: bool,
 ) -> Option<String> {
-    let variable = || unexpanded(&server.transport, harness, codex_plugin);
+    let variable = || unexpanded(server, harness, codex_plugin);
     match harness {
         Harness::Claude | Harness::OpenCode => None,
         Harness::Codex => Some(format!(
@@ -2276,25 +2289,30 @@ fn unexpanded_warning(
     }
 }
 
-/// The first `${...}` in a server's values that the server gets as it is.
+/// The first `${...}` in a server's values that the server gets as it is, which
+/// under Codex none that it gets by name is.
 /// Codex leaves any but the two it sets in `mcp.json`, and any at all in the
 /// `.mcp.json` of a plugin with `.codex-plugin/plugin.json`, as
 /// `parse_plugin_mcp_config` in `codex-rs/codex-mcp/src/plugin_config.rs`
 /// reads it at tag `rust-v0.171.0`. Antigravity expands those two only in a
 /// stdio server's `args`, `env`, and `cwd`, and `ap run` expands any other
 /// that [`super::reference`] reads.
-fn unexpanded(transport: &Transport, harness: Harness, codex_plugin: bool) -> Option<String> {
+fn unexpanded(server: &Server, harness: Harness, codex_plugin: bool) -> Option<String> {
     let antigravity = harness == Harness::Antigravity;
     // Each value, with whether the harness sets the plugin's variables in
     // it.
-    let values: Vec<(&str, bool)> = match transport {
+    let written = |(key, value)| {
+        let named = harness == Harness::Codex && server.by_name.given.contains(key);
+        (!named).then_some(value)
+    };
+    let values: Vec<(&str, bool)> = match &server.transport {
         Transport::Stdio {
             command,
             args,
             env,
             cwd,
         } => {
-            let rest = (args.iter().chain(env.values()))
+            let rest = (args.iter().chain(env.iter().filter_map(written)))
                 .chain(cwd)
                 .map(|value| (value.as_str(), !codex_plugin));
             (std::iter::once((command.as_str(), !codex_plugin && !antigravity)))
@@ -2304,7 +2322,7 @@ fn unexpanded(transport: &Transport, harness: Harness, codex_plugin: bool) -> Op
         Transport::Http { url, headers }
         | Transport::Sse { url, headers }
         | Transport::WebSocket { url, headers } => (std::iter::once(url))
-            .chain(headers.values())
+            .chain(headers.iter().filter_map(written))
             .map(|value| (value.as_str(), !codex_plugin && !antigravity))
             .collect(),
     };
@@ -2334,19 +2352,31 @@ fn unexpanded(transport: &Transport, harness: Harness, codex_plugin: bool) -> Op
     })
 }
 
+type Table = std::collections::BTreeMap<String, String>;
+
 /// `servers` as an Agent Plugins 1.0 `mcp.json`, which Codex reads for a
 /// plugin with a root `plugin.json`, or, with `codex_plugin`, as the
 /// `.mcp.json` Codex reads for one with `.codex-plugin/plugin.json`, whose
-/// servers have no `type` and whose headers are `http_headers`.
+/// servers have no `type` and whose headers are `http_headers`. Only the latter
+/// has keys for what a server gets by a variable's name.
 fn codex_mcp(servers: &[Server], codex_plugin: bool) -> Vec<u8> {
     let entries: Vec<String> = (servers.iter())
         .filter_map(|server| {
             let mut fields = Vec::new();
-            let table = |pairs: &std::collections::BTreeMap<String, String>| {
+            let table = |pairs: &Table| {
                 let pairs: Vec<String> = (pairs.iter())
                     .map(|(key, value)| format!("{}: {}", json(key), json(value)))
                     .collect();
                 format!("{{{}}}", pairs.join(", "))
+            };
+            let list = |items: &[&str]| {
+                let items: Vec<String> = items.iter().map(|item| json(item)).collect();
+                format!("[{}]", items.join(", "))
+            };
+            // What the server gets as it is, and by name.
+            let split = |pairs: &Table| -> (Table, Table) {
+                (pairs.clone().into_iter())
+                    .partition(|(key, _)| !server.by_name.given.contains(key))
             };
             match &server.transport {
                 Transport::Stdio {
@@ -2360,11 +2390,16 @@ fn codex_mcp(servers: &[Server], codex_plugin: bool) -> Vec<u8> {
                     }
                     fields.push(format!("\"command\": {}", json(command)));
                     if !args.is_empty() {
-                        let args: Vec<String> = args.iter().map(|arg| json(arg)).collect();
-                        fields.push(format!("\"args\": [{}]", args.join(", ")));
+                        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+                        fields.push(format!("\"args\": {}", list(&args)));
                     }
+                    let (env, by_name) = split(env);
+                    let (named, _) = codex::env(&by_name);
                     if !env.is_empty() {
-                        fields.push(format!("\"env\": {}", table(env)));
+                        fields.push(format!("\"env\": {}", table(&env)));
+                    }
+                    if !named.is_empty() {
+                        fields.push(format!("\"env_vars\": {}", list(&named)));
                     }
                     if let Some(cwd) = cwd {
                         fields.push(format!("\"cwd\": {}", json(cwd)));
@@ -2375,12 +2410,23 @@ fn codex_mcp(servers: &[Server], codex_plugin: bool) -> Vec<u8> {
                         fields.push("\"type\": \"streamable-http\"".to_string());
                     }
                     fields.push(format!("\"url\": {}", json(url)));
+                    let (headers, by_name) = split(headers);
                     if !headers.is_empty() {
                         let key = match codex_plugin {
                             true => "http_headers",
                             false => "headers",
                         };
-                        fields.push(format!("\"{key}\": {}", table(headers)));
+                        fields.push(format!("\"{key}\": {}", table(&headers)));
+                    }
+                    let (bearer, named, _) = codex::headers(&by_name);
+                    if !named.is_empty() {
+                        let named = (named.into_iter())
+                            .map(|(header, name)| (header.to_string(), name.to_string()))
+                            .collect();
+                        fields.push(format!("\"env_http_headers\": {}", table(&named)));
+                    }
+                    if let Some(bearer) = bearer {
+                        fields.push(format!("\"bearer_token_env_var\": {}", json(bearer)));
                     }
                 }
                 // [`for_codex`] leaves these out.

@@ -997,6 +997,7 @@ fn own_server() -> Server {
     let url = format!("http://127.0.0.1:{}{}", guest::mcp::PORT, guest::mcp::PATH);
     Server {
         name: guest::mcp::NAME.to_owned(),
+        by_name: Default::default(),
         transport: Transport::Http {
             url,
             headers: BTreeMap::new(),

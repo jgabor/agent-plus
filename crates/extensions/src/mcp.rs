@@ -77,6 +77,41 @@ impl Format {
 pub struct Server {
     pub name: String,
     pub transport: Transport,
+    pub by_name: ByName,
+}
+
+/// What a server gets by the name of a variable in the guest, which only
+/// Codex's `.mcp.json` has keys for: `env_vars`, `env_http_headers`, and
+/// `bearer_token_env_var`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ByName {
+    /// The variables in the transport's `env`, or the names of its `headers`,
+    /// that came from such a key. Each value there is `${VAR}`, or `Bearer
+    /// ${VAR}` for a token, which reads the same variable.
+    pub given: BTreeSet<String>,
+    /// Each key with a variable that `${VAR}` can't name, or that Codex would
+    /// read on another machine, and that variable, once each. The transport has
+    /// none of them.
+    pub missing: Vec<(&'static str, String)>,
+}
+
+impl ByName {
+    /// `text` with the variable `name`, which `key` names, or `None` when it
+    /// is missing.
+    fn value(&mut self, key: &'static str, name: &str, text: &str) -> Option<String> {
+        if agentfile::is_variable_name(name) {
+            return Some(format!("{text}${{{name}}}"));
+        }
+        self.miss(key, name);
+        None
+    }
+
+    fn miss(&mut self, key: &'static str, name: &str) {
+        let missing = (key, name.to_string());
+        if !self.missing.contains(&missing) {
+            self.missing.push(missing);
+        }
+    }
 }
 
 /// How the harness reaches a server.
@@ -213,8 +248,12 @@ impl fmt::Display for Problem {
             Problem::Kind(key) => {
                 let kind = match *key {
                     "args" => "a list of text",
-                    "env" | "headers" | "http_headers" => "an object of text",
+                    "env" | "headers" | "http_headers" | "env_http_headers" => "an object of text",
                     "mcpServers" | "extensions" => "an object",
+                    "env_vars" => {
+                        "a list of names, or of objects with a `name` and a `source` that is \
+                         `local` or `remote`"
+                    }
                     "enabled" | "disabled" => "true or false",
                     _ => "text",
                 };
@@ -403,10 +442,11 @@ fn entries(format: Format, servers: &[(String, Value)]) -> Result<Vec<Server>, F
         if let Some(key) = entry.repeated() {
             return Err(failed(Problem::Repeated(key)));
         }
+        let mut by_name = ByName::default();
         let transport = match format {
             Format::ClaudeCode => claude_code(entry),
             Format::AgentPlugins => agent_plugins(entry),
-            Format::Codex => codex(entry),
+            Format::Codex => codex(entry, &mut by_name),
             Format::Antigravity => antigravity(entry),
         }
         .map_err(failed)?;
@@ -414,6 +454,7 @@ fn entries(format: Format, servers: &[(String, Value)]) -> Result<Vec<Server>, F
             kept.push(Server {
                 name: name.clone(),
                 transport,
+                by_name,
             });
         }
     }
@@ -533,10 +574,11 @@ fn agent_plugins(entry: &Value) -> Result<Transport, Problem> {
 /// as stdio, and one with a `url` as Streamable HTTP, whose headers are
 /// `http_headers`. A `type` that names another transport, or a key that
 /// Codex refuses in a server of that transport, is refused. Codex reads a
-/// `null` as no value. Any other key but `enabled`, which [`turned_off`]
-/// reads, is skipped, and its value isn't checked, as Claude Code's reader
-/// skips keys such as `timeout`.
-fn codex(entry: &Value) -> Result<Transport, Problem> {
+/// `null` as no value. What a key gives by a variable's name goes in the
+/// server's `env` or headers, and in `by_name`. Any other key but `enabled`,
+/// which [`turned_off`] reads, is skipped, and its value isn't checked, as
+/// Claude Code's reader skips keys such as `timeout`.
+fn codex(entry: &Value, by_name: &mut ByName) -> Result<Transport, Problem> {
     let members = entry.as_object().ok_or(Problem::NotObject)?;
     let present = members.iter().filter(|(_, value)| *value != Value::Null);
     let entry = &Value::Object(present.cloned().collect());
@@ -562,7 +604,8 @@ fn codex(entry: &Value) -> Result<Transport, Problem> {
         return Err(Problem::Foreign(key, transport));
     }
     if !is_stdio {
-        let (url, headers) = remote(entry, "http_headers")?;
+        let (url, mut headers) = remote(entry, "http_headers")?;
+        codex_headers(entry, &mut headers, by_name)?;
         return Ok(Transport::Http { url, headers });
     }
     // Codex reads a relative `cwd` from the plugin's root, which is what
@@ -574,7 +617,82 @@ fn codex(entry: &Value) -> Result<Transport, Problem> {
         Some(cwd) => Some(format!("./{}", cwd.strip_prefix("./").unwrap_or(&cwd))),
         None => None,
     };
-    stdio(entry, cwd)
+    let mut transport = stdio(entry, cwd)?;
+    if let Transport::Stdio { env, .. } = &mut transport {
+        codex_variables(entry, env, by_name)?;
+    }
+    Ok(transport)
+}
+
+/// Puts the variables that `entry`'s `env_vars` names in `env`, unless `env`
+/// sets them itself, which wins in Codex. An entry is a name, or an object with
+/// a `name` and, if Codex is to read the variable on another machine, the
+/// `source` `remote`, which Codex starts no local server with.
+fn codex_variables(
+    entry: &Value,
+    env: &mut BTreeMap<String, String>,
+    by_name: &mut ByName,
+) -> Result<(), Problem> {
+    const KEY: &str = "env_vars";
+    let wrong = || Problem::Kind(KEY);
+    let Some(variables) = entry.get(KEY) else {
+        return Ok(());
+    };
+    for variable in variables.as_array().ok_or_else(wrong)? {
+        let (name, source) = match variable {
+            Value::String(name) => (name.as_str(), &Value::Null),
+            Value::Object(members)
+                if (members.iter()).all(|(key, _)| key == "name" || key == "source") =>
+            {
+                let name = variable.get("name").and_then(Value::as_str);
+                let source = variable.get("source").unwrap_or(&Value::Null);
+                (name.ok_or_else(wrong)?, source)
+            }
+            _ => return Err(wrong()),
+        };
+        let remote = match source {
+            Value::Null => false,
+            Value::String(source) if source == "local" => false,
+            Value::String(source) if source == "remote" => true,
+            _ => return Err(wrong()),
+        };
+        if env.contains_key(name) {
+            continue;
+        }
+        if remote {
+            by_name.miss(KEY, name);
+        } else if let Some(value) = by_name.value(KEY, name, "") {
+            by_name.missing.retain(|(_, missing)| missing != name);
+            env.insert(name.to_string(), value);
+            by_name.given.insert(name.to_string());
+        }
+    }
+    Ok(())
+}
+
+/// Puts the headers that `entry`'s `env_http_headers` and
+/// `bearer_token_env_var` give in `headers`, each in place of one with its name
+/// in any case, as Codex does.
+fn codex_headers(
+    entry: &Value,
+    headers: &mut BTreeMap<String, String>,
+    by_name: &mut ByName,
+) -> Result<(), Problem> {
+    const HEADERS: &str = "env_http_headers";
+    const TOKEN: &str = "bearer_token_env_var";
+    let named = table(entry, HEADERS)?;
+    let token = text(entry, TOKEN)?;
+    let named = (named.iter()).map(|(header, name)| (HEADERS, header.as_str(), name, ""));
+    let token = (token.iter()).map(|name| (TOKEN, "Authorization", name, "Bearer "));
+    for (key, header, name, text) in named.chain(token) {
+        if let Some(value) = by_name.value(key, name, text) {
+            headers.retain(|other, _| !other.eq_ignore_ascii_case(header));
+            (by_name.given).retain(|other| !other.eq_ignore_ascii_case(header));
+            headers.insert(header.to_string(), value);
+            by_name.given.insert(header.to_string());
+        }
+    }
+    Ok(())
 }
 
 /// An Antigravity server, which has no `type`: one with a `command` is

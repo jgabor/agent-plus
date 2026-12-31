@@ -74,8 +74,15 @@ fn stdio(command: &str, args: &[&str], env: &[(&str, &str)], cwd: Option<&str>) 
 fn server(name: &str, transport: Transport) -> Server {
     Server {
         name: name.to_string(),
+        by_name: Default::default(),
         transport,
     }
+}
+
+/// `server`, with the variables and headers `given` by name.
+fn by_name(mut server: Server, given: &[&str]) -> Server {
+    server.by_name.given = given.iter().map(|key| key.to_string()).collect();
+    server
 }
 
 /// The example `mcp.json` in §7.2.1 of the Agent Plugins specification, at
@@ -313,11 +320,31 @@ fn codex_reads_a_command_as_stdio_and_a_url_as_http() {
     assert_eq!(
         servers(Format::Codex, text).unwrap(),
         [
-            server("a", stdio("a", &["x"], &[("K", "v")], Some("./bin"))),
+            by_name(
+                server(
+                    "a",
+                    stdio(
+                        "a",
+                        &["x"],
+                        &[("K", "v"), ("TOKEN", "${TOKEN}")],
+                        Some("./bin"),
+                    ),
+                ),
+                &["TOKEN"],
+            ),
             server("b", stdio("b", &[], &[], None)),
             // Codex reads its headers from `http_headers`, and skips
             // Claude Code's `headers`.
-            server("c", http("https://c.example/mcp", &[("X-Tenant", "t")])),
+            by_name(
+                server(
+                    "c",
+                    http(
+                        "https://c.example/mcp",
+                        &[("Authorization", "Bearer ${TOKEN}"), ("X-Tenant", "t")],
+                    ),
+                ),
+                &["Authorization"],
+            ),
             server("d", http("https://d.example/mcp", &[])),
             server("e", http("https://e.example/mcp", &[])),
             server("f", http("https://f.example/mcp", &[])),
@@ -329,6 +356,138 @@ fn codex_reads_a_command_as_stdio_and_a_url_as_http() {
         servers(Format::Codex, r#"{"s": {"command": "c"}}"#).unwrap(),
         [server("s", stdio("c", &[], &[], None))]
     );
+}
+
+#[test]
+fn codex_s_values_by_name_win_as_codex_has_them_win() {
+    // `create_env_for_mcp_server` and `build_default_headers` in
+    // `codex-rs/rmcp-client/src/utils.rs`, and `post_message` in
+    // `codex-rs/rmcp-client/src/http_client_adapter.rs`, at tag
+    // `rust-v0.171.0`.
+    let read = |entry: &str| {
+        let text = format!(r#"{{"mcpServers": {{"s": {entry}}}}}"#);
+        servers(Format::Codex, &text).unwrap().remove(0)
+    };
+    // A variable in `env` wins over the same one in `env_vars`.
+    assert_eq!(
+        read(
+            r#"{"command": "c", "env": {"A": "${A}"},
+                "env_vars": ["A", {"name": "B"}, {"name": "C", "source": "local"},
+                             {"name": "D", "source": null}]}"#
+        ),
+        by_name(
+            server(
+                "s",
+                stdio(
+                    "c",
+                    &[],
+                    &[("A", "${A}"), ("B", "${B}"), ("C", "${C}"), ("D", "${D}")],
+                    None
+                )
+            ),
+            &["B", "C", "D"]
+        )
+    );
+    // A header by name wins over a static one, in any case, and the token
+    // wins over both.
+    assert_eq!(
+        read(
+            r#"{"url": "https://a.example", "bearer_token_env_var": "T",
+                "http_headers": {"x-key": "static", "X-Other": "o", "authorization": "static"},
+                "env_http_headers": {"X-Key": "KEY", "AUTHORIZATION": "OTHER"}}"#
+        ),
+        by_name(
+            server(
+                "s",
+                Transport::Http {
+                    url: "https://a.example".to_string(),
+                    headers: map(&[
+                        ("Authorization", "Bearer ${T}"),
+                        ("X-Key", "${KEY}"),
+                        ("X-Other", "o"),
+                    ]),
+                }
+            ),
+            &["Authorization", "X-Key"]
+        )
+    );
+    // Codex reads a `null` as no value.
+    assert_eq!(
+        read(r#"{"command": "c", "env_vars": null, "bearer_token_env_var": null}"#),
+        server("s", stdio("c", &[], &[], None))
+    );
+}
+
+#[test]
+fn a_variable_that_the_guest_can_t_have_is_missing_from_its_server() {
+    let text = r#"{"mcpServers": {
+  "a": {"command": "a", "env": {"SET": "s"},
+        "env_vars": ["MY-TOKEN", {"name": "FAR", "source": "remote"}, "NEAR", "MY-TOKEN",
+                     {"name": "SET", "source": "remote"}, {"name": "NEAR", "source": "remote"},
+                     {"name": "BOTH", "source": "remote"}, "BOTH"]},
+  "b": {"url": "https://b.example", "bearer_token_env_var": "",
+        "http_headers": {"X-Key": "static"}, "env_http_headers": {"X-Key": "1KEY"}}
+}}"#;
+    let missing = |pairs: &[(&'static str, &str)]| {
+        (pairs.iter())
+            .map(|(key, name)| (*key, name.to_string()))
+            .collect::<Vec<_>>()
+    };
+    let read = servers(Format::Codex, text).unwrap();
+    assert_eq!(
+        read[0].by_name.missing,
+        missing(&[("env_vars", "MY-TOKEN"), ("env_vars", "FAR")])
+    );
+    assert_eq!(
+        read[0].transport,
+        stdio(
+            "a",
+            &[],
+            &[("BOTH", "${BOTH}"), ("NEAR", "${NEAR}"), ("SET", "s")],
+            None
+        )
+    );
+    assert_eq!(
+        read[1].by_name.missing,
+        missing(&[("env_http_headers", "1KEY"), ("bearer_token_env_var", "")])
+    );
+    assert_eq!(
+        read[1].transport,
+        Transport::Http {
+            url: "https://b.example".to_string(),
+            headers: map(&[("X-Key", "static")]),
+        }
+    );
+}
+
+#[test]
+fn codex_refuses_a_value_by_name_of_another_kind() {
+    for (entry, key) in [
+        (r#"{"command": "c", "env_vars": "A"}"#, "env_vars"),
+        (r#"{"command": "c", "env_vars": [1]}"#, "env_vars"),
+        (
+            r#"{"command": "c", "env_vars": [{"source": "local"}]}"#,
+            "env_vars",
+        ),
+        (
+            r#"{"command": "c", "env_vars": [{"name": "A", "source": "far"}]}"#,
+            "env_vars",
+        ),
+        (
+            r#"{"command": "c", "env_vars": [{"name": "A", "from": "remote"}]}"#,
+            "env_vars",
+        ),
+        (
+            r#"{"url": "https://a.example", "bearer_token_env_var": 1}"#,
+            "bearer_token_env_var",
+        ),
+        (
+            r#"{"url": "https://a.example", "env_http_headers": ["A"]}"#,
+            "env_http_headers",
+        ),
+    ] {
+        assert_eq!(codex_problem(entry), Problem::Kind(key), "{entry}");
+    }
 }
 
 #[test]

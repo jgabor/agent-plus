@@ -4394,15 +4394,33 @@ fn as_claude_code(input: &str, codex: Vec<extensions::mcp::Server>) {
 }
 
 /// Each server that Agent Plugins or Codex takes is one that Claude Code
-/// reads the same way, except for `cwd`, which Claude Code doesn't have. So
-/// Claude Code must read what the other reads, as the same servers.
+/// reads the same way, except for `cwd` and for what Codex gives by a
+/// variable's name, which Claude Code has no keys for. So Claude Code must read
+/// what the other reads, as the same servers.
 fn same_servers(
-    claude: Result<Vec<extensions::mcp::Server>, extensions::mcp::Error>,
+    mut claude: Result<Vec<extensions::mcp::Server>, extensions::mcp::Error>,
     mut other: Vec<extensions::mcp::Server>,
 ) {
+    use extensions::mcp::Transport;
+    let mut claude_s = claude.iter_mut().flatten();
     for server in &mut other {
-        if let extensions::mcp::Transport::Stdio { cwd, .. } = &mut server.transport {
+        let given = std::mem::take(&mut server.by_name).given;
+        if let Transport::Stdio { cwd, .. } = &mut server.transport {
             *cwd = None;
+        }
+        let same = claude_s.next();
+        if let Transport::Stdio { env, .. } = &mut server.transport {
+            // One that `env` sets isn't given by name, so Claude Code has none.
+            for name in &given {
+                assert_eq!(env.remove(name), Some(format!("${{{name}}}")));
+            }
+            continue;
+        }
+        // A header by name takes the place of a static one, in any case.
+        for server in std::iter::once(server).chain(same) {
+            if let Transport::Http { headers, .. } = &mut server.transport {
+                headers.retain(|key, _| !given.iter().any(|name| name.eq_ignore_ascii_case(key)));
+            }
         }
     }
     match claude {
@@ -11878,6 +11896,7 @@ mod tests {
         use extensions::mcp::{Server, Transport};
         let server = Server {
             name: "s".to_string(),
+            by_name: Default::default(),
             transport: Transport::Stdio {
                 command: "b".to_string(),
                 args: Vec::new(),
@@ -11894,6 +11913,7 @@ mod tests {
         use extensions::mcp::{Server, Transport};
         let server = Server {
             name: "s".to_string(),
+            by_name: Default::default(),
             transport: Transport::Http {
                 url: "https://a".to_string(),
                 headers: Default::default(),
@@ -12477,6 +12497,7 @@ mod tests {
         use extensions::mcp::{Server, Transport};
         let server = |command: &str| Server {
             name: "s".to_string(),
+            by_name: Default::default(),
             transport: Transport::Stdio {
                 command: command.to_string(),
                 args: Vec::new(),

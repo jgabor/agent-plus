@@ -436,18 +436,20 @@ fn open_more_flows_than_ports(scratch: &Scratch) {
     let (run, name) = scratch.run("flowing");
     // The guest holds each socket, so that no two flows leave from one port.
     // A loop that outlasts the 60 seconds after which an idle flow closes
-    // only makes the check weaker.
+    // only makes the check weaker. `read` has no limit of its own, because
+    // its `-t` can't wait on a descriptor past 1,023.
     let lines = scratch.try_network(
         &name,
         &format!(
-            "ulimit -n 4096\n\
+            "timeout $LIMIT bash -c '\n\
+             ulimit -n 4096\n\
              held=0\n\
              while [ $held -lt 2200 ]; do\n\
                exec {{flow}}<>/dev/udp/host.ap.internal/{PORT} && echo ping >&$flow\n\
-               read -r -n 1 -t $LIMIT -u $flow answer && [ $answer = y ] || break\n\
+               read -r -n 1 -u $flow answer && [ $answer = y ] || break\n\
                held=$((held + 1))\n\
              done\n\
-             echo \"held $held\"\n"
+             echo \"held $held\"'\n"
         ),
     );
     assert_eq!(lines, ["held 2200"]);

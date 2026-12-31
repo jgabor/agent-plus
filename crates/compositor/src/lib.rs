@@ -171,8 +171,8 @@ use smithay::wayland::compositor::{
 use smithay::wayland::output::OutputHandler;
 use smithay::wayland::seat::WaylandFocus;
 use smithay::wayland::shell::xdg::{
-    PopupSurface, PositionerState, ToplevelSurface, XDG_POPUP_ROLE, XdgShellHandler, XdgShellState,
-    XdgToplevelSurfaceData,
+    PopupSurface, PositionerState, ToplevelSurface, XDG_POPUP_ROLE, XdgPopupSurfaceData,
+    XdgPopupSurfaceRoleAttributes, XdgShellHandler, XdgShellState, XdgToplevelSurfaceData,
 };
 use smithay::wayland::shm::{self, ShmHandler, ShmState};
 use smithay::wayland::xwayland_shell::{XWaylandShellHandler, XWaylandShellState};
@@ -2992,6 +2992,18 @@ fn names(window: &Window) -> (Option<String>, Option<String>) {
     .unwrap_or_default()
 }
 
+/// What `then` makes of Smithay's data for the popup that `surface` is, or
+/// `None` when it isn't one.
+fn popup_data<T>(
+    surface: &WlSurface,
+    then: impl FnOnce(&mut XdgPopupSurfaceRoleAttributes) -> T,
+) -> Option<T> {
+    compositor::with_states(surface, |states| {
+        let data = states.data_map.get::<XdgPopupSurfaceData>()?;
+        Some(then(&mut *data.lock().ok()?))
+    })
+}
+
 /// `text` up to its first NUL. An X11 app can end its title with one, and
 /// can put more strings after its class, each after a NUL.
 fn before_nul(mut text: String) -> String {
@@ -3155,7 +3167,16 @@ impl XdgShellHandler for State {
 
     /// A popup learns its place when it first commits.
     fn new_popup(&mut self, popup: PopupSurface, _: PositionerState) {
-        // An error means that the popup's parent has gone, and the popup
+        // Popups that name each other in a circle name no window, and Smithay
+        // would follow them forever. Only a new popup can close a circle, so
+        // that one gets no parent.
+        let mut parents = iter::successors(popup.get_parent_surface(), |parent| {
+            popup_data(parent, |data| data.parent.clone()).flatten()
+        });
+        if parents.any(|parent| parent == *popup.wl_surface()) {
+            popup_data(popup.wl_surface(), |data| data.parent = None);
+        }
+        // A popup with no parent, or whose parent has gone, which is an error,
         // shows nowhere.
         let _ = self.popups.track_popup(PopupKind::Xdg(popup));
     }

@@ -274,8 +274,7 @@ impl Opened {
     /// yet, and asks for a grab when `grabs`. Returns once the compositor
     /// has handled its first commit.
     fn positioned(&mut self, parent: &XdgSurface, placed: &XdgPositioner, grabs: bool) -> Popup {
-        let surface = self.wl_compositor.create_surface(&self.handle, ());
-        let xdg_surface = (self.wm_base).get_xdg_surface(&surface, &self.handle, ());
+        let (surface, xdg_surface) = self.unassigned();
         let popup = xdg_surface.get_popup(Some(parent), placed, &self.handle, ());
         if grabs {
             popup.grab(&self.seat, self.client.pressed);
@@ -287,6 +286,19 @@ impl Opened {
             xdg_surface,
             popup,
         }
+    }
+
+    /// Makes a surface that is no window or popup yet.
+    fn unassigned(&self) -> (WlSurface, XdgSurface) {
+        let surface = self.wl_compositor.create_surface(&self.handle, ());
+        let xdg_surface = (self.wm_base).get_xdg_surface(&surface, &self.handle, ());
+        (surface, xdg_surface)
+    }
+
+    /// Makes `popup` a popup of `parent`, and waits for nothing.
+    fn popup_of(&self, popup: &XdgSurface, parent: &XdgSurface) {
+        let placed = positioner(self, 10, 10, 50, 40);
+        popup.get_popup(Some(parent), &placed, &self.handle, ());
     }
 
     /// Shows `buffer` in `popup`, which the compositor just configured.
@@ -321,8 +333,7 @@ impl Opened {
     /// first, and shows a buffer from the file at `pool`. Returns once the
     /// compositor has handled it.
     fn dialog(&mut self, pool: &Path) -> (WlSurface, XdgSurface, XdgToplevel) {
-        let surface = self.wl_compositor.create_surface(&self.handle, ());
-        let xdg_surface = (self.wm_base).get_xdg_surface(&surface, &self.handle, ());
+        let (surface, xdg_surface) = self.unassigned();
         let toplevel = xdg_surface.get_toplevel(&self.handle, ());
         toplevel.set_parent(Some(&self.toplevel));
         surface.commit();
@@ -1992,6 +2003,47 @@ fn the_compositor_serves_on_when_its_first_pool_goes_away_and_no_thread_can_star
     second.show(&compositor.directory.link.join("second"), 4, 4, 0);
     assert_eq!(titles(&compositor), ["second"]);
     setrlimit(Resource::Nproc, limit).unwrap();
+    compositor.stop();
+}
+
+/// Smithay follows a popup's parents to its window, however far they lead.
+#[test]
+fn the_compositor_serves_on_when_a_popup_is_its_own_parent() {
+    let compositor = Compositor::start("compositor-own-parent");
+    let directory = &compositor.directory.link;
+    let mut other = Opened::new(&compositor, "other", None);
+    other.show(&directory.join("other"), 100, 80, 0);
+    let mut app = Opened::new(&compositor, "app", None);
+    app.show(&directory.join("app"), 100, 80, 0);
+    // Once `popup` commits, the compositor still answers its app and the
+    // other one, and lists both.
+    let mut serves = |app: &mut Opened, popup: &WlSurface| {
+        popup.commit();
+        app.surface.frame(&app.handle, ());
+        app.surface.commit();
+        app.told();
+        other.redraw(100, 80);
+        assert_eq!(titles(&compositor), ["other", "app"]);
+    };
+
+    let (surface, own) = app.unassigned();
+    app.popup_of(&own, &own);
+    serves(&mut app, &surface);
+
+    // Two popups that are each other's.
+    let (surface, first) = app.unassigned();
+    let (_, second) = app.unassigned();
+    app.popup_of(&second, &first);
+    app.popup_of(&first, &second);
+    serves(&mut app, &surface);
+
+    // An open menu that becomes a popup of its own submenu too.
+    let pool = directory.join("menu");
+    let menu = app.menu(&app.xdg_surface.clone(), (10, 10), &pool);
+    let submenu = app.menu(&menu.xdg_surface, (10, 10), &pool);
+    app.popup_of(&menu.xdg_surface, &submenu.xdg_surface);
+    serves(&mut app, &menu.surface);
+    serves(&mut app, &submenu.surface);
     compositor.stop();
 }
 

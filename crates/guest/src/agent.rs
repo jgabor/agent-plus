@@ -705,7 +705,7 @@ fn run_exec(exec: &Exec, context: &Context, channel: &mut File) -> Result<(), Pr
     let command = beside_harness(argv, context);
     match exec.terminal {
         None => {
-            let input = channel.split_reader()?;
+            let input = channel.try_clone()?;
             run(
                 command,
                 channel,
@@ -1807,7 +1807,7 @@ enum FromHost {
     /// Nothing, and the program's input is empty.
     Nothing,
     /// The program's input, until the host ends it.
-    Input(Box<dyn Read + Send>),
+    Input(File),
     /// Only a request to stop, and the program's input is empty.
     Stop(Box<dyn Read + Send>),
     /// A stop reader is already running on `StopTarget`, and the program's
@@ -2072,7 +2072,8 @@ fn run(
         FromHost::Watched(target) => StopTarget::bind_pid(&target, child.id()),
         FromHost::Input(input) => {
             let stdin = child.stdin.take().map_or(Input::Empty, Input::Stdin);
-            feed(input, stdin, StopTarget::for_pid(child.id()), stopped);
+            let target = StopTarget::for_pid(child.id());
+            feed(Box::new(input), stdin, target, stopped);
         }
         FromHost::Stop(input) => feed(
             input,
@@ -3792,6 +3793,47 @@ mod tests {
         }
     }
 
+    // spec(ap exec): Once what reads `ap exec`'s output has gone away, `SIGPIPE` soon ends a command that goes on writing, unless it handles that.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_command_with_pipes_gets_sigpipe_at_its_first_write_after_the_host_hangs_up() {
+        // The second is more than the command's input holds, and the command
+        // reads none of it.
+        for parts in [0, 2] {
+            // `tail` writes nothing, and ends once nothing can read its
+            // output any more, so `echo` makes the first write after that.
+            let mut command = Command::new("sh");
+            command.args(["-c", "tail -f /dev/null; echo late; exit 3"]);
+            let (mut host, input) = UnixStream::pair().unwrap();
+            let (finished, returned) = mpsc::channel();
+            thread::spawn(move || {
+                let mut received = Vec::new();
+                let ran = run(
+                    command,
+                    &mut received,
+                    FromHost::Input(File::from(OwnedFd::from(input))),
+                    exec_refused,
+                    None,
+                    Kept::default(),
+                );
+                finished.send(ran.map(|()| received)).unwrap();
+            });
+            for _ in 0..parts {
+                let part = ToGuest::Input(b"typed\n".repeat(10_000));
+                part.write(&mut host).unwrap();
+            }
+            drop(host);
+            let received = returned
+                .recv_timeout(HANG)
+                .unwrap_or_else(|_| panic!("the output outlives the host, {parts} parts sent"))
+                .unwrap();
+            let mut wire = received.as_slice();
+            let first = ToHost::read(&mut wire).unwrap();
+            // 128 and the number of `SIGPIPE`.
+            assert_eq!(first, Some(ToHost::Exited(141)), "{parts} parts sent");
+        }
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     fn typing_ends_when_the_terminal_closes_before_it_takes_all() {
@@ -3815,21 +3857,21 @@ mod tests {
 
     #[test]
     fn a_program_with_input_reads_what_the_host_sends_until_it_ends() {
-        let mut sent = Vec::new();
+        // The host stays until the command has ended.
+        let (mut host, input) = UnixStream::pair().unwrap();
         for message in [
             ToGuest::Input(b"hello, ".to_vec()),
             ToGuest::Input(b"cat".to_vec()),
             ToGuest::EndOfInput,
         ] {
-            message.write(&mut sent).unwrap();
+            message.write(&mut host).unwrap();
         }
         let mut received = Vec::new();
         // `cat` exits only once its input ends.
-        let input: Box<dyn Read + Send> = Box::new(io::Cursor::new(sent));
         run(
             Command::new("cat"),
             &mut received,
-            FromHost::Input(input),
+            FromHost::Input(File::from(OwnedFd::from(input))),
             exec_refused,
             None,
             Kept::default(),

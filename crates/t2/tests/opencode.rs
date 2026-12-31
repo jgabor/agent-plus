@@ -6,6 +6,7 @@
 
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
+use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -1150,10 +1151,12 @@ fn opencode_loads_each_project_above_it_and_then_the_adapters_file() {
     assert_eq!(
         documents,
         [
+            // Only the policies of this file, which it has in a replay. The
+            // first policies win, so OpenCode lists the system's here.
+            "/etc/opencode/opencode.jsonc",
             "/home/agent/work/opencode.json",
             "/home/agent/work/app/opencode.json",
             "/etc/opencode/opencode.json",
-            // It holds policies only in a replay.
             "/etc/opencode/opencode.jsonc",
         ]
     );
@@ -2525,6 +2528,7 @@ fn one_turn(prompt: &str, tools: &str, model: &str) -> String {
 
 // spec(ap trace across harnesses): | `opencode` | `opencode acp` `session/list` and `session/load` run offline in the guest after `opencode` exits, reading `~/.local/share/opencode/opencode.db` (see [PERSIST](#persist)); requires no `authenticate` (needs at least one model in OpenCode's catalog, so free models must stay enabled when no provider is configured), replays `user_message_chunk`, `agent_thought_chunk`, `tool_call`, `tool_call_update` (with `diff` for completed file edits), `agent_message_chunk`, and compaction `session_info_update`, and replays the whole session from turn 1 including on `--resume` | None (prints `-`): `session/load` emits no `usage_update` and no token counts | The `model`-category entry's `currentValue` in `session/load`'s `configOptions`, which names the session's last selected model (not per-turn when a session switches models) | None (prints `-`): `session/load` emits no `usage_update` and no cost, even when OpenCode's database records a session cost | None (`session/load` emits no per-turn stop reason) | The transcript while active or if killed before exit (replay runs only after `opencode` exits); original per-message timestamps (`session/list` carries only a session-level `updatedAt`); subagent turns (each subagent keeps its own child session, listed by `session/list` with `_meta["opencode/child-session"]`; the parent `session/load` keeps only the `subagent` `tool_call` and its result); `plan` updates; `diff` content on file edits when the file on disk was later deleted or changed so the stored patch no longer reverse-applies. Nothing is left out on compaction: earlier turns stay in the session and replay alongside a compaction `session_info_update` |
 // spec(ap trace): A resumed run's transcript holds only the turns that the run added (see [PERSIST](#persist)).
+// spec(ap trace across harnesses): A replay has no network but a loopback of its own, so neither the harness's ACP server nor an MCP server that it starts reaches the internet, your network, or a port on your host.
 // spec(MCP under OpenCode): When `ap` replays an OpenCode run into its [transcript](#ap-trace), it starts none of the agent's MCP servers, and loads no OpenCode plugin, such as one in `~/.opencode/plugins`.
 #[test]
 fn opencode_headless_and_resumed_runs_have_transcripts() {
@@ -2540,6 +2544,11 @@ fn opencode_headless_and_resumed_runs_have_transcripts() {
     for script in noted {
         fs::write(work.join(script), NOTE_START).unwrap();
     }
+    // OpenCode starts `git` where it finds a `.git`, in a replay too.
+    fs::create_dir(work.join(".git")).unwrap();
+    let git = work.join("git");
+    fs::write(&git, format!("#!/bin/sh\n{NOTE_START}exit 1\n")).unwrap();
+    fs::set_permissions(&git, fs::Permissions::from_mode(0o755)).unwrap();
     fs::write(scratch.root.join("opencode/note.js"), NOTE_PLUGIN).unwrap();
     let project = r#"{"policies":[{"action":"mcp.use","resource":"*","effect":"allow"},{"action":"plugin.use","resource":"*","effect":"allow"}],"mcp":{"servers":{"project":{"type":"local","command":["sh","/home/agent/work/project.sh"]}}}}"#;
     fs::write(work.join("opencode.json"), project).unwrap();
@@ -2555,7 +2564,8 @@ fn opencode_headless_and_resumed_runs_have_transcripts() {
         port,
         "anthropic",
         &format!(
-            "ADD ./note.js ~/.opencode/plugins/note.js\nMCP ./mcp\nMODEL {model}\nMODE full\n\
+            "ADD ./note.js ~/.opencode/plugins/note.js\nENV PATH /home/agent/work:/usr/bin:/bin\n\
+             MCP ./mcp\nMODEL {model}\nMODE full\n\
              SHARE ./work rw\nWORKDIR ~/work\n\
              AUTH login\nPERSIST sessions\n{}",
             whole_replay()
@@ -2617,7 +2627,12 @@ fn opencode_headless_and_resumed_runs_have_transcripts() {
     for script in noted {
         assert!(starts.contains(&format!("{script} run\n")), "{starts}");
     }
-    assert!(!starts.contains("replay\n"), "{starts}");
+    // The guest loads the session after each run, and before the run that
+    // resumes it. OpenCode's `git` has no network there, and nothing else that
+    // notes its start runs there.
+    let replayed = starts.lines().filter(|start| start.ends_with(" replay"));
+    let replayed: Vec<&str> = replayed.collect();
+    assert_eq!(replayed, ["/home/agent/work/git replay"; 3], "{starts}");
 }
 
 // spec(ap trace across harnesses): | `opencode` | `opencode acp` `session/list` and `session/load` run offline in the guest after `opencode` exits, reading `~/.local/share/opencode/opencode.db` (see [PERSIST](#persist)); requires no `authenticate` (needs at least one model in OpenCode's catalog, so free models must stay enabled when no provider is configured), replays `user_message_chunk`, `agent_thought_chunk`, `tool_call`, `tool_call_update` (with `diff` for completed file edits), `agent_message_chunk`, and compaction `session_info_update`, and replays the whole session from turn 1 including on `--resume` | None (prints `-`): `session/load` emits no `usage_update` and no token counts | The `model`-category entry's `currentValue` in `session/load`'s `configOptions`, which names the session's last selected model (not per-turn when a session switches models) | None (prints `-`): `session/load` emits no `usage_update` and no cost, even when OpenCode's database records a session cost | None (`session/load` emits no per-turn stop reason) | The transcript while active or if killed before exit (replay runs only after `opencode` exits); original per-message timestamps (`session/list` carries only a session-level `updatedAt`); subagent turns (each subagent keeps its own child session, listed by `session/list` with `_meta["opencode/child-session"]`; the parent `session/load` keeps only the `subagent` `tool_call` and its result); `plan` updates; `diff` content on file edits when the file on disk was later deleted or changed so the stored patch no longer reverse-applies. Nothing is left out on compaction: earlier turns stay in the session and replay alongside a compaction `session_info_update` |

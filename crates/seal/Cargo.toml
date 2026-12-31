@@ -7,6 +7,7 @@ publish.workspace = true
 
 [dependencies]
 age = { version = "0.13", default-features = false, features = ["legacy", "ssh"] }
+base64 = { version = "0.23", default-features = false, features = ["alloc"] }
 
 [dev-dependencies]
 graviola = "0.4"

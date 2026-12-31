@@ -3143,6 +3143,12 @@ mod tests {
                 &format!("{wide}\x1b[@"),
                 "yz",
             );
+            let drawn = "\x1b[4;7m";
+            an_attach_like(
+                &format!("{mode}   a\x1b[2G{drawn}"),
+                &format!("{mode}中a\x1b[2G{drawn}\x1b[@"),
+                "yz",
+            );
             // Clearing the alternate screen erases too.
             an_attach_like(
                 &format!("{line}\x1b[?1049h\x1b[80G"),
@@ -3253,10 +3259,10 @@ mod tests {
         // Past the last column.
         let full = "x".repeat(80);
         an_attach_between(&format!("\x1b[4;1H{full}\x1b7\x1b[H"), "\x1b8wrapped");
-        // Drawing the screen can save a cursor that the harness didn't.
-        let drawn = drawn_after(&format!("\x1b[10;1H{full}\x1b[T"));
-        let last = drawn.rfind("\x1b7").unwrap();
-        assert!(drawn[..last].ends_with("\x1b[1;1H\x1b[m"), "{drawn:?}");
+        // Drawing a cursor that waits where nothing was drawn saves none, and
+        // leaves what is before it.
+        let short = "y".repeat(79);
+        an_attach_between(&format!("\x1b[2H{short}\x1b[H{full}\x1b[S"), "\x1b8home");
     }
 
     #[cfg(target_os = "linux")]

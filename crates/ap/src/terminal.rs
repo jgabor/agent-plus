@@ -157,9 +157,8 @@ impl Terminal {
             drawn.push_str(PLAIN);
         }
         let cursor = state.cursor();
-        // Otherwise the cursor is where drawing the screen left it. To leave
-        // it past the last column, `vt100` can count on a line feed that
-        // keeps it there.
+        // Otherwise the cursor is where drawing the screen left it, which is
+        // never past the last column.
         let plain = !cursor.origin && cursor.wraps && cursor.sets == Sets::default();
         let waits = cursor.column == state.columns();
         if saved || state.region.is_some() || !plain || waits {
@@ -393,23 +392,27 @@ impl State {
     }
 
     /// Erases a wide character that the cursor is in the right half of, as
-    /// xterm does before it inserts there. `vt100` would keep the left half.
+    /// xterm does before it inserts there. `vt100` would keep the left half,
+    /// and moves what is erased, so that is as plain as what it inserts.
     fn split(&mut self) {
         self.flush();
         let screen = self.model.screen();
         let (row, column) = screen.cursor_position();
         let cell = screen.cell(row, column);
         if cell.is_some_and(vt100::Cell::is_wide_continuation) {
-            self.pending.push_str("\x1b[X");
+            let attributes = screen.attributes_formatted();
+            push(&mut self.pending, format_args!("\x1b[m\x1b[X{attributes}"));
         }
     }
 
     /// Whether the cursor is in the scroll region.
     fn scrolls(&mut self) -> bool {
+        let Some((top, bottom)) = self.region else {
+            return true;
+        };
         self.flush();
         let row = self.model.screen().cursor_position().0 + 1;
-        self.region
-            .is_none_or(|(top, bottom)| (top..=bottom).contains(&row))
+        (top..=bottom).contains(&row)
     }
 
     /// Moves the cursor down, or scrolls at the end of the scroll region.
@@ -521,13 +524,16 @@ impl State {
     /// where that one is.
     fn draw(&self, out: &mut String, index: usize) -> bool {
         let screen = &self.screen(index);
-        let contents = screen.contents_formatted();
-        out.push_str(&contents);
+        let mut model = vt100::Parser::default();
+        *model.screen_mut() = screen.clone();
+        if screen.cursor_position().1 == self.columns() {
+            // `vt100` can draw a cursor that waits with a backspace, which
+            // goes one column too far in another terminal. `drawn` places it.
+            model.process(b"\r");
+        }
+        out.push_str(&model.screen().contents_formatted());
         push_flags(out, &self.flags[index]);
-        // `vt100` can save a cursor of its own to draw the screen. To restore
-        // one that was never saved goes home, so home is saved over it.
-        let home = contents.contains("\x1b7").then(Cursor::default);
-        let Some(saved) = self.saved[index].as_ref().or(home.as_ref()) else {
+        let Some(saved) = &self.saved[index] else {
             return false;
         };
         // Its row can be outside the scroll region by now, so no region is

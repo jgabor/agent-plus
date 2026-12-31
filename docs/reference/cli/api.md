@@ -125,10 +125,13 @@ the one the client sends.
   `ap api` ends, so a client that dies leaves no VM running. It also ends
   with `session/close`, with `ap stop`, and after a run's 24 hours.
 - When the agent isn't signed in, its run ends with the harness's error,
-  and `session/prompt` answers with an error that names
-  `ap run <agent> -p ""`, where you sign in. OpenCode with no `MODEL` is the
-  exception, because it can use
-  [a free model](../agentfile/model.md#defaults) that needs no sign-in.
+  and `session/prompt` answers with an error that names what fixes it. With
+  `AUTH login`, that is `ap run <agent> -p ""`, where you sign in. With
+  `AUTH key` or `AUTH token`, it is the host variable that `ap` reads the
+  credential from. With no `AUTH` line, it is `AUTH login`, which keeps a
+  sign-in between runs. OpenCode with no `MODEL` is the exception, because it
+  can use [a free model](../agentfile/model.md#defaults) that needs no
+  sign-in.
 
 ## Turns
 

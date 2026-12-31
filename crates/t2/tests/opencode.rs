@@ -3477,10 +3477,7 @@ fn opencode_session_ends_run_when_signed_out_or_credentials_refused() {
         let (_, answer) = client.request("session/prompt", &prompt_params(&session, "Say hi."));
         let err = at(&answer, &["error", "message"]).unwrap_or_else(|| panic!("{answer:?}"));
         assert!(err.contains("opencode isn't signed in."), "{err}");
-        assert!(
-            err.contains(r#"Sign in with `ap run opencode -p ""`."#),
-            "{err}"
-        );
+        assert!(err.contains("Add `AUTH login` to its Agentfile"), "{err}");
         assert!(err.contains("No models are available"), "{err}");
         let ps = String::from_utf8(scratch.ap(&["ps"]).stdout).unwrap();
         assert!(!ps.contains(&session), "run should have ended: {ps}");
@@ -3489,25 +3486,23 @@ fn opencode_session_ends_run_when_signed_out_or_credentials_refused() {
 
     // 2. Provider refuses credentials (HTTP 401): `opencode acp` answers
     // `session/prompt` with `auth_required`, and `ap` ends the run with the
-    // signed-out message.
+    // signed-out message, which names the variable of `MODEL`'s provider.
     fs::write(upstream.join("unauthorized"), "").unwrap();
     build_with_provider(
         &scratch,
         port,
         "anthropic",
-        "MODEL anthropic/claude-haiku-5-5\n",
+        "MODEL anthropic/claude-haiku-5-5\nAUTH key\n",
     );
     {
         let mut acp = acp_command(&scratch, &upstream);
+        acp.env("ANTHROPIC_API_KEY", "a bad key");
         let mut client = Client::start(&mut acp);
         let session = client.new_session("opencode", &project);
         let (_, answer) = client.request("session/prompt", &prompt_params(&session, "Say hi."));
         let err = at(&answer, &["error", "message"]).unwrap_or_else(|| panic!("{answer:?}"));
         assert!(err.contains("opencode isn't signed in."), "{err}");
-        assert!(
-            err.contains(r#"Sign in with `ap run opencode -p ""`."#),
-            "{err}"
-        );
+        assert!(err.contains("`ANTHROPIC_API_KEY`"), "{err}");
         let ps = String::from_utf8(scratch.ap(&["ps"]).stdout).unwrap();
         assert!(!ps.contains(&session), "run should have ended: {ps}");
         client.hang_up();

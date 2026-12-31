@@ -6,7 +6,7 @@
 
 use acp::{AgentInfo, Error, RunInfo};
 use agentfile::{Policy, Sign};
-use control::{Host, Received, Run, Share, Start, Started};
+use control::{Credential, Host, Received, Run, Share, Start, Started};
 use guest::protocol::{Call, ToGuest};
 use serde_json::{Value as Json, json};
 use std::collections::BTreeMap;
@@ -74,6 +74,8 @@ pub struct Fake {
     /// The `POLICY` of each agent's image. An agent that has none here
     /// may call no agent.
     pub policies: BTreeMap<String, Policy>,
+    /// Where the credential of each agent comes from.
+    pub credential: Credential,
     pub(crate) started: Watched<Vec<(Start, FakeRun)>>,
     /// Whether the server has asked for a run of [`SLOW`], and whether the
     /// test has let it start.
@@ -93,6 +95,7 @@ impl Fake {
             runs: Vec::new(),
             shares: Vec::new(),
             policies: BTreeMap::new(),
+            credential: Credential::Unkept,
             started: Watched::new(Vec::new()),
             slow: Watched::new((false, false)),
             lists: Watched::new((0, false)),
@@ -192,6 +195,7 @@ impl Host for Fake {
             name: run.0.name.clone(),
             shares: self.shares.clone(),
             policy,
+            credential: self.credential.clone(),
             run,
         })
     }

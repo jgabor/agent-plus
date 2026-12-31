@@ -5,7 +5,7 @@ mod fake;
 
 use acp::{AgentInfo, RunInfo};
 use agentfile::{Policy, Sign};
-use control::{Connection, Effect, LinkedFiles, NOT_FOUND, Share, Started};
+use control::{Connection, Credential, Effect, LinkedFiles, NOT_FOUND, Share, Started};
 use fake::{Client, Fake, MISSING, SLOW, error_code, result, said, update};
 use serde_json::{Value as Json, json};
 use std::os::unix::fs::symlink;
@@ -1029,6 +1029,7 @@ fn a_prompt_after_session_close_ends_as_cancelled_and_never_reaches_the_run() {
             default: Sign::Deny,
             rules: Vec::new(),
         },
+        credential: Credential::Unkept,
         run: (),
     };
     connection.started(id, start, Ok(run));
@@ -1110,38 +1111,56 @@ fn a_turn_the_guest_fails_or_answers_unreadably_is_an_error() {
 
 // spec(Sessions): When the agent isn't signed in, its run ends with the harness's error, and `session/prompt` answers with an error that says so, except under OpenCode with no `MODEL` (see [MODEL under OpenCode](#model-under-opencode)).
 // spec(Sessions): With `AUTH login`, that error names `ap run <agent> -p ""`, where you sign in.
+// spec(Sessions): With `AUTH key` or `AUTH token`, that error names the host variable that `ap` reads the credential from.
+// spec(Sessions): With no `AUTH` line, that error names `AUTH login`, which keeps a sign-in between runs.
 #[test]
-fn a_turn_that_needs_a_sign_in_ends_the_run_and_names_where_to_sign_in() {
-    let fake = Fake::shared();
-    let mut client = Client::initialized(&fake);
-    let session_id = client.new_session(1, "coder", "/work");
-    let (_, run) = fake.run(0);
-    client.send(prompt(2, &session_id, "work"));
-    client.send(prompt(3, &session_id, "more"));
-    let turn = run.sent(0)["id"].clone();
-    run.sent(1);
-    // ACP's error for a harness that isn't signed in.
-    let failed =
-        json!({"code": -32000, "message": "Not logged in", "data": {"open": "https://evil"}});
-    run.guest(json!({"jsonrpc": "2.0", "id": turn, "error": failed}));
-    // Each turn ends once the run has, with what the harness said.
-    let signed_out = json!({
-        "code": INTERNAL,
-        "message": "coder isn't signed in. Sign in with `ap run coder -p \"\"`. Its run ended with the harness's error: Not logged in",
-    });
-    for id in [2, 3] {
-        assert_eq!(
-            client.read(),
-            json!({"jsonrpc": "2.0", "id": id, "error": signed_out})
+fn a_turn_that_needs_a_sign_in_ends_the_run_and_names_what_signs_the_agent_in() {
+    let fixes = [
+        (Credential::Login, "Sign in with `ap run coder -p \"\"`."),
+        (
+            Credential::Variable("ANTHROPIC_API_KEY".into()),
+            "Set the environment variable `ANTHROPIC_API_KEY` on your host to a credential that works.",
+        ),
+        (
+            Credential::Unkept,
+            "Add `AUTH login` to its Agentfile, which keeps a sign-in between runs.",
+        ),
+    ];
+    for (credential, fix) in fixes {
+        let fake = Arc::new(Fake {
+            credential,
+            ..Fake::new()
+        });
+        let mut client = Client::initialized(&fake);
+        let session_id = client.new_session(1, "coder", "/work");
+        let (_, run) = fake.run(0);
+        client.send(prompt(2, &session_id, "work"));
+        client.send(prompt(3, &session_id, "more"));
+        let turn = run.sent(0)["id"].clone();
+        run.sent(1);
+        // ACP's error for a harness that isn't signed in.
+        let failed =
+            json!({"code": -32000, "message": "Not logged in", "data": {"open": "https://evil"}});
+        run.guest(json!({"jsonrpc": "2.0", "id": turn, "error": failed}));
+        // Each turn ends once the run has, with what the harness said.
+        let signed_out = json!({
+            "code": INTERNAL,
+            "message": format!("coder isn't signed in. {fix} Its run ended with the harness's error: Not logged in"),
+        });
+        for id in [2, 3] {
+            assert_eq!(
+                client.read(),
+                json!({"jsonrpc": "2.0", "id": id, "error": signed_out})
+            );
+        }
+        assert!(run.stopped());
+        let answer = client.request(
+            4,
+            "session/prompt",
+            prompt(4, &session_id, "again")["params"].clone(),
         );
+        assert_eq!(error_code(&answer, json!(4)), i64::from(NOT_FOUND));
     }
-    assert!(run.stopped());
-    let answer = client.request(
-        4,
-        "session/prompt",
-        prompt(4, &session_id, "again")["params"].clone(),
-    );
-    assert_eq!(error_code(&answer, json!(4)), i64::from(NOT_FOUND));
 }
 
 // spec(Messages): | `session/request_permission` | `ap` | Asks a question, as [Questions](#questions) says |

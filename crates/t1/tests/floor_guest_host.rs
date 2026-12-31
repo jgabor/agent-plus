@@ -60,7 +60,7 @@ use ap::filter::Filter;
 use ap::session::{MAX_TRANSCRIPT_BYTES, ModelRecorder, SessionTranscript};
 use ap::window::Damage;
 use control::calls::{self, First, Queue};
-use control::{Received, Start, Started};
+use control::{Credential, Received, Start, Started};
 use guest::protocol::{
     Button, Call, Computer, Driver as GuestDriver, MAX_ACP, MAX_BODY, MAX_OUTPUT, MAX_PROMPT,
     MAX_TEXT, Point, Start as GuestStart, ToGuest, ToHost,
@@ -980,6 +980,7 @@ impl control::Host for CallHost {
                 default: Sign::Deny,
                 rules: Vec::new(),
             },
+            credential: Credential::Unkept,
             run,
         })
     }
@@ -2901,7 +2902,7 @@ fn vm_owner_process() {
         let left_out = mark.clone();
         let transcript = SessionTranscript::with_limit_and_clock(
             run,
-            "probe".to_owned(),
+            ("probe".to_owned(), Credential::Unkept),
             vec![share],
             file,
             String::from_utf8(limit).unwrap().parse().unwrap(),

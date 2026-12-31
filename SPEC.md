@@ -803,16 +803,16 @@ directory) and writes an image into the local store.
   terminal, it first ends any sequence that the guest left open, such as a
   title, and resets the text's color and style. It also resets the scroll
   region, turns on autowrap, and clears the screen after the cursor, and the
-  list is white on black, in exact colors that the guest can't change. It
-  never asks during the run, and it never adds a rule itself. It lists each
-  host once, and at most 100 hosts, and then says that it left others out. It
-  leaves out what a host's URL rules refuse because it isn't HTTP, UDP
-  included. It leaves out a connection to a name that gets no address. Where no
-  rule for a host alone would allow what it blocked, such as a request that a
-  `-` URL rule denies, it says so. Where a host or URL rule, or a harness host,
-  would allow a connection to cloud metadata or a local address that the default
-  `-` denies, it gives the same reason as `ap logs`, cloud metadata or a local
-  address.
+  list is white on black, in exact colors that the guest can't change. It turns
+  left and right margins off too. It never asks during the run, and it never
+  adds a rule itself. It lists each host once, and at most 100 hosts, and then
+  says that it left others out. It leaves out what a host's URL rules refuse
+  because it isn't HTTP, UDP included. It leaves out a connection to a name that
+  gets no address. Where no rule for a host alone would allow what it blocked,
+  such as a request that a `-` URL rule denies, it says so. Where a host or URL
+  rule, or a harness host, would allow a connection to cloud metadata or a local
+  address that the default `-` denies, it gives the same reason as `ap logs`,
+  cloud metadata or a local address.
 - **Desktop.** With `OS desktop`, `ap run --gui <agent>` opens the agent's
   desktop in a native window. On Linux, the window needs a Wayland session, and
   `ap` draws it through Wayland alone. On a session with no Wayland socket,
@@ -1325,9 +1325,9 @@ session's log from then on, as `ap logs` prints it, and sends no input.
   bracketed paste, and the application cursor keys and keypad. It also turns
   off the kitty keyboard protocol, modifyOtherKeys, and origin mode, turns on
   autowrap, and resets the text's color and style, the character sets, the
-  scroll region, and the cursor's shape. This leaves its cursor in place,
-  except that it can move to the last row if the harness turned on origin
-  mode.
+  scroll region, and the cursor's shape. It turns left and right margins off
+  too. This leaves its cursor in place, except that it can move to the last row
+  if the harness turned on origin mode.
 - If a signal ends `ap attach` and its terminal takes no output for a second,
   what the harness turned on there stays on.
 - The harness's terminal keeps the size of `ap run`'s terminal, whatever

@@ -287,7 +287,8 @@ mod tests {
         assert_eq!(after_guest(text, false), text);
         assert_eq!(after_guest(b"", true), b"");
         let colored = |line| format!("\x1b[J\x1b[38;2;255;255;255;48;2;0;0;0m{line}\x1b[0m");
-        let reset = "\x1b\\\x1b[?2026l\x1b7\x1b[?6l\x1b[r\x1b8\x1b[?7h\x1b[0;10m\x1b(B\x0f";
+        let reset =
+            "\x1b\\\x1b[?2026l\x1b7\x1b[?6l\x1b[?69l\x1b[r\x1b8\x1b[?7h\x1b[0;10m\x1b(B\x0f";
         assert_eq!(
             String::from_utf8(after_guest(text, true)).unwrap(),
             format!("{reset}\n{}\n\n{}", colored("one"), colored("two"))

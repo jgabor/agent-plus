@@ -1478,10 +1478,11 @@ const FULL_SCREEN: &str = "\x1b[?1049h\x1b[?1h\x1b=\x1b[?25l\x1b[?1000h\x1b[?100
                            \x1b[?1006h\x1b[?1004h\x1b[?2004h";
 
 /// How a harness sets the keyboard and how later text is drawn: the kitty
-/// keyboard protocol, modifyOtherKeys, a scroll region, origin mode, both
-/// character sets, no autowrap, red reverse video, and a bar as the cursor.
-const KEYBOARD_AND_DRAWING: &str = "\x1b[>1u\x1b[>4;2m\x1b[5;10r\x1b[?6h\x1b(0\x1b)0\x0e\
-                                    \x1b[?7l\x1b[31;7m\x1b[5 q";
+/// keyboard protocol, modifyOtherKeys, a scroll region, left and right
+/// margins, origin mode, both character sets, no autowrap, red reverse video,
+/// and a bar as the cursor.
+const KEYBOARD_AND_DRAWING: &str = "\x1b[>1u\x1b[>4;2m\x1b[5;10r\x1b[?69h\x1b[1;40s\x1b[?6h\
+                                    \x1b(0\x1b)0\x0e\x1b[?7l\x1b[31;7m\x1b[5 q";
 
 /// Whether a terminal that has shown `shown`, by an `ap attach` that has
 /// ended, takes keys and draws as a new one does. `vt100` says so for the
@@ -1527,6 +1528,7 @@ fn modes(shown: &str) -> (BTreeSet<u16>, bool) {
 
 // spec(ap attach): When `ap attach` to an interactive run ends, your terminal leaves the alternate screen, shows its cursor, and turns off mouse and focus reports, bracketed paste, and the application cursor keys and keypad.
 // spec(ap attach): It also turns off the kitty keyboard protocol, modifyOtherKeys, and origin mode, turns on autowrap, and resets the text's color and style, the character sets, the scroll region, and the cursor's shape.
+// spec(ap attach): It turns left and right margins off too.
 // spec(ap attach): This leaves its cursor in place, except that it can move to the last row if the harness turned on origin mode.
 #[test]
 fn leaving_ap_attach_turns_off_what_the_harness_turned_on_in_your_terminal() {
@@ -1955,6 +1957,12 @@ fn the_guest_s_scroll_region_hides_no_blocked_host_on_a_terminal() {
 #[test]
 fn the_guest_s_autowrap_mode_hides_no_blocked_host_on_a_terminal() {
     hides_no_blocked_host("blocked-autowrap", drawn::NO_WRAP);
+}
+
+// spec(Run): It turns left and right margins off too.
+#[test]
+fn the_guest_s_left_and_right_margins_hide_no_blocked_host_on_a_terminal() {
+    hides_no_blocked_host("blocked-margins", drawn::TWO_COLUMNS);
 }
 
 /// Fails if a guest that writes `set` hides any of the hosts that `ap run`

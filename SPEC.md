@@ -3619,8 +3619,8 @@ those can run commands.
     If you can't read a `.gitignore` file that is in no ignored directory,
     `ap diff` and `ap apply` fail and name it, and that share's changes stay
     pending, when the agent changed anything in its directory, at any depth
-    and outside `.git`, or removed or replaced that directory or one above
-    it.
+    and outside the share's own `.git`, or removed or replaced that directory
+    or one above it.
     Otherwise, both go on without it, and neither mentions it.
   - A directory in the share, outside `.git`, that you can't list stops
     neither `ap diff` nor `ap apply`, and neither mentions it, unless the

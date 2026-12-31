@@ -2781,26 +2781,28 @@ fn a_directory_you_can_t_list_doesn_t_stop_the_diff() {
 
 /// From #3251: another user can leave a `.gitignore` that you can't read.
 /// Nothing says which files it names, so a change beneath it fails the diff,
-/// and one beside its directory, or to that directory's mode, doesn't.
-// spec(SHARE): If you can't read a `.gitignore` file that is in no ignored directory, `ap diff` and `ap apply` fail and name it, and that share's changes stay pending, when the agent changed anything in its directory, at any depth and outside `.git`, or removed or replaced that directory or one above it.
+/// and one beside its directory, or to that directory's mode, doesn't. One
+/// in an ignored directory names nothing that isn't ignored already.
+// spec(SHARE): If you can't read a `.gitignore` file that is in no ignored directory, `ap diff` and `ap apply` fail and name it, and that share's changes stay pending, when the agent changed anything in its directory, at any depth and outside the share's own `.git`, or removed or replaced that directory or one above it.
 // spec(SHARE): Otherwise, both go on without it, and neither mentions it.
 #[test]
 fn a_gitignore_you_can_t_read_stops_only_a_diff_of_what_is_beneath_it() {
     let scratch = Scratch::new("unreadable-gitignore");
     let share = &scratch.share;
-    fs::create_dir(share.join("cache")).unwrap();
-    fs::write(share.join("cache/.gitignore"), "*\n").unwrap();
-    fs::set_permissions(
-        share.join("cache/.gitignore"),
-        fs::Permissions::from_mode(0o000),
-    )
-    .unwrap();
+    fs::write(share.join(".gitignore"), "/build/\n").unwrap();
+    for dir in ["cache", "build"] {
+        let file = share.join(dir).join(".gitignore");
+        fs::create_dir(share.join(dir)).unwrap();
+        fs::write(&file, "*\n").unwrap();
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o000)).unwrap();
+    }
     yours(share, "main.rs", b"one\n");
     let (run, pending) = scratch.run("notes", 1);
     record(&pending, &base(share, "main.rs"));
     write(&pending, "main.rs", 0o644, b"two\n");
     record(&pending, &base(share, "cache"));
     record(&pending, "DIR \"cache\" 700");
+    write(&pending, "build/out", 0o644, b"out\n");
 
     let output = scratch.ap(&["diff", &run]);
 
@@ -2808,7 +2810,15 @@ fn a_gitignore_you_can_t_read_stops_only_a_diff_of_what_is_beneath_it() {
     assert_eq!(stderr(&output), "");
     assert_eq!(
         stdout(&output),
-        "diff --git a/main.rs b/main.rs\n--- a/main.rs\n+++ b/main.rs\n@@ -1 +1 @@\n-one\n+two\n"
+        concat!(
+            "diff --git a/main.rs b/main.rs\n",
+            "--- a/main.rs\n",
+            "+++ b/main.rs\n",
+            "@@ -1 +1 @@\n",
+            "-one\n",
+            "+two\n",
+            "skipped 1 git-ignored file\n",
+        )
     );
 
     write(&pending, "cache/deep/new", 0o644, b"new\n");
@@ -2827,18 +2837,18 @@ fn a_gitignore_you_can_t_read_stops_only_a_diff_of_what_is_beneath_it() {
 }
 
 /// Your root's `.gitignore` says nothing of what is in `.git`, so one you
-/// can't read stops no diff of only the agent's history. The agent removed
-/// `cache` while it was empty, so its records name nothing beneath it, but
-/// the diff would show what you put there since as deleted.
-// spec(SHARE): If you can't read a `.gitignore` file that is in no ignored directory, `ap diff` and `ap apply` fail and name it, and that share's changes stay pending, when the agent changed anything in its directory, at any depth and outside `.git`, or removed or replaced that directory or one above it.
+/// can't read stops no diff of only the agent's history. The agent put a
+/// file in place of `out` while it was empty, so its records name nothing
+/// beneath it, but the diff would show what you put there since as deleted.
+// spec(SHARE): If you can't read a `.gitignore` file that is in no ignored directory, `ap diff` and `ap apply` fail and name it, and that share's changes stay pending, when the agent changed anything in its directory, at any depth and outside the share's own `.git`, or removed or replaced that directory or one above it.
 // spec(SHARE): Otherwise, both go on without it, and neither mentions it.
 #[test]
-fn a_gitignore_you_can_t_read_counts_beneath_a_removed_directory_but_not_in_git() {
+fn a_gitignore_you_can_t_read_counts_beneath_a_replaced_directory_but_not_in_git() {
     let scratch = Scratch::new("unreadable-gitignore-repository");
     let share = &scratch.share;
     repo::run(share, &["init", "-q"]);
     repo::commit(share, "README", "hello\n", "start");
-    fs::create_dir(share.join("cache")).unwrap();
+    fs::create_dir(share.join("out")).unwrap();
     let (run, pending) = scratch.run("notes", 1);
     repo::capture(share, &pending);
     let guest = scratch.root.join("guest");
@@ -2861,10 +2871,11 @@ fn a_gitignore_you_can_t_read_counts_beneath_a_removed_directory_but_not_in_git(
     );
 
     fs::remove_file(share.join(".gitignore")).unwrap();
-    record(&pending, &base(share, "cache"));
-    record(&pending, "DELETE \"cache\"");
-    unreadable("cache/.gitignore");
-    yours(share, "cache/ignored.txt", b"ignored\n");
+    record(&pending, &base(share, "out"));
+    write(&pending, "out", 0o644, b"a file\n");
+    fs::create_dir(share.join("out/cache")).unwrap();
+    unreadable("out/cache/.gitignore");
+    yours(share, "out/cache/ignored.txt", b"ignored\n");
 
     let output = scratch.ap(&["diff", &run]);
 
@@ -2873,7 +2884,7 @@ fn a_gitignore_you_can_t_read_counts_beneath_a_removed_directory_but_not_in_git(
     assert_eq!(
         stderr(&output),
         format!(
-            "ap: run {run}: {}: can't read cache/.gitignore, which may name files the agent changed: Permission denied (os error 13)\n",
+            "ap: run {run}: {}: can't read out/cache/.gitignore, which may name files the agent changed: Permission denied (os error 13)\n",
             share.display()
         )
     );

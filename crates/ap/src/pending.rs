@@ -246,7 +246,7 @@ impl Records {
     /// on one you can't read if the agent changed what it could name: a path
     /// beneath its directory, or all of it, where the agent removed or
     /// replaced that directory or one above it. Nothing in the root's `.git`
-    /// is ever ignored.
+    /// ever lands in yours, whatever a `.gitignore` says.
     fn gitignore(&self, root: &Path) -> io::Result<Gitignore> {
         let ignore = Gitignore::load(root, self.touched())?;
         let gone = |dir: &[u8]| match self.entries.get(dir) {

@@ -23,7 +23,7 @@ use std::time::SystemTime;
 
 use git::{IndexEntry, Repository};
 use guest::agent::HOME;
-use guest::share::UPPER;
+use guest::share::{MADE, UPPER};
 use store::{Layers, Repositories};
 
 use super::branch::{MAX_OBJECT, MAX_OBJECTS, Quarantine, below, read_within};
@@ -56,6 +56,7 @@ pub fn settle(root: &Path, agent: &str, mut shown: BTreeMap<String, String>) -> 
         return Ok(());
     }
     let home = crate::store::home(root, agent)?;
+    let made = read_made(&home)?;
     // A new repository can be above the last one's path, or beneath it, so
     // the last ones are settled first, and each sees what the others left.
     let new = shown.keys().filter(|path| !kept.shown.contains_key(*path));
@@ -66,12 +67,17 @@ pub fn settle(root: &Path, agent: &str, mut shown: BTreeMap<String, String>) -> 
         }
         let mut records = read_upper(&records::read(&home)?).map_err(io::Error::other)?;
         let lost = drop_lost(&mut records, &home)?;
-        let upper = [UPPER.as_bytes(), &path.as_bytes()[HOME.len()..]].concat();
+        drop_made(&mut records, &home, &made);
+        let upper = in_upper(path.as_bytes());
         // Any other copy shows nothing of a layer already, and with no entry
-        // it shows the layer alone.
-        let (View::Agent(_), Above::Open) = view(&records, &upper) else {
-            continue;
-        };
+        // it shows the layer alone. Overlayfs makes a new directory of the
+        // agent's opaque too, and that one is no copy.
+        match view(&records, &upper) {
+            (View::Agent(_), Above::Open) => {}
+            (View::Agent(Entry::Dir { .. }), Above::Opaque)
+                if last.is_none() && view(&records, split(&upper).0).1 == Above::Open => {}
+            _ => continue,
+        }
         // The copy can take a file of the layer to a lost path, so the
         // records lose the path first. What they said of it, such as its
         // attributes, would come back with that file, even if this is
@@ -100,12 +106,81 @@ pub fn settle(root: &Path, agent: &str, mut shown: BTreeMap<String, String>) -> 
         copy.settle()?;
         step()?;
     }
+    forget_made(&home, &made)?;
+    step()?;
     let last = std::mem::replace(&mut kept.shown, shown);
     kept.left.extend(last.into_values());
     kept.left
         .retain(|digest| !kept.shown.values().any(|shown| shown == digest));
     kept.write(&state)?;
     step()
+}
+
+/// Where the home's records and tree have `path`, a guest path in the home.
+fn in_upper(path: &[u8]) -> Vec<u8> {
+    [UPPER.as_bytes(), &path[HOME.len()..]].concat()
+}
+
+/// The home's [`MADE`]: what the last run's guest made in the home for shares
+/// to mount on, which the next one removes before the agent sees the home.
+fn read_made(home: &Path) -> io::Result<Vec<u8>> {
+    match File::open(home.join("tree").join(MADE)) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
+        file => read_within(file?, MAX_OBJECT),
+    }
+}
+
+/// Each path that `made` names, and where the home's records have it.
+fn made_in_upper(made: &[u8]) -> impl Iterator<Item = (&[u8], Vec<u8>)> {
+    (made.split(|&byte| byte == 0))
+        .filter(|path| beneath(path, HOME.as_bytes()))
+        .map(|path| (path, in_upper(path)))
+}
+
+/// Takes from `records` what the next guest removes of what `made` names: all
+/// but what the agent has put something in. Each is `Deleted` then, because
+/// the guest made it where the home hides the image, and that stays hidden.
+fn drop_made(records: &mut Records, home: &Path, made: &[u8]) {
+    let there: BTreeSet<_> = made_in_upper(made)
+        .map(|(_, path)| path)
+        .filter(|path| records.entries.contains_key(path))
+        .collect();
+    // What is in a directory goes before it.
+    for path in there.into_iter().rev() {
+        let mut within = records.entries.range(below(&path));
+        let empty = match records.entries.get(&path) {
+            Some(Entry::Dir { .. }) => within.all(|(_, entry)| matches!(entry, Entry::Deleted)),
+            Some(Entry::File { .. }) => {
+                let file = home.join("tree").join(bytes_path(&path));
+                fs::symlink_metadata(file).is_ok_and(|file| file.len() == 0)
+            }
+            _ => false,
+        };
+        if empty {
+            remove_records(records, &path);
+            records.entries.insert(path, Entry::Deleted);
+        }
+    }
+}
+
+/// Drops from the home's [`MADE`], which held `made`, each path that the home
+/// has nothing at now. The next guest would remove an empty file there, and it
+/// can be a repository's own.
+fn forget_made(home: &Path, made: &[u8]) -> io::Result<()> {
+    if made.is_empty() {
+        return Ok(());
+    }
+    let records = read_upper(&records::read(home)?).map_err(io::Error::other)?;
+    let left: Vec<u8> = made_in_upper(made)
+        .filter(|(_, path)| records.entries.contains_key(path))
+        .flat_map(|(path, _)| [path, b"\0"].concat())
+        .collect();
+    if left == made {
+        return Ok(());
+    }
+    let tree = home.join("tree");
+    store::replace(&tree.join(MADE), 0o600, |file| file.write_all(&left))?;
+    File::open(tree)?.sync_all()
 }
 
 /// What the agent sees at `path`, and what is said of the paths beneath it.
@@ -143,14 +218,7 @@ fn read_upper_line(read: &mut Records, line: &[u8]) -> Option<()> {
                 *opaque = value.as_deref() == Some(b"y");
             }
         }
-        b"DELETE" => {
-            let gone: Vec<_> = (read.entries.range(below(&path)))
-                .map(|(path, _)| path.clone())
-                .collect();
-            for path in gone.iter().chain([&path]) {
-                read.entries.remove(path);
-            }
-        }
+        b"DELETE" => remove_records(read, &path),
         _ => {
             let was_opaque = matches!(
                 read.entries.get(&path),
@@ -170,6 +238,17 @@ fn read_upper_line(read: &mut Records, line: &[u8]) -> Option<()> {
         }
     }
     Some(())
+}
+
+/// Removes what `records` say of `path` and of what is beneath it.
+fn remove_records(records: &mut Records, path: &[u8]) {
+    let beneath: Vec<_> = (records.entries.range(below(path)))
+        .map(|(path, _)| path.clone())
+        .collect();
+    for path in beneath {
+        records.entries.remove(&path);
+    }
+    records.entries.remove(path);
 }
 
 /// Whether the tree of the share of kept state in the directory `state` holds
@@ -1054,6 +1133,102 @@ mod tests {
             assert!(deleted.is_some() && deleted < taken, "{steps} {after}");
             if stopped.is_ok() {
                 break;
+            }
+        }
+        fs::remove_dir_all(&scratch).unwrap();
+    }
+
+    // The guest makes what a share mounts on in the home, where the home hides
+    // the image, and only the next one removes it.
+    // spec(PERSIST): A share isn't part of a persisted home: its destination always shows the share, and its changes follow [SHARE](#share).
+    #[test]
+    fn what_a_guest_made_for_a_share_is_no_file_of_the_agent_s() {
+        let scratch = std::env::temp_dir().join(format!("ap-kept-made-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&scratch);
+        let (root, repo) = (scratch.join("store"), scratch.join("repo"));
+        fs::create_dir_all(repo.join("src")).unwrap();
+        for name in ["src/a", "src/b"] {
+            fs::write(repo.join(name), name).unwrap();
+        }
+        git(&repo, &["init", "-q"]);
+        git(&repo, &["add", "."]);
+        git(&repo, &["commit", "-q", "-m", "one"]);
+        let old = layer(&root, &repo, PATH);
+        git(&repo, &["commit", "-q", "--allow-empty", "-m", "two"]);
+        let new = layer(&root, &repo, PATH);
+        let kept = crate::store::home(&root, AGENT).unwrap();
+        let (tree, made) = (kept.join("tree/upper/git/tools"), kept.join("tree/made"));
+        let names = |names: &[&str]| {
+            let names = names.iter().map(|name| format!("/home/agent/{name}\0"));
+            names.collect::<String>()
+        };
+
+        // In a repository, it is no work, but a file that the agent wrote
+        // there since is, and so is the file that the agent deleted there.
+        for (file, holds, work) in [
+            ("new", "", false),
+            ("new", "own", true),
+            ("src/b", "", true),
+        ] {
+            home(&root, &old, file, false);
+            fs::write(tree.join(file), holds).unwrap();
+            let path = format!("git/tools/{file}");
+            fs::write(&made, names(&[&path])).unwrap();
+            settle(&root, AGENT, shown(&new)).unwrap();
+            assert_eq!(recorded(&root).1, work.then_some(true), "{file} {holds:?}");
+            let there = tree.join(file).exists();
+            assert_eq!(there, !holds.is_empty(), "{file} {holds:?}");
+            let left = if there {
+                names(&[&path])
+            } else {
+                String::new()
+            };
+            assert_eq!(fs::read_to_string(&made).unwrap(), left, "{file} {holds:?}");
+        }
+
+        // At a new repository's path, where overlayfs made the agent's
+        // directory opaque, wherever `settle` stops. What is elsewhere stays
+        // for the guest to remove.
+        for own in [false, true] {
+            for steps in 0.. {
+                let state = store::state(&root, AGENT);
+                fs::remove_dir_all(&state).unwrap();
+                crate::store::home(&root, AGENT).unwrap();
+                fs::create_dir_all(tree.join("deep")).unwrap();
+                let mut records = "DIR \"upper\" 755\nDIR \"upper/git\" 755\n\
+                                   DIR \"upper/git/tools\" 755\n\
+                                   XATTR \"upper/git/tools\" \"trusted.overlay.opaque\" \"y\"\n\
+                                   DIR \"upper/git/tools/deep\" 755\n\
+                                   FILE \"upper/git/tools/deep/cfg\" 644\n\
+                                   FILE \"upper/other\" 644\n"
+                    .to_owned();
+                fs::write(kept.join("tree/upper/other"), "").unwrap();
+                fs::write(tree.join("deep/cfg"), "").unwrap();
+                if own {
+                    fs::write(tree.join("deep/own"), "own").unwrap();
+                    records += "FILE \"upper/git/tools/deep/own\" 644\n";
+                }
+                fs::write(kept.join("records"), records).unwrap();
+                let inside = ["git/tools/deep/cfg", "git/tools/deep", "other"];
+                fs::write(&made, names(&inside)).unwrap();
+                STEPS.set(steps);
+                let stopped = settle(&root, AGENT, shown(&new));
+                STEPS.set(usize::MAX);
+                if let Err(error) = &stopped {
+                    assert_eq!(error.kind(), io::ErrorKind::Interrupted, "{error}");
+                    settle(&root, AGENT, shown(&new)).unwrap();
+                }
+                let (records, opaque) = recorded(&root);
+                assert_eq!(opaque, own.then_some(true), "{steps}");
+                let has = |path: &[u8]| records.entries.contains_key(path);
+                assert!(!has(b"upper/git/tools/deep/cfg"), "{own} {steps}");
+                assert_eq!(has(b"upper/git/tools/deep/own"), own, "{steps}");
+                assert!(has(b"upper/other"), "{own} {steps}");
+                let left = names(if own { &inside[1..] } else { &inside[2..] });
+                assert_eq!(fs::read_to_string(&made).unwrap(), left, "{own} {steps}");
+                if stopped.is_ok() {
+                    break;
+                }
             }
         }
         fs::remove_dir_all(&scratch).unwrap();

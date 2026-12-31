@@ -1519,7 +1519,8 @@ fn git_ignored_files_are_counted_and_not_applied() {
 /// From #3251: another user can leave a `.gitignore` that you can't read.
 /// Nothing says which files it names, so a run that removed its directory
 /// lands nothing and stays pending, and a run that didn't touch it lands.
-// spec(SHARE): If you can't read one of your `.gitignore` files there, `ap diff` and `ap apply` go on without it when the agent changed nothing in its directory, at any depth, and otherwise fail and name it.
+// spec(SHARE): If you can't read one that is in no ignored directory, `ap diff` and `ap apply` fail and name it, and that share's changes stay pending, when the agent changed anything in its directory, at any depth and outside `.git`, or removed or replaced that directory or one above it.
+// spec(SHARE): Otherwise, both go on without it, and neither mentions it.
 #[test]
 fn a_gitignore_you_can_t_read_stops_only_an_apply_of_what_is_beneath_it() {
     let scratch = Scratch::new("unreadable-gitignore");

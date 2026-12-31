@@ -2781,8 +2781,9 @@ fn a_directory_you_can_t_list_doesn_t_stop_the_diff() {
 
 /// From #3251: another user can leave a `.gitignore` that you can't read.
 /// Nothing says which files it names, so a change beneath it fails the diff,
-/// and one beside its directory doesn't.
-// spec(SHARE): If you can't read one of your `.gitignore` files there, `ap diff` and `ap apply` go on without it when the agent changed nothing in its directory, at any depth, and otherwise fail and name it.
+/// and one beside its directory, or to that directory's mode, doesn't.
+// spec(SHARE): If you can't read one that is in no ignored directory, `ap diff` and `ap apply` fail and name it, and that share's changes stay pending, when the agent changed anything in its directory, at any depth and outside `.git`, or removed or replaced that directory or one above it.
+// spec(SHARE): Otherwise, both go on without it, and neither mentions it.
 #[test]
 fn a_gitignore_you_can_t_read_stops_only_a_diff_of_what_is_beneath_it() {
     let scratch = Scratch::new("unreadable-gitignore");
@@ -2798,6 +2799,8 @@ fn a_gitignore_you_can_t_read_stops_only_a_diff_of_what_is_beneath_it() {
     let (run, pending) = scratch.run("notes", 1);
     record(&pending, &base(share, "main.rs"));
     write(&pending, "main.rs", 0o644, b"two\n");
+    record(&pending, &base(share, "cache"));
+    record(&pending, "DIR \"cache\" 700");
 
     let output = scratch.ap(&["diff", &run]);
 
@@ -2809,6 +2812,59 @@ fn a_gitignore_you_can_t_read_stops_only_a_diff_of_what_is_beneath_it() {
     );
 
     write(&pending, "cache/deep/new", 0o644, b"new\n");
+
+    let output = scratch.ap(&["diff", &run]);
+
+    assert_eq!(output.status.code(), Some(1), "{}", stdout(&output));
+    assert_eq!(stdout(&output), "");
+    assert_eq!(
+        stderr(&output),
+        format!(
+            "ap: run {run}: {}: can't read cache/.gitignore, which may name files the agent changed: Permission denied (os error 13)\n",
+            share.display()
+        )
+    );
+}
+
+/// Your root's `.gitignore` says nothing of what is in `.git`, so one you
+/// can't read stops no diff of only the agent's history. The agent removed
+/// `cache` while it was empty, so its records name nothing beneath it, but
+/// the diff would show what you put there since as deleted.
+// spec(SHARE): If you can't read one that is in no ignored directory, `ap diff` and `ap apply` fail and name it, and that share's changes stay pending, when the agent changed anything in its directory, at any depth and outside `.git`, or removed or replaced that directory or one above it.
+// spec(SHARE): Otherwise, both go on without it, and neither mentions it.
+#[test]
+fn a_gitignore_you_can_t_read_counts_beneath_a_removed_directory_but_not_in_git() {
+    let scratch = Scratch::new("unreadable-gitignore-repository");
+    let share = &scratch.share;
+    repo::run(share, &["init", "-q"]);
+    repo::commit(share, "README", "hello\n", "start");
+    fs::create_dir(share.join("cache")).unwrap();
+    let (run, pending) = scratch.run("notes", 1);
+    repo::capture(share, &pending);
+    let guest = scratch.root.join("guest");
+    repo::guest(share, &guest);
+    repo::run(&guest, &["commit", "-q", "--allow-empty", "-m", "empty"]);
+    repo::land(&guest, share, &pending);
+    let unreadable = |path: &str| {
+        fs::write(share.join(path), "*\n").unwrap();
+        fs::set_permissions(share.join(path), fs::Permissions::from_mode(0o000)).unwrap();
+    };
+    unreadable(".gitignore");
+
+    let output = scratch.ap(&["diff", &run]);
+
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(stderr(&output), "");
+    assert_eq!(
+        stdout(&output),
+        format!("branch ap/notes/{run} would carry 1 commit\n")
+    );
+
+    fs::remove_file(share.join(".gitignore")).unwrap();
+    record(&pending, &base(share, "cache"));
+    record(&pending, "DELETE \"cache\"");
+    unreadable("cache/.gitignore");
+    yours(share, "cache/ignored.txt", b"ignored\n");
 
     let output = scratch.ap(&["diff", &run]);
 

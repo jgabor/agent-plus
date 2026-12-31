@@ -5,7 +5,7 @@
 use std::collections::BTreeSet;
 use std::ffi::{CStr, CString, OsStr};
 use std::fs::{self, File};
-use std::io::{self, Read};
+use std::io::{self, BufRead, Read};
 use std::mem::MaybeUninit;
 #[cfg(target_os = "linux")]
 use std::os::fd::AsFd;
@@ -113,7 +113,7 @@ pub fn mode(word: &[u8]) -> Option<u32> {
 /// follows, only once `holds` says that the tree holds that inode at that
 /// path. A server that stopped before it moved the copy leaves the records
 /// as they were.
-pub fn counted(text: &[u8], holds: impl Fn(&[u8], u64) -> bool) -> usize {
+pub fn counted(mut text: impl BufRead, holds: impl Fn(&[u8], u64) -> bool) -> io::Result<u64> {
     let mut counted = 0;
     // The last group, where it starts and what it moves, while nothing
     // follows it.
@@ -121,12 +121,10 @@ pub fn counted(text: &[u8], holds: impl Fn(&[u8], u64) -> bool) -> usize {
     // How many records of the group that is being read are still to come.
     let mut left = 0;
     let mut start = 0;
-    for line in text.split_inclusive(|&byte| byte == b'\n') {
-        let end = start + line.len();
-        let Some(line) = line.strip_suffix(b"\n") else {
-            break;
-        };
-        match (left, moved(line)) {
+    let mut line = Vec::new();
+    while next_line(&mut text, &mut line)? {
+        let end = start + line.len() as u64 + 1;
+        match (left, moved(&line)) {
             (0, Some((path, ino, count))) => {
                 last = Some((start, path, ino));
                 left = count;
@@ -139,18 +137,28 @@ pub fn counted(text: &[u8], holds: impl Fn(&[u8], u64) -> bool) -> usize {
         }
         start = end;
     }
-    match last {
+    Ok(match last {
         Some((start, path, ino)) if counted > start && !holds(&path, ino) => start,
         _ => counted,
-    }
+    })
+}
+
+/// Reads the next line of `text` into `line`, without its newline. Returns
+/// whether there was one. The last line of a file may have no newline, and
+/// then a server stopped writing it, so it is none.
+pub(crate) fn next_line(text: &mut impl BufRead, line: &mut Vec<u8>) -> io::Result<bool> {
+    line.clear();
+    text.read_until(b'\n', line)?;
+    Ok(line.pop_if(|byte| *byte == b'\n').is_some())
 }
 
 /// How much of `text`, the records of the tree in the directory `tree`,
 /// counts, as [`counted`] says.
-pub fn counted_in(text: &[u8], tree: &Path) -> usize {
-    counted(text, |path, ino| {
+pub fn counted_in(text: &[u8], tree: &Path) -> io::Result<usize> {
+    let counted = counted(text, |path, ino| {
         inode_beneath(tree, path).is_ok_and(|copy| copy == ino)
-    })
+    })?;
+    Ok(counted as usize)
 }
 
 /// The inode of what is at `path` beneath the directory `tree`.
@@ -303,7 +311,7 @@ fn hold_shared(state: &Path) -> io::Result<Option<File>> {
 fn read_held(mut records: &File, state: &Path) -> io::Result<Vec<u8>> {
     let mut text = Vec::new();
     records.read_to_end(&mut text)?;
-    text.truncate(counted_in(&text, &state.join("tree")));
+    text.truncate(counted_in(&text, &state.join("tree"))?);
     Ok(text)
 }
 
@@ -359,7 +367,11 @@ fn sync_copies(tree: &Path, lines: &[Vec<u8>]) -> io::Result<()> {
 /// count, gave a copy a name, if the move has no `MOVED`. The server that made
 /// it may have stopped before it synced the directory.
 fn sync_moves(tree: &Path, text: &[u8]) -> io::Result<()> {
-    for path in unfinished(text) {
+    let mut paths = BTreeSet::new();
+    unfinished(text, |path| {
+        paths.insert(path);
+    })?;
+    for path in paths {
         let dir = directory_beneath(tree, &path)
             .and_then(|(dir, _)| open_in(&dir, c".", libc::O_RDONLY | libc::O_DIRECTORY));
         match dir {
@@ -376,16 +388,17 @@ fn sync_moves(tree: &Path, text: &[u8]) -> io::Result<()> {
     Ok(())
 }
 
-/// Each path where a move in `text`, whole groups of records, gave a copy a
-/// name, if no `MOVED` follows the move's group: where its `MOVE` says, and
-/// the other path of an exchange, which its group deletes and then names. A
-/// whiteout at an old name is in no need of a sync, because the next server
-/// makes one that the tree lacks.
-pub(crate) fn unfinished(text: &[u8]) -> BTreeSet<Vec<u8>> {
-    let mut paths = BTreeSet::new();
-    let mut lines = text.split(|&byte| byte == b'\n').peekable();
-    while let Some(line) = lines.next() {
-        let Some((to, _, count)) = moved(line) else {
+/// Calls `found` with each path where a move in `text`, whole groups of
+/// records, gave a copy a name, if no `MOVED` follows the move's group: where
+/// its `MOVE` says, and the other path of an exchange, which its group deletes
+/// and then names. A whiteout at an old name is in no need of a sync, because
+/// the next server makes one that the tree lacks.
+pub(crate) fn unfinished(mut text: impl BufRead, mut found: impl FnMut(Vec<u8>)) -> io::Result<()> {
+    let mut line = Vec::new();
+    let mut more = next_line(&mut text, &mut line)?;
+    while more {
+        let Some((to, _, count)) = moved(&line) else {
+            more = next_line(&mut text, &mut line)?;
             continue;
         };
         let mut done = b"MOVED".to_vec();
@@ -393,20 +406,23 @@ pub(crate) fn unfinished(text: &[u8]) -> BTreeSet<Vec<u8>> {
         let mut named = vec![to];
         let mut deleted = None;
         for _ in 0..count {
-            let mut words = Words::new(lines.next().unwrap_or_default());
+            next_line(&mut text, &mut line)?;
+            let mut words = Words::new(&line);
             let word = words.bare();
             let path = words.quoted().filter(|path| valid_path(path));
             if word == Some(b"DELETE") {
                 deleted = path;
             } else if path == deleted && (word, words.rest) != (Some(b"CHAR"), b"0 0 0") {
-                named.extend(path);
+                // Its attributes, which follow, name it again.
+                named.extend(deleted.take());
             }
         }
-        if lines.peek() != Some(&&done[..]) {
-            paths.extend(named);
+        more = next_line(&mut text, &mut line)?;
+        if !more || line != done {
+            named.into_iter().for_each(&mut found);
         }
     }
-    paths
+    Ok(())
 }
 
 /// Syncs all that the filesystem of `file` holds, which takes one call for
@@ -490,7 +506,8 @@ mod tests {
             ),
         ];
         for (text, holds, len) in cases {
-            assert_eq!(counted(text.as_bytes(), holds), len, "{text:?}");
+            let counted = counted(text.as_bytes(), holds).unwrap();
+            assert_eq!(counted, len as u64, "{text:?}");
         }
         // Only a last group may be one whose move didn't happen.
         assert!(!asked.get());
@@ -520,11 +537,11 @@ mod tests {
         let moved = tree.join(&above).join(&first);
         fs::rename(tree.join(&first), &moved).unwrap();
         let whole = fs::symlink_metadata(tree.join(&path)).map_err(|error| error.kind());
-        let there = [&held, &other].map(|text| counted_in(text.as_bytes(), &tree));
+        let there = [&held, &other].map(|text| counted_in(text.as_bytes(), &tree).unwrap());
         fs::rename(&moved, tree.join(&first)).unwrap();
         fs::remove_file(&copy).unwrap();
         fs::rename(tree.join(&first), &moved).unwrap();
-        let gone = counted_in(held.as_bytes(), &tree);
+        let gone = counted_in(held.as_bytes(), &tree).unwrap();
         fs::remove_dir_all(&state).unwrap();
         assert_eq!(whole.unwrap_err(), io::ErrorKind::InvalidFilename);
         assert_eq!(there, [held.len(), before.len()]);

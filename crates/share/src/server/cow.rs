@@ -35,7 +35,7 @@
 //!   control character or a byte that isn't UTF-8.
 //!
 //!   A rename or an exchange is recorded before it moves a copy in the
-//!   tree, in one write: `MOVE`, with where the copy goes, its inode, and
+//!   tree, as one group: `MOVE`, with where the copy goes, its inode, and
 //!   how many records follow, and then those records, which say what the
 //!   move changes. `MOVED` follows once the tree shows the move. Each
 //!   reader counts the group once it is all there, and one that nothing
@@ -139,8 +139,7 @@
 //! open it, as it can't open a symlink there.
 
 use std::collections::BTreeSet;
-use std::fs::File;
-use std::io::Write;
+use std::io::{BufRead, BufReader, Read};
 
 use super::paths::{Paths, Place};
 use super::*;
@@ -152,6 +151,8 @@ const RECORDS: &CStr = c"records";
 /// The copy of your `.git`, and the commit its `HEAD` named.
 const GIT: &CStr = c"git";
 const HEAD: &CStr = c"head";
+/// How much of its records a server reads or writes at once.
+const RECORDS_PART: usize = 32 << 10;
 /// What a file and a directory in the pending directory allow.
 const FILE_MODE: u32 = 0o600;
 const DIR_MODE: u32 = 0o700;
@@ -374,7 +375,7 @@ struct Store {
     pending: OwnedFd,
     tree: OwnedFd,
     times: Times,
-    records: OwnedFd,
+    records: Rc<OwnedFd>,
     /// How far `records` has been read and written, so a record that fails
     /// half-written goes. In a share of kept state, another server can
     /// append to it, so this is its length only while the share holds it.
@@ -400,7 +401,7 @@ impl Store {
             times: Times::start(tree.as_fd())?,
             pending,
             tree,
-            records,
+            records: Rc::new(records),
             recorded: std::cell::Cell::new(len),
             synced: std::cell::Cell::new(0),
         })
@@ -687,9 +688,14 @@ struct Moved {
     xattrs: Paths<Xattrs>,
 }
 
-/// A path that a `DELETE` removed, and each entry it dropped there and
-/// beneath it, at its path from there.
-type Dropped = (Vec<u8>, Paths<Entry>);
+/// What a record changed that a server which reads it needs to know.
+enum Change {
+    /// A `DELETE` removed this path, with each entry it had there and beneath
+    /// it, at its path from there.
+    Deleted(Vec<u8>, Paths<Entry>),
+    /// A move put a copy at this path.
+    Moved(Vec<u8>),
+}
 
 /// What the records of a share of kept state hold, read from them, and how
 /// far they have been read.
@@ -703,62 +709,137 @@ struct Kept {
     unsynced: Paths<()>,
     /// How many records of the move that is being read are still to come.
     left: u64,
-    /// Each path that a move read put a copy at.
-    moved: Vec<Vec<u8>>,
+}
+
+/// A part of `records` that is still to read, from `at` on.
+struct Rest<'a> {
+    records: BorrowedFd<'a>,
+    at: u64,
+}
+
+impl Read for Rest<'_> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        let len = sys::pread(self.records, buffer, self.at)?;
+        self.at += len as u64;
+        Ok(len)
+    }
+}
+
+/// Records on their way to the end of `records`, which is open to append. It
+/// writes them a part at a time, because a move can record far more than the
+/// share keeps in memory.
+struct Added<'a> {
+    records: BorrowedFd<'a>,
+    /// What is still to write.
+    text: Vec<u8>,
+    /// How much it has written.
+    len: u64,
+}
+
+impl<'a> Added<'a> {
+    fn new(records: BorrowedFd<'a>) -> Self {
+        Self {
+            records,
+            text: Vec::new(),
+            len: 0,
+        }
+    }
+
+    fn line(&mut self, line: &[u8]) -> io::Result<()> {
+        self.text.extend_from_slice(line);
+        self.text.push(b'\n');
+        match self.text.len() < RECORDS_PART {
+            true => Ok(()),
+            false => self.flush(),
+        }
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        // The file is open to append, so this lands at its end.
+        let len = sys::pwrite(self.records, &self.text, 0)?;
+        if len != self.text.len() {
+            return Err(io::Error::from_raw_os_error(libc::EIO));
+        }
+        self.len += len as u64;
+        self.text.clear();
+        Ok(())
+    }
 }
 
 impl Kept {
-    /// Reads what `records` holds past what has been read, in order, with
-    /// its `flock` held, and returns what each `DELETE` dropped. What doesn't
-    /// count of it, by `tree`, is then what a server that stopped left, so it
-    /// goes. A record of a path that `ours` refuses is read and left out.
+    /// Finds how much counts of what `records` holds past what has been read,
+    /// by `tree`, with its `flock` held. The rest is what a server that
+    /// stopped left, so it goes. Returns what counts, for [`Kept::next`].
+    fn rest<'a>(
+        &mut self,
+        records: BorrowedFd<'a>,
+        tree: BorrowedFd,
+    ) -> io::Result<impl BufRead + use<'a>> {
+        let at = self.len;
+        let part = |len| {
+            let rest = Rest { records, at }.take(len);
+            BufReader::with_capacity(RECORDS_PART, rest)
+        };
+        let size = (sys::fstat(records)?.st_size as u64).saturating_sub(at);
+        let len = records::counted(part(size), |path, ino| {
+            let copy = sys::open_beneath(tree, &c(path), PATH_FLAGS);
+            copy.and_then(|copy| sys::fstat(copy.as_fd()))
+                .is_ok_and(|stat| stat.st_ino == ino)
+        })?;
+        if len < size {
+            sys::ftruncate(records, at + len)?;
+        }
+        // An fsync syncs the records of the paths that aren't the share's
+        // too, so it syncs what they rely on.
+        records::unfinished(part(len), |path| {
+            self.unsynced.insert(split(&path).0, ());
+        })?;
+        Ok(part(len))
+    }
+
+    /// Reads on in `rest`, in order, up to the next record that changed what
+    /// a server which reads it needs to know. A record of a path that `ours`
+    /// refuses is read and left out.
+    fn next(
+        &mut self,
+        rest: &mut impl BufRead,
+        ours: &dyn Fn(&[u8]) -> bool,
+    ) -> io::Result<Option<Change>> {
+        let mut line = Vec::new();
+        while records::next_line(rest, &mut line)? {
+            let change = self.read_line(&line, ours).ok_or_else(|| {
+                let line = String::from_utf8_lossy(&line);
+                io::Error::new(io::ErrorKind::InvalidData, format!("bad record {line:?}"))
+            })?;
+            self.len += line.len() as u64 + 1;
+            if change.is_some() {
+                return Ok(change);
+            }
+        }
+        Ok(None)
+    }
+
+    /// Reads all that `records` holds past what has been read, for a server
+    /// that starts, and adds each path that a `DELETE` removed to `removed`.
     fn read(
         &mut self,
         records: BorrowedFd,
         tree: BorrowedFd,
         ours: &dyn Fn(&[u8]) -> bool,
-    ) -> io::Result<Vec<Dropped>> {
-        let mut deleted = Vec::new();
-        if sys::fstat(records)?.st_size as u64 == self.len {
-            return Ok(deleted);
-        }
-        let mut text = Vec::new();
-        let mut chunk = vec![0; MAX_READ];
-        loop {
-            match sys::pread(records, &mut chunk, self.len + text.len() as u64)? {
-                0 => break,
-                len => text.extend_from_slice(&chunk[..len]),
+        removed: &mut Paths<bool>,
+    ) -> io::Result<()> {
+        let mut rest = self.rest(records, tree)?;
+        while let Some(change) = self.next(&mut rest, ours)? {
+            if let Change::Deleted(path, _) = change {
+                removed.insert(&path, false);
             }
         }
-        let len = records::counted(&text, |path, ino| {
-            let copy = sys::open_beneath(tree, &c(path), PATH_FLAGS);
-            copy.and_then(|copy| sys::fstat(copy.as_fd()))
-                .is_ok_and(|stat| stat.st_ino == ino)
-        });
-        if len < text.len() {
-            sys::ftruncate(records, self.len + len as u64)?;
-        }
-        let text = &text[..len];
-        // An fsync syncs the records that `ours` refuses too, so it syncs
-        // what they rely on.
-        for path in records::unfinished(text) {
-            self.unsynced.insert(split(&path).0, ());
-        }
-        for line in text.split_inclusive(|&byte| byte == b'\n') {
-            let line = &line[..line.len() - 1];
-            let dropped = self.read_line(line, ours).ok_or_else(|| {
-                let line = String::from_utf8_lossy(line);
-                io::Error::new(io::ErrorKind::InvalidData, format!("bad record {line:?}"))
-            })?;
-            deleted.extend(dropped);
-            self.len += line.len() as u64 + 1;
-        }
-        Ok(deleted)
+        Ok(())
     }
 
-    /// Reads one record, and returns what it dropped if it is a `DELETE` of a
-    /// path that `ours` takes.
-    fn read_line(&mut self, line: &[u8], ours: &dyn Fn(&[u8]) -> bool) -> Option<Option<Dropped>> {
+    /// Reads one record, and returns what it changed, if a server needs to
+    /// know and `ours` takes its path.
+    fn read_line(&mut self, line: &[u8], ours: &dyn Fn(&[u8]) -> bool) -> Option<Option<Change>> {
         let mut words = Words::new(line);
         let word = words.bare()?;
         let path = words.quoted()?;
@@ -806,7 +887,7 @@ impl Kept {
                 let dropped = self.entries.take(&path);
                 self.xattrs.take(&path);
                 self.entries.insert(&path, Entry::Deleted);
-                return Some(Some((path, dropped)));
+                return Some(Some(Change::Deleted(path, dropped)));
             }
             // It heads the records of a move, which say what it changed.
             b"MOVE" => {
@@ -851,40 +932,33 @@ impl Kept {
         if !ours {
             return Some(None);
         }
-        if in_move {
-            self.moved.push(path.clone());
-        }
         self.entries.insert(&path, entry);
-        Some(None)
+        Some(in_move.then_some(Change::Moved(path)))
     }
 
-    /// Makes the tree and `records` agree, once they have been read, and
-    /// returns what this dropped. The tree loses what no record names, and
-    /// gets the empty file of each whiteout it lacks, such as one that a
-    /// server recorded with a rename, and stopped before it made. Any other
-    /// path it lacks, such as one that a power loss took, gets a `DELETE`, so
-    /// that nothing the records say of it comes back with a new file there.
+    /// Makes the tree and `records` agree, once they have been read. The tree
+    /// loses what no record names, and gets the empty file of each whiteout it
+    /// lacks, such as one that a server recorded with a rename, and stopped
+    /// before it made. Any other path it lacks, such as one that a power loss
+    /// took, gets a `DELETE`, which is still to read, so that nothing the
+    /// records say of it comes back with a new file there.
     fn mend(
-        &mut self,
+        &self,
         records: BorrowedFd,
         tree: BorrowedFd,
         ours: &dyn Fn(&[u8]) -> bool,
-    ) -> io::Result<Vec<Dropped>> {
-        let lost = prune(tree, &self.entries, ours)?;
-        let mut lines = Vec::new();
-        for (path, ()) in lost.tree(b"") {
-            // The `DELETE` of a directory covers what was in it.
-            if lost.above(&path).next().is_some()
-                || self.entries.get(&path) == Some(&WHITEOUT) && make_whiteout(tree, &path)?
-            {
-                continue;
-            }
-            lines.extend(line(&path, &Entry::Deleted));
-            lines.push(b'\n');
-        }
-        // The file is open to append, so they land at its end.
-        File::from(records.try_clone_to_owned()?).write_all(&lines)?;
-        self.read(records, tree, ours)
+    ) -> io::Result<()> {
+        let mut added = Added::new(records);
+        prune(
+            tree,
+            &self.entries,
+            ours,
+            &mut |path, entry| match *entry == WHITEOUT && make_whiteout(tree, path)? {
+                true => Ok(()),
+                false => added.line(&line(path, &Entry::Deleted)),
+            },
+        )?;
+        added.flush()
     }
 }
 
@@ -1309,46 +1383,75 @@ fn remove_tree(directory: BorrowedFd, name: &CStr) -> io::Result<()> {
 /// after its `DELETE`: what a server that stopped between changing the tree
 /// and recording it left there. It leaves what `ours` refuses alone. It holds
 /// no directory open for each level, because the agent decides how deep they
-/// go. Returns each path in `entries` that the tree lacks.
+/// go. Calls `lost` with each path in `entries` that the tree lacks, and its
+/// entry, but for what is beneath another such path.
 fn prune(
     tree: BorrowedFd,
     entries: &Paths<Entry>,
     ours: &dyn Fn(&[u8]) -> bool,
-) -> io::Result<Paths<()>> {
-    let mut lost = Paths::default();
+    lost: &mut dyn FnMut(&[u8], &Entry) -> io::Result<()>,
+) -> io::Result<()> {
     // The share's root is always there.
-    for (path, entry) in entries.beneath(b"") {
-        if *entry != Entry::Deleted {
-            lost.insert(&path, ());
+    let root = Entry::Dir {
+        mode: DIR_MODE,
+        opaque: false,
+    };
+    // Where the tree has no directory. All beneath it comes next, and is lost
+    // already.
+    let mut without: Option<Vec<u8>> = None;
+    for (path, entry) in std::iter::once((Vec::new(), &root)).chain(entries.beneath(b"")) {
+        if *entry == Entry::Deleted || matches!(&without, Some(above) if beneath(&path, above)) {
+            continue;
         }
-    }
-    let mut left = vec![Vec::new()];
-    while let Some(path) = left.pop() {
+        let above = split(&path).0;
+        if !above.is_empty() && !matches!(entries.get(above), Some(Entry::Dir { .. })) {
+            lost(&path, entry)?;
+            without = Some(path);
+            continue;
+        }
+        if !matches!(entry, Entry::Dir { .. }) {
+            continue;
+        }
         let dir = match sys::open_beneath(tree, &c(&path), libc::O_PATH | libc::O_DIRECTORY) {
-            Ok(dir) => dir,
-            // A filesystem may not say what kind a name is.
-            Err(error) if error.raw_os_error() == Some(libc::ENOTDIR) => continue,
-            Err(error) => return Err(error),
-        };
-        for (name, _, _) in names(dir.as_fd()).map_err(io::Error::from_raw_os_error)? {
-            let at = join(&path, &name);
-            if !ours(&at) {
+            Ok(dir) => Some(dir),
+            // The host put another kind of file there.
+            Err(error) if error.raw_os_error() == Some(libc::ENOTDIR) => None,
+            // The directory above it lacked it.
+            Err(error) if error.raw_os_error() == Some(libc::ENOENT) && !path.is_empty() => {
+                without = Some(path);
                 continue;
             }
-            lost.remove(&at);
-            match entries.get(&at) {
-                Some(Entry::Dir { .. }) => left.push(at),
-                Some(Entry::Deleted) | None => match sys::unlinkat(dir.as_fd(), &c(&name), 0) {
+            Err(error) => return Err(error),
+        };
+        let mut there = BTreeSet::new();
+        if let Some(dir) = &dir {
+            for (name, _, _) in names(dir.as_fd()).map_err(io::Error::from_raw_os_error)? {
+                let at = join(&path, &name);
+                if !ours(&at) {
+                    continue;
+                }
+                if !matches!(entries.get(&at), Some(Entry::Deleted) | None) {
+                    there.insert(name);
+                    continue;
+                }
+                match sys::unlinkat(dir.as_fd(), &c(&name), 0) {
                     Err(error) if error.raw_os_error() == Some(libc::EISDIR) => {
                         remove_tree(dir.as_fd(), &c(&name))?;
                     }
                     removed => removed?,
-                },
-                Some(_) => {}
+                }
             }
         }
+        for (name, entry) in entries.within(&path) {
+            if *entry != Entry::Deleted && !there.contains(name) {
+                lost(&join(&path, name), entry)?;
+            }
+        }
+        if dir.is_none() {
+            without = Some(path);
+        }
     }
-    Ok(lost)
+    Ok(())
 }
 
 /// Makes the empty file of the whiteout at `path`, which the tree of a share
@@ -1545,25 +1648,20 @@ impl Cow {
         // until it has recorded that.
         hold_records(records.as_fd())?;
         let mut kept = Kept::default();
-        let read = kept
-            .read(records.as_fd(), tree.as_fd(), &ours)
-            .and_then(|mut deleted| {
-                deleted.extend(kept.mend(records.as_fd(), tree.as_fd(), &ours)?);
-                Ok(deleted)
-            });
+        // An earlier server may not have synced a removal.
+        let mut removed = Paths::default();
+        let (from, within) = (records.as_fd(), tree.as_fd());
+        let read = (kept.read(from, within, &ours, &mut removed))
+            .and_then(|()| kept.mend(from, within, &ours))
+            .and_then(|()| kept.read(from, within, &ours, &mut removed));
         let_records_go(records.as_fd())?;
-        let deleted = read?;
+        read?;
         let shared = Store::serving(directory, tree, records, kept.len)?;
         let (store, listed) = match (names, run) {
             (Some(names), Some(run)) => (Store::new(run)?, Some((names, shared))),
             _ => (shared, None),
         };
         let share = Self::serving(None, owner, None, store, listed, kept)?;
-        // An earlier server may not have synced a removal.
-        let mut removed = Paths::default();
-        for (path, _) in deleted {
-            removed.insert(&path, false);
-        }
         Ok(Self { removed, ..share })
     }
 
@@ -1682,11 +1780,27 @@ impl Cow {
     }
 
     /// Takes the `flock` on the records of a share of kept state, and reads
-    /// what another server recorded since. A node at a path it removed
-    /// names nothing from now on. The records can't tell a rename from a
-    /// removal, so a node the other server moved names nothing too.
+    /// what another server recorded since.
     fn hold(&mut self) -> Result<(), i32> {
-        hold_records(self.shared().records.as_fd()).map_err(errno)?;
+        let records = Rc::clone(&self.shared().records);
+        hold_records(records.as_fd()).map_err(errno)?;
+        let read = sys::fstat(records.as_fd()).and_then(|stat| {
+            match stat.st_size as u64 == self.shared().recorded.get() {
+                true => Ok(()),
+                false => self.read_on(records.as_fd()),
+            }
+        });
+        read.map_err(|error| {
+            self.let_go();
+            errno(error)
+        })
+    }
+
+    /// Reads what another server put in `records`, those of a share of kept
+    /// state, which this holds. A node at a path it removed names nothing from
+    /// now on. The records can't tell a rename from a removal, so a node the
+    /// other server moved names nothing too.
+    fn read_on(&mut self, records: BorrowedFd) -> io::Result<()> {
         let mut kept = Kept {
             entries: std::mem::take(&mut self.entries),
             xattrs: std::mem::take(&mut self.xattrs),
@@ -1694,43 +1808,50 @@ impl Cow {
             len: self.shared().recorded.get(),
             ..Kept::default()
         };
-        let ours = |path: &[u8]| self.is_shared(path);
-        let shared = self.shared();
-        let read = kept.read(shared.records.as_fd(), shared.tree.as_fd(), &ours);
-        self.shared().recorded.set(kept.len);
-        (self.entries, self.xattrs, self.unsynced) = (kept.entries, kept.xattrs, kept.unsynced);
-        match read {
-            Ok(deleted) => {
-                for (path, dropped) in deleted {
-                    if self.entries.get(&path) == Some(&Entry::Deleted) {
-                        // A server that stopped inside the removal left the
-                        // copy, which would keep its name taken.
-                        let _ = match self.unlink_upper(&path, 0) {
-                            Err(libc::EISDIR) => self.unlink_upper(&path, libc::AT_REMOVEDIR),
-                            removed => removed,
-                        };
-                    }
-                    self.keep_numbers(&path);
-                    for (beneath, entry) in dropped.tree(b"") {
-                        self.keep_mode(&join(&path, &beneath), entry);
-                    }
-                    self.move_nodes(&path, None);
-                    self.removed.insert(&path, false);
-                }
-                for path in kept.moved {
-                    // A later record may have removed it or moved it on.
-                    let copy = self.open_upper(&path, PATH_FLAGS);
-                    if let Ok(file) = copy.and_then(|copy| file_id(copy.as_fd())) {
-                        self.inodes.get_mut().renew(file);
+        let (mut deleted, mut moved) = (Paths::default(), Paths::default());
+        let read = kept
+            .rest(records, self.shared().tree.as_fd())
+            .and_then(|mut rest| {
+                while let Some(change) = kept.next(&mut rest, &|path| self.is_shared(path))? {
+                    match change {
+                        Change::Deleted(path, dropped) => {
+                            self.keep_numbers(&path);
+                            for (beneath, entry) in dropped.tree(b"") {
+                                self.keep_mode(&join(&path, &beneath), entry);
+                            }
+                            self.move_nodes(&path, None);
+                            self.removed.insert(&path, false);
+                            moved.take(&path);
+                            deleted.insert(&path, ());
+                        }
+                        Change::Moved(path) => {
+                            moved.insert(&path, ());
+                        }
                     }
                 }
                 Ok(())
-            }
-            Err(error) => {
-                self.let_go();
-                Err(errno(error))
+            });
+        self.shared().recorded.set(kept.len);
+        (self.entries, self.xattrs, self.unsynced) = (kept.entries, kept.xattrs, kept.unsynced);
+        read?;
+        for (path, ()) in deleted.tree(b"") {
+            if self.entries.get(&path) == Some(&Entry::Deleted) {
+                // A server that stopped inside the removal left the copy,
+                // which would keep its name taken.
+                let _ = match self.unlink_upper(&path, 0) {
+                    Err(libc::EISDIR) => self.unlink_upper(&path, libc::AT_REMOVEDIR),
+                    removed => removed,
+                };
             }
         }
+        // Each file that is open has kept its number by now.
+        for (path, ()) in moved.tree(b"") {
+            let copy = self.open_upper(&path, PATH_FLAGS);
+            if let Ok(file) = copy.and_then(|copy| file_id(copy.as_fd())) {
+                self.inodes.get_mut().renew(file);
+            }
+        }
+        Ok(())
     }
 
     /// Has each file that the guest has open at `path` or beneath it keep
@@ -1934,37 +2055,43 @@ impl Cow {
     }
 
     /// Records `line`, a change to `path`, in the store that holds `path`.
-    fn record(&self, path: &[u8], mut line: Vec<u8>) -> Result<(), i32> {
+    fn record(&self, path: &[u8], line: Vec<u8>) -> Result<(), i32> {
+        self.record_all(path, std::iter::once(line))
+    }
+
+    /// Records each of `lines`, all of them or none, in the store that holds
+    /// `path`.
+    fn record_all(&self, path: &[u8], mut lines: impl Iterator<Item = Vec<u8>>) -> Result<(), i32> {
         let store = self.store(path);
-        line.push(b'\n');
-        // The file is open to append, so this lands at its end.
-        let written = sys::pwrite(store.records.as_fd(), &line, 0);
-        if let Ok(len) = written
-            && len == line.len()
-        {
-            store.recorded.set(store.recorded.get() + len as u64);
-            return Ok(());
+        let mut added = Added::new(store.records.as_fd());
+        let written = (lines.try_for_each(|line| added.line(&line))).and_then(|()| added.flush());
+        if let Err(error) = written {
+            // A record is a whole line or none, so the next one starts on a
+            // line of its own.
+            let _ = sys::ftruncate(store.records.as_fd(), store.recorded.get());
+            return Err(errno(error));
         }
-        // A record is a whole line or none, so the next one starts on a line
-        // of its own.
-        let _ = sys::ftruncate(store.records.as_fd(), store.recorded.get());
-        Err(written.map_or_else(errno, |_| libc::EIO))
+        store.recorded.set(store.recorded.get() + added.len);
+        Ok(())
     }
 
     /// Records `lines`, what a move changes, before the move: as one group
     /// in the store that holds `path`, after a `MOVE` record of the copy
     /// with inode `ino` moving to `path` in the tree. Returns how long the
     /// records were before, for [`Cow::take_back`].
-    fn record_move(&self, path: &[u8], ino: u64, lines: &[Vec<u8>]) -> Result<u64, i32> {
+    fn record_move(
+        &self,
+        path: &[u8],
+        ino: u64,
+        lines: impl Iterator<Item = Vec<u8>> + Clone,
+    ) -> Result<u64, i32> {
         let before = self.store(path).recorded.get();
-        let mut group = b"MOVE".to_vec();
-        quote(&mut group, path);
-        group.extend(format!(" {ino} {}", lines.len()).bytes());
-        for line in lines {
-            group.push(b'\n');
-            group.extend(line);
-        }
-        self.record(path, group)?;
+        let mut head = b"MOVE".to_vec();
+        quote(&mut head, path);
+        // Counted on a pass of their own, because together they can be far
+        // larger than what the share keeps.
+        head.extend(format!(" {ino} {}", lines.clone().count()).bytes());
+        self.record_all(path, std::iter::once(head).chain(lines))?;
         step();
         Ok(before)
     }
@@ -2810,22 +2937,25 @@ impl Cow {
 
     /// The records that put what the share has at `path` and beneath it at
     /// `to`, where `entry` takes the place of the one at `path`.
-    fn moved_lines(&self, path: &[u8], to: &[u8], entry: &Entry) -> Vec<Vec<u8>> {
-        let there = |key: &[u8]| [to, &key[path.len()..]].concat();
-        let mut lines = vec![line(to, entry)];
-        for (key, entry) in self.moving(path) {
-            lines.push(line(&there(&key), entry));
-        }
-        for (key, held) in self.xattrs.tree(path) {
-            let set =
-                |(name, value): (&Vec<u8>, &Vec<u8>)| xattr_line(&there(&key), name, Some(value));
-            lines.extend(held.iter().map(set));
-        }
-        lines
+    fn moved_lines<'a>(
+        &'a self,
+        path: &'a [u8],
+        to: &'a [u8],
+        entry: &Entry,
+    ) -> impl Iterator<Item = Vec<u8>> + Clone + use<'a> {
+        let there = move |key: &[u8]| [to, &key[path.len()..]].concat();
+        let entries = (self.moving(path)).map(move |(key, entry)| line(&there(&key), entry));
+        let xattrs = self.xattrs.tree(path).flat_map(move |(key, held)| {
+            let key = there(&key);
+            (held.iter()).map(move |(name, value)| xattr_line(&key, name, Some(value)))
+        });
+        std::iter::once(line(to, entry))
+            .chain(entries)
+            .chain(xattrs)
     }
 
     /// Each entry beneath `path` that a move of `path` moves.
-    fn moving(&self, path: &[u8]) -> impl Iterator<Item = (Vec<u8>, &Entry)> {
+    fn moving(&self, path: &[u8]) -> impl Iterator<Item = (Vec<u8>, &Entry)> + Clone {
         (self.entries.beneath(path)).filter(|(_, entry)| **entry != Entry::Deleted)
     }
 
@@ -3021,30 +3151,23 @@ impl Cow {
         if let Entry::Dir { opaque, .. } = &mut entry {
             *opaque = self.open_lower(&into, PATH_FLAGS).is_ok();
         }
-        let mut lines = Vec::new();
-        let mut based = Vec::new();
-        for (path, _) in self.moving(&from) {
+        let bases = self.moving(&from).filter_map(|(path, _)| {
             let path = [&into[..], &path[from.len()..]].concat();
-            if let Some(line) = self.base_record(&path, None) {
-                lines.push(line);
-                based.push(path);
-            }
-        }
-        if target.is_some() || self.entries.beneath(&into).next().is_some() {
-            // Read in order, the records drop what was there first.
-            lines.push(line(&into, &Entry::Deleted));
-        }
-        lines.extend(self.moved_lines(&from, &into, &entry));
+            self.base_record(&path, None)
+        });
+        // Read in order, the records drop what was there first.
+        let dropped = (target.is_some() || self.entries.beneath(&into).next().is_some())
+            .then(|| line(&into, &Entry::Deleted));
         // What the old name is after the move.
         let mut left = vec![line(&from, &Entry::Deleted)];
         if whiteout {
             left.push(line(&from, &WHITEOUT));
         }
         let together = self.together(&from, &into);
-        if together {
-            lines.append(&mut left);
-        }
-        let recorded = self.record_move(&into, self.inode_upper(&from)?, &lines)?;
+        let lines = (bases.chain(dropped))
+            .chain(self.moved_lines(&from, &into, &entry))
+            .chain(left.iter().filter(|_| together).cloned());
+        let recorded = self.record_move(&into, self.inode_upper(&from)?, lines)?;
         // A directory there is empty, as the guest sees it, so it is empty in
         // the tree, and the rename replaces it, or fails and leaves it.
         let renamed = self.sync_move(&from, &into).and_then(|()| {
@@ -3062,14 +3185,16 @@ impl Cow {
         self.entries.insert(&into, entry);
         let old = if whiteout { WHITEOUT } else { Entry::Deleted };
         self.entries.insert(&from, old);
-        for path in &based {
-            self.based.insert(path, ());
+        if !self.kept() {
+            for (path, _) in self.entries.beneath(&into) {
+                self.based.insert(&path, ());
+            }
         }
         self.sync_moved(&[&into])?;
         self.record_moved(&into)?;
         if !together {
             // The other store holds it no more.
-            self.record(&from, left.join(&b'\n'))?;
+            self.record_all(&from, left.into_iter())?;
             self.removed.insert(&from, false);
             step();
         }
@@ -3101,19 +3226,15 @@ impl Cow {
         let (into_dir, into_name) = self.upper_parent(into)?;
         // Each place takes what the other held, and its records drop what
         // was there first.
-        let mut groups: Vec<(_, _, Vec<_>)> = Vec::new();
-        for (at, to, entry) in &sides {
-            let mut lines = vec![line(to, &Entry::Deleted)];
-            lines.extend(self.moved_lines(at, to, entry));
-            match groups.first_mut() {
-                Some((_, _, first)) if self.together(from, into) => first.extend(lines),
-                _ => groups.push((*to, self.inode_upper(at)?, lines)),
-            }
-        }
+        let in_group = if self.together(from, into) { 2 } else { 1 };
         let mut recorded = Vec::new();
-        for (to, ino, lines) in &groups {
-            match self.record_move(to, *ino, lines) {
-                Ok(len) => recorded.push((*to, len)),
+        for group in sides.chunks(in_group) {
+            let (at, to, _) = group[0];
+            let lines = group.iter().flat_map(|(at, to, entry)| {
+                std::iter::once(line(to, &Entry::Deleted)).chain(self.moved_lines(at, to, entry))
+            });
+            match (self.inode_upper(at)).and_then(|ino| self.record_move(to, ino, lines)) {
+                Ok(len) => recorded.push((to, len)),
                 Err(error) => {
                     for (to, len) in recorded {
                         self.take_back(to, len);
@@ -3853,8 +3974,10 @@ mod tests {
             kept.entries.insert(&path, file());
         }
         let read = compared(|| {
-            let deleted = kept.read_line(b"DELETE \"a\"", &|_| true);
-            let (path, dropped) = deleted.unwrap().unwrap();
+            let change = kept.read_line(b"DELETE \"a\"", &|_| true);
+            let Some(Some(Change::Deleted(path, dropped))) = change else {
+                panic!("the record deletes nothing");
+            };
             assert_eq!(path, b"a");
             let dropped: Vec<_> = dropped.tree(b"").collect();
             assert_eq!(dropped, [(b"".to_vec(), &file()), (b"b".to_vec(), &file())]);

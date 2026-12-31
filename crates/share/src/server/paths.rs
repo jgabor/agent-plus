@@ -238,7 +238,7 @@ impl<T> Paths<T> {
 
     /// What is at `path`, then beneath it, each with its path, and a
     /// directory before what is in it.
-    pub(super) fn tree(&self, path: &[u8]) -> impl Iterator<Item = (Vec<u8>, &T)> {
+    pub(super) fn tree(&self, path: &[u8]) -> impl Iterator<Item = (Vec<u8>, &T)> + Clone {
         let mut path = path.to_vec();
         let mut found = self.find(&path);
         // How long the path of each directory on the way is, and what is left
@@ -275,9 +275,16 @@ impl<T> Paths<T> {
     }
 
     /// What is beneath `path`, as [`Paths::tree`] gives it.
-    pub(super) fn beneath(&self, path: &[u8]) -> impl Iterator<Item = (Vec<u8>, &T)> {
+    pub(super) fn beneath(&self, path: &[u8]) -> impl Iterator<Item = (Vec<u8>, &T)> + Clone {
         let len = path.len();
         self.tree(path).filter(move |(found, _)| found.len() > len)
+    }
+
+    /// What each name in the directory `path` has, by the name.
+    pub(super) fn within(&self, path: &[u8]) -> impl Iterator<Item = (&[u8], &T)> {
+        let dir = (self.find(path)).and_then(|named| self.dirs.get(&named.dir));
+        let names = dir.into_iter().flat_map(|dir| &dir.names);
+        names.filter_map(|(name, named)| Some((&name[..], named.value.as_ref()?)))
     }
 
     /// Takes what is at `path` and beneath it, each now at its path from

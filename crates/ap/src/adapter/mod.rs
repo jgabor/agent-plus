@@ -2670,6 +2670,7 @@ mod tests {
         let oc_vars = guest_env(&opencode, Some(Auth::Key), &[], None, false);
         assert!(has(&oc_vars, "OPENCODE_DISABLE_AUTOUPDATE"));
         assert!(has(&oc_vars, "OPENCODE_DISABLE_FREE_MODELS"));
+        assert!(has(&oc_vars, "OPENCODE_PTY_BIN"));
         assert!(has(&oc_vars, "ANTHROPIC_API_KEY"));
 
         let agy = settings(Harness::Antigravity, "1.5.30", Os::Minimal);

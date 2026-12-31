@@ -14,9 +14,24 @@ mkdir -p ap-only
 ln -s "$ap_bin" ap-only/ap
 ap_only_path="$PWD/ap-only"
 
+if stat -c '%n %i %s %y' . >/dev/null 2>&1; then
+  stat_kind=gnu
+elif stat -f '%N %i %z %Fm' . >/dev/null 2>&1; then
+  stat_kind=bsd
+else
+  echo "stat supports neither -c nor -f" >&2
+  exit 1
+fi
+
 snapshot() {
   if [ -d "$1" ]; then
-    find "$1" -exec stat -c '%n %i %s %y' {} + | sort
+    if [ "$stat_kind" = gnu ]; then
+      find "$1" -exec stat -c '%n %i %s %y' {} + >snapshot.tmp
+    else
+      find "$1" -exec stat -f '%N %i %z %Fm' {} + >snapshot.tmp
+    fi
+    LC_ALL=C sort snapshot.tmp
+    rm -f snapshot.tmp
   fi
 }
 

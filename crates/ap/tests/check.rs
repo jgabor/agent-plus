@@ -24,7 +24,7 @@ use common::{mkfifo, open_once_read, repo, stderr};
 // spec(ap check): `ap check [--strict] [dir]` checks the agent in `dir` in one pass, without building it, and changes nothing.
 // spec(ap check): **Format.** What `ap fmt --check` finds, printed as `ap fmt --check` prints it.
 // spec(ap check): **Lint.** What `ap lint` finds.
-// spec(ap check): `ap check` runs every part, whatever an earlier part found, unless the Agentfile is missing or `ap fmt` can't read it.
+// spec(ap check): `ap check` runs every part, whatever an earlier part found, unless the Agentfile is missing or past the size that `ap lint` reads, or `ap fmt` can't read it.
 // spec(ap check): Except as this section says, `ap check` does as [ap lint](#ap-lint) does: what it reads and can't read, how it prints and orders what a part finds, when it exits 1, and what `dir`, `--strict`, and a missing or unreadable Agentfile do.
 // spec(ap check): The format part's finding is an error.
 #[test]
@@ -292,7 +292,7 @@ fn each_finding_and_not_checked_warning_is_printed_once_in_its_first_part() {
 }
 
 // spec(ap check): Except as this section says, `ap check` does as [ap lint](#ap-lint) does: what it reads and can't read, how it prints and orders what a part finds, when it exits 1, and what `dir`, `--strict`, and a missing or unreadable Agentfile do.
-// spec(ap check): `ap check` runs every part, whatever an earlier part found, unless the Agentfile is missing or `ap fmt` can't read it.
+// spec(ap check): `ap check` runs every part, whatever an earlier part found, unless the Agentfile is missing or past the size that `ap lint` reads, or `ap fmt` can't read it.
 #[test]
 fn missing_or_broken_agentfile_gets_what_fmt_prints_and_runs_nothing_else() {
     let scratch = Scratch::new("broken");
@@ -601,6 +601,7 @@ fn every_part_uses_one_reading_of_the_approval() {
 }
 
 // spec(ap check): A file past the size that `ap lint` reads gets what `ap lint` gives it, and no contract finding, except `ap build`'s warning of a skill that the harness never loads because its `SKILL.md` is too long.
+// spec(ap check): `ap check` runs every part, whatever an earlier part found, unless the Agentfile is missing or past the size that `ap lint` reads, or `ap fmt` can't read it.
 #[test]
 fn files_past_the_size_get_lint_findings_and_no_contract_finding() {
     let scratch = Scratch::new("past");

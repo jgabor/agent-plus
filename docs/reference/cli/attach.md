@@ -52,10 +52,12 @@ For an interactive run:
 - When `ap attach` ends, your terminal leaves the alternate screen, shows
   its cursor, and turns off mouse and focus reports, bracketed paste, and
   the application cursor keys and keypad. It also turns off the
-  harness's keyboard protocol, insert mode, and reverse screen, and resets
-  the text's color and style, the scroll region, and the cursor's shape. If
-  the harness changed your terminal's palette or default colors, they go
-  back to the ones in your terminal's settings.
+  harness's keyboard protocol, insert mode, reverse screen, and reports of
+  a color scheme, and resets the text's color and style, the scroll region,
+  and the cursor's shape. If the harness changed your terminal's palette or
+  default colors, they go back to the ones in your terminal's settings. If
+  it changed alternate scroll or the tab stops, those are put back too, with
+  a tab stop every 8 columns.
 
 Ending `ap attach` in any way, such as by closing its terminal, leaves the
 run running.

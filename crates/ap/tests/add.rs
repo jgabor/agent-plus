@@ -359,19 +359,18 @@ fn a_file_past_what_a_layer_holds_is_read_again_and_must_be_the_same() {
     assert!(error.ends_with("it changed while it was read"), "{error}");
 }
 
-/// The size that the kernel gives for a file in `/proc` says nothing of what
-/// it holds, and `/proc/self/pagemap` holds hundreds of GiB.
+/// The size that the kernel gives for a file in `/proc` is 0, whatever it
+/// holds, and `/proc/self/pagemap` holds hundreds of GiB. The kernel can
+/// refuse the read of one byte that tells, and that is an error too.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_file_longer_than_its_size_is_not_read_to_its_end() {
     let s = Scratch::new("pagemap");
-    let read = Layer::read(
-        &add("/proc/self/pagemap", None),
-        &s.host("/proc/self/pagemap"),
-        "/opt/pagemap",
-    );
+    let host = s.host("/proc/self/pagemap");
+    let read = Layer::read(&add("/proc/self/pagemap", None), &host, "/opt/pagemap");
     let error = error(read);
-    assert!(error.ends_with("it changed while it was read"), "{error}");
+    let path = format!("{}: ", host.path().display());
+    assert!(error.starts_with(&path), "{error}");
 }
 
 // spec(ADD): A file of 4 GiB or more is an error.

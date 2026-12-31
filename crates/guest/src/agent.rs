@@ -3871,6 +3871,7 @@ mod tests {
         assert_eq!(ended.unwrap_err().kind(), io::ErrorKind::BrokenPipe);
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_program_with_input_reads_what_the_host_sends_until_it_ends() {
         // The host stays until the command has ended.

@@ -138,10 +138,11 @@ struct Changed {
     /// Whether the harness has changed alternate scroll.
     scroll: bool,
     /// Whether what [`SAVE_SCROLL`] saved may be gone, because the harness has
-    /// saved its own since, or because VTE drops it at a full reset.
+    /// saved its own since, or because VTE drops it once it is restored, and at
+    /// a full reset.
     scroll_lost: bool,
-    /// Whether the harness has put yours back itself, which VTE forgets then,
-    /// and which a terminal that can't save a mode ignores.
+    /// Whether the harness has put yours back itself, and not changed it since.
+    /// A terminal that can't save a mode has ignored that.
     scroll_restored: bool,
     /// Whether the harness has set or cleared a tab stop.
     tabs: bool,
@@ -180,7 +181,9 @@ impl Perform for Changed {
                 self.scroll_lost = self.scroll && !self.scroll_restored;
             }
             (b"?", 'r') if params.iter().any(|mode| mode == [1007]) => {
-                (self.scroll, self.scroll_restored) = (true, !self.scroll_lost);
+                self.scroll |= self.scroll_lost;
+                self.scroll_restored = !self.scroll_lost;
+                self.scroll_lost = true;
             }
             // Clears tab stops, or changes them as its parameter says.
             (b"", 'g') | (b"" | b"?", 'W') => self.change_tabs(),
@@ -466,7 +469,7 @@ fn put_back(shown: Option<&Shown>) {
             back.extend(SAVE_SCROLL);
         }
         back.extend(SCROLL_ON);
-        if !changed.scroll_lost {
+        if changed.scroll_restored || !changed.scroll_lost {
             back.extend(RESTORE_SCROLL);
         }
     }

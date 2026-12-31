@@ -198,7 +198,7 @@ fn ap_attach_hangs_up_and_exits_with_141_once_the_reader_of_its_output_goes_away
 // spec(ap attach): When `ap attach` to an interactive run ends, your terminal also leaves insert mode and reverse screen, and turns off a kitty keyboard protocol that the harness left on for an alternate screen it is no longer on.
 // spec(ap attach): If the harness changed the palette, or the default text, background, or cursor color, each one it changed goes back to the one in your terminal's own settings, and the others stay as they are.
 // spec(ap attach): When `ap attach` to an interactive run ends, your terminal also turns off reports of a color scheme.
-// spec(ap attach): If the harness changed alternate scroll, it goes back to what it was, or on if your terminal hasn't kept that.
+// spec(ap attach): If the harness changed alternate scroll, it goes back to what it was, or on if your terminal may have lost that.
 // spec(ap attach): If the harness set or cleared a tab stop, your terminal has one every 8 columns again.
 #[cfg(target_os = "linux")]
 #[test]
@@ -237,11 +237,14 @@ fn ap_attach_puts_a_terminal_back_and_adds_nothing_to_a_pipe() {
     // This terminal saves alternate scroll before the harness can change it.
     let scroll = "\x1b[?1007h\x1b[3;3Htext";
     let scroll_back = "\x1b[?1007h\x1b[?1007r";
-    // The harness puts it back itself, which Alacritty ignores and VTE does
-    // only once, or it saves its own over yours.
+    // The harness puts it back itself, which Alacritty ignores, and VTE does
+    // only once for each time it is saved. Or it saves its own over yours.
     let scroll_restored = "\x1b[?1007s\x1b[?1007l\x1b[?1007r\x1b[3;3Htext";
     let scroll_saved = "\x1b[?1007s\x1b[?1007h\x1b[?1007r";
     let scroll_again = "\x1b[?1007s\x1b[?1007l\x1b[?1007r\x1b[?1007s\x1b[?1007l\x1b[3;3Htext";
+    let scroll_dropped = "\x1b[?1007s\x1b[?1007l\x1b[?1007r\x1b[?1007l\x1b[3;3Htext";
+    let scroll_twice = "\x1b[?1007l\x1b[?1007r\x1b[?1007r\x1b[3;3Htext";
+    let scroll_kept = "\x1b[?1007r\x1b[3;3Htext";
     let scroll_lost = "\x1b[?1007l\x1b[?1007s\x1b[?1007h\x1b[3;3Htext";
     // A full reset puts it back, and some terminals forget what they saved.
     let scroll_reset = "\x1b[?1007l\x1bc\x1b[3;3Htext";
@@ -292,6 +295,9 @@ fn ap_attach_puts_a_terminal_back_and_adds_nothing_to_a_pipe() {
         (scroll, "", "", scroll_back, (2, 6)),
         (scroll_restored, "", "", scroll_saved, (2, 6)),
         (scroll_again, "", "", scroll_back, (2, 6)),
+        (scroll_dropped, "", "", "\x1b[?1007h", (2, 6)),
+        (scroll_twice, "", "", "\x1b[?1007h", (2, 6)),
+        (scroll_kept, "", "", "", (2, 6)),
         (scroll_lost, "", "", "\x1b[?1007h", (2, 6)),
         (scroll_reset, "", "", "", (2, 6)),
         (reset_scroll, "", "", "\x1b[?1007h", (2, 6)),

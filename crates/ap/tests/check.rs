@@ -606,13 +606,17 @@ fn every_part_uses_one_reading_of_the_approval() {
 fn files_past_the_size_get_lint_findings_and_no_contract_finding() {
     let scratch = Scratch::new("past");
 
-    // 1. An oversized Agentfile (unformatted and with a contract error) gets
-    // what `ap lint` gives it, and neither format nor contract findings.
+    // 1. An oversized Agentfile, in which each part would find something, gets
+    // what `ap lint` gives it, and no part runs.
     scratch.write(&[
         (
             "Agentfile",
-            &padded("agent claude\nREPO ./code\n".to_string(), MAX_FILE + 1),
+            &padded(
+                "agent claude\nSYSTEM ./system.md\nREPO ./code\n".to_string(),
+                MAX_FILE + 1,
+            ),
         ),
+        ("system.md", &numbered("Line", 201)),
         ("code/README.md", "code\n"),
     ]);
     let lint = scratch.ap(&["lint"]);

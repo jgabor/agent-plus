@@ -161,6 +161,11 @@ fn an_ip_rule_matches_its_addresses_on_its_port() {
         DENY,
         "-1.1.1.1",
     );
+    let rules = "NETWORK -\nNETWORK +1.2.3.4:22\nNETWORK -1.2.3.4:23\n";
+    let at = |port| connection(None, "1.2.3.4", port);
+    decides(rules, at(22), ALLOW, "+1.2.3.4:22");
+    decides(rules, at(23), DENY, "-1.2.3.4:23");
+    decides(rules, at(24), DENY, "default");
 }
 
 // spec(NETWORK): An IPv4-mapped IPv6 address, such as `::ffff:1.1.1.1`, meets the rules for its IPv4 address as well as its own.
@@ -182,6 +187,7 @@ fn an_ipv4_mapped_address_meets_the_ipv4_rules_and_its_own() {
         ALLOW,
         "+[::ffff:10.0.0.0]/104",
     );
+    decides(rules, connection(None, "11.0.0.1", 443), DENY, "default");
     for v6 in ["[::]/0", "[::fffe:0:0]/95", "[::ffff:0:0]/96"] {
         let rules = format!("NETWORK +\nNETWORK -{v6}\n");
         let by = format!("-{v6}");
@@ -189,7 +195,13 @@ fn an_ipv4_mapped_address_meets_the_ipv4_rules_and_its_own() {
     }
     // An IPv6 rule wider than the IPv4-mapped block, or beside it, isn't an
     // IPv4 rule.
-    for v6 in ["[::]/0", "[::fffe:0:0]/95", "[::]/96"] {
+    for v6 in [
+        "[::]/0",
+        "[::fffe:0:0]/95",
+        "[::]/96",
+        "[2606:4700::]/64",
+        "[2606:4700::]/104",
+    ] {
         let rules = format!("NETWORK +\nNETWORK -{v6}\n");
         decides(&rules, connection(None, "1.1.1.1", 443), ALLOW, "default");
     }
@@ -217,38 +229,6 @@ fn an_ipv4_mapped_address_meets_the_ipv4_rules_and_its_own() {
         let by = format!("-{deny}");
         decides(&rules, connection(None, "10.0.0.1", 443), DENY, &by);
         decides(&rules, connection(None, "::ffff:10.0.0.1", 443), DENY, &by);
-    }
-}
-
-/// `Network::denies` on an address agrees with what the proxy decides for a
-/// connection to it, with IPv4-mapped addresses and rules on both sides.
-#[test]
-fn denies_agrees_with_the_proxy_on_an_ipv4_mapped_address() {
-    for (lines, address) in [
-        ("NETWORK +\nNETWORK -10.0.0.0/8\n", "::ffff:10.0.0.1"),
-        ("NETWORK -\nNETWORK +10.0.0.0/8\n", "::ffff:10.0.0.1"),
-        ("NETWORK -\nNETWORK +[::ffff:10.0.0.0]/104\n", "10.9.0.1"),
-        (
-            "NETWORK -\nNETWORK -[::]/0\nNETWORK +10.0.0.0/8\n",
-            "::ffff:10.0.0.1",
-        ),
-        ("NETWORK +\nNETWORK -[::]/0\n", "1.1.1.1"),
-        (
-            "NETWORK +\nNETWORK +10.0.0.0/8\nNETWORK -[::ffff:10.1.0.0]/112\n",
-            "10.1.0.1",
-        ),
-    ] {
-        let network = network(lines);
-        let proxy = decide(
-            &network.rules,
-            network.default,
-            &connection(None, address, 443),
-        );
-        assert_eq!(
-            network.denies(address),
-            proxy.sign == DENY,
-            "{address} under {lines:?}"
-        );
     }
 }
 

@@ -1378,7 +1378,11 @@ pub fn directory(root: &Path) -> Result<PathBuf, Problem> {
 /// temporary file.
 pub fn replace(directory: &Path, name: &str, text: &str) -> io::Result<()> {
     let new = directory.join(format!("{name}.{}", process::id()));
-    fs::write(&new, text).and_then(|()| fs::rename(&new, directory.join(name)))
+    let replaced = fs::write(&new, text).and_then(|()| fs::rename(&new, directory.join(name)));
+    if replaced.is_err() {
+        let _ = fs::remove_file(&new);
+    }
+    replaced
 }
 
 /// The record of the places, beside them: a line of JSON as a run takes a

@@ -1080,6 +1080,82 @@ fn half_open_connections_and_held_syns_stay_within_their_limit() {
     }
 }
 
+/// Opens the connection of `syn` on `stack`, which knows the guest's MAC
+/// address, as a guest that finishes the handshake does.
+fn open(stack: &mut Stack, syn: &[u8], now: Instant) -> Connection {
+    stack.receive(syn, now, allow);
+    let answer = stack.transmit().expect("the stack answers the SYN");
+    let number = TcpPacket::new_checked(&answer[14 + 20..])
+        .unwrap()
+        .seq_number();
+    let ack = edited(syn, false, |transport| {
+        let mut tcp = TcpPacket::new_unchecked(transport);
+        tcp.set_syn(false);
+        tcp.set_ack(true);
+        tcp.set_seq_number(tcp.seq_number() + 1);
+        tcp.set_ack_number(number + 1);
+    });
+    stack.receive(&ack, now, allow);
+    stack.accept().expect("the stack accepted the connection")
+}
+
+// spec(NETWORK): The guest can have at most 2,048 TCP connections at once, with those counted, and a SYN past that is dropped unanswered too until one of them closes.
+#[test]
+fn open_connections_stay_within_their_limit() {
+    let to = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(203, 0, 113, 7)), 443);
+    let syn = syn_frame(to);
+    let from = |port| with_ports(&syn, port, 443);
+    let now = Instant::now();
+    let mut stack = stack();
+    let mut guest = Guest::new();
+    let earlier = guest.connect(to, 49152);
+    let exchange = |guest: &mut Guest, stack: &mut Stack| {
+        exchange_by(guest, stack, now, || now, allow, |frame| frame);
+    };
+    exchange(&mut guest, &mut stack);
+    let first = stack.accept().unwrap();
+    // A UDP port isn't a connection.
+    stack.receive(&datagram_frame(to), now, allow);
+    let last = (1..2047)
+        .map(|port| open(&mut stack, &from(port), now))
+        .last()
+        .unwrap();
+    // A connection the caller holds is one too.
+    let mut held = Vec::new();
+    stack.receive_holding(&from(2047), now, |flow| {
+        held.push(*flow);
+        Verdict::Hold
+    });
+    assert_eq!(held.len(), 1);
+    let dropped = |stack: &mut Stack| {
+        stack.receive(&from(2048), now, |flow| panic!("asked about {flow:?}"));
+        assert!(stack.transmit().is_none(), "the stack answered");
+    };
+    dropped(&mut stack);
+    stack.release(held[0], true, now);
+    assert!(stack.transmit().is_some(), "the stack answers the SYN");
+    dropped(&mut stack);
+    // An earlier connection still carries bytes both ways.
+    let socket = guest.sockets.get_mut::<tcp::Socket>(earlier);
+    socket.send_slice(b"ping").unwrap();
+    exchange(&mut guest, &mut stack);
+    let mut read = [0; 8];
+    assert_eq!(stack.recv(first.id, &mut read), 4);
+    assert_eq!(&read[..4], b"ping");
+    assert_eq!(stack.send(first.id, b"pong"), 4);
+    exchange(&mut guest, &mut stack);
+    let socket = guest.sockets.get_mut::<tcp::Socket>(earlier);
+    assert_eq!(socket.recv_slice(&mut read), Ok(4));
+    assert_eq!(&read[..4], b"pong");
+    // Once one closes, the guest's next copy of the SYN opens its own.
+    stack.abort(last.id);
+    stack.forget(last.id);
+    dropped(&mut stack);
+    stack.poll(now);
+    while stack.transmit().is_some() {}
+    open(&mut stack, &from(2048), now);
+}
+
 // spec(NETWORK): The guest can send UDP to at most 32 destination ports at once, and a datagram to another port is dropped.
 #[test]
 fn udp_ports_stay_within_their_limit() {

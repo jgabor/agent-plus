@@ -1382,6 +1382,17 @@ fn antigravity_lists_a_translated_plugin_as_its_own_import_does() {
         &tools.join(".mcp.json"),
         r#"{"mcpServers": {"jot": {"command": "${CLAUDE_PLUGIN_ROOT}/server.sh"}}}"#,
     );
+    // What the plugin keeps in the folders that Antigravity reads.
+    for path in [
+        "skills/shared/guide.md",
+        "skills/shared/deep/SKILL.md",
+        "agents/more/notes.txt",
+        "rules/style.md",
+        "rules/deep/AGENTS.md",
+    ] {
+        let text = "---\nname: kept-file\ndescription: A kept file.\n---\nA kept file.\n";
+        write(&tools.join(path), text);
+    }
     script(&tools.join("server.sh"));
     script(&tools.join("stop.sh"));
 
@@ -1503,10 +1514,10 @@ fn antigravity_lists_a_translated_plugin_as_its_own_import_does() {
 
     // Of what the `SessionStart` hooks wrote, only the answer in Antigravity's
     // own form reached the model. That hook waits in its VM for the other two
-    // to run.
+    // to run. No file that the plugin only keeps did either.
     let reached = |context: &str| seen.iter().any(|request| request.contains(context));
     assert!(reached("Injected context."), "{seen:?}");
-    for context in ["Plain context.", "Added context."] {
+    for context in ["Plain context.", "Added context.", "A kept file."] {
         assert!(!reached(context), "{context} {seen:?}");
     }
 

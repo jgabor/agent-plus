@@ -444,6 +444,138 @@ fn a_claude_code_plugin_s_texts_name_its_own_files_by_path_under_antigravity() {
     );
 }
 
+// spec(PLUGIN under Antigravity): In a plugin rendered for Antigravity, `skills/`, `agents/`, and `rules/` keep each file that Antigravity reads no component from, such as `skills/shared/guide.md` or `rules/style.md`, so a text that names one by its path still finds it.
+// spec(PLUGIN under Antigravity): `ap` takes out only each `SKILL.md`, in any case, in `skills/` and directly in its folders, each Markdown file directly in `agents/`, each `agent.md`, in any case, directly in a folder of `agents/`, and, directly in `rules/`, `AGENTS.md`, `GEMINI.md`, and each Markdown file whose front matter has a `trigger`.
+// spec(PLUGIN under Antigravity): A symlink in place of one of those, or directly in one of the three folders, goes too.
+// spec(PLUGIN under Antigravity): The files of a skill that moves, such as from `skills/group/a/` to `skills/a/`, also stay where they were.
+#[test]
+fn a_plugin_keeps_what_antigravity_reads_no_component_from() {
+    let scratch = Scratch::new("plugin-files-to-antigravity");
+    let dir = scratch.project(
+        "notes",
+        "AGENT antigravity:1.5.30\nOS minimal\nPLUGIN ./tools\nPLUGIN ./linked\n",
+    );
+    let write = |plugin: &str, files: &[(&str, &str)]| {
+        for (path, text) in files {
+            let path = dir.join(plugin).join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        }
+    };
+    let link = |target: &str, at: &str| symlink(target, dir.join(at)).unwrap();
+    let skill = |name: &str| {
+        format!(
+            "---\nname: {name}\ndescription: Does {name}.\n---\n\n\
+             Read ${{CLAUDE_PLUGIN_ROOT}}/skills/shared/guide.md, or ../shared/guide.md.\n"
+        )
+    };
+    let agent = |name: &str| format!("---\nname: {name}\ndescription: Does {name}.\n---\n\nGo.\n");
+    let always = "---\ntrigger: always_on\n---\nBe brief.\n";
+    let manifest = r#"{"name": "tools", "skills": ["./skills/group/a", "./skills/b/b"]}"#;
+    write(
+        "tools",
+        &[
+            (".claude-plugin/plugin.json", manifest),
+            ("elsewhere/SKILL.md", &skill("linked")),
+            ("skills/lint/SKILL.md", &skill("lint")),
+            ("skills/shared/guide.md", "Guide.\n"),
+            ("skills/index.md", "Index.\n"),
+            // The skill moves, and what is beside it stays.
+            ("skills/group/a/SKILL.md", &skill("a")),
+            ("skills/group/a/ref.md", "Ref.\n"),
+            // It moves to the folder that it is in.
+            ("skills/b/b/SKILL.md", &skill("b")),
+            ("skills/b/more.md", "More.\n"),
+            // Antigravity reads this one, and Claude Code doesn't.
+            ("skills/unread/skill.md", &skill("unread")),
+            ("skills/unread/more.md", "More.\n"),
+            ("agents/helper.md", &agent("helper")),
+            ("agents/config.sh", "true\n"),
+            ("agents/review/audit.md", &agent("audit")),
+            ("agents/review/agent.md", &agent("boss")),
+            ("rules/style.md", "# Style\n\n---\ntrigger: none\n---\n"),
+            ("rules/paths.md", "---\npaths: src\n---\nPull no trigger.\n"),
+            ("rules/deep/AGENTS.md", always),
+            ("rules/AGENTS.md", "Be brief.\n"),
+            ("rules/GEMINI.md", "Be brief.\n"),
+            ("rules/always.md", always),
+            // Antigravity finds the front matter in each of these too.
+            (
+                "rules/flow.md",
+                "\u{feff}---\r\n{\"trigger\": always_on}\r\n---\r\nGo.\r\n",
+            ),
+            ("rules/late.md", "\n --- \ntrigger : always_on\n---\nGo.\n"),
+        ],
+    );
+    link("guide.md", "tools/skills/shared/link.md");
+    link("../elsewhere", "tools/skills/linked");
+    link("../shared/guide.md", "tools/skills/unread/SKILL.md");
+    link("../elsewhere/SKILL.md", "tools/agents/linked.md");
+    link("always.md", "tools/rules/linked.md");
+    write(
+        "linked",
+        &[
+            (".claude-plugin/plugin.json", r#"{"name": "linked"}"#),
+            ("skills/fmt/SKILL.md", &skill("fmt")),
+            ("elsewhere/AGENTS.md", "Be brief.\n"),
+        ],
+    );
+    link("elsewhere", "linked/rules");
+
+    scratch.build(&dir, &[]);
+    let files = |plugin: &str| {
+        let at = format!("{ANTIGRAVITY_PLUGINS}/{plugin}");
+        plugin_files(&scratch, "notes", &format!("PLUGIN ./{plugin}"), &at)
+    };
+    let found = files("tools");
+    let paths: Vec<&str> = found.keys().map(String::as_str).collect();
+    assert_eq!(
+        paths,
+        [
+            ".antigravity-plugin/plugin.json",
+            ".claude-plugin/plugin.json",
+            "agents/agent.md",
+            "agents/audit.md",
+            "agents/config.sh",
+            "agents/helper.md",
+            "agents/review/audit.md",
+            "elsewhere/SKILL.md",
+            "rules/deep/AGENTS.md",
+            "rules/paths.md",
+            "rules/style.md",
+            "skills/a/SKILL.md",
+            "skills/a/ref.md",
+            "skills/b/SKILL.md",
+            "skills/b/b/SKILL.md",
+            "skills/b/more.md",
+            "skills/group/a/SKILL.md",
+            "skills/group/a/ref.md",
+            "skills/index.md",
+            "skills/lint/SKILL.md",
+            "skills/shared/guide.md",
+            "skills/shared/link.md",
+            "skills/unread/more.md",
+        ]
+    );
+    let named = format!("Read {ANTIGRAVITY_PLUGINS}/tools/skills/shared/guide.md, or ../shared/");
+    for skill in ["a", "b", "lint"] {
+        let text = file_text(&found, &format!("skills/{skill}/SKILL.md"));
+        assert!(text.contains(&named), "{text}");
+    }
+    assert_eq!(file_text(&found, "skills/shared/guide.md"), "Guide.\n");
+    let found = files("linked");
+    let paths: Vec<&str> = found.keys().map(String::as_str).collect();
+    assert_eq!(
+        paths,
+        [
+            ".antigravity-plugin/plugin.json",
+            ".claude-plugin/plugin.json",
+            "elsewhere/AGENTS.md",
+            "skills/fmt/SKILL.md",
+        ]
+    );
+}
+
 // spec(PLUGIN under Antigravity): Under `AGENT antigravity`, two plugins that each have a subagent of one name, even in different folders, are an error, because Antigravity shows a subagent by its own name, without its plugin or its folder.
 // spec(PLUGIN under Antigravity): A subagent that `ap` leaves out, or whose name Antigravity keeps for one of its own, doesn't count.
 #[test]

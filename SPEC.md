@@ -4209,8 +4209,10 @@ address that a name resolves to as one of them.
   2,048 TCP connections at once, with those counted, and a SYN past that is
   dropped unanswered too until one of them closes. The guest can send UDP to
   at most 32 destination ports at once, and a datagram to another port is
-  dropped. The guest's connections and UDP flows together can outnumber your
-  host's soft limit on open files.
+  dropped. The guest can have at most 2,048 UDP flows at once, and one more
+  closes the flow that has gone longest without a datagram either way. The
+  guest's connections and UDP flows together can outnumber your host's soft
+  limit on open files.
   <!-- waived: label -->
 - **Limits.**
   - Under `NETWORK +`, a deny rule for a name is best effort: a client that

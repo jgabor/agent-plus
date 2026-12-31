@@ -1926,8 +1926,8 @@ impl Clock {
     }
 }
 
-/// A guest's UDP socket on `port`, and a destination's on this host's
-/// loopback, which is where the guest sends.
+/// A guest's UDP socket, and a destination's on this host's loopback, which is
+/// where the guest sends.
 struct Flow {
     handle: SocketHandle,
     server: UdpSocket,
@@ -1938,9 +1938,14 @@ struct Flow {
 
 impl Flow {
     fn new(guest: &mut Guest, server: UdpSocket) -> Flow {
+        Flow::from_port(guest, server, 40000)
+    }
+
+    /// A flow from the guest's `port`.
+    fn from_port(guest: &mut Guest, server: UdpSocket, port: u16) -> Flow {
         let buffer = || udp::PacketBuffer::new(vec![udp::PacketMetadata::EMPTY; 4], vec![0; 4096]);
         let mut socket = udp::Socket::new(buffer(), buffer());
-        socket.bind(40000).unwrap();
+        socket.bind(port).unwrap();
         let handle = guest.sockets.add(socket);
         let to = SocketAddr::new(IpAddr::V4(guest.host), port_of(&server));
         Flow {
@@ -2045,6 +2050,59 @@ fn a_udp_flow_closes_after_60_seconds_with_no_datagram() {
     flow.from = None;
     flow.send(&mut guest, b"new");
     flow.replies(&mut guest, b"next");
+}
+
+// spec(NETWORK): The guest can have at most 2,048 UDP flows at once, and one more closes the flow that has gone longest without a datagram either way.
+#[test]
+fn a_udp_flow_past_the_limit_closes_the_one_idle_for_longest() {
+    // Nothing else in the namespace takes a port that a flow gave back.
+    if !inside("a_udp_flow_past_the_limit_closes_the_one_idle_for_longest") {
+        return;
+    }
+    share::raise_descriptor_limit();
+    let (server, other) = (udp_server(0), udp_server(0));
+    let port = port_of(&server);
+    let clock = Clock::new();
+    let read = clock.clone();
+    let rules = format!("NETWORK -\nNETWORK +{NAME}\n");
+    let mut guest = Guest::configured(&rules, Vec::new(), port, Vec::new(), move |proxy| {
+        proxy.clocked(move || read.now())
+    });
+
+    // The flow that opens first isn't the one idle for longest, because a
+    // reply comes on it. The one that is has a destination port of its own.
+    let rest = Flow::from_port(&mut guest, server.try_clone().unwrap(), 40002);
+    let mut first = Flow::new(&mut guest, server);
+    first.send(&mut guest, b"first");
+    clock.advance(Duration::from_secs(1));
+    let mut idle = Flow::from_port(&mut guest, other, 40001);
+    idle.send(&mut guest, b"idle");
+    clock.advance(Duration::from_secs(1));
+    first.replies(&mut guest, b"reply");
+    clock.advance(Duration::from_secs(1));
+
+    // The rest leave from one socket, which takes one port after another.
+    let open_from = |guest: &mut Guest, port: u16| {
+        let socket = guest.sockets.get_mut::<udp::Socket>(rest.handle);
+        socket.close();
+        socket.bind(port).unwrap();
+        rest.put(guest, b"more");
+        rest.arrived(guest).1
+    };
+    let mut flows = vec![first.from.unwrap(), idle.from.unwrap()];
+    flows.extend((2..2048).map(|flow| open_from(&mut guest, 40000 + flow)));
+    // A flow that is open holds its port.
+    let closed = |flows: &[SocketAddr]| -> Vec<SocketAddr> {
+        let free = |from: &&SocketAddr| UdpSocket::bind(from).is_ok();
+        flows.iter().filter(free).copied().collect()
+    };
+    assert_eq!(closed(&flows), []);
+
+    flows.push(open_from(&mut guest, 40000 + 2048));
+    assert_eq!(closed(&flows), [idle.from.unwrap()]);
+    // The stack still has a socket for the port that the others go to, and
+    // one for the connection that ends the test.
+    assert_eq!(guest.end(), 2);
 }
 
 /// The addresses that `example.com` may have, and the port of a connection

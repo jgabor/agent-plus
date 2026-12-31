@@ -75,7 +75,9 @@ impl Gitignore {
     /// including a `.gitignore` that is one. In a directory you can't list,
     /// it looks only in the directories at or above one of `changed`, paths
     /// relative to `root`, because someone who can search it can still reach
-    /// what it holds by name.
+    /// what it holds by name. A `.gitignore` you can't read fails this if
+    /// one of `changed` is beneath its directory. Otherwise nothing asks what
+    /// is ignored there, so this doesn't look any deeper.
     pub fn load<'a>(
         root: &Path,
         changed: impl Iterator<Item = &'a [u8]> + Clone,
@@ -100,27 +102,38 @@ impl Gitignore {
                 continue;
             };
             let here = Rc::new(fd);
+            let mut below = changed
+                .clone()
+                .filter_map(|path| path.strip_prefix(&dir[..]))
+                .filter(|path| !path.is_empty());
             if crate::add::stat_at(&here, c".gitignore")
                 .is_ok_and(|stat| is_kind(&stat, libc::S_IFREG))
             {
-                let mut file = open_at(
+                let mut content = Vec::new();
+                let read = open_at(
                     here.as_raw_fd(),
                     c".gitignore",
                     libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY,
-                )?;
-                let mut content = Vec::new();
-                file.read_to_end(&mut content)?;
-                ignore.push(dir.clone(), &content);
+                )
+                .and_then(|mut file| file.read_to_end(&mut content));
+                match read {
+                    Ok(_) => ignore.push(dir.clone(), &content),
+                    Err(error) if below.next().is_some() => {
+                        let mut file = Vec::new();
+                        crate::pending::quote(&mut file, &dir, b".gitignore");
+                        return Err(io::Error::other(format!(
+                            "can't read {}, which may name files the agent changed: {error}",
+                            String::from_utf8_lossy(&file)
+                        )));
+                    }
+                    Err(_) => continue,
+                }
             }
             let names = if readable {
                 directories(&here)?
             } else {
-                let below = changed
-                    .clone()
-                    .filter_map(|path| path.strip_prefix(&dir[..]));
                 let names: BTreeSet<Vec<u8>> = below
                     .filter_map(|path| path.split(|&b| b == b'/').next())
-                    .filter(|name| !name.is_empty())
                     .map(<[u8]>::to_vec)
                     .collect();
                 names

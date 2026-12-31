@@ -2782,7 +2782,7 @@ fn a_directory_you_can_t_list_doesn_t_stop_the_diff() {
 /// From #3251: another user can leave a `.gitignore` that you can't read.
 /// Nothing says which files it names, so a change beneath it fails the diff,
 /// and one beside its directory doesn't.
-// spec(SHARE): If you can't read a `.gitignore` file there, both go on without it when the agent changed nothing in its directory, at any depth, and otherwise fail and name it.
+// spec(SHARE): If you can't read one of your `.gitignore` files there, `ap diff` and `ap apply` go on without it when the agent changed nothing in its directory, at any depth, and otherwise fail and name it.
 #[test]
 fn a_gitignore_you_can_t_read_stops_only_a_diff_of_what_is_beneath_it() {
     let scratch = Scratch::new("unreadable-gitignore");

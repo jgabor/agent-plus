@@ -715,6 +715,7 @@ fn the_last_of_a_project_s_files_turns_a_server_on_or_off() {
         ([ON, OFF, "null"], "top", false),
         ([text, OFF, ON], "mid", true),
         (["5", OFF, ON], "mid", true),
+        ([r#"{"command": 5}"#, ON, ON], "mid", true),
     ] {
         for (above, entry) in ["top", "top/mid", "top/mid/sub"].into_iter().zip(entries) {
             let command = above.rsplit('/').next().unwrap();

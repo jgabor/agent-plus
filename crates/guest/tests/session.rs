@@ -1140,8 +1140,7 @@ fn a_project_plugin_s_server_starts_as_antigravity_starts_it() {
         ("my_kit_web", r#"{"serverUrl":"https://a.example/${PLUGIN_ROOT}"}"#),
         ("my_kit_", r#"{"command":"x","cwd":"/p/k","env":{"PLUGIN_ROOT":"/p/k"}}"#),
         ("my_kit_null", r#"{"command":"x","cwd":"/p/k","env":{"PLUGIN_ROOT":"/p/k"}}"#),
-        // Antigravity starts no server with one of these.
-        ("my_kit_odd", r#"{"command":"x","args":"a","cwd":5,"env":"A=1"}"#),
+        // Antigravity doesn't start `odd`.
     ]
     .map(|(name, server)| (name.to_owned(), server.to_owned()));
     assert_eq!(servers, expected);
@@ -1313,13 +1312,13 @@ fn a_file_with_comments_reads_as_antigravity_reads_it() {
     }
     // The project's servers go beside those of such a file.
     let config = b"{\"MCPSERVERS\": {\"notes\": {},}, // a\n}";
-    let with = session::with_servers(config, vec![("jot".to_owned(), Value::Null)]).unwrap();
+    let with =
+        session::with_servers(config, vec![("jot".to_owned(), Value::Object(Vec::new()))]).unwrap();
     assert_eq!(session::server_names(&with, None), ["notes", "jot"]);
 }
 
 // spec(MCP under Antigravity): In an Antigravity session, a key of an MCP file counts in any case, such as `Command`, and of a server or a key given twice, the last counts.
 // spec(MCP under Antigravity): Where both values of the key are objects, such as two of `mcpServers` or `env`, the members of both count.
-// spec(MCP under Antigravity): `ap` lists no server that has a key with values of two types, because Antigravity doesn't start it.
 #[test]
 fn a_repeated_key_and_one_in_another_case_count_as_antigravity_counts_them() {
     // What Antigravity 1.5.30 started for each server of a plugin in the
@@ -1355,6 +1354,28 @@ fn a_repeated_key_and_one_in_another_case_count_as_antigravity_counts_them() {
         ),
         (
             r#""type": "stdio", "command": 5, "command": "x""#,
+            NONE,
+            NONE,
+        ),
+        // Of a variable given twice, the last counts.
+        (
+            r#""type": "stdio", "command": "x", "env": {"A": "0", "A": "1"}, "Env": {"A": "2"}"#,
+            Some(("x", "/p/k", r#""A":"2","#)),
+            Some(("x", "/p/k", r#""A":"2","#)),
+        ),
+        // A value of the wrong type counts, whatever comes after it.
+        (
+            r#""type": "stdio", "command": "x", "cwd": 5, "cwd": null"#,
+            NONE,
+            NONE,
+        ),
+        (
+            r#""type": "stdio", "command": "x", "args": [5], "args": ["a"]"#,
+            NONE,
+            NONE,
+        ),
+        (
+            r#""type": "stdio", "command": "x", "env": {"A": 5, "A": "1"}"#,
             NONE,
             NONE,
         ),
@@ -1423,6 +1444,51 @@ fn a_repeated_key_and_one_in_another_case_count_as_antigravity_counts_them() {
     }
 }
 
+// spec(MCP under Antigravity): In an Antigravity session, `ap` lists no server of an `mcp_config.json` with a value of the wrong type in a key that Antigravity reads, such as a `command` that is a number, because Antigravity doesn't start it.
+#[test]
+fn a_server_with_a_value_of_the_wrong_type_is_not_listed() {
+    // Whether Antigravity 1.5.30 started a server with each of these beside its
+    // command.
+    for (member, starts) in [
+        (r#""COMMAND": 5"#, false),
+        (r#""args": {}"#, false),
+        (r#""args": [null]"#, true),
+        (r#""cwd": {}"#, false),
+        (r#""env": 5"#, false),
+        (r#""env": {"A": 5}"#, false),
+        (r#""env": {"A": null}"#, true),
+        (r#""url": {}"#, false),
+        (r#""serverUrl": {}"#, false),
+        (r#""headers": 5"#, false),
+        (r#""headers": {"A": 5}"#, false),
+        (r#""disabled": {}"#, false),
+        (r#""enabledTools": 5"#, false),
+        (r#""disabledTools": 5"#, false),
+        (r#""disabledTools": [5]"#, false),
+        (r#""disabledTools": [null]"#, true),
+        // It reads none of these.
+        (r#""type": {}"#, true),
+        (r#""httpUrl": {}"#, true),
+        (r#""timeout": {}"#, true),
+    ] {
+        let config = format!(
+            r#"{{"mcpServers": {{"odd": {{"command": "x", {member}}}, "null": null, "jot": {{}}}}}}"#
+        );
+        let names: &[&str] = if starts { &["odd", "jot"] } else { &["jot"] };
+        assert_eq!(
+            session::server_names(config.as_bytes(), None),
+            names,
+            "{member}"
+        );
+    }
+    // A repeated address counts as any key does.
+    let config =
+        br#"{"mcpServers": {"jot": {"url": "https://a.example", "URL": "https://b.example"}}}"#;
+    let servers = session::named_servers(config, None);
+    let url = servers[0].1.get("url").and_then(Value::as_str);
+    assert_eq!(url, Some("https://b.example"));
+}
+
 // spec(MCP under Antigravity): It lists none from one whose `$schema` is neither a string nor `null`, or is any Agent Plugins schema but that of an `mcp.json` in 1.0.0.
 #[test]
 fn antigravity_reads_an_mcp_json_of_the_plugin_s_agent_plugins_version() {
@@ -1432,6 +1498,7 @@ fn antigravity_reads_an_mcp_json_of_the_plugin_s_agent_plugins_version() {
         (String::new(), true),
         (r#""$schema": null,"#.to_owned(), true),
         (r#""$schema": 5,"#.to_owned(), false),
+        (r#""$schema": 5, "$schema": null,"#.to_owned(), false),
         (string(""), true),
         (string(SCHEMA), true),
         (string("https://example.com/mcp.json"), true),

@@ -2367,12 +2367,7 @@ pub fn add_project_servers(
     let taken = configured_servers(config);
     let mut added: Vec<(String, Vec<(String, Value)>)> = Vec::new();
     for (name, server) in as_agent(|| project_servers(config, directories))? {
-        // Antigravity 1.5.30 reads no entry that either of these passes over.
-        let disabled = match server.get("disabled") {
-            None | Some(Value::Null) => false,
-            Some(Value::Bool(disabled)) => *disabled,
-            Some(_) => continue,
-        };
+        let disabled = !session::server_offered(&server);
         let Value::Object(server) = server else {
             continue;
         };

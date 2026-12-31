@@ -100,14 +100,11 @@ pub fn named_servers(config: &[u8], plugin: Option<&str>) -> Vec<(String, Value)
     servers_in(config, plugin, Format::Antigravity)
 }
 
-/// [`named_servers`] of `config`, a file of `format`. Of two servers of the
-/// same name, Antigravity 1.5.30 reads only the last.
+/// [`named_servers`] of `config`, a file of `format`. Antigravity 1.5.30 reads
+/// no server that isn't an object, but reads the others in its file.
 fn servers_in(config: &[u8], plugin: Option<&str>, format: Format) -> Vec<(String, Value)> {
-    let Some(Value::Object(listed)) =
-        mcp_file(config, format).and_then(|config| config.get("mcpServers").cloned())
-    else {
-        return Vec::new();
-    };
+    let config = mcp_file(config, format);
+    let listed = config.as_ref().and_then(|config| config.get("mcpServers"));
     let keys: &[&str] = match format {
         Format::AgentPlugins => &["type", "command", "args", "env", "cwd", "url", "headers"],
         _ => &[
@@ -115,49 +112,40 @@ fn servers_in(config: &[u8], plugin: Option<&str>, format: Format) -> Vec<(Strin
             "args",
             "env",
             "cwd",
+            "url",
             "serverUrl",
             "headers",
             "disabled",
+            "enabledTools",
+            "disabledTools",
         ],
     };
-    let mut seen = BTreeSet::new();
-    let mut servers: Vec<_> = (listed.into_iter().rev())
-        .filter(|(name, _)| seen.insert(name.clone()))
+    (listed.and_then(Value::as_object).into_iter().flatten())
         .filter_map(|(name, server)| {
-            let server = match server {
-                Value::Object(members) => Value::Object(merged(members, keys, format)?),
-                other => other,
-            };
             let name = match plugin {
-                Some(plugin) => plugin_server(plugin, &name),
-                None => name,
+                Some(plugin) => plugin_server(plugin, name),
+                None => name.clone(),
             };
-            Some((name, server))
+            let members = server.as_object()?.to_vec();
+            Some((name, Value::Object(merged(members, keys, format)?)))
         })
-        .collect();
-    servers.reverse();
-    servers
+        .collect()
 }
 
 /// `config`, an MCP file of `format`, as Antigravity 1.5.30 reads it, or
 /// `None`, if it reads no server there. It ignores the `$schema` of an
-/// `mcp.json` that isn't an Agent Plugins one, but not one that isn't a string.
+/// `mcp.json` that isn't an Agent Plugins one.
 fn mcp_file(config: &[u8], format: Format) -> Option<Value> {
     let Value::Object(members) = read(config, format)? else {
         return None;
     };
-    let keys: &[&str] = match format {
-        Format::AgentPlugins => &["mcpServers", "$schema"],
-        _ => &["mcpServers"],
-    };
-    let config = Value::Object(merged(members, keys, format)?);
-    let reads = match config.get("$schema") {
-        _ if format != Format::AgentPlugins => true,
-        None | Some(Value::Null) => true,
-        Some(Value::String(schema)) => schema == mcp::SCHEMA || !schema.starts_with(AGENT_PLUGINS),
-        Some(_) => false,
-    };
-    reads.then_some(config)
+    if format != Format::AgentPlugins {
+        return Some(Value::Object(merged(members, &["mcpServers"], format)?));
+    }
+    let config = Value::Object(merged(members, &["mcpServers", "$schema"], format)?);
+    let schema = config.get("$schema").and_then(Value::as_str);
+    let reads = |schema: &str| schema == mcp::SCHEMA || !schema.starts_with(AGENT_PLUGINS);
+    schema.is_none_or(reads).then_some(config)
 }
 
 /// The JSON object in `file`, an MCP file of `format` or a plugin's manifest,
@@ -224,37 +212,59 @@ fn strict(text: &[u8]) -> Vec<u8> {
 
 /// `members`, those of an object in a file of `format`, with each of `keys`
 /// that is there in any case once, as Antigravity 1.5.30 reads it: the last
-/// value, or the members of all, if they are objects. `None`, if two values
-/// have different types, because it then reads nothing from the object.
+/// value, or the members of all, if they are objects. Of two members of such an
+/// object with the same name, it reads the last. `None`, if any value of `keys`
+/// has the wrong type, because it then reads nothing from the object.
 fn merged(
     members: Vec<(String, Value)>,
     keys: &[&str],
     format: Format,
 ) -> Option<Vec<(String, Value)>> {
-    let mut merged: Vec<(String, Value)> = Vec::new();
+    let mut values = vec![None; keys.len()];
+    let mut others = Vec::new();
     for (key, value) in members {
-        let Some(known) = keys.iter().find(|known| key.eq_ignore_ascii_case(known)) else {
-            merged.push((key, value));
+        let known = |known: &&str| key.eq_ignore_ascii_case(known);
+        let Some(at) = keys.iter().position(known) else {
+            others.push((key, value));
             continue;
         };
-        let Some((_, earlier)) = merged.iter_mut().find(|(key, _)| key == known) else {
-            merged.push(((*known).to_owned(), value));
-            continue;
-        };
-        match (earlier, value) {
-            (Value::Object(earlier), Value::Object(value)) => earlier.extend(value),
-            (Value::String(_), Value::Null) if format == Format::AgentPlugins => {}
-            (earlier, value)
-                if *earlier == Value::Null
-                    || value == Value::Null
-                    || mem::discriminant(earlier) == mem::discriminant(&value) =>
-            {
-                *earlier = value;
-            }
-            _ => return None,
+        if !has_type_of(keys[at], &value) {
+            return None;
+        }
+        match (&mut values[at], value) {
+            (Some(Value::Object(earlier)), Value::Object(value)) => earlier.extend(value),
+            (Some(Value::String(_)), Value::Null) if format == Format::AgentPlugins => {}
+            (earlier, value) => *earlier = Some(value),
         }
     }
-    Some(merged)
+    let known = keys.iter().zip(values).filter_map(|(key, value)| {
+        let mut value = value?;
+        if let Value::Object(members) = &mut value {
+            let mut seen = BTreeSet::new();
+            members.reverse();
+            members.retain(|(name, _)| seen.insert(name.clone()));
+            members.reverse();
+        }
+        Some(((*key).to_owned(), value))
+    });
+    Some(known.chain(others).collect())
+}
+
+/// Whether `value` has the type that Antigravity 1.5.30 reads for `key` in an
+/// MCP file. A `null` is no value, in an array or an object too.
+fn has_type_of(key: &str, value: &Value) -> bool {
+    let is_text = |value: &Value| matches!(value, Value::String(_) | Value::Null);
+    match (key, value) {
+        (_, Value::Null) | ("mcpServers", Value::Object(_)) | ("disabled", Value::Bool(_)) => true,
+        ("args" | "enabledTools" | "disabledTools", Value::Array(values)) => {
+            values.iter().all(is_text)
+        }
+        ("env" | "headers", Value::Object(members)) => {
+            members.iter().all(|(_, value)| is_text(value))
+        }
+        ("type" | "command" | "cwd" | "url" | "serverUrl" | "$schema", value) => is_text(value),
+        _ => false,
+    }
 }
 
 /// The name that Antigravity 1.5.30 gives the MCP server `name` of the
@@ -273,8 +283,7 @@ pub fn plugin_server(plugin: &str, name: &str) -> String {
 /// plugin's directory, and sets `PLUGIN_ROOT` to it.
 /// In `args`, `env`, and `cwd`, it expands `${PLUGIN_ROOT}`, and
 /// `${PLUGIN_DATA}` to nothing, because only a plugin of the user's has a
-/// data directory. It expands nothing else. It starts no server with a value
-/// of the wrong type, so that stays as it is, and a `null` is no value.
+/// data directory. It expands nothing else, and a `null` is no value.
 pub fn project_plugin_servers(
     config: &[u8],
     format: Format,
@@ -339,23 +348,8 @@ pub fn project_plugin_servers(
 /// `server`, from the `mcp.json` of the plugin at `directory`, as an
 /// `mcp_config.json` has it, or `None`, if Antigravity 1.5.30 doesn't start
 /// it. Antigravity reads only the keys here, so a `disabled` counts for
-/// nothing, but it starts no server with a value of the wrong type in any of
-/// them, whatever the server's `type`. A `null` is no value.
+/// nothing. A `null` is no value.
 fn from_mcp_json(server: &Value, directory: &str) -> Option<Value> {
-    let is_text = |value: &Value| matches!(value, Value::String(_) | Value::Null);
-    let read = |(key, value): &(String, Value)| match (key.as_str(), value) {
-        (_, Value::Null) => true,
-        ("type" | "command" | "cwd" | "url", value) => is_text(value),
-        ("args", Value::Array(args)) => args.iter().all(is_text),
-        ("env" | "headers", Value::Object(members)) => {
-            members.iter().all(|(_, value)| is_text(value))
-        }
-        ("args" | "env" | "headers", _) => false,
-        _ => true,
-    };
-    if !server.as_object()?.iter().all(read) {
-        return None;
-    }
     let text = |key| (server.get(key).and_then(Value::as_str)).filter(|text| !text.is_empty());
     let (key, value, others): (_, _, &[&str]) = match text("type")? {
         "stdio" => {
@@ -443,8 +437,8 @@ pub fn url_order(path: &[u8]) -> Vec<(u8, u8)> {
 
 /// Whether Antigravity 1.5.30 offers the model the tools of `server`, a value
 /// that [`named_servers`] gives. It starts one whose `disabled` is true, as
-/// `agy mcp disable` sets it, but offers none of its tools. It starts none
-/// whose `disabled` has the wrong type, and a `null` is no value.
+/// `agy mcp disable` sets it, but offers none of its tools. A `null` is no
+/// value.
 pub fn server_offered(server: &Value) -> bool {
     matches!(
         server.get("disabled"),

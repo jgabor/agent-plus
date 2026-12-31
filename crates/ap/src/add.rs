@@ -2447,7 +2447,7 @@ fn changed() -> io::Error {
 }
 
 /// Reads at most `max + 1` bytes from `file`.
-fn read_bounded(file: File, max: usize) -> io::Result<Vec<u8>> {
+pub fn read_bounded(file: File, max: usize) -> io::Result<Vec<u8>> {
     let mut data = Vec::new();
     file.take(max as u64 + 1).read_to_end(&mut data)?;
     Ok(data)

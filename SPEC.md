@@ -2394,7 +2394,8 @@ harnesses](#agent-across-harnesses)), so that you see when an alias such as
   compares the model with it. A directory that you made again, such as by
   cloning its repository again, is another one until you build the agent again.
 - When `ap` can't read the lockfile or write the line, it says so on
-  standard error, and the run goes on.
+  standard error, and the run goes on. It refuses a lockfile over 4 MiB, as a
+  build does.
 - A session reads the lockfile when its harness reports, so it compares with
   the lockfile as it is then, such as after a `git pull`, with no rebuild.
 - When the harness reports the model that the lockfile holds, `ap` changes

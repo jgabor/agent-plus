@@ -272,7 +272,7 @@ fn report(shown: &str, errors: &[Error]) -> String {
 /// Finds the Agentfile in `dir`, or else in the current directory, and
 /// reads it. It returns the error `ap build` prints when it can't.
 pub fn locate(dir: Option<&Path>) -> Result<Located, String> {
-    locate_inner(dir, MAX_TEXT)?.map_err(|path| failed(past_limit(&path)))
+    locate_inner(dir, lock::MAX_BUILD_TEXT)?.map_err(|path| failed(lock::past_limit(&path)))
 }
 
 /// As [`locate`], except that it reads at most `limit + 1` bytes of the
@@ -331,7 +331,7 @@ fn locate_inner(dir: Option<&Path>, limit: usize) -> Result<Result<Located, Path
     // its place is never recorded as the one that the agent was built from.
     let (context_id, bytes) = agentfile
         .open_with_parent()
-        .and_then(|(dir, file)| Ok((paths::directory_id(&dir)?, read_bounded(file, limit)?)))
+        .and_then(|(dir, file)| Ok((paths::directory_id(&dir)?, add::read_bounded(file, limit)?)))
         .map_err(|error| failed(format_args!("{shown}: {error}")))?;
     if bytes.len() > limit {
         return Ok(Err(path));
@@ -451,11 +451,11 @@ impl Reach {
     /// an error as `ap build` reads, and gives a byte more than the limit as
     /// `ap lint` reads.
     fn read(&self, host: &HostPath) -> io::Result<Vec<u8>> {
-        let limit = self.limit().unwrap_or(MAX_TEXT);
-        let bytes = read_bounded(host.open_file()?, limit)
+        let limit = self.limit().unwrap_or(lock::MAX_BUILD_TEXT);
+        let bytes = add::read_bounded(host.open_file()?, limit)
             .map_err(|error| paths::with_path(host.path(), error))?;
         if matches!(self, Reach::All) && bytes.len() > limit {
-            return Err(io::Error::other(past_limit(host.path())));
+            return Err(io::Error::other(lock::past_limit(host.path())));
         }
         Ok(bytes)
     }
@@ -2051,12 +2051,12 @@ fn plan(
             if let Some(path) = file
                 && whole
             {
-                if value.len() > MAX_TEXT - system_read {
+                if value.len() > lock::MAX_BUILD_TEXT - system_read {
                     errors.push(fail(
                         line,
                         format!(
                             "with {path}, the SYSTEM files are over {} MiB, the most that a build reads",
-                            MAX_TEXT >> 20
+                            lock::MAX_BUILD_TEXT >> 20
                         ),
                     ));
                     continue;
@@ -3475,28 +3475,6 @@ fn line_of(instructions: &[Instruction], name: &str) -> Option<usize> {
 /// The value of `result`, or `None` after adding its errors to `errors`.
 fn take<T>(errors: &mut Vec<Error>, result: Result<T, Vec<Error>>) -> Option<T> {
     result.map_err(|found| errors.extend(found)).ok()
-}
-
-/// The most bytes that a build reads of the Agentfile, the lockfile, the
-/// `PROMPT` file, and all the `SYSTEM` files, so that none can use up the
-/// host's memory before you approve anything. No limit that a harness gives
-/// for its instructions is higher.
-const MAX_TEXT: usize = 4 << 20;
-
-/// What a build says of the file at `path` when it is over [`MAX_TEXT`].
-fn past_limit(path: &Path) -> String {
-    format!(
-        "{} is over {} MiB, the most that a build reads",
-        path.display(),
-        MAX_TEXT >> 20
-    )
-}
-
-/// Reads at most `limit + 1` bytes of `file`.
-fn read_bounded(file: std::fs::File, limit: usize) -> io::Result<Vec<u8>> {
-    let mut bytes = Vec::new();
-    file.take(limit as u64 + 1).read_to_end(&mut bytes)?;
-    Ok(bytes)
 }
 
 /// `server`, from an `MCP` source captured at `dir`, whose plugin data

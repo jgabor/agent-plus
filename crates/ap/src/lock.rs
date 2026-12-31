@@ -72,6 +72,7 @@ use extensions::json::{self, Value};
 
 use graviola::hashing::sha2::Sha256Context;
 
+use crate::add;
 use crate::fetch::{self, Arch, Client, Pin};
 use crate::paths::{self, HostPath};
 use crate::store::{self, Store};
@@ -184,6 +185,22 @@ pub const ORIGINS: Origins<'static> = Origins {
 
 /// The most a version or a manifest may hold. Both are far smaller.
 const MAX_TEXT_BYTES: u64 = 64 * 1024;
+
+/// The most bytes that a build reads of the Agentfile, the lockfile, the
+/// `PROMPT` file, and all the `SYSTEM` files, so that none can use up the
+/// host's memory before you approve anything. A session reads no more of the
+/// lockfile, which an agent can change through a share. No limit that a
+/// harness gives for its instructions is higher.
+pub const MAX_BUILD_TEXT: usize = 4 << 20;
+
+/// What `ap` says of the file at `path` when it is over [`MAX_BUILD_TEXT`].
+pub fn past_limit(path: &Path) -> String {
+    format!(
+        "{} is over {} MiB, the most that a build reads",
+        path.display(),
+        MAX_BUILD_TEXT >> 20
+    )
+}
 
 /// The longest model name a harness may report, in bytes.
 pub const MAX_MODEL_BYTES: usize = 256;
@@ -991,10 +1008,10 @@ pub fn settle(
 /// Refuses a `reported` model that fails [`is_valid_model`], or a `configured`
 /// name that is empty or `-`. Opens the directory that holds `path`, which is
 /// canonical, and fails if a symlink is on the way there. Reads the lockfile
-/// in it non-blockingly as a regular file, and writes any new `MODEL` line
-/// there atomically without following a symlink at `path`. Fails instead of
-/// writing one unless [`paths::directory_id`] gives `directory_id` for
-/// that directory.
+/// in it non-blockingly as a regular file, refuses one over
+/// [`MAX_BUILD_TEXT`], and writes any new `MODEL` line there atomically
+/// without following a symlink at `path`. Fails instead of writing one unless
+/// [`paths::directory_id`] gives `directory_id` for that directory.
 pub fn record_model(
     path: &Path,
     directory_id: Option<&str>,
@@ -1023,14 +1040,18 @@ pub fn record_model(
             let file = paths::regular(opened, path)?;
             Ok((dir, name, file))
         });
-    let (dir, name, mut file) = match opened {
+    let (dir, name, file) = match opened {
         Ok(opened) => opened,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(ModelRecord::Missing),
         Err(error) => return Err(error),
     };
-    let mut text = String::new();
-    file.read_to_string(&mut text).map_err(failed)?;
-    let mut lock = Lock::read(&text)
+    let bytes = add::read_bounded(file, MAX_BUILD_TEXT).map_err(failed)?;
+    if bytes.len() > MAX_BUILD_TEXT {
+        return Err(io::Error::other(past_limit(path)));
+    }
+    let text = str::from_utf8(&bytes)
+        .map_err(|error| failed(io::Error::new(io::ErrorKind::InvalidData, error)))?;
+    let mut lock = Lock::read(text)
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error.format_at(&shown)))?;
     if lock.harness.as_ref().map(|locked| locked.harness) != Some(harness) {
         return Ok(ModelRecord::Unmatched);

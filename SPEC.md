@@ -2572,7 +2572,8 @@ REPO https://codeberg.org/forgejo/forgejo ~/src/forgejo
   deleted stays deleted. A run that would start in that repository fails, and
   the error names it. When a rebuild removes a `REPO`, its repository leaves the
   persisted home too, unless the agent left work in it. Files that the agent
-  itself made at a new `REPO`'s path stay in the repository's place.
+  itself made at a new `REPO`'s path stay in the repository's place. A directory
+  there with none of the agent's files in it gives way to the repository.
 - When `ap` checks a repository for work, it also has limits of its own,
   beside the ones in [SHARE](#share):
 

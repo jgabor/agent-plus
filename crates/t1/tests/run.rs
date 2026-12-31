@@ -5285,6 +5285,51 @@ fn persist_home_keeps_a_repo_whole_across_rebuilds() {
     run(whole, &shows);
 }
 
+// Overlayfs makes a new directory of the agent's opaque, so the guest makes the
+// file share's mountpoint in the home there. `cfg.json` is empty in the
+// repository too, as the mountpoint is.
+// spec(REPO): A directory there with none of the agent's files in it gives way to the repository.
+// spec(REPO): Files that the agent itself made at a new `REPO`'s path stay in the repository's place.
+#[test]
+fn a_new_repo_shows_where_the_agent_s_directory_held_only_a_file_share() {
+    let scratch = scratch("repo-mountpoint");
+    let url = "https://localhost:1/tools.git";
+    host_git(&scratch.root, &["init", "-q", "repo-work"]);
+    fs::write(scratch.root.join("repo-work/cfg.json"), "").unwrap();
+    let (_, source) = cached_commit(&scratch, url, "one");
+    let context = scratch.root.join("home");
+    fs::create_dir_all(&context).unwrap();
+    fs::write(context.join("cfg.json"), "shared\n").unwrap();
+    let agentfile = |lines: &str| {
+        fake(&format!(
+            "PERSIST home\nWORKDIR ~\nENV FAKE_HARNESS_SLEEP 300\n{lines}"
+        ))
+    };
+    // One run of the agent, in which a shell in its home prints this.
+    let run = |script: &str, prints: &str| {
+        let (mut run, name) = start_headless(&scratch, "home");
+        let script = format!("cd /home/agent && {script}");
+        printed(&scratch.exec(&name, &["sh", "-c", &script], b""), prints);
+        printed(&scratch.ap(&["stop", &name]), "");
+        wait_within(&mut run, Duration::from_secs(60));
+    };
+    scratch.build("home", &agentfile(""));
+    run("mkdir empty shared used && echo own > used/own", "");
+    let shares = "SHARE ./cfg.json ~/shared/cfg.json ro\nSHARE ./cfg.json ~/used/cfg.json ro\n";
+    scratch.build("home", &agentfile(shares));
+    run("cat shared/cfg.json used/cfg.json", "shared\nshared\n");
+
+    let repos = ["empty", "shared", "used"].map(|at| format!("REPO {url} ~/{at}\n"));
+    scratch.build_locked("home", &agentfile(&repos.concat()), &source);
+    let look = "ls -A empty shared used && git -C empty status --porcelain \
+                && git -C shared status --porcelain";
+    let files = ".git\nREADME.md\ncfg.json\n";
+    let shows = format!("empty:\n{files}\nshared:\n{files}\nused:\nown\n");
+    for _ in 0..2 {
+        run(look, &shows);
+    }
+}
+
 // spec(MCP): MCP servers run inside the guest, never on your host.
 #[test]
 fn an_mcp_server_starts_in_the_guest_when_the_harness_asks() {

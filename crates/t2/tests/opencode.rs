@@ -1749,6 +1749,59 @@ fn each_mode_holds_in_a_headless_opencode_run() {
     }
 }
 
+/// An OpenCode plugin that holds back the command [`HELD`] until another one has
+/// ended, and then stops each `opencode-pty`, the helper that OpenCode 2.5.1 can
+/// start commands through, so that it answers nothing more. `HELPERS` tells the
+/// command how many it stopped.
+const HOLD_PLUGIN: &str = r#"import { readFileSync, readdirSync } from "node:fs"
+export default {
+  id: "hold",
+  setup: async ({ shell, tool }) => {
+    let end
+    const ended = new Promise((resolve) => (end = resolve))
+    await tool.hook("execute.after", () => end())
+    await shell.hook("create.before", async (invocation) => {
+      if (invocation.command !== held) return
+      await ended
+      const helpers = readdirSync("/proc").filter((process) => {
+        try {
+          return readFileSync(`/proc/${process}/comm`, "utf8") === "opencode-pty\n"
+        } catch {
+          return false
+        }
+      })
+      for (const helper of helpers) process.kill(Number(helper), "SIGSTOP")
+      invocation.env.HELPERS = String(helpers.length)
+    })
+  },
+}
+"#;
+
+/// The command that [`HOLD_PLUGIN`] holds back.
+const HELD: &str = "echo stopped $HELPERS helpers";
+
+// spec(Run under OpenCode): In a headless run and in a session, OpenCode starts each shell command itself, and not through its `opencode-pty` helper, because OpenCode fails a command when that helper takes 5 seconds to answer, as it can on a busy machine.
+#[test]
+fn a_command_in_a_headless_opencode_run_waits_for_no_helper() {
+    let scratch = Scratch::new("opencode-helper");
+    let upstream = scratch.root.join("upstream");
+    let (_upstream, port) = start_upstream(&upstream);
+    let dir = scratch.root.join("opencode");
+    fs::create_dir_all(&dir).unwrap();
+    let plugin = format!("const held = \"{HELD}\"\n{HOLD_PLUGIN}");
+    fs::write(dir.join("hold.js"), plugin).unwrap();
+    let lines = "ADD ./hold.js ~/.opencode/plugins/hold.js\nMODEL anthropic/fake\n";
+    build_with_provider(&scratch, port, "anthropic", lines);
+    // A helper starts with the first command that needs it.
+    let calls: [Call; 2] = [
+        ("shell", &[("command", "echo first")]),
+        ("shell", &[("command", HELD)]),
+    ];
+    headless(&scratch, &upstream, &self::calls(&calls));
+    let expected = [Some("first"), Some("stopped 0 helpers")];
+    check("headless", &upstream, &calls, &expected);
+}
+
 /// A project's `opencode.json` that allows everything, in each way that
 /// OpenCode 2.5.1 has, with `RULES` for the rule that does. It turns `plan`
 /// off, and makes a subagent of `build`, and the opposite of `explore`.

@@ -251,7 +251,7 @@ fn one_snapshot(listed: &str) -> String {
     expected
 }
 
-// spec(OS): The userland comes from Debian 13 ("trixie"), at one snapshot.debian.org timestamp per `ap` release, so arm64 and x86_64 get the same package versions.
+// spec(OS): The userland comes from Debian 13 ("trixie"), at one snapshot.debian.org timestamp per `ap` release, so arm64 and x86_64 get the same source package versions.
 #[test]
 fn every_tier_comes_from_debian_13_at_the_one_snapshot() {
     // An upper layer holds only what differs from the layers under it, so

@@ -508,9 +508,7 @@ pub fn run_workers(set: Option<(&str, &str)>) -> Result<Verdict, Problem> {
             until: Some(until),
         };
         let directory = lock::directory(&root)?;
-        let new = directory.join(format!("{WORKERS}.{}", std::process::id()));
-        fs::write(&new, set.render())
-            .and_then(|()| fs::rename(&new, directory.join(WORKERS)))
+        lock::replace(&directory, WORKERS, &set.render())
             .map_err(|e| Problem(format!("couldn't set the number of workers: {e}")))?;
     }
     print!("{}", Workers::here(&root, Host::here()?, now)?.render());

@@ -1373,6 +1373,18 @@ pub fn directory(root: &Path) -> Result<PathBuf, Problem> {
         .map_err(|e| Problem(format!("couldn't resolve {}: {e}", directory.display())))
 }
 
+/// Writes `text` to the file `name` in `directory`, the shared one, so that a
+/// reader sees the old text or the new, and never a part. A failure leaves no
+/// temporary file.
+pub fn replace(directory: &Path, name: &str, text: &str) -> io::Result<()> {
+    let new = directory.join(format!("{name}.{}", process::id()));
+    let replaced = fs::write(&new, text).and_then(|()| fs::rename(&new, directory.join(name)));
+    if replaced.is_err() {
+        let _ = fs::remove_file(&new);
+    }
+    replaced
+}
+
 /// The record of the places, beside them: a line of JSON as a run takes a
 /// place of its own, or a merge reserves the last place, and another as it
 /// lets it go. HARNESS.md says what each line holds.
@@ -1507,9 +1519,7 @@ fn append_to(directory: &Path, line: &str, time: u64) -> io::Result<()> {
             .filter(|line| written(line).is_some_and(|at| time.saturating_sub(at) <= KEPT))
             .map(|line| format!("{line}\n"))
             .collect();
-        let new = directory.join(format!("{RECORD}.new"));
-        fs::write(&new, kept)?;
-        fs::rename(&new, &path)?;
+        replace(directory, RECORD, &kept)?;
     }
     Ok(())
 }
@@ -1810,7 +1820,7 @@ fn summary(takes: &[Taken], now: u64, hours: u64) -> String {
 mod tests {
     use super::{
         Bench, Held, Hold, QUEUE, Rank, Ticket, Unlocking, Waiter, Who, bench_waits, free,
-        merge_slot, merge_turn, now, open, places, reserved, take_exclusive, take_place,
+        merge_slot, merge_turn, now, open, places, replace, reserved, take_exclusive, take_place,
         take_shared, ticket, waiters,
     };
     use crate::json::{self, Json};
@@ -1830,6 +1840,26 @@ mod tests {
         let _ = fs::remove_dir_all(&path);
         fs::create_dir_all(&path).unwrap();
         path
+    }
+
+    #[test]
+    fn a_file_that_cant_be_replaced_leaves_no_temporary_file() {
+        let path = directory("replace");
+        let names = || -> Vec<_> {
+            let entries = fs::read_dir(&path).unwrap();
+            entries.map(|entry| entry.unwrap().file_name()).collect()
+        };
+        replace(&path, "small", "old").unwrap();
+        replace(&path, "small", "new").unwrap();
+        assert_eq!(fs::read_to_string(path.join("small")).unwrap(), "new");
+        assert_eq!(names(), ["small"]);
+
+        // A file can't take the place of a directory.
+        fs::remove_file(path.join("small")).unwrap();
+        fs::create_dir(path.join("small")).unwrap();
+        replace(&path, "small", "newer").unwrap_err();
+        assert_eq!(names(), ["small"]);
+        fs::remove_dir_all(&path).unwrap();
     }
 
     /// Takes a hold on another thread. The receiver gets a sender when the

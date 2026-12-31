@@ -312,13 +312,16 @@ fn what_a_lost_directory_held_is_dropped_once_by_the_next_server() {
     fs::write(tree.join("up/on/x"), "").unwrap();
     let records = dir.join("records");
     let mut before = fs::read_to_string(&records).unwrap();
-    before += "DIR \"up/on\" 755\nFILE \"up/on/x\" 644\n";
+    for path in ["file/up", "up"] {
+        before += &format!("DIR \"{path}/on\" 755\nFILE \"{path}/on/x\" 644\n");
+    }
     fs::write(&records, &before).unwrap();
 
     let mut guest = serve(&dir);
     let after = fs::read_to_string(&records).unwrap();
-    let dropped = "DELETE \"file/a\"\nDELETE \"file/z\"\nDELETE \"up/on\"\n";
-    assert_eq!(after.strip_prefix(&before), Some(dropped), "{after}");
+    let dropped = ["file/a", "file/up/on", "file/z", "up/on"];
+    let dropped = dropped.map(|path| format!("DELETE \"{path}\"\n")).concat();
+    assert_eq!(after.strip_prefix(&before), Some(&dropped[..]), "{after}");
     assert!(!tree.join("up").exists());
     assert_eq!(guest.read_file("kept").unwrap(), b"K");
 }

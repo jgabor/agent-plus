@@ -2484,6 +2484,11 @@ ADD ./prompts /opt/prompts
   `.gitignore` files inside it) are skipped. A `.gitignore` never applies to
   a `.git` or to what is in it, but an ignored directory is skipped with the
   `.git` in it. A file named explicitly is always copied.
+- A file of 4 GiB or more is an error.
+- `ap build` reads a line's files past the first 16 MiB in all again as it
+  writes the layer, and fails when one of them changed in between.
+- `ap build` fails when the `.gitignore` files that a line reads, and the files
+  that `ap` may change for the harness, are over 16 MiB in all.
 
 <!-- waived: advice -->
 Never use `ADD` for credentials; use [`SECRET`](#secret).

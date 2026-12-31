@@ -1077,7 +1077,12 @@ fn a_layer_that_a_failed_build_stored_is_freed_by_ap_rm() {
 fn a_build_takes_less_memory_than_the_files_that_its_lines_name() {
     const MEMORY: u64 = 256 << 20;
     let scratch = Scratch::new("larger-than-memory");
-    let lines = ["ADD ./tools", "SKILL ./tools", "MCP ./tools", "PLUGIN ./tools"];
+    let lines = [
+        "ADD ./tools",
+        "SKILL ./tools",
+        "MCP ./tools",
+        "PLUGIN ./tools",
+    ];
     let agentfile = format!("AGENT claude\nOS minimal\n{}\n", lines.join("\n"));
     let dir = scratch.project("large", &agentfile);
     let tools = dir.join("tools");

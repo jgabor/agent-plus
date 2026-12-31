@@ -142,7 +142,7 @@ const MAX_TREE: u64 = (1 << 30) / BLOCK;
 const MAX_COMPONENTS: u64 = (16 << 20) / BLOCK;
 
 /// The most bytes of a manifest or a component that a reader looks at.
-const MAX_COMPONENT: usize = extensions::mcp::MAX_FILE;
+pub(crate) const MAX_COMPONENT: usize = extensions::mcp::MAX_FILE;
 
 /// What the layer of a [`Tree`]'s files would do past [`MAX_BLOCKS`].
 const LAYER: &str = "the layer would take";

@@ -16,6 +16,7 @@ use std::path::Path;
 
 use agentfile::{Auth, Effort, Mode};
 use ap::adapter::{self, Taking, antigravity, claude, codex, opencode};
+use common::erofs::Image;
 use extensions::json::{self, Value};
 
 const EFFORTS: [Effort; 5] = [

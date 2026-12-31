@@ -12,10 +12,10 @@ use std::time::{Duration, SystemTime};
 
 mod common;
 
-use agentfile::{Add, GuestPath};
+use agentfile::{Add, GuestPath, Harness};
 use ap::add::Layer;
 use ap::paths::HostPath;
-use common::erofs::{Entry, read_image};
+use common::erofs::{Entry, Image, read_image};
 use common::mkfifo;
 
 /// A test's own directory, holding a build context and a home directory.
@@ -274,6 +274,218 @@ fn the_content_lands_at_the_guest_path_the_parser_resolved() {
             ("prompts/review.md".to_string(), file(0o644, "review")),
         ])
     );
+}
+
+/// How many bytes of its files a layer holds in memory.
+const HELD: u64 = 16 << 20;
+
+/// Makes a sparse file of `len` bytes at `path` that starts with `text`.
+fn sparse(path: &Path, text: &str, len: u64) {
+    write(path, text);
+    let file = fs::File::options().write(true).open(path).unwrap();
+    file.set_len(len).unwrap();
+}
+
+/// The error of a build that reads `result`.
+fn error<T>(result: std::io::Result<T>) -> String {
+    match result {
+        Ok(_) => panic!("it was read"),
+        Err(error) => error.to_string(),
+    }
+}
+
+// spec(ADD): `ap build` reads a line's files past the first 16 MiB in all again as it writes the layer, and fails when one of them changed in between.
+#[test]
+fn a_file_past_what_a_layer_holds_is_read_again_and_must_be_the_same() {
+    let s = Scratch::new("read-again");
+    let data = s.context.join("data");
+    let (held, late) = (data.join("a"), data.join("dir/late.txt"));
+    let start = || {
+        let _ = fs::remove_dir_all(&data);
+        sparse(&held, "", HELD);
+        write(&late, "late");
+        s.read("./data", "/home/agent/data")
+    };
+
+    let layer = start();
+    let key = layer.key.clone();
+    write(&held, "changed");
+    let found = under_home(&layer.image().unwrap());
+    assert_eq!(found["data/dir/late.txt"], file(0o644, "late"));
+    assert_eq!(found["data/a"], Entry::File(0o644, vec![0; HELD as usize]));
+
+    let path = late.canonicalize().unwrap();
+    let elsewhere = s.root.join("elsewhere");
+    write(&elsewhere.join("late.txt"), "late");
+    let dir = data.join("dir");
+    let changes: [(&str, &dyn Fn()); 6] = [
+        ("it changed while it was read", &|| write(&late, "last")),
+        ("it changed while it was read", &|| write(&late, "later")),
+        ("it changed while it was read", &|| write(&late, "lat")),
+        ("No such file", &|| fs::remove_file(&late).unwrap()),
+        ("it is a symlink", &|| {
+            fs::remove_file(&late).unwrap();
+            symlink(elsewhere.join("late.txt"), &late).unwrap();
+        }),
+        ("Not a directory", &|| {
+            fs::remove_dir_all(&dir).unwrap();
+            symlink(&elsewhere, &dir).unwrap();
+        }),
+    ];
+    for (why, change) in changes {
+        let layer = start();
+        assert_eq!(layer.key, key);
+        change();
+        let error = error(layer.image());
+        let named = format!("{}: {why}", path.display());
+        assert!(error.starts_with(&named), "{error}");
+    }
+
+    start();
+    write(&late, "last");
+    assert_ne!(s.read("./data", "/home/agent/data").key, key);
+
+    // One that `ADD` names is below no directory that it reads.
+    let named = s.context.join("named");
+    sparse(&named, "n", HELD + 1);
+    let image = s.read("./named", "/opt/named").image().unwrap();
+    let Entry::File(0o644, bytes) = &contents(&image)["/opt/named"] else {
+        panic!("it isn't a file");
+    };
+    assert_eq!((bytes.len() as u64, bytes[0]), (HELD + 1, b'n'));
+    let layer = s.read("./named", "/opt/named");
+    write(&named, "changed");
+    let error = error(layer.image());
+    assert!(error.ends_with("it changed while it was read"), "{error}");
+}
+
+/// The size that the kernel gives for a file in `/proc` says nothing of what
+/// it holds, and `/proc/self/pagemap` holds hundreds of GiB.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_file_longer_than_its_size_is_not_read_to_its_end() {
+    let s = Scratch::new("pagemap");
+    let read = Layer::read(
+        &add("/proc/self/pagemap", None),
+        &s.host("/proc/self/pagemap"),
+        "/opt/pagemap",
+    );
+    let error = error(read);
+    assert!(error.ends_with("it changed while it was read"), "{error}");
+}
+
+// spec(ADD): A file of 4 GiB or more is an error.
+#[test]
+fn a_file_of_4_gib_is_an_error() {
+    let s = Scratch::new("too-large");
+    sparse(&s.context.join("data/large"), "", 4 << 30);
+    for source in ["./data", "./data/large"] {
+        for limit in [None, Some(1 << 20)] {
+            let read = Layer::read_limited(&add(source, None), &s.host(source), "/opt/a", limit);
+            let path = s.context.join("data/large").canonicalize().unwrap();
+            assert_eq!(
+                error(read),
+                format!(
+                    "{}: it is 4 GiB or larger, and a layer holds no file that large",
+                    path.display()
+                )
+            );
+        }
+    }
+}
+
+// spec(ADD): `ap build` fails when the `.gitignore` files that a line reads, and the files that `ap` may change for the harness, are over 16 MiB in all.
+#[test]
+fn files_that_are_read_whole_have_a_limit_in_all() {
+    const WHOLE: u64 = 16 << 20;
+    let s = Scratch::new("whole");
+    let skills = s.context.join("skills");
+    let why = "with it, the `.gitignore` files and the files that `ap` may change are over 16 MiB in all, the most that a build reads";
+    let fails = |read: std::io::Result<Layer>, path: &str| {
+        let path = skills.canonicalize().unwrap().join(path);
+        assert_eq!(error(read), format!("{}: {why}", path.display()));
+    };
+    let add = add("./skills", None);
+    let read = || Layer::read(&add, &s.host("./skills"), "/opt/skills");
+    let skills_for =
+        |harness| Layer::skills("./skills", &[], &s.host("./skills"), harness).map(|(it, _)| it);
+
+    let text = |name: &str| {
+        format!("---\nname: {name}\ndescription: Does it.\n---\n\n${{CLAUDE_SKILL_DIR}}/run\n")
+    };
+    sparse(&skills.join(".gitignore"), "#", WHOLE / 2);
+    sparse(&skills.join("one/SKILL.md"), &text("one"), WHOLE / 2);
+    read().unwrap();
+    // It is past what the layer holds, and names its folder.
+    let image = skills_for(Harness::Antigravity).unwrap().image().unwrap();
+    let found = contents(&image);
+    let Entry::File(_, one) = &found["/home/agent/.gemini/config/skills/one/SKILL.md"] else {
+        panic!("it isn't a file");
+    };
+    let named = b"\n/home/agent/.gemini/config/skills/one/run\n\0";
+    assert!(one.windows(named.len()).any(|it| it == named));
+
+    write(&skills.join("two/SKILL.md"), &text("two"));
+    fails(skills_for(Harness::Antigravity), "two/SKILL.md");
+    // `ap` changes no skill for Claude Code.
+    skills_for(Harness::Claude).unwrap();
+
+    sparse(&skills.join("two/.gitignore"), "#", WHOLE / 2 + 1);
+    fails(read(), "two/.gitignore");
+}
+
+// spec(ADD): `ap build` reads a line's files past the first 16 MiB in all again as it writes the layer, and fails when one of them changed in between.
+#[test]
+fn a_plugin_past_what_a_layer_holds_is_the_same() {
+    let s = Scratch::new("late-plugin");
+    let tools = s.context.join("tools");
+    let front = "---\nname: review\ndescription: Reviews it.\n---\n\n";
+    for (path, text) in [
+        (
+            ".claude-plugin/plugin.json",
+            "{\"name\": \"tools\"}".to_string(),
+        ),
+        (
+            ".mcp.json",
+            "{\"mcpServers\": {\"notes\": {\"command\": \"${CLAUDE_PLUGIN_ROOT}/notes\"}}}"
+                .to_string(),
+        ),
+        ("agents/review.md", format!("{front}Review.\n")),
+        (
+            "commands/check.md",
+            "Run ${CLAUDE_PLUGIN_ROOT}/check.\n".to_string(),
+        ),
+        (
+            "skills/review/SKILL.md",
+            format!("{front}Run ${{CLAUDE_SKILL_DIR}}/run.\n"),
+        ),
+        ("skills/review/run", "run\n".to_string()),
+    ] {
+        write(&tools.join(path), &text);
+    }
+    // It is read first, so it leaves nothing for the others.
+    let first = tools.join("!");
+    for harness in [
+        Harness::Claude,
+        Harness::Codex,
+        Harness::Antigravity,
+        Harness::OpenCode,
+    ] {
+        let read = |len| {
+            sparse(&first, "", len);
+            let read = Layer::plugins("./tools", &[], &s.host("./tools"), harness);
+            let (layer, plugins) = read.unwrap();
+            let warnings = layer.warnings.clone();
+            let mut found = contents(&layer.image().unwrap());
+            found.retain(|path, _| !path.ends_with("/!"));
+            (found, warnings, plugins)
+        };
+        let (held, late) = (read(0), read(HELD));
+        assert!(held.0.len() > 8, "{harness:?}: {:?}", held.0);
+        assert_eq!(held.0, late.0, "{harness:?}");
+        assert_eq!(held.1, late.1, "{harness:?}");
+        assert_eq!(format!("{:?}", held.2), format!("{:?}", late.2));
+    }
 }
 
 // spec(ADD): `ADD` copies a host file or directory into the image at build time.

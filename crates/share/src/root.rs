@@ -439,39 +439,34 @@ pub fn bare(mut holds: impl FnMut(&CStr) -> bool) -> bool {
 }
 
 /// Appends `name` as a case-insensitive filesystem compares it: without the
-/// code points it ignores, which HFS+, APFS, and Linux casefold take from
-/// Unicode's `Default_Ignorable_Code_Point`s, decomposed, case folded in full,
-/// and its marks in canonical order. U+0345 is a mark that folds to a letter,
-/// and no mark moves past a letter. On Linux, case folding comes before
-/// ordering; on macOS, APFS keeps U+0345's combining class when it orders
-/// marks, so canonical ordering comes before case folding too.
+/// code points that HFS+ and Linux casefold ignore (Unicode's
+/// `Default_Ignorable_Code_Point`s), decomposed, case folded in full, and its
+/// marks in canonical order. U+0345 is a mark that folds to a letter, and no
+/// mark moves past a letter. On Linux, case folding comes before ordering; on
+/// macOS, APFS keeps U+0345's combining class when it orders marks and keeps
+/// ignorable code points as boundaries, so canonical ordering and case
+/// folding run before ignorable code points are dropped.
 fn fold_str(name: &str, out: &mut Vec<u8>) {
     if name.is_ascii() {
         out.extend(name.bytes().map(|byte| byte.to_ascii_lowercase()));
         return;
     }
     let mut utf8 = [0; 4];
+    let push = |c: char| out.extend_from_slice(c.encode_utf8(&mut utf8).as_bytes());
     #[cfg(target_os = "macos")]
-    {
-        for c in name
-            .chars()
-            .filter(|&c| !ignorable(c))
-            .nfd()
-            .default_case_fold()
-            .nfd()
-        {
-            out.extend_from_slice(c.encode_utf8(&mut utf8).as_bytes());
-        }
-    }
+    name.chars()
+        .nfd()
+        .default_case_fold()
+        .filter(|&c| !ignorable(c))
+        .nfd()
+        .for_each(push);
     #[cfg(not(target_os = "macos"))]
     {
         let mut letters = String::with_capacity(name.len());
         for c in name.chars().filter(|&c| !ignorable(c)) {
             decompose_canonical(c, |c| letters.push(c));
         }
-        for c in letters.chars().default_case_fold().nfd() {
-            out.extend_from_slice(c.encode_utf8(&mut utf8).as_bytes());
-        }
+        letters.chars().default_case_fold().nfd().for_each(push);
     }
 }
 
@@ -537,6 +532,10 @@ mod tests {
             #[cfg(not(target_os = "macos"))]
             (
                 "\u{3b1}\u{345}\u{301}".as_bytes(),
+                "\u{3b1}\u{3b9}\u{301}/".as_bytes(),
+            ),
+            (
+                "\u{3b1}\u{345}\u{200d}\u{301}".as_bytes(),
                 "\u{3b1}\u{3b9}\u{301}/".as_bytes(),
             ),
         ] {

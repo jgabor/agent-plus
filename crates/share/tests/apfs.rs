@@ -5,7 +5,6 @@
 
 use share::fold_dir;
 use std::collections::HashMap;
-use std::env;
 use std::ffi::{CStr, CString};
 use std::fs::{self, File};
 use std::mem::MaybeUninit;
@@ -20,7 +19,8 @@ struct TempDir(PathBuf);
 
 impl TempDir {
     fn new(label: &str) -> Self {
-        let path = env::temp_dir().join(format!("share-apfs-{label}-{}", std::process::id()));
+        let path = Path::new(env!("CARGO_TARGET_TMPDIR"))
+            .join(format!("share-apfs-{label}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&path);
         fs::create_dir_all(&path).unwrap();
         assert_case_insensitive_apfs(&path);
@@ -226,6 +226,37 @@ fn names_with_ypogegrammeni_and_another_mark_fold_alike_on_apfs() {
         (
             &["\u{0345}\u{0301}", "\u{0301}\u{0345}", "\u{0301}\u{03b9}"],
             Some("\u{03b9}\u{0301}"),
+        ),
+        // APFS keeps default-ignorable code points as non-combining
+        // boundaries, so U+0345 before one folds in place to U+03B9 rather
+        // than moving past the following mark.
+        (
+            &[
+                "\u{03b1}\u{0345}\u{034f}\u{0301}",
+                "\u{03b1}\u{03b9}\u{034f}\u{0301}",
+            ],
+            Some("\u{03b1}\u{0301}\u{034f}\u{0345}"),
+        ),
+        (
+            &[
+                "\u{03b1}\u{0345}\u{200d}\u{0301}",
+                "\u{03b1}\u{03b9}\u{200d}\u{0301}",
+            ],
+            Some("\u{03b1}\u{0301}\u{200d}\u{0345}"),
+        ),
+        (
+            &[
+                "\u{03b1}\u{0345}\u{00ad}\u{0301}",
+                "\u{03b1}\u{03b9}\u{00ad}\u{0301}",
+            ],
+            Some("\u{03b1}\u{0301}\u{00ad}\u{0345}"),
+        ),
+        (
+            &[
+                "\u{03b1}\u{0345}\u{fe0f}\u{0301}",
+                "\u{03b1}\u{03b9}\u{fe0f}\u{0301}",
+            ],
+            Some("\u{03b1}\u{0301}\u{fe0f}\u{0345}"),
         ),
         // NFC/NFD and full case folding on APFS.
         (&["caf\u{00e9}", "cafe\u{0301}", "CAF\u{00c9}"], None),

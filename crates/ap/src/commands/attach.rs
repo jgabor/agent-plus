@@ -14,7 +14,7 @@
 //! terminal keeps the size of `ap run`'s. `Ctrl-]` leaves: `ap attach` hangs
 //! up, as closing its terminal would, and exits 0. However it ends, it
 //! turns off what the harness turned on in your terminal, and puts back how it
-//! draws, because the harness goes on and won't. When a signal ends it, that
+//! draws, and any color the harness changed, because the harness goes on and won't. When a signal ends it, that
 //! is left out if your terminal takes no output for [`PUT_BACK_WAIT`]. For a
 //! headless run, and a session, `ap attach` reads none of your input.
 //!
@@ -33,8 +33,10 @@
 //! attach` that falls too far behind the run's output is cut off, and exits
 //! with 125. One whose own output loses its reader ends as `ap exec` does.
 
+use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::io::{self, IsTerminal, Write};
+use std::mem;
 use std::os::unix::net::UnixStream;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, mpsc};
@@ -43,6 +45,7 @@ use std::time::Duration;
 
 use ap::output;
 use ap::runs::{self, End, FromRun};
+use vte::{Params, Perform};
 
 use super::exec::pass_on;
 use super::run::{Gui, RawMode, close_window, open_window, pass_keys, take_signals, taken_signals};
@@ -66,12 +69,18 @@ const KEYBOARD_OFF: &[u8] = b"\x1b[<9999u\x1b[>4m";
 /// first, because tmux would keep it.
 const LEAVE_ALTERNATE: &[u8] = b"\x1b[?6l\x1b[?1049l";
 
+/// Takes the keyboard flags off the alternate screen from the normal one. The
+/// terminal shows nothing of that screen, because this is one synchronized
+/// update (2026). Mode 1049 is the one that every terminal knows, and it puts
+/// the cursor back.
+const ALTERNATE_KEYBOARD_OFF: &[u8] = b"\x1b[?2026h\x1b[?1049h\x1b[<9999u\x1b[?1049l\x1b[?2026l";
+
 /// Turns off the modes that a harness may have turned on: the application
 /// cursor keys (1) and keypad, mouse reports (9, 1000, 1002, and 1003) and
 /// how they are written (1005, 1006, 1015, and 1016), focus reports (1004),
 /// and bracketed paste (2004). It shows the cursor too. Each is named,
 /// because some terminals keep each mouse mode apart. It also leaves an
-/// alternate screen entered with mode 1047, which `vt100` doesn't follow.
+/// alternate screen entered with mode 1047, and leaves the cursor where it is.
 /// That one changes nothing on the normal screen.
 const MODES_OFF: &[u8] =
     b"\x1b[?1;9;1000;1002;1003;1004;1005;1006;1015;1016;1047;2004l\x1b>\x1b[?25h";
@@ -81,20 +90,98 @@ const MODES_OFF: &[u8] =
 const ORIGIN_OFF: &[u8] = b"\x1b[?6l\x1b[999H";
 
 /// Puts back the default colors and text style, ASCII as both character sets
-/// (G0 and G1) with G0 in use, autowrap, and the cursor's shape. It comes
-/// after what restores a cursor, which restores some of these too, and after
+/// (G0 and G1) with G0 in use, autowrap, and the cursor's shape, and turns
+/// reverse screen (5) and insert mode (4) off. It comes after what restores a cursor, which restores some of these too, and after
 /// [`KEYBOARD_OFF`], whose end an old terminal may read as underlining.
-const DRAWING_OFF: &[u8] = b"\x1b[m\x1b(B\x1b)B\x0f\x1b[?7h\x1b[0 q";
+const DRAWING_OFF: &[u8] = b"\x1b[m\x1b(B\x1b)B\x0f\x1b[?5l\x1b[4l\x1b[?7h\x1b[0 q";
 
 /// How long a signal that ends `ap attach` waits for your terminal to take
 /// what puts it back, so that one that is only slow gets it too.
 const PUT_BACK_WAIT: Duration = Duration::from_secs(1);
 
-/// Your terminal, as an interactive run's harness has left it, or `None` once
-/// [`put_back`] has put it back, and nothing more is drawn. It follows the
-/// modes, which are all set in ASCII, so it reads nothing else. An emoji in
-/// the last column can make `vt100` 0.18.1 panic.
-type Drawn = Mutex<Option<vt100::Parser>>;
+/// What an interactive run's harness has changed in your terminal, or `None`
+/// once [`put_back`] has put it back, and nothing more is written.
+type Shown = Mutex<Option<(vte::Parser, Changed)>>;
+
+/// What the harness has changed in your terminal, where what puts it back
+/// depends on it. The rest is put back whether the harness changed it or not.
+#[derive(Default)]
+struct Changed {
+    /// The mode that entered the alternate screen, if the harness is on it.
+    alternate: Option<u16>,
+    /// How many sets of kitty keyboard flags the alternate screen holds.
+    alternate_flags: u16,
+    /// Whether the harness has turned origin mode on. This stays true once it
+    /// turns it off, because a saved cursor can bring it back, and because
+    /// terminals differ in whether the two screens share it.
+    origin: bool,
+    /// The OSC codes of the colors that the harness has set: the palette (4),
+    /// the text (10), what is behind it (11), and the cursor (12). The others
+    /// may be ones that you set, as a shell's theme does, so they stay.
+    colors: BTreeSet<u16>,
+}
+
+impl Changed {
+    fn set_mode(&mut self, mode: u16, on: bool) {
+        match (mode, on) {
+            (47 | 1047 | 1049, true) => self.alternate = self.alternate.or(Some(mode)),
+            (47 | 1047 | 1049, false) => self.alternate = None,
+            (6, true) => self.origin = true,
+            _ => {}
+        }
+    }
+}
+
+impl Perform for Changed {
+    fn csi_dispatch(&mut self, params: &Params, intermediates: &[u8], _ignore: bool, last: char) {
+        let first = params.iter().next().map_or(0, |param| param[0]);
+        match (intermediates, last) {
+            (b"?", 'h' | 'l') => {
+                for mode in params {
+                    self.set_mode(mode[0], last == 'h');
+                }
+            }
+            (_, 'u') if self.alternate.is_none() => {}
+            (b">", 'u') => self.alternate_flags = self.alternate_flags.saturating_add(1),
+            (b"<", 'u') => {
+                self.alternate_flags = self.alternate_flags.saturating_sub(first.max(1));
+            }
+            // Sets the flags in use, which can be the screen's own.
+            (b"=", 'u') => self.alternate_flags = self.alternate_flags.max(1),
+            _ => {}
+        }
+    }
+
+    fn esc_dispatch(&mut self, intermediates: &[u8], _ignore: bool, last: u8) {
+        // A full reset, which not every terminal resets its colors for.
+        if matches!((intermediates, last), ([], b'c')) {
+            *self = Changed {
+                colors: mem::take(&mut self.colors),
+                ..Changed::default()
+            };
+        }
+    }
+
+    fn osc_dispatch(&mut self, params: &[&[u8]], _bell: bool) {
+        let Some((code, values)) = params.split_first() else {
+            return;
+        };
+        // `?` asks for a color, and nothing leaves it as it is.
+        let sets = |value: &&[u8]| !matches!(*value, b"" | b"?");
+        match str::from_utf8(code).map(str::parse::<u16>) {
+            // Each color comes after its place in the palette.
+            Ok(Ok(4)) if values.iter().skip(1).step_by(2).any(sets) => {
+                self.colors.insert(4);
+            }
+            // A second color is for the next code, and so on.
+            Ok(Ok(code @ 10..=12)) => {
+                let set = (code..=12).zip(values).filter(|(_, value)| sets(value));
+                self.colors.extend(set.map(|(code, _)| code));
+            }
+            _ => {}
+        }
+    }
+}
 
 /// The arguments of `ap attach`.
 pub struct Args {
@@ -160,9 +247,9 @@ fn attach(args: &Args) -> Result<u8, String> {
     let writer = Arc::new(Mutex::new(stream.try_clone().map_err(|_| lost())?));
     let terminal = interactive && io::stdin().is_terminal();
     // What the harness draws goes to a file or a pipe as it is.
-    let drawn = (interactive && output::stdout().is_terminal())
-        .then(|| Arc::new(Mutex::new(Some(vt100::Parser::default()))));
-    let signals = terminal || drawn.is_some();
+    let shown = (interactive && output::stdout().is_terminal())
+        .then(|| Arc::new(Mutex::new(Some((vte::Parser::new(), Changed::default())))));
+    let signals = terminal || shown.is_some();
     if signals {
         // Blocked before any thread starts, the window's too, so the thread
         // that takes them gets them, and a signal that ends `ap attach` puts
@@ -189,14 +276,14 @@ fn attach(args: &Args) -> Result<u8, String> {
         }
     };
     if signals {
-        let drawn = drawn.clone();
+        let shown = shown.clone();
         take_signals(Vec::new(), move || {
             // Your terminal may take no output, and then neither the relay's
-            // write, which holds `drawn`, nor this one ends.
-            let drawn = drawn.clone();
+            // write, which holds `shown`, nor this one ends.
+            let shown = shown.clone();
             let (written, wait) = mpsc::channel::<()>();
             thread::spawn(move || {
-                put_back(drawn.as_deref());
+                put_back(shown.as_deref());
                 drop(written);
             });
             let _ = wait.recv_timeout(PUT_BACK_WAIT);
@@ -205,8 +292,8 @@ fn attach(args: &Args) -> Result<u8, String> {
     if interactive {
         pass_keys(Arc::clone(&writer), false, None, Some(&LEFT));
     }
-    let end = relay(&mut stream, drawn.as_deref());
-    put_back(drawn.as_deref());
+    let end = relay(&mut stream, shown.as_deref());
+    put_back(shown.as_deref());
     // SPEC.md's `ap attach`: ending `ap attach` closes its window.
     close_window(window);
     drop(raw);
@@ -263,23 +350,31 @@ fn read_screen(_stream: &UnixStream) -> (io::Result<Option<FromRun>>, Option<io:
 }
 
 /// Leaves the alternate screen, if the harness is on it, turns off the modes
-/// it may have turned on, and puts back how your terminal draws, once. Write
-/// errors are ignored, because a terminal that went away has nothing to put
-/// back, and neither has output that isn't a terminal, which has no `drawn`.
-fn put_back(drawn: Option<&Drawn>) {
+/// it may have turned on, and puts back how your terminal draws, and the
+/// colors that the harness set, once. Write errors are ignored, because a
+/// terminal that went away has nothing to put back, and neither has output
+/// that isn't a terminal, which has no `shown`.
+fn put_back(shown: Option<&Shown>) {
     // Held until it is all written, so that no output comes after it.
-    let mut drawn = drawn.map(|drawn| drawn.lock().unwrap_or_else(PoisonError::into_inner));
-    let Some(mut terminal) = drawn.as_mut().and_then(|drawn| drawn.take()) else {
+    let mut shown = shown.map(|shown| shown.lock().unwrap_or_else(PoisonError::into_inner));
+    let Some((mut parser, mut changed)) = shown.as_mut().and_then(|shown| shown.take()) else {
         return;
     };
     let mut back = [END_STRING, KEYBOARD_OFF].concat();
-    if terminal.screen().alternate_screen() {
+    // This ends a color that the harness hasn't, which sets it.
+    parser.advance(&mut changed, &back);
+    if matches!(changed.alternate, Some(47 | 1049)) {
         back.extend(LEAVE_ALTERNATE);
+    } else if changed.alternate_flags > 0 {
+        back.extend(ALTERNATE_KEYBOARD_OFF);
     }
-    terminal.process(&back);
     back.extend([MODES_OFF, KEYBOARD_OFF, output::REGION_OFF.as_bytes()].concat());
-    if has_origin_mode(terminal) {
+    if changed.origin {
         back.extend(ORIGIN_OFF);
+    }
+    for code in changed.colors {
+        // What resets a color has the code that sets it, and 100 more.
+        back.extend(format!("\x1b]{}\x1b\\", code + 100).into_bytes());
     }
     back.extend(DRAWING_OFF);
     let mut stdout = output::stdout();
@@ -287,34 +382,22 @@ fn put_back(drawn: Option<&Drawn>) {
     let _ = stdout.flush();
 }
 
-/// Whether origin mode is on in `terminal`, which `vt100` follows and doesn't
-/// say. The top left is then the scroll region's, here the second row.
-/// `vt100` keeps the mode for each screen, and some terminals, such as tmux,
-/// for both at once, so this looks at the normal screen and then the other.
-fn has_origin_mode(mut terminal: vt100::Parser) -> bool {
-    ["", "\x1b[?47h"].iter().any(|enter| {
-        terminal.process(format!("{enter}\x1b[2r\x1b[H").as_bytes());
-        terminal.screen().cursor_position().0 == 1
-    })
-}
-
 /// Writes the run's output to this process's until `ap run` hangs up, and
 /// returns how `ap attach` ends if `ap run` cut it off first, or if what
-/// reads the output went away. With `drawn`, it is drawn there too, and once
+/// reads the output went away. With `shown`, it is followed there too, and once
 /// your terminal has been put back, a signal is ending `ap attach`, and the
 /// rest is dropped.
-fn relay(stream: &mut UnixStream, drawn: Option<&Drawn>) -> Option<End> {
+fn relay(stream: &mut UnixStream, shown: Option<&Shown>) -> Option<End> {
     loop {
         let ended = match runs::read_from_run(stream) {
             Ok(Some(FromRun::Stdout(bytes))) => {
-                let mut drawn =
-                    drawn.map(|drawn| drawn.lock().unwrap_or_else(PoisonError::into_inner));
-                if let Some(drawn) = &mut drawn {
-                    let Some(terminal) = drawn.as_mut() else {
+                let mut shown =
+                    shown.map(|shown| shown.lock().unwrap_or_else(PoisonError::into_inner));
+                if let Some(shown) = &mut shown {
+                    let Some((parser, changed)) = shown.as_mut() else {
                         continue;
                     };
-                    let ascii: Vec<u8> = bytes.iter().copied().filter(u8::is_ascii).collect();
-                    terminal.process(&ascii);
+                    parser.advance(changed, &bytes);
                 }
                 pass_on(output::stdout(), &bytes)
             }

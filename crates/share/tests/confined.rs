@@ -827,6 +827,31 @@ fn a_confined_server_refuses_what_its_share_s_rules_deny() {
     }
 }
 
+/// #3333: Linux refuses arguments that take more than a quarter of the stack
+/// limit, and a `-write` rule can cover a path for each symlink beneath it.
+#[test]
+fn a_server_starts_with_more_rules_than_its_arguments_could_hold() {
+    let tree = Tree::new("confined-many-rules");
+    let directory = File::open(&tree.root).unwrap();
+    let mut root = share::Root::new(directory.as_fd(), share::Mode::ReadWrite);
+    root.rules = (0..50_000)
+        .map(|index| format!("elsewhere/{index:0128}"))
+        .chain(["hello.txt".to_owned()])
+        .map(|path| share::Rule::read("-write:3", CString::new(path).unwrap()).unwrap())
+        .collect();
+    let program = env::current_exe().unwrap();
+    let mut servers = share::start(&program, &[root], &[], None, io::stderr().as_fd()).unwrap();
+    let share::Started {
+        mut process,
+        socket,
+    } = servers.started.remove(0);
+    let mut guest = Guest::over(socket);
+    assert_eq!(guest.overwrite("hello.txt", b"agent"), Err(EACCES));
+    assert_eq!(guest.overwrite("dir/nested.txt", b"agent"), Ok(()));
+    drop(guest);
+    assert!(process.wait().unwrap().success());
+}
+
 // spec(PERSIST): While job control suspends one run of an agent, the agent's other runs still reach the persisted state.
 #[test]
 fn a_server_that_job_control_stops_while_it_holds_the_records_lets_them_go_first() {

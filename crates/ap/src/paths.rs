@@ -343,8 +343,9 @@ const HELD: usize = 64;
 /// it, unless this process can't go through it either.
 ///
 /// An agent can nest directories deeper than the limit on open files, so this
-/// closes those more than [`HELD`] above the one it looks at, and reaches each
-/// from `dir` again when it comes back to it.
+/// closes those more than [`HELD`] above the one it looks at. It comes back to
+/// each from the one below, so that the time grows with the number of
+/// directories, or from `dir` again if the one below has moved.
 pub fn symlinks_beneath(
     dir: &File,
     path: &Path,
@@ -359,14 +360,28 @@ pub fn symlinks_beneath(
         Err(error) if unreachable(&error) => return Ok(Vec::new()),
         Err(error) => return Err((path.to_owned(), error)),
     };
+    // With the device, which can't change during the walk.
+    let id_of = |dir: &File| Some((dir.metadata().ok()?.dev(), directory_id(dir).ok()?));
     let mut found = Vec::new();
-    // Each directory on the way down, unless it is closed, with its path, and
-    // the names in it that are left to look at.
-    let above = path.parent().unwrap_or(path).to_owned();
-    let mut left = vec![(Some(parent), above, vec![name])];
-    while let Some((held, above, names)) = left.last_mut() {
+    // The directory that the last of `left` is, beneath `dir`.
+    let mut above = path.parent().unwrap_or(path).to_owned();
+    // Each directory on the way down, unless it is closed, with its id once it
+    // was, and the names in it that are left to look at.
+    let mut left = vec![(Some(parent), None, vec![name])];
+    while let Some((held, _, names)) = left.last_mut() {
         let Some(name) = names.pop() else {
+            let below = held.take();
             left.pop();
+            above.pop();
+            // The first has no other name, and can be above what `dir` holds.
+            if left.len() > 1
+                && let (Some(below), Some((held @ None, id @ Some(_), _))) =
+                    (below, left.last_mut())
+                && let Ok(parent) = open_at(&below, c"..", SEARCH)
+                && id_of(&parent) == *id
+            {
+                *held = Some(parent);
+            }
             continue;
         };
         let at = match name.as_c_str() == c"." {
@@ -379,6 +394,7 @@ pub fn symlinks_beneath(
                 Ok((parent, _)) => held.insert(parent),
                 Err(error) if unreachable(&error) => {
                     left.pop();
+                    above.pop();
                     continue;
                 }
                 Err(error) => return Err((at, error)),
@@ -390,9 +406,6 @@ pub fn symlinks_beneath(
             Err(error) => Err(error),
         };
         let (dir, entries) = entries.map_err(|error| (at.clone(), error))?;
-        if names.is_empty() {
-            left.pop();
-        }
         let mut beneath = Vec::new();
         for (name, kind) in entries {
             let entry = Path::new(OsStr::from_bytes(name.to_bytes()));
@@ -410,9 +423,13 @@ pub fn symlinks_beneath(
             }
         }
         if let Some(far) = left.len().checked_sub(HELD) {
-            left[far].0 = None;
+            let (held, id, _) = &mut left[far];
+            if let Some(dir) = held.take() {
+                *id = id_of(&dir);
+            }
         }
-        left.push((Some(dir), at, beneath));
+        left.push((Some(dir), None, beneath));
+        above = at;
     }
     Ok(found)
 }
@@ -439,6 +456,12 @@ fn open_to_list(parent: &File, name: &CStr) -> io::Result<Option<File>> {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many times [`openat`] ran.
+    static OPENS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Opens `name` in `dir` with `flags`, refusing a symlink there. A file that
 /// this makes gets the mode that `File::create` gives one.
 fn open_at(dir: &File, name: &CStr, flags: libc::c_int) -> io::Result<File> {
@@ -448,6 +471,8 @@ fn open_at(dir: &File, name: &CStr, flags: libc::c_int) -> io::Result<File> {
 /// Opens `name` in `dir` with `flags`, as [`open_at`] does, following a
 /// symlink there unless `flags` refuses one.
 fn openat(dir: &File, name: &CStr, flags: libc::c_int) -> io::Result<File> {
+    #[cfg(test)]
+    OPENS.set(OPENS.get() + 1);
     let flags = flags | libc::O_CLOEXEC;
     // SAFETY: the descriptor is open, and the name is a valid C string
     // that outlives the call.
@@ -510,4 +535,42 @@ fn canonical(path: &Path) -> io::Result<PathBuf> {
 /// `error`, from an operation on `path`, with the path in its message.
 pub fn with_path(path: &Path, error: io::Error) -> io::Error {
     io::Error::new(error.kind(), format!("{}: {error}", path.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::os::unix::fs::symlink;
+
+    use super::*;
+
+    // From #4130: an agent can nest directories in a share, each beside others
+    // that are still to be looked at.
+    #[test]
+    fn a_deep_tree_is_looked_through_with_few_opens_for_each_directory() {
+        const LEVELS: usize = 2000;
+        let name = format!("ap-test-paths-opens-{}", std::process::id());
+        let root = std::env::temp_dir().join(name);
+        let _ = store::remove_tree(&root);
+        // From the bottom up, because the path of the last one is too long.
+        fs::create_dir_all(root.join("m")).unwrap();
+        for _ in 0..LEVELS {
+            let next = root.join("next");
+            for beside in ["a", "z"] {
+                fs::create_dir_all(next.join(beside)).unwrap();
+                symlink("to", next.join(beside).join("link")).unwrap();
+            }
+            fs::rename(root.join("m"), next.join("m")).unwrap();
+            fs::rename(next, root.join("m")).unwrap();
+        }
+
+        let share = File::open(root.join("m")).unwrap();
+        let before = OPENS.get();
+        let found = symlinks_beneath(&share, Path::new(""), |_, _| true).unwrap();
+        let opens = OPENS.get() - before;
+        store::remove_tree(&root).unwrap();
+        assert_eq!(found.len(), 2 * LEVELS);
+        let directories = 3 * LEVELS + 1;
+        assert!(opens < 10 * directories, "{opens} for {directories}");
+    }
 }

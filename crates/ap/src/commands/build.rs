@@ -281,8 +281,8 @@ pub fn locate_limited(dir: Option<&Path>, limit: usize) -> Result<Option<Located
     Ok(locate_inner(dir, limit)?.ok())
 }
 
-/// The Agentfile that [`locate_limited`] finds, or the path of one longer than
-/// `limit`.
+/// The Agentfile that [`locate`] and [`locate_limited`] find, or the path of
+/// one longer than `limit`.
 fn locate_inner(dir: Option<&Path>, limit: usize) -> Result<Result<Located, PathBuf>, String> {
     let (path, context) = match dir {
         Some(dir) => {
@@ -1199,7 +1199,8 @@ impl Lockfile<'_> {
 impl Drop for Lockfile<'_> {
     fn drop(&mut self) {
         if let Some((before, written)) = &self.before
-            && fs::read_to_string(self.path).is_ok_and(|now| now == *written)
+            && let Ok(ReadLock::Read(_, _, now)) = read_lock(self.path, self.context, &Reach::All)
+            && now == *written
         {
             // The build already failed, and says why.
             let _ = lock::write(self.path, before);

@@ -168,7 +168,7 @@ fn an_agentfile_or_a_lockfile_past_the_limit_is_refused() {
     let scratch = Scratch::new("agentfile-too-long");
     let dir = scratch.project("notes", "AGENT claude\nOS minimal\n");
     let lock = dir.join("Agentfile.lock");
-    let locked = fs::read(&lock).unwrap();
+    let mut locked = fs::read(&lock).unwrap();
     let error = format!(
         "ap: Agentfile.lock: {} is over 4 MiB, the most that a build reads",
         lock.display()
@@ -177,7 +177,10 @@ fn an_agentfile_or_a_lockfile_past_the_limit_is_refused() {
         extend(&lock, len);
         refuses_before_approval(&scratch, &dir, &error);
     }
+    locked.push(b'#');
+    locked.resize(MOST as usize, b'-');
     fs::write(&lock, locked).unwrap();
+    scratch.build(&dir, &[]);
 
     let agentfile = dir.join("Agentfile");
     let error = "ap: Agentfile is over 4 MiB, the most that a build reads";

@@ -866,6 +866,7 @@ fn trace_says_on_stderr_that_something_was_left_out() {
 
 // spec(ap trace): Where a message in the transcript was cut short (see below), `ap trace` and `ap trace --json` leave it out, wherever it is, and say so on standard error.
 // spec(ap trace): When the last message of an active run isn't whole yet, they leave it out and say nothing about it.
+// spec(ap trace): When a run has ended and its `ap run` still has to write the end of the transcript, `ap trace` and `ap trace --json` also say nothing about a last message that isn't whole yet.
 #[test]
 fn trace_leaves_out_a_message_that_was_cut_short() {
     let scratch = Scratch::new("cut");
@@ -883,18 +884,24 @@ fn trace_leaves_out_a_message_that_was_cut_short() {
         let middle = [prompt.as_bytes(), cut, answer.as_bytes(), b""].join(&b'\n');
         let last = [prompt.as_bytes(), answer.as_bytes(), cut].join(&b'\n');
         let both = [prompt.as_bytes(), cut, answer.as_bytes(), cut].join(&b'\n');
-        for (kept, active, says) in [
-            (&middle, false, true),
-            (&last, false, true),
-            (&both, false, true),
-            (&middle, true, true),
-            (&last, true, false),
-            (&both, true, true),
+        // `ap run` holds the transcript's lock until it is whole.
+        for (kept, active, locked, says) in [
+            (&middle, false, false, true),
+            (&last, false, false, true),
+            (&both, false, false, true),
+            (&middle, true, false, true),
+            (&last, true, false, false),
+            (&both, true, false, true),
+            (&last, false, true, false),
+            (&both, false, true, true),
         ] {
             let run = runs.create("notes", 1).unwrap().name;
             let _held = active.then(|| runs.hold(&run).unwrap());
             let mut file = runs.create_transcript(&run).unwrap();
             file.write_all(kept).unwrap();
+            if locked {
+                file.lock().unwrap();
+            }
             let notice = format!(
                 "ap: transcript of run {run} leaves out a message that was cut short, as on a full disk\n"
             );
@@ -903,7 +910,10 @@ fn trace_leaves_out_a_message_that_was_cut_short() {
                 (&["trace", "--json", &run], &whole),
             ] {
                 let output = scratch.ap(args);
-                let case = format!("{args:?}, active: {active}, {}", kept.escape_ascii());
+                let case = format!(
+                    "{args:?}, active: {active}, locked: {locked}, {}",
+                    kept.escape_ascii()
+                );
                 assert_eq!(output.status.code(), Some(0), "{case}");
                 assert_eq!(String::from_utf8_lossy(&output.stdout), expected, "{case}");
                 assert_eq!(

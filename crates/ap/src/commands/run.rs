@@ -981,6 +981,10 @@ fn run_agent(
         .create_log(&run.name)
         .and_then(runs::Log::new)
         .map_err(fail("can't create the run's log"))?;
+    let mut recorded = RecordedExit {
+        record: &adding,
+        status: runs::FAILED_STATUS,
+    };
     let transcript_file = runs
         .create_transcript(&run.name)
         .map_err(fail("can't create the run's transcript"))?;
@@ -992,10 +996,6 @@ fn run_agent(
         .and_then(|file| file.lock().map(|()| file))
         .map_err(fail("can't lock the run's transcript"))?;
     drop(their_record);
-    let mut recorded = RecordedExit {
-        record: &adding,
-        status: runs::FAILED_STATUS,
-    };
     // The guest starts only once the request is sent, so the network
     // process decides nothing before its decisions have a log to go to.
     let keeper = ap::network::Keeper::new(network, log.clone());

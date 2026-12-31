@@ -1,16 +1,20 @@
-//! A static `/init` for T1: it logs that it ran, and when by the guest's clock,
-//! and powers off.
+//! A static `/init` for T1, or a program that `ap`'s init runs: it logs that it
+//! ran, and when by the guest's clock, and powers off.
 
 use guest::linux::Linux;
 use guest::{MOUNTS, System};
 use std::fs::OpenOptions;
 use std::io::Write;
+use std::process;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 fn main() {
     let mut system = Linux;
-    for mount in &MOUNTS {
-        system.mount(mount).expect("the init should mount");
+    // `ap`'s init has mounted them for its programs.
+    if process::id() == 1 {
+        for mount in &MOUNTS {
+            system.mount(mount).expect("the init should mount");
+        }
     }
     let now =
         (SystemTime::now().duration_since(UNIX_EPOCH)).expect("the clock should be past 1970");

@@ -2014,7 +2014,8 @@ fn serve(
             // ended.
             Report::Exec(
                 _,
-                ToHost::Ready(_)
+                ToHost::AskTime
+                | ToHost::Ready(_)
                 | ToHost::Open(_)
                 | ToHost::Computer(_)
                 | ToHost::Acp(_)

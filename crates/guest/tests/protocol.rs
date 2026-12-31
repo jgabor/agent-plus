@@ -7,6 +7,7 @@ use guest::protocol::{
     is_reserved,
 };
 use std::io::Cursor;
+use std::time::Duration;
 
 const RUN: u8 = 1;
 const STDOUT: u8 = 2;
@@ -43,6 +44,8 @@ const MODEL: u8 = 42;
 const NO_KEY: u8 = 43;
 const LEFT_OUT: u8 = 45;
 const TOOL: u8 = 46;
+const ASK_TIME: u8 = 47;
+const TIME: u8 = 48;
 
 fn frame(body: &[u8]) -> Vec<u8> {
     let mut bytes = (body.len() as u32).to_le_bytes().to_vec();
@@ -382,6 +385,8 @@ fn every_message_survives_the_wire() {
         ToGuest::Keymap(b"xkb_keymap {".to_vec()),
         ToGuest::Keymap(vec![b'x'; MAX_OUTPUT]),
         ToGuest::Keymap(Vec::new()),
+        ToGuest::Time(Duration::ZERO),
+        ToGuest::Time(Duration::from_nanos(u64::MAX)),
         ToGuest::Layout(0),
         ToGuest::Layout(u32::MAX),
         session(start(None)),
@@ -436,6 +441,7 @@ fn every_message_survives_the_wire() {
         ToHost::Stdout(b"out".to_vec()),
         ToHost::Stderr(vec![0, 255]),
         ToHost::Stdout(Vec::new()),
+        ToHost::AskTime,
         ToHost::Exited(0),
         ToHost::Exited(255),
         ToHost::Failed(b"no prompt".to_vec()),
@@ -511,6 +517,8 @@ fn an_exec_is_its_arguments_after_its_terminal_s_size() {
         frame(&[CONNECT]),
         frame(&[CONNECT, 1]),
         frame(&[CONNECT, 1, 2, 3]),
+        frame(&[TIME, 1, 0, 0, 0, 0, 0, 0]),
+        frame(&[TIME, 1, 0, 0, 0, 0, 0, 0, 0, 0]),
         frame(&[LAYOUT, 1, 0, 0]),
         frame(&[LAYOUT, 1, 0, 0, 0, 0]),
     ] {
@@ -984,7 +992,7 @@ fn no_message_to_the_host_can_ask_it_to_run_anything() {
 
 #[test]
 fn the_guest_refuses_what_only_the_host_reads() {
-    for tag in [STDOUT, OPEN, COMPUTER, CALL] {
+    for tag in [STDOUT, OPEN, COMPUTER, CALL, ASK_TIME] {
         assert!(matches!(
             to_guest(frame(&[tag, b'x'])),
             Err(ProtocolError::UnknownTag(found)) if found == tag
@@ -994,7 +1002,9 @@ fn the_guest_refuses_what_only_the_host_reads() {
 
 #[test]
 fn the_host_refuses_what_only_the_guest_reads() {
-    for tag in [PNG, DONE, UNSETTLED, REFUSED, NO_KEY, AGENT, TEXT, TURN] {
+    for tag in [
+        PNG, DONE, UNSETTLED, REFUSED, NO_KEY, AGENT, TEXT, TURN, TIME,
+    ] {
         assert!(matches!(
             to_host(frame(&[tag])),
             Err(ProtocolError::UnknownTag(found)) if found == tag
@@ -1313,6 +1323,7 @@ fn every_unknown_tag_is_refused() {
             OPEN_DISPLAY,
             KEYMAP,
             LAYOUT,
+            TIME,
             ACP,
             SESSION,
             AGENT,
@@ -1327,7 +1338,7 @@ fn every_unknown_tag_is_refused() {
             ));
         }
         if !(STDOUT..=READY).contains(&tag)
-            && ![FAILED, OPEN, COMPUTER, ACP, CALL, MODEL, LEFT_OUT].contains(&tag)
+            && ![FAILED, OPEN, COMPUTER, ACP, CALL, MODEL, LEFT_OUT, ASK_TIME].contains(&tag)
         {
             assert!(matches!(
                 to_host(frame(&[tag, 0])),

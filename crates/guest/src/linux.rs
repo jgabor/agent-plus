@@ -25,6 +25,8 @@ use std::time::{Duration, Instant};
 use std::{env, fs, mem, ptr, thread};
 
 const WNOHANG: c_int = 1;
+/// Has `adjtimex` add a time to the clock, and change nothing else.
+const ADJ_SETOFFSET: u32 = 0x100;
 const ECHILD: i32 = 10;
 const ESRCH: i32 = 3;
 /// A restart, which ends the VM. `RB_POWER_OFF` would only halt the CPU,
@@ -238,7 +240,24 @@ struct PollFd {
     revents: c_short,
 }
 
+/// `struct timex`, up to its time, and room for the rest.
+#[repr(C)]
+#[derive(Default)]
+struct Timex {
+    modes: u32,
+    unused: [c_long; 8],
+    seconds: c_long,
+    microseconds: c_long,
+    rest: [c_long; 15],
+}
+
+const _: () = {
+    assert!(mem::size_of::<Timex>() == 208);
+    assert!(mem::offset_of!(Timex, seconds) == 72);
+};
+
 unsafe extern "C" {
+    fn adjtimex(change: *mut Timex) -> c_int;
     fn poll(fds: *mut PollFd, count: c_ulong, timeout: c_int) -> c_int;
     fn ioctl(fd: c_int, request: c_ulong, ...) -> c_int;
     fn mount(
@@ -1544,6 +1563,23 @@ fn online_blocks(blocks: &Path, size: u64) -> io::Result<u64> {
         online += size;
     }
     Ok(online)
+}
+
+/// Moves the clock on by `microseconds`, or back if they are negative. The
+/// kernel adds them to its clock at that moment, so a guest that doesn't run
+/// for a while before the call still ends up right.
+pub fn step_clock(microseconds: i64) -> io::Result<()> {
+    const SECOND: i64 = 1_000_000;
+    let mut change = Timex {
+        modes: ADJ_SETOFFSET,
+        // The kernel takes no negative microseconds.
+        seconds: microseconds.div_euclid(SECOND),
+        microseconds: microseconds.rem_euclid(SECOND),
+        ..Timex::default()
+    };
+    // SAFETY: `change` is as large as the struct that the call reads and
+    // writes.
+    checked(unsafe { adjtimex(&raw mut change) }).map(drop)
 }
 
 /// A call's result, or its error when it returns -1, as these calls do.

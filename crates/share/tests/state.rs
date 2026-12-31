@@ -286,6 +286,43 @@ fn a_record_whose_copy_is_lost_is_dropped_by_the_next_server() {
     }
 }
 
+// Your host can put a file in place of a directory, and a power loss can keep
+// the record of a path and not that of its directory. One `DELETE` covers a
+// lost path and all beneath it.
+#[test]
+fn what_a_lost_directory_held_is_dropped_once_by_the_next_server() {
+    let dir = state("lost-directory");
+    let mut guest = serve(&dir);
+    make(
+        &mut guest,
+        &[
+            ("file", None),
+            ("file/a", None),
+            ("file/a/b", None),
+            ("file/a/b/c", Some("C")),
+            ("file/z", Some("Z")),
+            ("kept", Some("K")),
+        ],
+    );
+    drop(guest);
+    let tree = dir.join("tree");
+    fs::remove_dir_all(tree.join("file")).unwrap();
+    fs::write(tree.join("file"), "").unwrap();
+    fs::create_dir_all(tree.join("up/on")).unwrap();
+    fs::write(tree.join("up/on/x"), "").unwrap();
+    let records = dir.join("records");
+    let mut before = fs::read_to_string(&records).unwrap();
+    before += "DIR \"up/on\" 755\nFILE \"up/on/x\" 644\n";
+    fs::write(&records, &before).unwrap();
+
+    let mut guest = serve(&dir);
+    let after = fs::read_to_string(&records).unwrap();
+    let dropped = "DELETE \"file/a\"\nDELETE \"file/z\"\nDELETE \"up/on\"\n";
+    assert_eq!(after.strip_prefix(&before), Some(dropped), "{after}");
+    assert!(!tree.join("up").exists());
+    assert_eq!(guest.read_file("kept").unwrap(), b"K");
+}
+
 #[test]
 fn an_extended_attribute_keeps_to_its_limits_and_flags() {
     let dir = state("xattr-flags");

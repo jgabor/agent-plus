@@ -3873,6 +3873,7 @@ mod tests {
         }
         let records = base.join("records");
         let before = std::fs::read(&records).unwrap();
+        let mut other = start();
         let (renamed, held) = counting_alloc::peak(|| {
             let body = [&ROOT.to_le_bytes()[..], b"old\0new\0"].concat();
             share.rename(ROOT, &body, false)
@@ -3883,6 +3884,11 @@ mod tests {
         assert!(group > 6 * FIXED, "the group has {group} bytes");
         assert!(held <= FIXED, "the rename took {held} bytes");
         starts("after the rename");
+        let (read, held) = counting_alloc::peak(|| other.hold());
+        read.unwrap();
+        other.let_go();
+        assert!(other.entries.contains(b"new"));
+        assert!(held <= FIXED, "another server took {held} bytes");
 
         // The tree lacks what the bottom had, as after a power loss.
         let path = |top: &[u8]| [top, &[b"/", &[b'd'; 255][..]].concat().repeat(128)].concat();

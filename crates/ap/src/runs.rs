@@ -3015,7 +3015,10 @@ mod tests {
             ("\x1b[9G\x1b[g\r\ta", "\r\tb\tc"),
             ("\x1b[3g\x1b[5G\x1bH\r\ta\tb", "\r\tc\td"),
             // Several at once, to the right and back.
-            ("\x1b[5G\x1bH\r\x1b[3Ia\x1b[2Zb", "\x1b[2Ic\x1b[9Zd\x1b[99Ie"),
+            (
+                "\x1b[5G\x1bH\r\x1b[3Ia\x1b[2Zb",
+                "\x1b[2Ic\x1b[9Zd\x1b[99Ie",
+            ),
             // Both screens share them, and a soft reset keeps them.
             ("\x1b[5G\x1bH\x1b[?1049h\x1b[H", "\ta\x1b[?1049l\r\tb"),
             ("\x1b[5G\x1bH\x1b[!p\r", "\ta\tb"),
@@ -3052,7 +3055,10 @@ mod tests {
             ("\x1b[?7l\x1b[1;75Hx\x1b[20b".to_owned(), "y".to_owned()),
             // A line that wrapped before is drawn as it was.
             (format!("{long}\x1b[?7l\x1b[9H"), long.clone()),
-            (format!("{long}\x1b[?1049h\x1b[?7l\x1b[H{long}"), long.clone()),
+            (
+                format!("{long}\x1b[?1049h\x1b[?7l\x1b[H{long}"),
+                long.clone(),
+            ),
             // It is on again.
             (format!("\x1b[?7l{long}\x1b[?7h\x1b[5H{long}"), long.clone()),
             ("\x1b[?7l\x1b[!p".to_owned(), long.clone()),

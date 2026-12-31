@@ -3712,6 +3712,13 @@ const TARGETS: [Target; 59] = [
                 "\x1b[?1047h\x1b[4;4Hleft\x1b[s\x1b[?47l\x1b[!p\x1b]0;half a \0",
                 "8 20 5\ntitle\x07\x1b8\x1b[<u",
             ),
+            // Tab stops, and characters where autowrap is off and insert mode
+            // is on, then a narrower terminal.
+            concat!(
+                "4 12 9\n\x1b[5G\x1bH\x1b[9G\x1b[g\x1b[11G\x1bH\r\ta\x1b[2Ib\x1b[Zc\x1bDd\x1bE",
+                "\x1b[?7l\x1b7long enough to end中\x1b[4b\x1b[?7h\x1b[4h\r中insert\x1b[3b\0",
+                "4 8 9\n\t\x1b[3g\x1b[3G\x1bH\x1b[?1016h\x1b[?1007l\x1b[?2031h",
+            ),
         ],
         words: &[
             "\0",
@@ -3753,6 +3760,17 @@ const TARGETS: [Target; 59] = [
             "\x1b[?1049l",
             "\x1b[?1000h",
             "\x1b[?1005h",
+            "\x1b[?1016h",
+            "\x1b[?1007l",
+            "\x1b[?2031h",
+            "\x1b[?7l",
+            "\x1b[?7h",
+            "\x1b[4h",
+            "\x1b[4l",
+            "\x1b[I",
+            "\x1b[Z",
+            "\x1b[g",
+            "\x1b[3g",
             "\x1b[?25l",
             "\x1b[7m",
             "\x1b[48;5;200m",
@@ -3762,6 +3780,9 @@ const TARGETS: [Target; 59] = [
             "\x1b7",
             "\x1b8",
             "\x1bM",
+            "\x1bD",
+            "\x1bE",
+            "\x1bH",
             "\x1bc",
             "\x1b[s",
             "\x1b[u",
@@ -13227,7 +13248,7 @@ mod tests {
     fn the_attach_corpus_draws_on_each_size_of_the_terminal() {
         let attach = TARGETS.iter().find(|t| t.name == "attach").unwrap();
         let drew: Vec<usize> = attach.corpus.iter().map(|i| attach_input(i)).collect();
-        assert_eq!(drew, [0, 1, 1, 1, 3, 2]);
+        assert_eq!(drew, [0, 1, 1, 1, 3, 2, 2]);
     }
 
     #[test]
@@ -13242,8 +13263,9 @@ mod tests {
         let shown = || terminal("shown");
         assert_same_terminal("", &shown(), &shown());
         // The text, how a cell is drawn, the cursor, how the terminal draws
-        // next, a mode, the screen behind, the scroll region, and a sequence
-        // that hasn't ended.
+        // next, a mode, the screen behind, the scroll region, a tab stop,
+        // autowrap, insert mode, a mouse encoding, and a sequence that hasn't
+        // ended.
         for other in [
             "shows",
             "show\x1b[1mn\x1b[m",
@@ -13252,6 +13274,10 @@ mod tests {
             "shown\x1b[?2004h",
             "\x1b[?47hbehind\x1b[?47l\x1b[Hshown",
             "\x1b[2;3rshown",
+            "\x1b[5G\x1bH\rshown",
+            "shown\x1b[?7l",
+            "shown\x1b[4h",
+            "shown\x1b[?1016h",
             "shown\x1b]0;title",
         ] {
             let caught = panic::catch_unwind(|| {

@@ -10,7 +10,7 @@ mod plant;
 use std::fs;
 use std::io::{self, Write};
 use std::net::TcpListener;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::Path;
 use std::process::Stdio;
 use std::str::FromStr;
@@ -410,7 +410,7 @@ fn check_reads_remote_sources_and_linked_agentfiles_as_lint_does() {
             ),
         ),
     ]);
-    std::os::unix::fs::symlink("real/Agentfile", scratch.agent().join("Agentfile")).unwrap();
+    symlink("real/Agentfile", scratch.agent().join("Agentfile")).unwrap();
 
     let output = scratch.ap_in(&scratch.root, &["check", "agent"]);
     assert_eq!(
@@ -1019,6 +1019,174 @@ fn a_broken_skill_past_the_size_gets_no_error_from_any_source() {
             assert!(built.iter().any(has), "{text}{built:?}");
         }
     }
+}
+
+/// Two components of each source here have one name, which `ap build` reports,
+/// and one or both are a skill whose file is past the size.
+// spec(ap lint): | A `SKILL.md` | One finding of `skill-size`, which says that the file is past the size, and no other rule reads that skill |
+// spec(ap lint): A skill that the harness never loads because its `SKILL.md` is too long gets no finding, even past that size, because `ap build` reports it.
+// spec(ap lint): A part with a file past the size that `ap lint` reads has a row that says so, with `-` for its counts.
+// spec(ap check): A file past the size that `ap lint` reads gets what `ap lint` gives it, and no contract finding, except `ap build`'s warning of a skill that the harness never loads because its `SKILL.md` is too long.
+#[test]
+fn a_skill_past_the_size_takes_no_name_from_another_component() {
+    let scratch = Scratch::new("same-name-past");
+    let large = |name: &str| padded(skill_md(name, ""), MAX_FILE + 1);
+    // Another rule finds one of these when it reads it.
+    let small = |name: &str| skill_md(name, &numbered(name, 600));
+    let (large, small, inner) = (large("dup"), small("dup"), small("inner"));
+    let pairs = [
+        ("both", &large, &large),
+        ("first", &large, &small),
+        ("last", &small, &large),
+    ];
+    let hooks =
+        "{\"hooks\":{\"Stop\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"true\"}]}]}}\n";
+    let mut files = Vec::new();
+    let mut add = |path: String, text: &str| files.push((path, text.to_string()));
+    for (pair, first, second) in pairs {
+        // Codex loads hooks only from a plugin that it lists nested skills of.
+        for kind in [
+            "skills", "plugin", "outer-a", "outer-b", "linked-a", "linked-b",
+        ] {
+            let at = format!("{kind}-{pair}");
+            add(format!("{at}/a/dup/SKILL.md"), first);
+            add(format!("{at}/b/dup/SKILL.md"), second);
+            if kind != "skills" {
+                let manifest = "{\"name\":\"tools\",\"skills\":[\"./a\",\"./b\"]}\n";
+                add(format!("{at}/.claude-plugin/plugin.json"), manifest);
+            }
+            if let Some((_, holder)) = kind.split_once('-') {
+                add(format!("{at}/hooks/hooks.json"), hooks);
+                add(format!("{at}/{holder}/dup/inner/SKILL.md"), &inner);
+            }
+        }
+    }
+    add(
+        "command/.claude-plugin/plugin.json".into(),
+        "{\"name\":\"tools\"}\n",
+    );
+    add("command/commands/dup.md".into(), "Run it.\n");
+    add("command/skills/dup/SKILL.md".into(), &large);
+    let files: Vec<(&str, &str)> = files
+        .iter()
+        .map(|(path, text)| (&**path, &**text))
+        .collect();
+    scratch.write(&files);
+    let url = "https://github.com/skillful/same";
+    let commit = &cached(&scratch, url, &[&files], false)[0];
+    let lock = format!("LOCK 1\nSOURCE {url} main refs/heads/main {commit}\n");
+    scratch.write(&[("Agentfile.lock", &lock)]);
+    // The skill inside one is a symlink inside the other, in the agent's
+    // directory alone.
+    for (pair, ..) in pairs {
+        for (holder, other) in [("a", "b"), ("b", "a")] {
+            let at = scratch.agent().join(format!("linked-{holder}-{pair}"));
+            let link = at.join(other).join("dup/inner/SKILL.md");
+            fs::create_dir_all(link.parent().unwrap()).unwrap();
+            symlink("../SKILL.md", link).unwrap();
+        }
+    }
+
+    let past = |line: usize, skill: &str| {
+        format!(
+            "Agentfile:{line}: warning: skill-size: the SKILL.md of skill {skill} is over 1 MiB, \
+             the most that `ap lint` reads"
+        )
+    };
+    let read = |line: usize, skill: &str| {
+        format!("Agentfile:{line}: warning: skill-size: skill {skill} has 604 lines, over 500")
+    };
+    let checks = |text: &str, lint: &[String], check: &[String], build: &str| {
+        scratch.write(&[("Agentfile", text)]);
+        assert_eq!(printed(&scratch.ap(&["lint"]), 0), lint, "{text}");
+        let expected = [lint, check].concat();
+        assert_eq!(printed(&scratch.ap(&["check"]), 0), expected, "{text}");
+        let built = printed(&scratch.ap(&["build"]), 1);
+        assert!(
+            built.iter().any(|one| one.contains(build)),
+            "{text}{built:?}"
+        );
+    };
+    let twice = "two components are named `dup`: the skill in ";
+    let here = format!("{}/", scratch.agent().display());
+    let from = |source: &str| {
+        [
+            (format!("./{source}"), here.as_str()),
+            (format!("skillful/same/{source}@main"), ""),
+        ]
+    };
+
+    for (pair, first, second) in pairs {
+        let dup = |skill: &str| match first == second {
+            true => vec![past(3, skill), past(3, skill)],
+            false => vec![read(3, skill), past(3, skill)],
+        };
+        for (source, _) in from(&format!("skills-{pair}")) {
+            let text = format!("AGENT codex\n\nSKILL {source}\n");
+            checks(&text, &dup("dup"), &[], "two skills are named `dup`");
+        }
+        for (source, at) in from(&format!("plugin-{pair}")) {
+            let text = format!("AGENT codex\n\nPLUGIN {source}\n");
+            checks(&text, &dup("tools:dup"), &[], twice);
+            // Claude Code never loads one past the size.
+            let lint: Vec<String> = (first != second)
+                .then(|| read(3, "tools:dup"))
+                .into_iter()
+                .collect();
+            let never: Vec<String> = [("a", first), ("b", second)]
+                .iter()
+                .filter(|(_, text)| text.len() > MAX_FILE)
+                .map(|(folder, _)| {
+                    format!(
+                        "Agentfile:3: warning: {at}plugin-{pair}/{folder}/dup/SKILL.md: it is \
+                         over {MAX_FILE} bytes, so Claude Code never loads the skill `dup` of the \
+                         plugin `tools`"
+                    )
+                })
+                .collect();
+            let text = format!("AGENT claude\n\nPLUGIN {source}\n");
+            checks(&text, &lint, &never, twice);
+        }
+        let mut nested = dup("tools:dup");
+        nested.push(read(3, "tools:inner"));
+        nested.sort();
+        for holder in ["a", "b"] {
+            let [local, remote] = from(&format!("outer-{holder}-{pair}"));
+            let [linked, _] = from(&format!("linked-{holder}-{pair}"));
+            for (source, _) in [local, remote, linked] {
+                let text = format!("AGENT codex\n\nPLUGIN {source}\n");
+                checks(&text, &nested, &[], twice);
+            }
+        }
+        // From a line each.
+        let of = |line, text: &String| match text.len() > MAX_FILE {
+            true => past(line, "dup"),
+            false => read(line, "dup"),
+        };
+        let text = format!("AGENT codex\nSKILL ./skills-{pair}/a\nSKILL ./skills-{pair}/b\n");
+        let build = "a skill named `dup` comes from line 2 too";
+        checks(&text, &[of(2, first), of(3, second)], &[], build);
+    }
+
+    for (source, at) in from("command") {
+        let text = format!("AGENT opencode\n\nPLUGIN {source}\n");
+        checks(&text, &[past(3, "dup")], &[], twice);
+        let never = format!(
+            "Agentfile:3: warning: {at}command/skills/dup/SKILL.md: it is over {MAX_FILE} bytes, \
+             so Claude Code never loads the skill `dup` of the plugin `tools`"
+        );
+        let text = format!("AGENT claude\n\nPLUGIN {source}\n");
+        checks(&text, &[], &[never], twice);
+    }
+
+    // Each of the two has a row of its own.
+    scratch.write(&[("Agentfile", "AGENT codex\n\nPLUGIN ./plugin-last\n")]);
+    let cost = scratch.ap(&["lint", "--cost"]);
+    let table = String::from_utf8(cost.stdout).unwrap();
+    let rows: Vec<&str> = (table.lines())
+        .filter_map(|row| row.split_once("skill ").map(|(_, name)| name))
+        .collect();
+    assert_eq!(rows, ["tools:dup", "tools:dup, over 1 MiB"], "{table}");
 }
 
 /// The start of the `SKILL.md` is one byte copied 65,537 times, by a delta at the

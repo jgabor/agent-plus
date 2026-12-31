@@ -50,7 +50,8 @@ claude> {"type":"assistant","message":{"id":"msg_9","container":null,"model":"<s
   to host: {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Not logged in · Please run /login"}}}}
 claude> {"type":"result","subtype":"success","is_error":true,"duration_ms":114,"duration_api_ms":0,"num_turns":1,"result":"Not logged in · Please run /login","stop_reason":"stop_sequence","terminal_reason":"api_error","api_error_status":null,"session_id":"9f0c","total_cost_usd":0,"uuid":"u10"}
   to host: {"jsonrpc":"2.0","id":8,"error":{"code":-32000,"message":"Not logged in · Please run /login"}}
-# A result with no prompt that waits for it is nothing.
-claude> {"type":"result","subtype":"success","is_error":false,"duration_ms":1,"duration_api_ms":0,"num_turns":0,"result":"","stop_reason":"end_turn","session_id":"9f0c","total_cost_usd":0,"uuid":"u11"}
+# A result with no prompt that waits for it answers nothing, and says only what the session has cost.
+claude> {"type":"result","subtype":"success","is_error":false,"duration_ms":1,"duration_api_ms":0,"num_turns":0,"result":"","stop_reason":"end_turn","session_id":"9f0c","total_cost_usd":0.01,"uuid":"u11"}
+  to host: {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"","update":{"sessionUpdate":"usage_update","used":0,"size":0,"cost":{"amount":0.01,"currency":"USD"}}}}
 host>
   end

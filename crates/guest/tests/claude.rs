@@ -381,6 +381,23 @@ fn a_turn_of_claude_codes_own_answers_no_prompt_unless_one_joins_it() {
     );
 }
 
+// spec(ap acp under Claude Code): A run's cost includes such a turn, even when no `session/prompt` follows it.
+#[test]
+fn the_cost_of_a_turn_of_claude_codes_own_reaches_the_host() {
+    let costs: Vec<f64> = (updates(&golden("own_turns")).into_iter())
+        .filter_map(|update| match update {
+            SessionUpdate::UsageUpdate(usage) => usage.cost.map(|cost| cost.amount),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        costs,
+        [
+            0.01, 0.02, 0.03, 0.04, 0.04, 0.05, 0.06, 0.07, 0.08, 0.09, 0.12
+        ]
+    );
+}
+
 /// Claude Code 2.1.190 doesn't say when it starts a prompt, not even one
 /// that joined a turn of its own, so its `result` answers the prompt that
 /// waits, which might get no other. It says that it dropped a prompt only

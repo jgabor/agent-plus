@@ -452,8 +452,7 @@ impl Reach {
     /// `ap lint` reads.
     fn read(&self, host: &HostPath) -> io::Result<Vec<u8>> {
         let limit = self.limit().unwrap_or(MAX_TEXT);
-        let bytes = (host.open_file())
-            .and_then(|file| read_bounded(file, limit))
+        let bytes = read_bounded(host.open_file()?, limit)
             .map_err(|error| paths::with_path(host.path(), error))?;
         if matches!(self, Reach::All) && bytes.len() > limit {
             return Err(io::Error::other(past_limit(host.path())));

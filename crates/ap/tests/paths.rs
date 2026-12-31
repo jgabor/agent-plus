@@ -3,6 +3,8 @@
 //! how it is opened after the check. The guest side is the `agentfile`
 //! crate's, and its tests check it.
 
+mod common;
+
 use std::fs;
 use std::io::{ErrorKind, Read};
 use std::os::unix::ffi::OsStrExt;
@@ -11,6 +13,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use ap::paths::{HostPath, NewFile, directory_id, replace_in, symlinks_beneath};
+use common::repo::limit_files;
 
 /// A test's own directory, holding a build context and a home directory.
 struct Scratch {
@@ -411,14 +414,12 @@ fn symlinks_are_found_in_directories_nested_deeper_than_the_limit_on_open_files(
     fs::create_dir(&above).unwrap();
     symlink("to", above.join("link")).unwrap();
 
-    let output = Command::new("sh")
-        .args(["-c", "ulimit -n 256 && exec \"$0\" \"$@\""])
-        .arg(std::env::current_exe().unwrap())
-        .args(["--exact", "--ignored", "--nocapture"])
+    let mut list = Command::new(std::env::current_exe().unwrap());
+    list.args(["--exact", "--ignored", "--nocapture"])
         .arg("list_nested_symlinks")
-        .env(NESTED, &s.context)
-        .output()
-        .unwrap();
+        .env(NESTED, &s.context);
+    limit_files(&mut list, 256);
+    let output = list.output().unwrap();
 
     let said = [output.stdout, output.stderr].concat();
     let said = String::from_utf8_lossy(&said);

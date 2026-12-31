@@ -144,7 +144,8 @@ impl Terminal {
         } else if state.keeps_alternate() {
             // Leaving with 1047 would clear what this draws.
             let mode = if state.entered == 1049 { 1049 } else { 47 };
-            push(&mut drawn, format_args!("\x1b[?{mode}h"));
+            // 1049 saves the cursor, which is at home unless one is saved.
+            push(&mut drawn, format_args!("\x1b[H\x1b[?{mode}h"));
             let saved = state.draw(&mut drawn, 1);
             push(&mut drawn, format_args!("\x1b[?{mode}l"));
             if saved {
@@ -375,14 +376,19 @@ impl State {
         column.min(self.columns() - 1)
     }
 
-    /// Moves the cursor down, or scrolls at the end of the scroll region.
-    /// `vt100` would still wrap the next character after a full line.
-    fn index(&mut self) {
+    /// Puts a cursor that waits past the last column back in it, where xterm
+    /// carries out what comes next. `vt100` would do it past that column.
+    fn settle(&mut self) {
         self.flush();
         let columns = self.columns();
         if self.model.screen().cursor_position().1 == columns {
             push(&mut self.pending, format_args!("\x1b[{columns}G"));
         }
+    }
+
+    /// Moves the cursor down, or scrolls at the end of the scroll region.
+    fn index(&mut self) {
+        self.settle();
         self.pending.push('\n');
     }
 
@@ -407,15 +413,29 @@ impl State {
         self.wraps && !self.inserts
     }
 
-    /// Draws a character so many times, where `vt100` alone would do it
-    /// wrong, so this makes room for each one first.
-    fn draw_in_room(&mut self, character: char, count: u16) {
-        let width = width(&character.to_string());
-        for _ in 0..count {
-            if width > 0 && !self.make_room(width) {
-                return;
-            }
+    /// Draws a character of `width` columns where `vt100` alone would do it
+    /// wrong, so this makes room for it first.
+    fn draw_in_room(&mut self, character: char, width: u16) {
+        if width == 0 || self.make_room(width) {
             self.pending.push(character);
+        }
+    }
+
+    /// Draws the last character so many times more. As in xterm, that is
+    /// nothing for one that only combines with another.
+    fn repeat(&mut self, count: u16) {
+        let Some(last) = self.last else { return };
+        let width = width(&last.to_string());
+        if width == 0 {
+            return;
+        }
+        // Once the screen is full of it, a whole line more changes nothing.
+        let (rows, columns) = self.model.screen().size();
+        let line = u32::from((columns.get() / width).max(1));
+        let full = line * (u32::from(rows.get()) + 1);
+        let count = u32::from(count);
+        for _ in 0..count.min(full + count.saturating_sub(full) % line) {
+            self.draw_in_room(last, width);
         }
     }
 
@@ -423,9 +443,8 @@ impl State {
     /// has none.
     fn make_room(&mut self, width: u16) -> bool {
         self.flush();
-        let cursor = self.cursor();
         let (rows, columns) = self.model.screen().size();
-        let mut column = cursor.column;
+        let (row, mut column) = self.model.screen().cursor_position();
         if !self.wraps {
             // It replaces the last one, and xterm draws no half of a wide one.
             column = column.min(columns.get() - 1);
@@ -439,9 +458,10 @@ impl State {
         }
         if column + width <= columns.get() {
             push(&mut self.pending, format_args!("\x1b[{width}@"));
-        } else if cursor.row + 1 != self.region.map_or(rows.get(), |(_, bottom)| bottom) {
+        } else if row + 1 != self.region.map_or(rows.get(), |(_, bottom)| bottom) {
             // It wraps to the start of the next line, which makes room before
             // that. The end of the scroll region gets a new line.
+            let cursor = self.cursor();
             push(&mut self.pending, format_args!("\r\x1b[B\x1b[{width}@"));
             self.move_to(cursor);
         }
@@ -667,7 +687,7 @@ impl Perform for State {
         if self.draws_plainly() {
             self.pending.push(character);
         } else {
-            self.draw_in_room(character, 1);
+            self.draw_in_room(character, width(&character.to_string()));
         }
     }
 
@@ -675,6 +695,10 @@ impl Perform for State {
         match control {
             b'\t' => self.tab(1, true),
             b'\n' | 0x0b | 0x0c => self.index(),
+            0x08 if !self.wraps => {
+                self.settle();
+                self.pending.push('\x08');
+            }
             0x0e => self.sets.shifted = true,
             0x0f => self.sets.shifted = false,
             _ => self.pending.push(control.into()),
@@ -690,6 +714,10 @@ impl Perform for State {
                 *self = State::new(rows, columns);
             }
             ([], b'D') => self.index(),
+            ([], b'M') if !self.wraps => {
+                self.settle();
+                self.pending.push_str("\x1bM");
+            }
             // `vt100` knows it as controls.
             ([], b'E') => self.pending.push_str("\r\n"),
             ([], b'H') => {
@@ -708,6 +736,9 @@ impl Perform for State {
     fn csi_dispatch(&mut self, params: &Params, intermediates: &[u8], _ignore: bool, last: char) {
         // A parameter that isn't there is 0, as an empty one is.
         let param = |index| params.iter().nth(index).map_or(0, |param| param[0]);
+        if !self.wraps && matches!(intermediates, [] | b"?") && "@ABCDJKLMPXd".contains(last) {
+            self.settle();
+        }
         match (intermediates, last) {
             (b"?", 'h' | 'l') => {
                 for mode in params {
@@ -732,11 +763,7 @@ impl Perform for State {
                 };
             }
             (b"?", 'W') if param(0) == 5 => self.stops = Stops::default(),
-            ([], 'b') if !self.draws_plainly() => {
-                if let Some(last) = self.last {
-                    self.draw_in_room(last, param(0).max(1));
-                }
-            }
+            ([], 'b') if !self.draws_plainly() => self.repeat(param(0).max(1)),
             ([], 'r') => self.set_region(param(0), param(1)),
             // With a parameter, these are other sequences.
             ([], 's') if params.len() == 1 && param(0) == 0 => self.save_cursor(),

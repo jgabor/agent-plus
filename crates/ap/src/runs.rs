@@ -3028,6 +3028,8 @@ mod tests {
             // Both screens share them, and a soft reset keeps them.
             ("\x1b[5G\x1bH\x1b[?1049h\x1b[H", "\ta\x1b[?1049l\r\tb"),
             ("\x1b[5G\x1bH\x1b[!p\r", "\ta\tb"),
+            // They don't move a cursor that was never saved.
+            ("\x1b[5G\x1bH\x1b[?1049h\x1b7\x1b[?1049l\x1b[!p", "\x1b8a"),
             // Every 8 columns again.
             ("\x1b[3g\x1b[5G\x1bH\x1b[?5W\r", "\ta\tb"),
             ("\x1b[3g\x1b[5G\x1bH\x1bc", "\ta\tb"),
@@ -3078,6 +3080,13 @@ mod tests {
         ] {
             an_attach_between(&before, &after);
         }
+        // What comes next is done in the last column, and not past it.
+        for next in [
+            "\x08", "\x1b[D", "\x1b[A", "\x1b[B", "\x1bM", "\x1b[K", "\x1b[J", "\x1b[X", "\x1b[P",
+            "\x1b[@",
+        ] {
+            an_attach_between(&format!("\x1b[?7l\x1b[5;1H{long}{next}"), "y");
+        }
         // A wide character has no room in the last column, so xterm draws
         // none, and an emoji stays narrow there.
         let edge = "\x1b[?7l\x1b[1;80H";
@@ -3094,6 +3103,9 @@ mod tests {
             ("text\r\x1b[4hin", "sert"),
             ("text\r\x1b[4h中", "文"),
             ("text\r\x1b[4hx\x1b[3b", "y"),
+            // This fills the screen, and goes on.
+            ("text\r\x1b[4hx\x1b[4999b", "y"),
+            ("text\r\x1b[4h中\x1b[4999b", "y"),
             // What is inserted at the end of a line goes on in the next one,
             // and moves what is there too.
             ("\x1b[2Hsecond\x1b[1;79H\x1b[4habcd", "ef"),
@@ -3110,6 +3122,12 @@ mod tests {
         ] {
             an_attach_between(before, after);
         }
+        // xterm repeats no accent.
+        let accent = "e\u{301}\x1b[4h";
+        assert_eq!(
+            drawn_after(&format!("{accent}\x1b[3b")),
+            drawn_after(accent)
+        );
     }
 
     // spec(ap attach): Its terminal also takes the scroll region, origin mode, G0 and G1 character sets, and saved cursor that the harness has set, so that later output draws there as it does in `ap run`'s terminal.

@@ -768,6 +768,9 @@ directory) and writes an image into the local store.
   the last ones together as mode 38. RS (0x1E) is removed, because the Tektronix
   window that a guest can open on Tera Term can ignore everything after it, that
   question included.
+  SYN (0x16) is removed, because after one in a title, rxvt-unicode reads a
+  single byte, so part of a character there could end the title and start a
+  sequence that this filter would remove.
   `CSI ? 1010 h` and `CSI ? 1010 l`, which set whether output takes your
   terminal back to the bottom, pass, because neither scrolls it, so that
   question can be out of view after you scroll up. ENQ (0x05),

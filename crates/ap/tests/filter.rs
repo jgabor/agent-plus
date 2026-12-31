@@ -1136,6 +1136,24 @@ fn rs_is_removed() {
     assert_filters(b"\xc2\x1e\x9d52;c;aGk=\x07", "\u{fffd}".as_bytes());
 }
 
+// spec(Run): SYN (0x16) is removed, because after one in a title, rxvt-unicode reads a single byte, so part of a character there could end the title and start a sequence that this filter would remove.
+#[test]
+fn syn_splits_no_character() {
+    assert_filters(b"a\x16b", b"ab");
+    // U+171D ends in the bytes of an 8-bit ST and an 8-bit OSC.
+    for (start, end) in [("\x1b]0;", "\x07"), ("\u{9d}2;", "\x1b\\"), ("\x1bPq", "\x1b\\")] {
+        let whole = format!("{start}\x16\x16{end}");
+        assert_filters(whole.as_bytes(), format!("{start}{end}").as_bytes());
+    }
+    assert_filters(
+        "\x1b]0;\x16\u{171d}52;c;aGk=\x07".as_bytes(),
+        "\x1b]0;\u{171d}52;c;aGk=\x07".as_bytes(),
+    );
+    // Removing it brings no sequence past the filter.
+    assert_filters(b"\x1b\x16]52;c;aGk=\x07", b"");
+    assert_filters(b"\xc2\x16\x9d52;c;aGk=\x07", "\u{fffd}".as_bytes());
+}
+
 // spec(Run): `CSI ? 1010 h` and `CSI ? 1010 l`, which set whether output takes your terminal back to the bottom, pass, because neither scrolls it, so that question can be out of view after you scroll up.
 #[test]
 fn whether_output_takes_the_terminal_back_to_the_bottom_passes() {

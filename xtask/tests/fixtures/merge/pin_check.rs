@@ -5,7 +5,9 @@ fn the_pinned_compositor_layer_holds_the_compositor_built_here() {
     let home = std::env::home_dir().unwrap();
     assert!(home.starts_with(root.join("target")), "HOME is {home:?}");
     let read = |name: &str| std::fs::read_to_string(root.join(name)).unwrap();
-    let here: String = read("compositor.txt").lines().collect();
+    let script = read("guest/os/compositor.sh");
+    let script = script.lines().filter_map(|line| line.strip_prefix(": "));
+    let here: String = read("compositor.txt").lines().chain(script).collect();
     let pin = read("guest/os/pin.toml");
     let mut sources = pin.lines().filter(|line| line.starts_with("sources = "));
     assert!(

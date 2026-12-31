@@ -1,8 +1,9 @@
 //! Runs `bench` in real git repositories, on a workspace small enough to build
 //! in moments. A fake `gh` on `PATH` stands in for GitHub, so no test reaches
-//! it. The band is wide and the planted sleep long, so a busy machine doesn't
-//! change a result, and a test that counts runs has no band, so a busy
-//! machine adds none.
+//! it. So that a busy machine changes no result, a test that needs a pass has a
+//! band that no time gets past, one that needs a fail plants a larger binary,
+//! and one that counts runs has no band, so the bench adds none. Only a test of
+//! what is timed compares times, and it plants a sleep far longer than a stall.
 
 #![cfg_attr(
     not(target_os = "linux"),
@@ -16,24 +17,28 @@ use std::process::{Command, Output};
 
 mod common;
 
-const BUDGETS: &str = "[[budget]]\nkey = \"version_ms\"\nname = \"v\"\nband_pct = 20.0\nband_abs = 25.0\n\n[[budget]]\nkey = \"binary_bytes\"\nname = \"b\"\n";
+/// A band of an hour, as every budget of a time here has it. `tight` narrows it.
+const WIDE_BAND: &str = "band_abs = 3600000.0\n";
+const BUDGETS: &str = "[[budget]]\nkey = \"version_ms\"\nname = \"v\"\nband_abs = 3600000.0\n\n[[budget]]\nkey = \"binary_bytes\"\nname = \"b\"\n";
+/// A budget that `LARGE` is over and `FAST` isn't, whatever the time they take.
+const SIZE_BUDGETS: &str = "[[budget]]\nkey = \"binary_bytes\"\nname = \"b\"\nband_abs = 65536.0\n";
 /// A budget with a target, for the scores, which read only the ledger.
 const SCORED: &str = "[[budget]]\nkey = \"idle_mib\"\nname = \"idle\"\ntarget = 150.0\n";
-const BOOT_BUDGETS: &str = "[[budget]]\nkey = \"boot_ms\"\nname = \"boot\"\ntarget = 150.0\nband_pct = 10.0\nband_abs = 25.0\n";
-const BOOTS: &str = "fn main() {\n    if std::env::args().nth(1).as_deref() == Some(\"boot\") {\n        println!(\"7.3.3-ap.1\");\n    }\n}\n";
-const SLOW_BOOT: &str = "fn main() {\n    if std::env::args().nth(1).as_deref() == Some(\"boot\") {\n        std::thread::sleep(std::time::Duration::from_millis(150));\n        println!(\"7.3.3-ap.1\");\n    }\n}\n";
-const SLOW_EXIT: &str = "fn main() {\n    if std::env::args().nth(1).as_deref() == Some(\"boot\") {\n        println!(\"7.3.3-ap.1\");\n        std::thread::sleep(std::time::Duration::from_millis(150));\n    }\n}\n";
-const COUNTS_RUNS: &str = "use std::io::Write;\nfn main() {\n    if std::env::args().nth(1).as_deref() == Some(\"boot\") {\n        let home = std::env::var(\"HOME\").unwrap();\n        let mut runs = std::fs::OpenOptions::new().create(true).append(true).open(format!(\"{home}/runs\")).unwrap();\n        writeln!(runs, \"run\").unwrap();\n        // sleep\n        println!(\"7.3.3-ap.1\");\n    }\n}\n";
+const BOOT_BUDGETS: &str =
+    "[[budget]]\nkey = \"boot_ms\"\nname = \"boot\"\ntarget = 150.0\nband_abs = 3600000.0\n";
+const BOOTS: &str = "fn main() {\n    if std::env::args().nth(1).as_deref() == Some(\"boot\") {\n        // before\n        println!(\"7.3.3-ap.1\");\n        // after\n    }\n}\n";
+const COUNTS_RUNS: &str = "use std::io::Write;\nfn main() {\n    if std::env::args().nth(1).as_deref() == Some(\"boot\") {\n        let home = std::env::var(\"HOME\").unwrap();\n        let mut runs = std::fs::OpenOptions::new().create(true).append(true).open(format!(\"{home}/runs\")).unwrap();\n        writeln!(runs, \"run\").unwrap();\n        // before\n        println!(\"7.3.3-ap.1\");\n    }\n}\n";
 const NO_BOOT: &str = "fn main() -> std::process::ExitCode {\n    if std::env::args().nth(1).as_deref() == Some(\"--version\") {\n        return std::process::ExitCode::SUCCESS;\n    }\n    eprintln!(\"usage: ap --version\");\n    std::process::ExitCode::from(2)\n}\n";
 const BOOT_FAILS: &str = "fn main() -> std::process::ExitCode {\n    if std::env::args().nth(1).as_deref() == Some(\"--version\") {\n        return std::process::ExitCode::SUCCESS;\n    }\n    eprintln!(\"ap: no kvm\");\n    std::process::ExitCode::from(1)\n}\n";
-const FAST: &str = "fn main() {}\n";
-const BUILD_BUDGETS: &str = "[[budget]]\nkey = \"noop_build_ms\"\nname = \"build\"\ntarget = 100.0\nband_pct = 10.0\nband_abs = 25.0\n";
+const FAST: &str = "fn main() {\n    // before\n}\n";
+/// `FAST`, with a binary 1 MiB larger.
+const LARGE: &str = "fn main() {\n    std::hint::black_box(&[1u8; 1 << 20]);\n}\n";
+const BUILD_BUDGETS: &str =
+    "[[budget]]\nkey = \"noop_build_ms\"\nname = \"build\"\ntarget = 100.0\nband_abs = 3600000.0\n";
 /// An `ap build` that fails unless it has an approval file, a directory with
 /// an Agentfile, and an `Agentfile.lock` whose harness its `HOME`'s download
 /// cache holds, and counts its runs in its `HOME`.
-const BUILDS: &str = "use std::io::Write;\nfn main() -> std::process::ExitCode {\n    let args: Vec<String> = std::env::args().skip(1).collect();\n    if args.first().map(String::as_str) != Some(\"build\") {\n        return std::process::ExitCode::SUCCESS;\n    }\n    let asks = \"NETWORK +\\nPOLICY +\\n\";\n    let Some(file) = args.iter().find_map(|a| a.strip_prefix(\"--approve=\")) else {\n        eprint!(\"ap: Agentfile asks for these grants:\\n{}ap: approve them on a terminal, or with `--approve=<file>`\\n\", asks.lines().map(|l| format!(\"  {l}\\n\")).collect::<String>());\n        return std::process::ExitCode::from(1);\n    };\n    let approved = std::fs::read_to_string(file).ok();\n    let dir = std::path::Path::new(args.last().unwrap());\n    if approved.as_deref() != Some(asks) || !dir.join(\"Agentfile\").is_file() {\n        eprintln!(\"ap: needs approval {args:?}\");\n        return std::process::ExitCode::from(1);\n    }\n    let home = std::env::var(\"HOME\").unwrap();\n    let lock = std::fs::read_to_string(dir.join(\"Agentfile.lock\")).unwrap_or_default();\n    let digest = match lock.trim_end().split(' ').collect::<Vec<_>>()[..] { [\"HARNESS\", \"claude\", \"0.0.0\", \"x86_64\", x86_64, \"arm64\", arm64] if x86_64 == arm64 => x86_64, _ => \"\" };\n    if digest.len() != 64 || !std::path::Path::new(&home).join(\".cache/ap\").join(digest).is_file() {\n        eprintln!(\"ap: Agentfile.lock locks no harness the cache holds\");\n        return std::process::ExitCode::from(1);\n    }\n    // sleep\n    let mut runs = std::fs::OpenOptions::new().create(true).append(true).open(format!(\"{home}/builds\")).unwrap();\n    writeln!(runs, \"build\").unwrap();\n    std::process::ExitCode::SUCCESS\n}\n";
-const SLOW: &str =
-    "fn main() {\n    std::thread::sleep(std::time::Duration::from_millis(150));\n}\n";
+const BUILDS: &str = "use std::io::Write;\nfn main() -> std::process::ExitCode {\n    let args: Vec<String> = std::env::args().skip(1).collect();\n    if args.first().map(String::as_str) != Some(\"build\") {\n        return std::process::ExitCode::SUCCESS;\n    }\n    let asks = \"NETWORK +\\nPOLICY +\\n\";\n    let Some(file) = args.iter().find_map(|a| a.strip_prefix(\"--approve=\")) else {\n        eprint!(\"ap: Agentfile asks for these grants:\\n{}ap: approve them on a terminal, or with `--approve=<file>`\\n\", asks.lines().map(|l| format!(\"  {l}\\n\")).collect::<String>());\n        return std::process::ExitCode::from(1);\n    };\n    let approved = std::fs::read_to_string(file).ok();\n    let dir = std::path::Path::new(args.last().unwrap());\n    if approved.as_deref() != Some(asks) || !dir.join(\"Agentfile\").is_file() {\n        eprintln!(\"ap: needs approval {args:?}\");\n        return std::process::ExitCode::from(1);\n    }\n    let home = std::env::var(\"HOME\").unwrap();\n    let lock = std::fs::read_to_string(dir.join(\"Agentfile.lock\")).unwrap_or_default();\n    let digest = match lock.trim_end().split(' ').collect::<Vec<_>>()[..] { [\"HARNESS\", \"claude\", \"0.0.0\", \"x86_64\", x86_64, \"arm64\", arm64] if x86_64 == arm64 => x86_64, _ => \"\" };\n    if digest.len() != 64 || !std::path::Path::new(&home).join(\".cache/ap\").join(digest).is_file() {\n        eprintln!(\"ap: Agentfile.lock locks no harness the cache holds\");\n        return std::process::ExitCode::from(1);\n    }\n    // before\n    let mut runs = std::fs::OpenOptions::new().create(true).append(true).open(format!(\"{home}/builds\")).unwrap();\n    writeln!(runs, \"build\").unwrap();\n    std::process::ExitCode::SUCCESS\n}\n";
 const JOURNEY: &str = "[[milestone]]\nname = \"m\"\nsummary = \"s\"\ncommands = []\n\n[[step]]\nid = 1\nname = \"s\"\nmilestone = \"m\"\nneeds = []\nscript = \"harness/journey/one.sh\"\n";
 const RESULT: &str = "target/bench/result.toml";
 
@@ -212,9 +217,9 @@ fn boot_is_measured_for_the_base_and_the_candidate() {
 #[cfg(target_os = "linux")]
 #[test]
 fn a_planted_boot_slowdown_fails() {
-    let repo = Repo::with("boot-slow", BOOT_BUDGETS, BOOTS, &[]);
+    let repo = Repo::with("boot-slow", &tight(BOOT_BUDGETS), BOOTS, &[]);
     repo.set_gh("echo '[]'\n");
-    repo.plant(SLOW_BOOT);
+    repo.plant(&slow(BOOTS, "// before"));
     let output = repo.bench();
     assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
     assert!(
@@ -227,9 +232,30 @@ fn a_planted_boot_slowdown_fails() {
 #[cfg(target_os = "linux")]
 #[test]
 fn boot_is_timed_to_the_ready_line_and_not_to_the_exit() {
-    let repo = Repo::with("boot-exit", BOOT_BUDGETS, BOOTS, &[]);
-    repo.plant(SLOW_EXIT);
-    assert_passes(&repo.bench());
+    let repo = Repo::with("boot-exit", &no_band(BOOT_BUDGETS), BOOTS, &[]);
+    repo.plant(&slow(BOOTS, "// after"));
+    assert_sleep_is_not_timed(&repo.bench(), "boot_ms");
+}
+
+/// `budgets` with a band of 25 ms.
+fn tight(budgets: &str) -> String {
+    assert!(budgets.contains(WIDE_BAND), "{budgets}");
+    budgets.replace(WIDE_BAND, "band_abs = 25.0\n")
+}
+
+/// How long a slow `ap` sleeps. A sleep never ends early, so only the fast runs
+/// it is compared with can change a result, and at least 3 of 15 have to take
+/// about this long. The slowest of 56,541 runs of a program that does nothing
+/// took 104 ms, on a machine with a load of three times its processors.
+const SLEEP_MS: u32 = 500;
+
+/// `ap`, which sleeps at `at`.
+fn slow(ap: &str, at: &str) -> String {
+    assert!(ap.contains(at), "{at}");
+    ap.replace(
+        at,
+        &format!("std::thread::sleep(std::time::Duration::from_millis({SLEEP_MS}));"),
+    )
 }
 
 /// `budgets` with no band, so the bench runs 15 pairs of each however busy
@@ -240,6 +266,22 @@ fn no_band(budgets: &str) -> String {
         .filter(|line| !line.starts_with("band_"))
         .map(|line| format!("{line}\n"))
         .collect()
+}
+
+/// The candidate sleeps in each run, and the median of its times leaves the
+/// sleep out. If the sleep were timed, no time could be shorter than it.
+#[track_caller]
+fn assert_sleep_is_not_timed(output: &Output, key: &str) {
+    assert_passes(output);
+    let out = stdout(output);
+    let candidate: f64 = out
+        .lines()
+        .find(|line| line.starts_with(&format!("recorded {key} base ")))
+        .and_then(|line| line.rsplit(' ').next())
+        .unwrap_or_else(|| panic!("{out}"))
+        .parse()
+        .unwrap();
+    assert!(candidate < f64::from(SLEEP_MS), "{out}");
 }
 
 /// `ap`, 100 ms slower at `at` in the 2nd, 3rd, and 4th of its timed runs, as
@@ -263,7 +305,7 @@ fn busy(ap: &str, at: &str) -> String {
 #[test]
 fn each_build_gets_one_warm_up_and_all_runs_share_a_home() {
     let repo = Repo::with("boot-warm", &no_band(BOOT_BUDGETS), COUNTS_RUNS, &[]);
-    repo.plant(&busy(COUNTS_RUNS, "// sleep"));
+    repo.plant(&busy(COUNTS_RUNS, "// before"));
     assert_passes(&repo.bench());
     let runs = fs::read_to_string(repo.root.join("target/bench/home/runs")).unwrap();
     assert_eq!(runs.lines().count(), 2 * (1 + 15));
@@ -353,13 +395,6 @@ fn a_base_whose_boot_fails_is_a_problem() {
     assert_problem(&repo.bench(), "no kvm");
 }
 
-fn slow_build() -> String {
-    BUILDS.replace(
-        "// sleep",
-        "std::thread::sleep(std::time::Duration::from_millis(150));",
-    )
-}
-
 #[cfg(target_os = "linux")]
 #[test]
 fn noop_build_is_measured_for_the_base_and_the_candidate() {
@@ -375,9 +410,9 @@ fn noop_build_is_measured_for_the_base_and_the_candidate() {
 #[cfg(target_os = "linux")]
 #[test]
 fn a_planted_noop_build_slowdown_fails() {
-    let repo = Repo::with("build-slow", BUILD_BUDGETS, BUILDS, &[]);
+    let repo = Repo::with("build-slow", &tight(BUILD_BUDGETS), BUILDS, &[]);
     repo.set_gh("echo '[]'\n");
-    repo.plant(&slow_build());
+    repo.plant(&slow(BUILDS, "// before"));
     let output = repo.bench();
     assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
     assert!(
@@ -391,7 +426,7 @@ fn a_planted_noop_build_slowdown_fails() {
 #[test]
 fn each_binary_builds_once_to_warm_up_in_a_home_of_its_own() {
     let repo = Repo::with("build-warm", &no_band(BUILD_BUDGETS), BUILDS, &[]);
-    repo.plant(&busy(BUILDS, "// sleep"));
+    repo.plant(&busy(BUILDS, "// before"));
     assert_passes(&repo.bench());
     for binary in ["base", "candidate"] {
         let path = repo.root.join("target/bench/noop/home").join(binary);
@@ -460,8 +495,8 @@ fn a_lockfile_line_the_base_rejects_leaves_the_base_measured() {
             "lock.lines().next().unwrap_or_default()",
         )
         .replace(
-            "    // sleep",
-            "    if !lock.contains(\"\\nOS \") {\n        std::fs::write(dir.join(\"Agentfile.lock\"), format!(\"{lock}OS minimal\\n\")).unwrap();\n    }\n    // sleep",
+            "    // before",
+            "    if !lock.contains(\"\\nOS \") {\n        std::fs::write(dir.join(\"Agentfile.lock\"), format!(\"{lock}OS minimal\\n\")).unwrap();\n    }\n    // before",
         );
     assert_eq!(newer.matches("OS minimal").count(), 1, "{newer}");
     assert!(newer.contains(".lines().next()"), "{newer}");
@@ -483,7 +518,7 @@ fn a_candidate_with_no_build_command_is_a_problem() {
 #[test]
 fn a_base_whose_build_fails_is_a_problem() {
     let broken = BUILDS.replace(
-        "// sleep",
+        "// before",
         "eprintln!(\"ap: broken store\");\n    return std::process::ExitCode::from(1);",
     );
     let repo = Repo::with("build-broken", BUILD_BUDGETS, &broken, &[]);
@@ -491,7 +526,8 @@ fn a_base_whose_build_fails_is_a_problem() {
     assert_problem(&repo.bench(), "broken store");
 }
 
-const RUN_BUDGETS: &str = "[[budget]]\nkey = \"run_ms\"\nname = \"run\"\ntarget = 1000.0\nband_pct = 10.0\nband_abs = 25.0\n";
+const RUN_BUDGETS: &str =
+    "[[budget]]\nkey = \"run_ms\"\nname = \"run\"\ntarget = 1000.0\nband_abs = 3600000.0\n";
 /// `Repo::with`, with a fake harness in the workspace too, which the bench
 /// builds and puts in the download cache.
 fn harness_repo(name: &str, budgets: &str, ap: &str, extra: &[(&str, &str)]) -> Repo {
@@ -568,13 +604,6 @@ fn run_repo(name: &str, ap: &str) -> Repo {
     harness_repo(name, RUN_BUDGETS, ap, &[])
 }
 
-fn slow_run(at: &str) -> String {
-    RUNS.replace(
-        at,
-        "std::thread::sleep(std::time::Duration::from_millis(150));",
-    )
-}
-
 #[cfg(target_os = "linux")]
 #[test]
 fn run_is_measured_for_the_base_and_the_candidate() {
@@ -590,9 +619,9 @@ fn run_is_measured_for_the_base_and_the_candidate() {
 #[cfg(target_os = "linux")]
 #[test]
 fn a_planted_run_slowdown_fails() {
-    let repo = run_repo("run-slow", RUNS);
+    let repo = harness_repo("run-slow", &tight(RUN_BUDGETS), RUNS, &[]);
     repo.set_gh("echo '[]'\n");
-    repo.plant(&slow_run("// before"));
+    repo.plant(&slow(RUNS, "// before"));
     let output = repo.bench();
     assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
     assert!(
@@ -605,9 +634,9 @@ fn a_planted_run_slowdown_fails() {
 #[cfg(target_os = "linux")]
 #[test]
 fn run_is_timed_to_the_first_output_and_not_to_the_exit() {
-    let repo = run_repo("run-exit", RUNS);
-    repo.plant(&slow_run("// after"));
-    assert_passes(&repo.bench());
+    let repo = harness_repo("run-exit", &no_band(RUN_BUDGETS), RUNS, &[]);
+    repo.plant(&slow(RUNS, "// after"));
+    assert_sleep_is_not_timed(&repo.bench(), "run_ms");
 }
 
 /// Each binary builds an agent of its own, so each runs what it built, and
@@ -944,9 +973,9 @@ fn an_idle_run_that_prints_nothing_is_a_problem() {
 #[cfg(target_os = "linux")]
 #[test]
 fn a_planted_sleep_fails() {
-    let repo = Repo::new("sleep", BUDGETS);
+    let repo = Repo::new("sleep", &tight(BUDGETS));
     repo.set_gh("echo '[]'\n");
-    repo.plant(SLOW);
+    repo.plant(&slow(FAST, "// before"));
     let output = repo.bench();
     assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
     let out = stdout(&output);
@@ -963,21 +992,21 @@ fn a_planted_sleep_fails() {
 #[cfg(target_os = "linux")]
 #[test]
 fn a_faster_build_passes() {
-    let repo = Repo::with("faster", BUDGETS, SLOW, &[]);
+    let repo = Repo::with("faster", &tight(BUDGETS), &slow(FAST, "// before"), &[]);
     repo.plant(FAST);
     assert_passes(&repo.bench());
 }
 
 #[cfg(target_os = "linux")]
 #[test]
-fn a_slowdown_with_a_reason_passes() {
-    let repo = Repo::new("reason", BUDGETS);
-    repo.plant(SLOW);
+fn a_regression_with_a_reason_passes() {
+    let repo = Repo::new("reason", SIZE_BUDGETS);
+    repo.plant(LARGE);
     repo.set_pr_body("Some text\nBudget reason: the new check is worth it\nMore text");
     let output = repo.bench();
     assert_passes(&output);
     assert!(
-        stdout(&output).contains("over version_ms "),
+        stdout(&output).contains("over binary_bytes "),
         "{}",
         stdout(&output)
     );
@@ -991,17 +1020,17 @@ fn a_slowdown_with_a_reason_passes() {
 #[cfg(target_os = "linux")]
 #[test]
 fn an_empty_reason_does_not_count() {
-    let repo = Repo::new("empty-reason", BUDGETS);
-    repo.plant(SLOW);
+    let repo = Repo::new("empty-reason", SIZE_BUDGETS);
+    repo.plant(LARGE);
     repo.set_pr_body("Budget reason:   \n");
     assert_eq!(repo.bench().status.code(), Some(1));
 }
 
 #[cfg(target_os = "linux")]
 #[test]
-fn a_slowdown_with_no_open_pr_fails() {
-    let repo = Repo::new("no-pr", BUDGETS);
-    repo.plant(SLOW);
+fn a_regression_with_no_open_pr_fails() {
+    let repo = Repo::new("no-pr", SIZE_BUDGETS);
+    repo.plant(LARGE);
     repo.set_gh("echo '[]'\n");
     assert_eq!(repo.bench().status.code(), Some(1));
 }
@@ -1009,13 +1038,12 @@ fn a_slowdown_with_no_open_pr_fails() {
 #[cfg(target_os = "linux")]
 #[test]
 fn a_budget_with_no_band_can_not_fail() {
-    let budgets = "[[budget]]\nkey = \"version_ms\"\nname = \"v\"\n";
-    let repo = Repo::new("no-band", budgets);
-    repo.plant(SLOW);
+    let repo = Repo::new("no-band", &no_band(SIZE_BUDGETS));
+    repo.plant(LARGE);
     let output = repo.bench();
     assert_passes(&output);
     assert!(
-        stdout(&output).contains("recorded version_ms "),
+        stdout(&output).contains("recorded binary_bytes "),
         "{}",
         stdout(&output)
     );
@@ -1056,8 +1084,8 @@ fn a_new_base_older_than_the_last_build_is_built() {
 #[cfg(target_os = "linux")]
 #[test]
 fn the_base_does_not_build_with_the_candidates_cargo_config() {
-    let ap = "fn main() {\n    #[cfg(candidate_only)]\n    std::thread::sleep(std::time::Duration::from_millis(150));\n}\n";
-    let repo = Repo::with("config", BUDGETS, ap, &[]);
+    let ap = LARGE.replace("    std", "    #[cfg(candidate_only)]\n    std");
+    let repo = Repo::with("config", SIZE_BUDGETS, &ap, &[]);
     repo.set_gh("echo '[]'\n");
     repo.write(
         ".cargo/config.toml",
@@ -1067,7 +1095,7 @@ fn the_base_does_not_build_with_the_candidates_cargo_config() {
     let output = repo.bench();
     assert_eq!(output.status.code(), Some(1), "{}", stdout(&output));
     assert!(
-        stdout(&output).contains("fail version_ms "),
+        stdout(&output).contains("fail binary_bytes "),
         "{}",
         stdout(&output)
     );
@@ -1232,11 +1260,11 @@ fn a_bench_of_a_dirty_tree_leaves_nothing_to_record() {
 #[cfg(target_os = "linux")]
 #[test]
 fn a_failed_bench_removes_an_earlier_result() {
-    let repo = Repo::new("failed", BUDGETS);
+    let repo = Repo::new("failed", SIZE_BUDGETS);
     assert_passes(&repo.bench());
     assert!(repo.result_exists());
     repo.set_gh("echo '[]'\n");
-    repo.plant(SLOW);
+    repo.plant(LARGE);
     assert_eq!(repo.bench().status.code(), Some(1));
     assert!(!repo.result_exists());
 }

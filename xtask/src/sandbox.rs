@@ -618,15 +618,11 @@ impl ActiveFork {
             quoted(commit),
             quoted(&started),
         );
-        let path = dir.join(fork_file_name(pid));
-        let tmp = dir.join(format!("{FORK_FILE_PREFIX}{pid}.json.tmp"));
-        if fs::write(&tmp, body).is_ok() {
-            if fs::rename(&tmp, &path).is_ok() {
-                return Some(ActiveFork { path });
-            }
-            let _ = fs::remove_file(&tmp);
-        }
-        None
+        let name = fork_file_name(pid);
+        lock::replace(&dir, &name, &body).ok()?;
+        Some(ActiveFork {
+            path: dir.join(name),
+        })
     }
 }
 
@@ -683,11 +679,7 @@ fn record_fallback(root: &Path, why: &str) {
     };
     let clean = single_line(why);
     let body = format!("{{\"since\":{now},\"why\":{}}}\n", quoted(&clean));
-    let tmp = dir.join(format!("{FALLBACK_FILE}.{}", process::id()));
-    let path = dir.join(FALLBACK_FILE);
-    if fs::write(&tmp, body).is_ok() && fs::rename(&tmp, &path).is_err() {
-        let _ = fs::remove_file(&tmp);
-    }
+    let _ = lock::replace(&dir, FALLBACK_FILE, &body);
 }
 
 fn clear_fallback(root: &Path) {

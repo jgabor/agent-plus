@@ -14,7 +14,7 @@ use std::path::Path;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use guest::protocol::{
     Button, CALL_PORT, COMPUTER_PORT, Call, Computer, Driver, EXEC_PORT, KEYS_PORT, MAX_ACP,
@@ -2120,6 +2120,7 @@ impl<'vm, F: FnMut(FromGuest), I: Line> Machine<'vm, F, I> {
         let used = self.frame.len() - rest.len();
         let running = self.ready && self.run_frame.is_none();
         match message {
+            Ok(Some(ToHost::AskTime)) if !self.ready => self.tell_time(connection),
             Ok(Some(ToHost::Ready(release))) if !self.ready => {
                 self.handle_ready(connection, &release)
             }
@@ -2148,6 +2149,14 @@ impl<'vm, F: FnMut(FromGuest), I: Line> Machine<'vm, F, I> {
             ),
         }
         self.frame.drain(..used);
+    }
+
+    fn tell_time(&mut self, connection: Connection) {
+        let time = SystemTime::now().duration_since(UNIX_EPOCH);
+        let frame = request_frame(&ToGuest::Time(time.unwrap_or_default()));
+        if !frame.is_ok_and(|frame| self.vsock.send(connection, &frame) == frame.len()) {
+            self.give_up(connection, "can't send the time to the guest".to_owned());
+        }
     }
 
     fn handle_ready(&mut self, connection: Connection, release: &[u8]) {
@@ -2559,8 +2568,8 @@ pub fn init() -> io::Result<()> {
     Err(crate::not_on_macos())
 }
 
-/// The init's one job so far: report ready, then serve the host until it
-/// hangs up.
+/// What the init does so far: it sets the clock, reports ready, and serves the
+/// host until it hangs up.
 #[cfg(target_os = "linux")]
 struct Host;
 
@@ -2568,6 +2577,7 @@ struct Host;
 impl Channel for Host {
     fn next_event(&mut self) -> io::Result<Event> {
         let mut channel = linux::connect_to_host(PORT)?;
+        guest::clock::set(&mut channel).map_err(protocol_failed)?;
         let release = fs::read(RELEASE_FILE)?;
         ToHost::Ready(release.trim_ascii().to_vec())
             .write(&mut channel)
@@ -3852,6 +3862,43 @@ mod tests {
         let (error, seen) = failure(Some(&run()), &[ready(), ready()]);
         assert_eq!(error, "the guest's init didn't report ready");
         assert_eq!(seen, [Seen::Ready("6.1.0".to_owned())]);
+    }
+
+    #[test]
+    fn the_init_gets_the_host_s_time_until_it_is_ready() {
+        let now = || SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+        let memory = memory();
+        let mut driver = Driver::new(&memory, no_parts(), Some(&run()), None);
+        driver.connect(INIT, PORT);
+        let before = now();
+        driver.say(INIT, PORT, &[ToHost::AskTime, ToHost::AskTime]);
+        let after = now();
+        let received = driver.received(INIT);
+        let mut answers = received.as_slice();
+        for _ in 0..2 {
+            let answer = ToGuest::read(&mut answers).unwrap();
+            assert!(
+                matches!(answer, Some(ToGuest::Time(time)) if before <= time && time <= after),
+                "{answer:?}, from {before:?} to {after:?}"
+            );
+        }
+        assert_eq!(answers, b"");
+
+        driver.say(INIT, PORT, &[ready(), ToHost::AskTime]);
+        assert!(driver.shut_down(INIT));
+        let error = driver.machine.outcome(Stop::Shutdown, true).unwrap_err();
+        assert_eq!(error.to_string(), "the guest's init didn't report ready");
+    }
+
+    #[test]
+    fn a_guest_that_asks_for_the_time_and_won_t_receive_it_is_a_failure() {
+        let memory = memory();
+        let mut driver = Driver::new(&memory, no_parts(), Some(&run()), None);
+        driver.connect(INIT, PORT);
+        driver.packet(INIT, PORT, OP_SHUTDOWN, SHUTDOWN_RECEIVE, &[]);
+        driver.say(INIT, PORT, &[ToHost::AskTime]);
+        let error = driver.machine.outcome(Stop::Shutdown, true).unwrap_err();
+        assert_eq!(error.to_string(), "can't send the time to the guest");
     }
 
     #[test]

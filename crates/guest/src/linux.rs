@@ -25,6 +25,8 @@ use std::time::{Duration, Instant};
 use std::{env, fs, mem, ptr, thread};
 
 const WNOHANG: c_int = 1;
+/// Has `adjtimex` add a time to the clock, and change nothing else.
+const ADJ_SETOFFSET: u32 = 0x100;
 const ECHILD: i32 = 10;
 const ESRCH: i32 = 3;
 /// A restart, which ends the VM. `RB_POWER_OFF` would only halt the CPU,
@@ -238,7 +240,33 @@ struct PollFd {
     revents: c_short,
 }
 
+/// `struct timex`, up to its time, and room for the rest.
+#[repr(C)]
+#[derive(Default)]
+struct Timex {
+    modes: u32,
+    unused: [c_long; 8],
+    seconds: c_long,
+    microseconds: c_long,
+    rest: [c_long; 15],
+}
+
+impl Timex {
+    /// Adds `microseconds` to the clock. The kernel takes negative seconds, and
+    /// no negative microseconds.
+    fn adding(microseconds: i64) -> Self {
+        const SECOND: i64 = 1_000_000;
+        Self {
+            modes: ADJ_SETOFFSET,
+            seconds: microseconds.div_euclid(SECOND),
+            microseconds: microseconds.rem_euclid(SECOND),
+            ..Self::default()
+        }
+    }
+}
+
 unsafe extern "C" {
+    fn adjtimex(change: *mut Timex) -> c_int;
     fn poll(fds: *mut PollFd, count: c_ulong, timeout: c_int) -> c_int;
     fn ioctl(fd: c_int, request: c_ulong, ...) -> c_int;
     fn mount(
@@ -1546,6 +1574,16 @@ fn online_blocks(blocks: &Path, size: u64) -> io::Result<u64> {
     Ok(online)
 }
 
+/// Moves the clock on by `microseconds`, or back if they are negative. The
+/// kernel adds them to its clock at that moment, so a guest that doesn't run
+/// for a while before the call still ends up right.
+pub fn step_clock(microseconds: i64) -> io::Result<()> {
+    let mut change = Timex::adding(microseconds);
+    // SAFETY: `change` is as large as the struct that the call reads and
+    // writes.
+    checked(unsafe { adjtimex(&raw mut change) }).map(drop)
+}
+
 /// A call's result, or its error when it returns -1, as these calls do.
 fn checked(result: c_int) -> io::Result<c_int> {
     if result == -1 {
@@ -1649,7 +1687,7 @@ mod oracle {
     }
 
     constants! {
-        WNOHANG ECHILD ESRCH ELOOP RB_AUTOBOOT
+        WNOHANG ADJ_SETOFFSET ECHILD ESRCH ELOOP RB_AUTOBOOT
         AF_VSOCK AF_INET AF_INET6 AF_NETLINK NETLINK_KOBJECT_UEVENT
         SOCK_STREAM SOCK_DGRAM SOCK_CLOEXEC SOCK_NONBLOCK
         POLLIN POLLOUT POLLRDHUP F_SETFD FIONREAD FIONBIO
@@ -1692,7 +1730,10 @@ mod oracle {
         NetlinkAddress sockaddr_nl { family nl_family pid nl_pid groups nl_groups }
         WindowSize winsize { rows ws_row columns ws_col x_pixels ws_xpixel y_pixels ws_ypixel }
         PollFd pollfd { fd fd events events revents revents }
+        Timex timex { modes modes seconds time }
     }
+
+    const _: () = assert!(offset_of!(Timex, microseconds) == offset_of!(libc::timex, time.tv_usec));
 
     // `Watch::changes` and `ipv4_address` lay these out as bytes.
     const _: () = {
@@ -1749,6 +1790,24 @@ mod tests {
         output.read_to_end(&mut Vec::new()).unwrap();
         let took = start.elapsed();
         assert!(took < LASTS, "{took:?}");
+    }
+
+    #[test]
+    fn a_step_back_takes_whole_seconds_and_adds_the_rest() {
+        for (step, seconds, microseconds) in [
+            (0, 0, 0),
+            (2_600_001, 2, 600_001),
+            (-1, -1, 999_999),
+            (-1_250_000, -2, 750_000),
+        ] {
+            let change = Timex::adding(step);
+            assert_eq!(change.modes, ADJ_SETOFFSET);
+            assert_eq!(
+                (change.seconds, change.microseconds),
+                (seconds, microseconds),
+                "{step}"
+            );
+        }
     }
 
     #[test]

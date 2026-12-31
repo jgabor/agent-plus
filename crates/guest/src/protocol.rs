@@ -3,16 +3,17 @@
 //! A frame is a body length as a little-endian `u32`, then the body: one tag
 //! byte and a payload. Each direction has its own type and its own tags, so a
 //! request can only travel to the guest. [`ToHost`] reports what happened, and
-//! asks the host for three things only: to open a URL, which [`ToHost::Open`]
-//! carries on a connection of its own to [`OPEN_PORT`], to carry out a
-//! pixel-level computer-use tool on the guest's screen, keyboard, and
-//! pointer, which [`ToHost::Computer`] carries on a connection of its own to
-//! [`COMPUTER_PORT`], and to call another agent, which [`ToHost::Call`]
-//! carries on a connection of its own to [`CALL_PORT`]. The host answers a
-//! computer-use tool on the same connection, with [`ToGuest::Png`] for each
-//! part of a screenshot, then [`ToGuest::Done`], with
-//! [`ToGuest::Unsettled`], with [`ToGuest::NoKey`], or with
-//! [`ToGuest::Refused`]. It answers a call on the same connection too: with
+//! asks the host for four things only: for its time, which the init asks for
+//! with [`ToHost::AskTime`] before it is ready, to open a URL, which
+//! [`ToHost::Open`] carries on a connection of its own to [`OPEN_PORT`], to
+//! carry out a pixel-level computer-use tool on the guest's screen, keyboard,
+//! and pointer, which [`ToHost::Computer`] carries on a connection of its own
+//! to [`COMPUTER_PORT`], and to call another agent, which [`ToHost::Call`]
+//! carries on a connection of its own to [`CALL_PORT`]. The host answers with
+//! its time as [`ToGuest::Time`]. It answers a computer-use tool on the same
+//! connection, with [`ToGuest::Png`] for each part of a screenshot, then
+//! [`ToGuest::Done`], with [`ToGuest::Unsettled`], with [`ToGuest::NoKey`],
+//! or with [`ToGuest::Refused`]. It answers a call on the same connection too: with
 //! a [`ToGuest::Agent`] for each agent the guest may call, then
 //! [`ToGuest::Done`], with a [`ToGuest::Text`] for each part of what the
 //! called agent wrote in its turn, then [`ToGuest::Turn`], with
@@ -40,6 +41,7 @@ pub use desktop::protocol::{
     ToCompositor, Window,
 };
 use std::io::{Read, Write};
+use std::time::Duration;
 
 /// The most bytes of the one ACP message that a frame of a session carries,
 /// which are as many as ACP's reader takes.
@@ -116,6 +118,8 @@ const MODEL: u8 = 42;
 const NO_KEY: u8 = 43;
 const LEFT_OUT: u8 = 45;
 const TOOL: u8 = 46;
+const ASK_TIME: u8 = 47;
+const TIME: u8 = 48;
 
 const HOST_TOOL: u8 = 1;
 const COMPOSITOR_TOOL: u8 = 2;
@@ -217,6 +221,9 @@ pub enum ToGuest {
     /// built-in MCP server does for the agent. It is never a
     /// [`Tool::Call`].
     Tool(Tool),
+    /// How long it is since 1970 on the host, in answer to
+    /// [`ToHost::AskTime`].
+    Time(Duration),
 }
 
 /// What a tool of the built-in MCP server, or of `ap mcp`, asks for.
@@ -689,6 +696,8 @@ pub enum ToHost {
     /// The program ended with this status: its exit code, 126 if it couldn't
     /// be executed, 127 if it wasn't found, or 128+n for signal n.
     Exited(u8),
+    /// Asks for the host's time, which the init does before it is ready.
+    AskTime,
     /// The init is up, on a kernel with this release.
     Ready(Vec<u8>),
     /// The harness couldn't start, for this reason.
@@ -960,6 +969,12 @@ impl ToGuest {
             KEYMAP => Ok(Some(ToGuest::Keymap(payload.to_vec()))),
             LAYOUT => Ok(Some(ToGuest::Layout(read_id(payload)?))),
             TOOL => Ok(Some(ToGuest::Tool(Tool::read(payload)?))),
+            TIME => match payload.try_into() {
+                Ok(nanos) => Ok(Some(ToGuest::Time(Duration::from_nanos(
+                    u64::from_le_bytes(nanos),
+                )))),
+                Err(_) => Err(ProtocolError::Malformed),
+            },
             CONNECT => match payload.try_into() {
                 Ok(port) => Ok(Some(ToGuest::Connect(u16::from_le_bytes(port)))),
                 Err(_) => Err(ProtocolError::Malformed),
@@ -1056,6 +1071,10 @@ impl ToGuest {
             ToGuest::Layout(index) => write_frame(writer, LAYOUT, &index.to_le_bytes()),
             ToGuest::Connect(port) => write_frame(writer, CONNECT, &port.to_le_bytes()),
             ToGuest::Tool(tool) => write_frame(writer, TOOL, &tool.payload()?),
+            ToGuest::Time(time) => {
+                let nanos = u64::try_from(time.as_nanos()).map_err(|_| ProtocolError::Malformed)?;
+                write_frame(writer, TIME, &nanos.to_le_bytes())
+            }
             ToGuest::Png(part) => write_frame(writer, PNG, part),
             ToGuest::Done => write_frame(writer, DONE, &[]),
             ToGuest::Unsettled => write_frame(writer, UNSETTLED, &[]),
@@ -1508,6 +1527,8 @@ impl ToHost {
             (STDERR, output) => Ok(Some(ToHost::Stderr(output.to_vec()))),
             (EXITED, [status]) => Ok(Some(ToHost::Exited(*status))),
             (EXITED, _) => Err(ProtocolError::Malformed),
+            (ASK_TIME, []) => Ok(Some(ToHost::AskTime)),
+            (ASK_TIME, _) => Err(ProtocolError::Malformed),
             (READY, release) => Ok(Some(ToHost::Ready(release.to_vec()))),
             (FAILED, reason) => Ok(Some(ToHost::Failed(reason.to_vec()))),
             (OPEN, url) => Ok(Some(ToHost::Open(url.to_vec()))),
@@ -1526,6 +1547,7 @@ impl ToHost {
             ToHost::Stdout(output) => write_frame(writer, STDOUT, output),
             ToHost::Stderr(output) => write_frame(writer, STDERR, output),
             ToHost::Exited(status) => write_frame(writer, EXITED, &[*status]),
+            ToHost::AskTime => write_frame(writer, ASK_TIME, &[]),
             ToHost::Ready(release) => write_frame(writer, READY, release),
             ToHost::Failed(reason) => write_frame(writer, FAILED, reason),
             ToHost::Open(url) => write_frame(writer, OPEN, url),

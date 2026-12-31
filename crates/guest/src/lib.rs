@@ -4,6 +4,7 @@ pub mod agent;
 pub mod antigravity;
 pub mod claude;
 pub mod claude_trace;
+pub mod clock;
 pub mod codex;
 pub mod codex_trace;
 pub mod held;

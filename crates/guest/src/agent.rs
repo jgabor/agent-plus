@@ -335,7 +335,8 @@ pub fn serve(
             // A command beside the harness, or a tool for an app, comes on
             // its own connection, and only a program that runs takes the
             // rest. The answer to a computer-use request, or to a call, comes
-            // on the request's own connection.
+            // on the request's own connection, and the time before the init
+            // is ready.
             ToGuest::Exec(_)
             | ToGuest::Connect(_)
             | ToGuest::Tool(_)
@@ -354,6 +355,7 @@ pub fn serve(
             | ToGuest::Agent(_)
             | ToGuest::Text(_)
             | ToGuest::Turn { .. }
+            | ToGuest::Time(_)
             | ToGuest::Acp(_) => {
                 return Err(ProtocolError::Malformed);
             }

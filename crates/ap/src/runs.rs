@@ -3526,8 +3526,7 @@ mod tests {
         let pieces = read_until(&mut attach, b"out");
         assert!(pieces.len() > 1, "{}", pieces.len());
         assert!(pieces.iter().all(|piece| piece.len() <= MAX_OUTPUT));
-        let drawn = String::from_utf8(pieces.concat()).unwrap();
-        assert_eq!(drawn, drawn_at(size, &shown));
+        assert_eq!(drawn_at(size, &pieces.concat()), drawn_at(size, &shown));
     }
 
     #[cfg(target_os = "linux")]

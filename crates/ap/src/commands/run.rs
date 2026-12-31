@@ -973,7 +973,6 @@ fn run_agent(
     drop(link);
     drop(their_keys);
     drop(their_layers);
-    drop(their_record);
     drop(their_screen);
     drop(share_sockets);
     // The log is made only once the run process runs, so `ap ps -a` never
@@ -986,6 +985,17 @@ fn run_agent(
         record: &adding,
         status: runs::FAILED_STATUS,
     };
+    let transcript_file = runs
+        .create_transcript(&run.name)
+        .map_err(fail("can't create the run's transcript"))?;
+    // `ap trace` takes the last message for one that is still being written
+    // while this is locked, because the run can end before then. The run is
+    // active until it is locked, whatever the run process does.
+    let unfinished = transcript_file
+        .try_clone()
+        .and_then(|file| file.lock().map(|()| file))
+        .map_err(fail("can't lock the run's transcript"))?;
+    drop(their_record);
     // The guest starts only once the request is sent, so the network
     // process decides nothing before its decisions have a log to go to.
     let keeper = ap::network::Keeper::new(network, log.clone());
@@ -1031,9 +1041,6 @@ fn run_agent(
             },
         ))
     });
-    let transcript_file = runs
-        .create_transcript(&run.name)
-        .map_err(fail("can't create the run's transcript"))?;
     let marks = |mark| {
         let (runs, run) = (::store::Runs::new(root), run.name.clone());
         move || drop(runs.mark_transcript(&run, mark))
@@ -1167,6 +1174,8 @@ fn run_agent(
         };
         log.end(&why, models.model());
     }
+    // The transcript is whole. This unlocks each copy of the file.
+    let _ = unfinished.unlock();
     // Recorded as soon as it is known.
     recorded.status = ended.as_ref().copied().unwrap_or_else(Error::exit_code);
     drop(recorded);

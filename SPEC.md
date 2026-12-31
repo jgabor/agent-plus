@@ -1462,6 +1462,9 @@ run: 48210 in, 912 out, 49122 total, cost 0.31 USD
   `ap trace --json` leave it out, wherever it is, and say so on standard error.
 - When the last message of an active run isn't whole yet, they leave it out
   and say nothing about it.
+- When a run has ended and its `ap run` still has to write the end of the
+  transcript, `ap trace` and `ap trace --json` also say nothing about a last
+  message that isn't whole yet.
 
 A run's transcript holds its turns as the Agent Client Protocol's (ACP)
 messages, as a session of [`ap api`](#ap-api) has them.

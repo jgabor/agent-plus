@@ -1153,6 +1153,8 @@ fn opencode_loads_each_project_above_it_and_then_the_adapters_file() {
             "/home/agent/work/opencode.json",
             "/home/agent/work/app/opencode.json",
             "/etc/opencode/opencode.json",
+            // It holds policies only in a replay.
+            "/etc/opencode/opencode.jsonc",
         ]
     );
     let adapters = (sources.iter())

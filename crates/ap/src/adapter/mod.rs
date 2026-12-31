@@ -1556,7 +1556,11 @@ pub fn replay(
         // `opencode acp` loads no session while its catalog has no model, and
         // the run can end with no provider left in it but the free models.
         Harness::OpenCode => {
-            let env = vec![(opencode::DISABLE_FREE_MODELS.into(), None)];
+            let denies = opencode::REPLAY_DENIES.into();
+            let env = vec![
+                (opencode::DISABLE_FREE_MODELS.into(), None),
+                (opencode::REPLAY_POLICIES.into(), Some(denies)),
+            ];
             (&["acp"][..], env, None, true, Vec::new())
         }
         Harness::Claude | Harness::Codex => return None,
@@ -2688,7 +2692,7 @@ mod tests {
         let replay = |harness, key| super::replay(harness, false, false, None, |_| key);
         let name = opencode::DISABLE_FREE_MODELS.as_bytes().to_vec();
         let opencode = replay(Harness::OpenCode, false).unwrap();
-        assert_eq!(opencode.env, [(name, None)]);
+        assert!(opencode.env.contains(&(name, None)), "{opencode:?}");
         assert_eq!(opencode.auth_method, None);
         assert!(opencode.read_model);
 
@@ -2700,6 +2704,27 @@ mod tests {
             assert!(antigravity.auth_method.is_some());
             assert!(!antigravity.read_model);
         }
+    }
+
+    // spec(MCP under OpenCode): When `ap` replays an OpenCode run into its [transcript](#ap-trace), it starts none of the agent's MCP servers, and loads no OpenCode plugin, such as one in `~/.opencode/plugins`.
+    #[test]
+    fn only_a_replay_of_opencode_has_policies() {
+        let replay = super::replay(Harness::OpenCode, false, false, None, |_| false).unwrap();
+        let name = opencode::REPLAY_POLICIES;
+        let given = replay.env.iter().find(|(key, _)| key == name.as_bytes());
+        let given = String::from_utf8(given.unwrap().1.clone().unwrap()).unwrap();
+        let read = |value: &str| {
+            let text = opencode::replay_config().replace(&format!("{{env:{name}}}"), value);
+            json::parse(&text).unwrap_or_else(|| panic!("not JSON: {text}"))
+        };
+        assert_eq!(read(""), json::parse(r#"{"policies":[]}"#).unwrap());
+        let denies = r#"{"policies":[
+            {"action":"mcp.use","resource":"*","effect":"deny"},
+            {"action":"plugin.use","resource":"*","effect":"deny"}]}"#;
+        assert_eq!(read(&given), json::parse(denies).unwrap());
+        // OpenCode reads its system configuration from here, by either name.
+        let path = std::path::Path::new(opencode::REPLAY_CONFIG);
+        assert_eq!(path.parent(), Some(opencode::CONFIG_DIR.as_ref()));
     }
 
     // spec(MCP under Antigravity): When `ap` replays an Antigravity run into its [transcript](#ap-trace), it starts none of the agent's MCP servers.

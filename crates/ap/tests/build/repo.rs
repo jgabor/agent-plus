@@ -1668,7 +1668,7 @@ fn a_build_keeps_what_another_is_still_fetching() {
     let scratch = Scratch::new("repo-live-fetch");
     let unfinished = || [scratch.cache(), scratch.cache().join("git")].map(|dir| unfinished(&dir));
     let _fetching = Fetching::start(&scratch);
-    let _download = download(&scratch);
+    let _download = download(&scratch.cache());
     let live = unfinished();
     assert!(live.iter().all(|names| !names.is_empty()), "{live:?}");
     scratch.build_offline();

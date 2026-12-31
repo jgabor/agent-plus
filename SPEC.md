@@ -495,9 +495,10 @@ directory) and writes an image into the local store.
   a layer against its digest before the first run that needs it, and later runs
   don't check it again. `ap rm`, and a rebuild that changes the agent, also
   remove each agent's layer, or copy of one, that a killed `ap` left unfinished
-  in the store. When no other build is storing layers, they also free every
-  other layer that nothing needs, such as one that a failed or killed build
-  stored. `ap build` also removes what a killed `ap build` left unfinished in
+  in the store. They also remove a kernel that a killed `ap` left unfinished
+  there, and keep one that another `ap` is still downloading. When no other
+  build is storing layers, they also free every other layer that nothing needs,
+  such as one that a failed or killed build stored. `ap build` also removes what a killed `ap build` left unfinished in
   the download cache, and keeps what another build is still fetching. The build
   goes on when it can't remove something there, and prints nothing about it.
   Only you can read a store that `ap` makes, because its directory has mode

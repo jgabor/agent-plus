@@ -1691,13 +1691,13 @@ fn a_cached_codex_file_that_is_not_zstd_fails_the_build() {
     assert!(scratch.agents().list().unwrap().agents.is_empty());
 }
 
-/// Starts a download into the cache of `scratch`, in a process that waits for
-/// the rest of the file once it has written the start.
-pub(super) fn download(scratch: &Scratch) -> common::Started {
+/// Starts a download into `dir`, in a process that waits for the rest of the
+/// file once it has written the start.
+pub(super) fn download(dir: &Path) -> common::Started {
     let child = Command::new(std::env::current_exe().unwrap())
         .args(["--exact", "harness::download_the_input", "--ignored"])
         .args(["--test-threads", "1", "--quiet"])
-        .env("DOWNLOAD_TEST_CACHE", scratch.cache())
+        .env("DOWNLOAD_TEST_DIR", dir)
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -1708,8 +1708,8 @@ pub(super) fn download(scratch: &Scratch) -> common::Started {
     let mut started = common::Started(Some(child));
     common::wait_until("the download", || {
         assert!(!started.exited(), "the download ended");
-        (unfinished(&scratch.cache()).iter())
-            .any(|name| fs::metadata(scratch.cache().join(name)).is_ok_and(|file| file.len() > 0))
+        (unfinished(dir).iter())
+            .any(|name| fs::metadata(dir.join(name)).is_ok_and(|file| file.len() > 0))
     });
     started
 }
@@ -1717,8 +1717,8 @@ pub(super) fn download(scratch: &Scratch) -> common::Started {
 #[test]
 #[ignore = "a helper that a kill test runs in a child process"]
 fn download_the_input() {
-    let cache = std::env::var_os("DOWNLOAD_TEST_CACHE").expect("DOWNLOAD_TEST_CACHE");
-    ap::store::Store::flat(cache)
+    let dir = std::env::var_os("DOWNLOAD_TEST_DIR").expect("DOWNLOAD_TEST_DIR");
+    ap::store::Store::flat(dir)
         .put(&common::digest(b"the start and the rest"), std::io::stdin())
         .unwrap();
 }
@@ -1727,7 +1727,7 @@ fn download_the_input() {
 #[test]
 fn a_build_frees_what_a_killed_harness_download_left_in_the_cache() {
     let scratch = Scratch::new("harness-killed-download");
-    drop(download(&scratch));
+    drop(download(&scratch.cache()));
     assert_ne!(
         unfinished(&scratch.cache()),
         [""; 0],

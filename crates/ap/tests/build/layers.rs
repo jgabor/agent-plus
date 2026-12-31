@@ -1,3 +1,4 @@
+use super::harness::download;
 use super::mcp::{CLAUDE_MCP, CODEX_MCP, MORE_MCP, json_server, mcp_source};
 use super::plugins::{agent_plugin, claude_at, claude_plugin, file_text, plugin_files};
 use super::remote_plugins::plugin_remote;
@@ -1069,6 +1070,53 @@ fn a_layer_that_a_failed_build_stored_is_freed_by_ap_rm() {
     let rm = scratch.ap(&dir, &["rm", "notes"]);
     assert_eq!(rm.status.code(), Some(0), "{}", stderr(&rm));
     assert_eq!(scratch.layer_files(), Vec::<String>::new());
+}
+
+/// The directory in the store of `scratch` that `ap` downloads a kernel into.
+fn kernels(scratch: &Scratch) -> PathBuf {
+    let kernel = ap::store::Store::new(scratch.store()).path(&common::digest(b"kernel"));
+    kernel.unwrap().parent().unwrap().to_path_buf()
+}
+
+/// Calls `check` with each command that frees layers, on an agent that this
+/// builds: a rebuild that changes the agent, then `ap rm`.
+fn each_command_that_frees(scratch: &Scratch, check: impl Fn(&dyn Fn())) {
+    scratch.build_offline();
+    let dir = scratch.root.join("offline");
+    check(&|| {
+        fs::write(dir.join("data"), "two").unwrap();
+        scratch.build(&dir, &[]);
+    });
+    check(&|| {
+        let rm = scratch.ap(&dir, &["rm", "offline"]);
+        assert_eq!(rm.status.code(), Some(0), "{}", stderr(&rm));
+    });
+}
+
+// spec(Build): They also remove a kernel that a killed `ap` left unfinished there, and keep one that another `ap` is still downloading.
+#[test]
+fn a_kernel_that_a_killed_ap_left_unfinished_is_freed() {
+    let scratch = Scratch::new("killed-kernel");
+    let kernels = kernels(&scratch);
+    each_command_that_frees(&scratch, |free| {
+        drop(download(&kernels));
+        assert_ne!(unfinished(&kernels), [""; 0], "the kill left nothing");
+        free();
+        assert_eq!(unfinished(&kernels), [""; 0]);
+    });
+}
+
+// spec(Build): They also remove a kernel that a killed `ap` left unfinished there, and keep one that another `ap` is still downloading.
+#[test]
+fn a_kernel_that_another_ap_is_downloading_stays() {
+    let scratch = Scratch::new("live-kernel");
+    let kernels = kernels(&scratch);
+    let _download = download(&kernels);
+    let live = unfinished(&kernels);
+    each_command_that_frees(&scratch, |free| {
+        free();
+        assert_eq!(unfinished(&kernels), live);
+    });
 }
 
 // spec(ADD): `ap build` keeps up to 16 MiB of a line's files in memory, reads each file that doesn't fit again as it writes the layer, and fails when one of those changed in between.

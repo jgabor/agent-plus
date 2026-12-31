@@ -36,7 +36,7 @@ use agentfile::Harness;
 
 use super::{
     CLAUDE_CODE, CODEX, Error, Format, HOOKS, Kind, Origin, Plugin, Problem, Source, below, events,
-    invalid, once, path, paths, read_from, stem,
+    invalid, once, path, paths, read_limited, stem,
 };
 use crate::json::{self, Layout, Value};
 use crate::mcp;
@@ -99,14 +99,7 @@ impl Merged {
         target: Harness,
         open: impl FnMut(&str) -> io::Result<R>,
     ) -> Result<Plugin, Error> {
-        let mut files: BTreeSet<&str> = paths.into_iter().collect();
-        for path in &self.removed {
-            files.remove(path.as_str());
-        }
-        files.insert(self.file);
-        let mut source = Source::new(directory, target, files, open);
-        source.merged = Some(self);
-        read_from(source)
+        read_limited(Some(self), directory, paths, target, open, &|_| false)
     }
 }
 

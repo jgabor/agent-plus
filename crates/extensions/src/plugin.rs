@@ -479,12 +479,31 @@ pub fn read<'a, R: io::Read>(
     target: Harness,
     open: impl FnMut(&str) -> io::Result<R>,
 ) -> Result<Plugin, Error> {
-    read_from(Source::new(
-        directory,
-        target,
-        paths.into_iter().collect(),
-        open,
-    ))
+    read_limited(None, directory, paths, target, open, &|_| false)
+}
+
+/// As [`read`], or as [`Merged::read`] with `merged`, except that `unchecked`
+/// says whether the `SKILL.md` at a path is too long for the caller to check.
+/// A skill with such a file is read as [`skill::find_for`] says.
+pub fn read_limited<'a, R: io::Read>(
+    merged: Option<&Merged>,
+    directory: &str,
+    paths: impl IntoIterator<Item = &'a str>,
+    target: Harness,
+    open: impl FnMut(&str) -> io::Result<R>,
+    unchecked: &dyn Fn(&str) -> bool,
+) -> Result<Plugin, Error> {
+    let mut files: BTreeSet<&str> = paths.into_iter().collect();
+    if let Some(merged) = merged {
+        for path in &merged.removed {
+            files.remove(path.as_str());
+        }
+        files.insert(merged.file);
+    }
+    let mut source = Source::new(directory, target, files, open);
+    source.merged = merged;
+    source.unchecked = unchecked;
+    read_from(source)
 }
 
 /// Reads the plugin in `source`, as [`read`] says.
@@ -542,6 +561,8 @@ struct Source<'a, O> {
     /// The manifest that `ap` made of the plugin's own and its marketplace
     /// entry, if it made one.
     merged: Option<&'a Merged>,
+    /// Whether the `SKILL.md` at a path is too long for the caller to check.
+    unchecked: &'a dyn Fn(&str) -> bool,
     open: O,
     /// The files, and the folders of skills, that manifests named. One named
     /// again adds nothing.
@@ -597,6 +618,7 @@ impl<'a, R: io::Read, O: FnMut(&str) -> io::Result<R>> Source<'a, O> {
             target,
             files,
             merged: None,
+            unchecked: &|_| false,
             open,
             named: BTreeSet::new(),
             taken: BTreeSet::new(),
@@ -1067,9 +1089,11 @@ impl<'a, R: io::Read, O: FnMut(&str) -> io::Result<R>> Source<'a, O> {
         };
         let open = &mut self.open;
         let mut open = |path: &str| open(&join(dir, path));
+        let unchecked = |path: &str| (self.unchecked)(&join(dir, path));
+        let (target, plugin) = (self.target, Some(plugin));
         let mut read = |paths: &[&str]| {
             let paths = paths.iter().copied();
-            skill::find_for(self.target, Some(plugin), name, paths, &[], &mut open)
+            skill::find_for(target, plugin, name, paths, &[], &mut open, &unchecked)
         };
         let found = match scan {
             Scan::Deep => skill::codex_each(inside, "", 0, |path| read(&[path])),

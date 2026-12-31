@@ -62,6 +62,21 @@ pub struct Skill {
 }
 
 impl Skill {
+    /// The skill in `directory` of which only its `name` is known.
+    fn named(directory: &str, name: String) -> Skill {
+        Skill {
+            directory: directory.to_string(),
+            name,
+            description: String::new(),
+            license: None,
+            compatibility: None,
+            metadata: BTreeMap::new(),
+            allowed_tools: None,
+            fields: Vec::new(),
+            fault: None,
+        }
+    }
+
     /// The tools that `allowed-tools` allows, split at commas or whitespace
     /// outside parentheses, or empty when absent or `*`.
     pub fn allowed_tools(&self) -> Vec<String> {
@@ -233,7 +248,10 @@ pub fn find<'a, R: io::Read>(
 
 /// As [`find`], for skills that `harness` gets from a `SKILL`, or from the
 /// plugin named `plugin`. For Claude Code, one that breaks the specification
-/// is read as [`as_claude`] says.
+/// is read as [`as_claude`] says. `unchecked` says whether the `SKILL.md` at a
+/// path is too long for the caller to check. A skill with such a file has only
+/// a name, which is its directory's when the harness gives it none, and nothing
+/// that its front matter holds is an error.
 pub fn find_for<'a, R: io::Read>(
     harness: Harness,
     plugin: Option<&str>,
@@ -241,12 +259,20 @@ pub fn find_for<'a, R: io::Read>(
     paths: impl IntoIterator<Item = &'a str>,
     names: &[&str],
     open: impl FnMut(&str) -> io::Result<R>,
+    unchecked: &dyn Fn(&str) -> bool,
 ) -> Result<Vec<Skill>, Error> {
     find_with(root, paths, names, open, |directory, name, bytes| {
-        parse(directory, name, bytes).or_else(|fault| match harness {
+        let skill = parse(directory, name, bytes).or_else(|fault| match harness {
             Harness::Claude => as_claude(plugin, directory, name, bytes, fault),
             Harness::Codex | Harness::Antigravity | Harness::OpenCode => Err(fault),
-        })
+        });
+        match unchecked(&skill_md(directory)) {
+            true => {
+                let name = skill.map_or_else(|_| name.to_string(), |skill| skill.name);
+                Ok(Skill::named(directory, name))
+            }
+            false => skill,
+        }
     })
 }
 
@@ -305,16 +331,27 @@ fn find_with<'a, R: io::Read>(
 /// `level` folders below a skills directory, in a tree whose root is named
 /// `root` and whose files are `paths`, relative to the root. Each
 /// `SKILL.md` in a directory that [`codex_lists`] says is read as a skill
-/// of its own, even one inside another, as [`find`] reads one. Skills come
-/// in the order of `paths`.
+/// of its own, even one inside another, as [`find_for`] reads one, with
+/// `unchecked`. Skills come in the order of `paths`.
 pub fn codex_find<'a, R: io::Read>(
     root: &str,
     paths: impl IntoIterator<Item = &'a str>,
     dir: &str,
     level: usize,
     mut open: impl FnMut(&str) -> io::Result<R>,
+    unchecked: &dyn Fn(&str) -> bool,
 ) -> Result<Vec<Skill>, Error> {
-    codex_each(paths, dir, level, |path| find(root, [path], &[], &mut open))
+    codex_each(paths, dir, level, |path| {
+        find_for(
+            Harness::Codex,
+            None,
+            root,
+            [path],
+            &[],
+            &mut open,
+            unchecked,
+        )
+    })
 }
 
 /// What `find` gives for each path that [`codex_find`] reads.

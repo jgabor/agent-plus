@@ -117,9 +117,15 @@ pub mod server {
 }
 
 pub mod sys {
+    use std::ffi::CStr;
+    use std::fs::File;
     use std::io;
     use std::mem::MaybeUninit;
     use std::os::fd::{AsRawFd, BorrowedFd};
+
+    pub fn memory_file(_name: &CStr, _flags: libc::c_uint, _len: usize) -> io::Result<File> {
+        Err(super::missing())
+    }
 
     pub fn fstat(fd: BorrowedFd) -> io::Result<libc::stat> {
         let mut stat = MaybeUninit::<libc::stat>::uninit();

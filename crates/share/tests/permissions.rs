@@ -101,20 +101,12 @@ fn serve_confined_casefold(mount: &Path) -> u8 {
     fs::write(root.join(".env"), "TOKEN=1").unwrap();
     fs::write(root.join("caf\u{00e9}"), "coffee").unwrap();
     fs::write(root.join("other.txt"), "other").unwrap();
-    let fd = File::open(&root).unwrap().into_raw_fd();
-    let args: Vec<OsString> = [
-        "rule",
-        "-read:3",
-        ".env",
-        "rule",
-        "-read:3",
-        "caf\u{00e9}",
-        "ro",
-        &fd.to_string(),
-    ]
-    .into_iter()
-    .map(OsString::from)
-    .collect();
+    let rules = [c".env", c"caf\u{00e9}"];
+    let rules = rules.map(|path| Rule::read("-read:3", path.to_owned()).unwrap());
+    let list = mount.join("rules");
+    fs::write(&list, Rule::list(&rules)).unwrap();
+    let [list, root] = [&list, &root].map(|path| File::open(path).unwrap().into_raw_fd());
+    let args = ["rules", &list.to_string(), "ro", &root.to_string()].map(OsString::from);
     share::main(&args)
 }
 

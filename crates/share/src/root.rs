@@ -93,12 +93,37 @@ pub struct Rule {
 }
 
 impl Rule {
-    /// The rule's sign, access, and rank, as the server's argument before
-    /// its path: `+read:3`, say.
+    /// The rule's sign, access, and rank, as the server reads them before its
+    /// path: `+read:3`, say.
     pub fn argument(&self) -> String {
         let sign = if self.allow { '+' } else { '-' };
         let access = if self.write { "write" } else { "read" };
         format!("{sign}{access}:{}", self.rank)
+    }
+
+    /// `rules`, as the server reads them: the [`Rule::argument`] and the path
+    /// of each, with a NUL, which neither holds, after both.
+    pub fn list(rules: &[Rule]) -> Vec<u8> {
+        let mut list = Vec::new();
+        for rule in rules {
+            list.extend(rule.argument().into_bytes());
+            list.push(0);
+            list.extend(rule.path.as_bytes_with_nul());
+        }
+        list
+    }
+
+    /// The rules in `list`, as [`Rule::list`] has them, or `None` if it
+    /// holds anything else.
+    pub(crate) fn read_list(mut list: &[u8]) -> Option<Vec<Rule>> {
+        let mut rules = Vec::new();
+        while !list.is_empty() {
+            let argument = CStr::from_bytes_until_nul(list).ok()?;
+            let path = CStr::from_bytes_until_nul(&list[argument.count_bytes() + 1..]).ok()?;
+            list = &list[argument.count_bytes() + path.count_bytes() + 2..];
+            rules.push(Rule::read(argument.to_str().ok()?, path.to_owned())?);
+        }
+        Some(rules)
     }
 
     /// The rule that [`Rule::argument`] and `path` describe, or `None`. A

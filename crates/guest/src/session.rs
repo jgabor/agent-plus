@@ -58,8 +58,9 @@ use acp::{
     PermissionOption, Refusal, Request, RequestPermission, Resource, SessionUpdate, StopReason,
     ToolCall, ToolCallUpdate, TranscriptMeta, TurnUsage, VERSION, Value,
 };
-use extensions::json;
+use extensions::mcp::Format;
 use extensions::plugin::SCHEMA;
+use extensions::{json, mcp};
 use std::mem;
 use std::path::Path;
 use std::time::Duration;
@@ -115,9 +116,10 @@ pub fn plugin_server(plugin: &str, name: &str) -> String {
     plugin.chain(['_']).chain(name.chars()).collect()
 }
 
-/// Each server in `config`, the `mcp_config.json` of the plugin `plugin` at
-/// `directory` in a project's `.agents/plugins`, as a server outside any
-/// plugin that starts as Antigravity 1.5.30 starts the plugin's. Antigravity
+/// Each server in `config`, the file of the plugin `plugin` at `directory` in
+/// a project's `.agents/plugins` that [`ProjectPlugin::servers`] names, as a
+/// server in an `mcp_config.json` outside any plugin that starts as
+/// Antigravity 1.5.30 starts the plugin's. Antigravity
 /// starts a command in the plugin's directory, and sets `PLUGIN_ROOT` to it.
 /// In `args`, `env`, and `cwd`, it expands `${PLUGIN_ROOT}`, and
 /// `${PLUGIN_DATA}` to nothing, because only a plugin of the user's has a
@@ -125,6 +127,7 @@ pub fn plugin_server(plugin: &str, name: &str) -> String {
 /// of the wrong type, so that stays as it is, and a `null` is no value.
 pub fn project_plugin_servers(
     config: &[u8],
+    format: Format,
     plugin: &str,
     directory: &str,
 ) -> Vec<(String, Value)> {
@@ -135,6 +138,9 @@ pub fn project_plugin_servers(
         other => other,
     };
     let mut servers = named_servers(config, Some(plugin));
+    if format == Format::AgentPlugins {
+        servers.clear();
+    }
     for (_, server) in &mut servers {
         let Value::Object(members) = server else {
             continue;
@@ -178,15 +184,17 @@ pub fn project_plugin_servers(
     servers
 }
 
+/// What starts the `$schema` of a file of any Agent Plugins version.
+const AGENT_PLUGINS: &str = "https://agent-plugins.org/schemas/";
+
 /// A project's plugin, as Antigravity 1.5.30 loads it.
 #[derive(Debug, PartialEq, Eq)]
 pub struct ProjectPlugin {
     /// What its manifest gives, or else the name of its directory. Of a
     /// project's plugins with the same one, Antigravity loads only the first.
     pub name: String,
-    /// Whether it is an Agent Plugins one, whose servers aren't in its
-    /// `mcp_config.json`.
-    pub agent_plugins: bool,
+    /// The format of the file at its root that has its servers.
+    pub servers: Format,
 }
 
 /// The plugin in the directory `folder`, from `manifest`, the contents of the
@@ -198,11 +206,13 @@ pub struct ProjectPlugin {
 pub fn project_plugin(manifest: &[u8], folder: &str) -> Option<ProjectPlugin> {
     let manifest = json::object(manifest, usize::MAX).ok()?;
     let schema = manifest.get("$schema").and_then(Value::as_str);
-    let agent_plugins =
-        schema.is_some_and(|schema| schema.starts_with("https://agent-plugins.org/schemas/"));
+    let servers = match schema.is_some_and(|schema| schema.starts_with(AGENT_PLUGINS)) {
+        true => Format::AgentPlugins,
+        false => Format::Antigravity,
+    };
     let disabled = manifest.get("disabled");
     let loads = matches!(disabled, None | Some(Value::Null | Value::Bool(false)))
-        && (!agent_plugins || schema == Some(SCHEMA));
+        && (servers == Format::Antigravity || schema == Some(SCHEMA));
     let name = match manifest.get("name") {
         None | Some(Value::Null) => "",
         Some(name) => name.as_str()?,
@@ -210,7 +220,7 @@ pub fn project_plugin(manifest: &[u8], folder: &str) -> Option<ProjectPlugin> {
     let name = if name.is_empty() { folder } else { name };
     loads.then(|| ProjectPlugin {
         name: name.to_owned(),
-        agent_plugins,
+        servers,
     })
 }
 

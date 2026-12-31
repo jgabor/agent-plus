@@ -748,6 +748,37 @@ fn a_project_s_plugin_that_an_earlier_one_hides_turns_no_server_off() {
     }
 }
 
+// spec(MCP under Antigravity): In an Antigravity session, `ap` lists the servers of an Agent Plugins 1.0.0 plugin from the `mcp.json` at its root, which can be a symlink to any file that the agent can read.
+// spec(MCP under Antigravity): A server's `disabled` counts for nothing there, because Antigravity doesn't read it.
+#[test]
+fn a_project_s_agent_plugins_plugin_has_its_servers_in_its_mcp_json() {
+    let dir = fresh_root("servers-agent-plugins");
+    let servers = servers_in(&dir);
+    for started in ["notes", "ap"] {
+        fs::create_dir_all(dir.join("mcp").join(started)).unwrap();
+    }
+    let project = dir.join("project");
+    write_at(project.join(".git/HEAD"), "");
+    let agents = project.join(".agents");
+    let kit = agents.join("plugins/kit");
+    let manifest = format!(r#"{{"$schema": "{}"}}"#, extensions::plugin::SCHEMA);
+    write_at(kit.join(extensions::plugin::GEMINI), &manifest);
+    write_at(kit.join("mcp_config.json"), &jot("wrong", ON));
+    let kept = dir.join("kept.json");
+    std::os::unix::fs::symlink(&kept, kit.join("mcp.json")).unwrap();
+    let typed = r#"{"type": "stdio", "command": "@", "disabled": true}"#;
+    write_at(kept.clone(), &jot("right", typed));
+    assert_project_server(&servers, &project, "kit_jot", "right", true);
+
+    // The plugin comes last, so its server turns the first one on, unless
+    // Antigravity doesn't start it.
+    let first = jot("first", OFF).replace("jot", "kit_jot");
+    write_at(agents.join("mcp_config.json"), &first);
+    assert_project_server(&servers, &project, "kit_jot", "first", true);
+    write_at(kept, &jot("right", ON));
+    assert_project_server(&servers, &project, "kit_jot", "first", false);
+}
+
 #[test]
 fn a_servers_file_that_cant_be_read_at_once_names_no_server() {
     let within = Duration::from_secs(60);

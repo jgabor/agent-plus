@@ -2451,13 +2451,14 @@ fn has_git(directory: &Path) -> bool {
 /// `directories`, by the name it gives each, with the one it runs first where
 /// two have the same name. Its files are in each of [`PROJECT_DIRECTORIES`],
 /// in each of `directories` and in each one above it up to the first that
-/// [`has_git`], if one does: an `mcp_config.json`, and one for each plugin in
-/// `plugins`, unless `config` turns that plugin off.
+/// [`has_git`], if one does: an `mcp_config.json`, and the one that
+/// [`session::ProjectPlugin::servers`] names for each plugin in `plugins`,
+/// unless `config` turns that plugin off.
 ///
 /// Antigravity reads the first `mcp_config.json`, and a plugin's manifest,
 /// only where the file is, in the end, in one of `directories` or in the
-/// repository that holds it. It reads a plugin's `mcp_config.json` anywhere,
-/// so the callers read [`as_agent`].
+/// repository that holds it. It reads the file with a plugin's servers
+/// anywhere, so the callers read [`as_agent`].
 fn project_servers(config: &Path, directories: &[PathBuf]) -> Vec<(String, Value)> {
     // A FIFO there holds nothing up.
     let read = |path: PathBuf| {
@@ -2512,10 +2513,11 @@ fn project_servers(config: &Path, directories: &[PathBuf]) -> Vec<(String, Value
                 && !loaded.contains(&manifest.name)
             {
                 loaded.push(manifest.name);
-                if !manifest.agent_plugins {
-                    let config = contents(read(plugin.join(file)));
-                    servers.extend(session::project_plugin_servers(&config, folder, directory));
-                }
+                let format = manifest.servers;
+                let config = contents(read(plugin.join(format.file())));
+                servers.extend(session::project_plugin_servers(
+                    &config, format, folder, directory,
+                ));
             }
         }
     }

@@ -70,6 +70,12 @@ fn assert_ustar_entries(archive: &std::path::Path, expected: &[(u8, u32, String)
         let header = &bytes[offset..offset + 512];
         offset += 512;
         if header.iter().all(|&b| b == 0) {
+            assert_eq!(
+                bytes.len() - offset,
+                512,
+                "expected two trailing zero blocks"
+            );
+            assert!(bytes[offset..].iter().all(|&b| b == 0));
             break;
         }
         assert_eq!(&header[257..263], b"ustar\0");
@@ -79,6 +85,14 @@ fn assert_ustar_entries(archive: &std::path::Path, expected: &[(u8, u32, String)
             std::str::from_utf8(&slice[..end]).unwrap()
         }
         let oct_field = |slice: &[u8]| u64::from_str_radix(str_field(slice).trim(), 8).unwrap();
+        let stored_sum = oct_field(&header[148..156]) as u32;
+        let computed_sum: u32 = header[..148]
+            .iter()
+            .chain(b"        ")
+            .chain(&header[156..])
+            .map(|&b| u32::from(b))
+            .sum();
+        assert_eq!(stored_sum, computed_sum, "bad ustar checksum");
         let name = str_field(&header[0..100]).to_string();
         let mode = oct_field(&header[100..108]) as u32;
         let uid = oct_field(&header[108..116]);

@@ -40,7 +40,8 @@ struct Host {
     target: &'static str,
     /// The targets whose linked crates go into `NOTICES`.
     notice_targets: &'static [&'static str],
-    /// The musl target whose `libc.a` is linked into the guest binary.
+    /// The musl target whose `libc.a` is linked into `ap` or its embedded
+    /// guest binary.
     musl: &'static str,
     /// The line in `install.sh` that holds this host's digest.
     digest: &'static str,
@@ -232,7 +233,7 @@ fn crates_in(
     for package in floors::list(&metadata, "packages").map_err(unexpected)? {
         let text = |key: &str| floors::text(package, key).map_err(unexpected);
         let key = floors::package_key(package).map_err(unexpected)?;
-        if known.insert(key.clone()) && built.contains(&key) {
+        if built.contains(&key) {
             crates.push(Package {
                 name: text("name")?.to_string(),
                 version: text("version")?.to_string(),
@@ -240,6 +241,7 @@ fn crates_in(
                 directory: Path::new(text("manifest_path")?).with_file_name(""),
             });
         }
+        known.insert(key);
     }
     floors::check_known(&built, &known)?;
     crates.sort_by(|a, b| (&a.name, &a.version).cmp(&(&b.name, &b.version)));
@@ -847,9 +849,12 @@ mod tests {
     }
 
     #[test]
-    fn ustar_header_rejects_names_past_100_bytes() {
-        let long = "a".repeat(101);
-        assert!(ustar_header(&long, 0o644, 0, 0, b'0').is_err());
+    fn ustar_header_enforces_name_size_and_mtime_limits() {
+        let limit = super::MAX_OCTAL_11;
+        assert!(ustar_header(&"a".repeat(100), 0o644, limit - 1, limit - 1, b'0').is_ok());
+        assert!(ustar_header(&"a".repeat(101), 0o644, 0, 0, b'0').is_err());
+        assert!(ustar_header("a", 0o644, limit, 0, b'0').is_err());
+        assert!(ustar_header("a", 0o644, 0, limit, b'0').is_err());
     }
 
     #[test]

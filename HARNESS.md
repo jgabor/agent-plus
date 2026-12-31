@@ -1353,8 +1353,8 @@ the archive's name before `.tar.gz`, and these files in it:
 - `NOTICES`, with the license text of each crate in `ap` (on macOS, the
   deduplicated crates of both the `aarch64-apple-darwin` host binary and the
   embedded `aarch64-unknown-linux-musl` guest binary), and of what Rust links
-  into the guest binary: its standard library, LLVM's libunwind, and musl
-  (verified against that musl target's `libc.a`)
+  into `ap`: its standard library, and, for a musl build, LLVM's libunwind and
+  musl (verified against that musl target's `libc.a`)
 
 A crate that ships no license text fails the command, which names it, unless
 the crate offers Apache-2.0, whose text is `LICENSE`, or `harness/licenses/`

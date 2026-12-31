@@ -377,8 +377,7 @@ pub struct Answer {
     pub allows: bool,
     /// The rule that decides, as `ap logs` names it.
     pub rule: String,
-    /// Why the proxy refuses UDP to a name without a request, if it does: on
-    /// its port, or on some port when it has none.
+    /// Why the proxy refuses UDP to a name without a request, if it does.
     pub no_udp: Option<NoUdp>,
 }
 
@@ -422,14 +421,9 @@ pub fn answer(args: &[OsString], injection: &Injection, asked: &Asked) -> Option
     let no_udp = match asked {
         Asked::Name {
             name,
-            port,
             request: None,
-        } => {
-            // A key's host gets no UDP on any port, and every other host that
-            // the proxy decrypts gets none on QUIC's.
-            let port = port.unwrap_or(Scheme::Https.port());
-            proxy::no_udp(&network, &harness, injection, name, port)
-        }
+            ..
+        } => proxy::no_udp(&network, &harness, injection, name),
         _ => None,
     };
     Some(Answer {

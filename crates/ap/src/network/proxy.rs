@@ -252,30 +252,27 @@ impl Check {
 pub enum NoUdp {
     /// The name has URL rules, and UDP isn't HTTP.
     UrlRules,
-    /// The proxy decrypts TLS to the name, which has no URL rules, and would
-    /// have to read the UDP: QUIC's, or any to a host whose every request
-    /// must carry a placeholder.
+    /// The proxy decrypts TLS to the name, which has no URL rules, and can't
+    /// read the UDP, which could be QUIC on any port.
     Decryption,
 }
 
-/// Why the proxy refuses UDP to `name` on `port`, if it does, where `name`
-/// may be a bound host of a hidden secret of `injection`.
+/// Why the proxy refuses UDP to `name`, if it does, where `name` may be a
+/// bound host of a hidden secret of `injection`. It refuses UDP on every port
+/// to a host that it decrypts on any.
 pub(super) fn no_udp(
     network: &Network,
     harness: &[&str],
     injection: &Injection,
     name: &str,
-    port: u16,
 ) -> Option<NoUdp> {
     if url_rules(network, name) {
         return Some(NoUdp::UrlRules);
     }
-    // QUIC to a host the proxy decrypts would carry what the proxy can't
-    // read: a request for another name, or the placeholder. A host whose
-    // every request must carry a placeholder gets no UDP at all.
-    let quic =
-        port == 443 && (injection.binds(name) || net::narrowed(network, harness, name, port));
-    (quic || injection.requires(name)).then_some(NoUdp::Decryption)
+    let mut ports = network.ports().into_iter();
+    let decrypts =
+        injection.binds(name) || ports.any(|port| net::narrowed(network, harness, name, port));
+    decrypts.then_some(NoUdp::Decryption)
 }
 
 struct UdpFlow {
@@ -1067,16 +1064,11 @@ fn allowed(
     (addresses, yours): (&[IpAddr], &[IpAddr]),
     tcp: bool,
 ) -> (Vec<IpAddr>, Check) {
-    if let (false, Some(name)) = (tcp, name)
-        && let Some(why) = no_udp(network, harness, injection, name, port)
-    {
-        return (Vec::new(), Check::NoUdp(why));
-    }
     let requests = name.is_some_and(|name| url_rules(network, name));
     let bound = name.is_some_and(|name| injection.binds(name));
     let narrowed = name.is_some_and(|name| net::narrowed(network, harness, name, port));
     let mut by_name = false;
-    let allowed = addresses
+    let allowed: Vec<IpAddr> = addresses
         .iter()
         .copied()
         .filter(|&address| {
@@ -1096,6 +1088,11 @@ fn allowed(
             allows
         })
         .collect();
+    if let (false, false, Some(name)) = (tcp, allowed.is_empty(), name)
+        && let Some(why) = no_udp(network, harness, injection, name)
+    {
+        return (Vec::new(), Check::NoUdp(why));
+    }
     let check = match (requests, by_name) {
         (true, _) => Check::Requests,
         (false, true) if narrowed && tcp => Check::Hosts,

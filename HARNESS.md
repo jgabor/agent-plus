@@ -1401,10 +1401,10 @@ with `v`, which only the owner pushes. It has three jobs, one after another:
 2. On `macos-26`, which is arm64, `dist` builds the macOS archive. It gets the
    Linux `.sha256` file too, so its `install.sh` is the one for both hosts. A
    hosted Mac can build and sign `ap`, but it can't boot a guest.
-3. The last job makes a release that holds both archives, their `.sha256` files,
-   and that `install.sh`. A candidate's tag gets a prerelease, which
-   `releases/latest` never leads to. The version's own tag gets a draft with no
-   notes, which the owner publishes.
+3. The last job makes a release, with no notes, that holds both archives, their
+   `.sha256` files, and that `install.sh`. A candidate's tag gets a prerelease,
+   which `releases/latest` never leads to. The version's own tag gets a draft,
+   which the owner publishes.
 
 A job that fails stops the ones after it, so a tag of another version makes no
 release. The first two jobs have a token that can only read, and use no cache.
@@ -2522,7 +2522,7 @@ other step, and OpenCode's tests take about as long as the rest of `t2`:
 Together they run each step of the gate once, and each test of `t2` once.
 
 Every job in `.github/workflows/` runs on `ubuntu-26.04`, but for the one that
-[builds on macOS](#release-archive). Each names its image, and not
+[builds on macOS](#release-archive). Each names its image, and not one such as
 `ubuntu-latest`, which GitHub moves to a new release without notice. So a check
 there changes only when a PR here changes it. Moving to a newer image is a PR of
 its own.

@@ -1156,7 +1156,7 @@ fn plugin_servers(config: &[u8], format: Format) -> Vec<(String, String)> {
         .collect()
 }
 
-// spec(MCP under Antigravity): It lists no server there that Antigravity wouldn't start, which is one whose `type` is neither `stdio` nor `streamable-http`, or whose `command` is neither a name nor a path that starts with `./` and stays in the plugin.
+// spec(MCP under Antigravity): It lists no server there that Antigravity wouldn't start, such as one whose `type` is neither `stdio` nor `streamable-http`, a `stdio` one whose `command` is neither a name nor a path that starts with `./` and stays in the plugin, a `streamable-http` one with no `url`, or one with a value of the wrong type in a key that Antigravity reads.
 #[test]
 fn an_agent_plugins_server_starts_as_antigravity_starts_it() {
     // Each server that Antigravity 1.5.30 started from the `mcp.json` of a
@@ -1240,7 +1240,7 @@ fn an_agent_plugins_server_starts_as_antigravity_starts_it() {
     }
 }
 
-// spec(MCP under Antigravity): It lists none from one with the `$schema` of another Agent Plugins version.
+// spec(MCP under Antigravity): It lists none from one whose `$schema` is neither a string nor `null`, or is any Agent Plugins schema but that of an `mcp.json` in 1.0.0.
 #[test]
 fn antigravity_reads_an_mcp_json_of_the_plugin_s_agent_plugins_version() {
     use extensions::mcp::SCHEMA;

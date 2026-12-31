@@ -45,10 +45,10 @@ pub fn grants(
     Grants::read(instructions, |text| {
         let host = resolve(text).map_err(|error| error.to_string())?;
         let path = host.path().to_str().ok_or_else(|| {
-            format!(
+            printable(&format!(
                 "{} isn't UTF-8, so it can't be approved",
                 host.path().display()
-            )
+            ))
         })?;
         Ok(Location {
             path: path.to_string(),
@@ -92,7 +92,7 @@ pub fn approve(
 ) -> Result<(), String> {
     // You may not have chosen the names either, so they show as they are.
     let shown = print_argument(shown);
-    let store = |error: io::Error| format!("ap: {}", agentfile::printable(&error.to_string()));
+    let store = |error: io::Error| format!("ap: {}", stored(error));
     let approved = approvals.get(agentfile).map_err(store)?;
     let keep = || match approved.as_ref() == Some(grants) {
         true => Ok(()),
@@ -109,6 +109,12 @@ pub fn approve(
     let asking = asking(&shown, approved.is_none(), &wider);
     ask(&asking, "nothing was built").map_err(|message| format!("ap: {message}"))?;
     keep()
+}
+
+/// What the store says when it can't read or keep an approval, which can name
+/// the Agentfile by its path, escaped.
+fn stored(error: io::Error) -> String {
+    printable(&error.to_string())
 }
 
 /// Fails unless the grants that `file` lists cover `grants`, which the
@@ -155,9 +161,7 @@ impl Shares {
             Subject::Agentfile(path) => print_argument(&path.display().to_string()),
             Subject::Image(digest) => crate::store::called(digest),
         };
-        let approved = approvals
-            .get(subject.clone())
-            .map_err(|error| error.to_string())?;
+        let approved = approvals.get(subject.clone()).map_err(stored)?;
         let now = match (&subject, &approved) {
             (Subject::Image(_), _) => grants,
             (Subject::Agentfile(_), Some(approved)) => Grants {
@@ -217,7 +221,7 @@ impl Shares {
         }
         let mut kept = approvals
             .get(self.subject.clone())
-            .map_err(|error| error.to_string())?
+            .map_err(stored)?
             .unwrap_or_else(|| self.now.clone());
         for path in self.now.paths {
             match kept.paths.iter_mut().find(|old| old.path == path.path) {
@@ -226,9 +230,7 @@ impl Shares {
             }
         }
         kept.paths.sort_by(|a, b| a.path.cmp(&b.path));
-        approvals
-            .put(self.subject, &kept)
-            .map_err(|error| error.to_string())
+        approvals.put(self.subject, &kept).map_err(stored)
     }
 
     /// What the run asks for that you haven't approved, a line each.

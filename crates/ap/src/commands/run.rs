@@ -3069,6 +3069,13 @@ fn failed_with_prefix(message: String) -> Error {
     Error::Failed(message.to_owned())
 }
 
+/// The run's error for `message`, one line that holds the path of the build
+/// context or of a share, which a source can choose, so it is escaped as
+/// approval prompts are.
+fn failed_escaped(message: String) -> Error {
+    Error::Failed(agentfile::printable(&message))
+}
+
 /// Your home, if `HOME` gives one, and the store's root.
 #[derive(Clone)]
 struct Places {
@@ -3271,7 +3278,7 @@ fn start_image(
             ShareMode::ReadOnly => share::Mode::ReadOnly,
             ShareMode::ReadWrite => share::Mode::ReadWrite,
         };
-        let opened = |error: io::Error| fail(format!("{shown}: {error}"));
+        let opened = |error: io::Error| failed_escaped(format!("{shown}: {error}"));
         // The share server serves this handle, so a symlink swapped in
         // since the check fails the run instead of being followed. A file
         // is served from the directory that holds it, by its name.
@@ -4062,13 +4069,13 @@ fn check_shares(
         |source: &str| !(source.starts_with('/') || source == "~" || source.starts_with("~/"));
     if shares.iter().any(|share| relative(&share.source)) {
         let now = context.canonicalize().map_err(|error| {
-            fail(format!(
+            failed_escaped(format!(
                 "the agent was built from {}, which can't be found now: {error}",
                 context.display()
             ))
         })?;
         if now != context {
-            return Err(fail(format!(
+            return Err(failed_escaped(format!(
                 "the agent was built from {}, which is now {}. Build it again where it is",
                 context.display(),
                 now.display()
@@ -4095,7 +4102,8 @@ fn check_shares(
                 false => host,
             })
             .and_then(|host| Ok((host.is_dir()?, host)));
-        let (directory, host) = host.map_err(|error| fail(format!("{shown}: {error}")))?;
+        let (directory, host) =
+            host.map_err(|error| failed_escaped(format!("{shown}: {error}")))?;
         let built = (image.record.kinds.iter())
             .find(|kind| kind.source == share.source)
             .ok_or_else(|| {

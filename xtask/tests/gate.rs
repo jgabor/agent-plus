@@ -929,22 +929,21 @@ const KERNEL_DIGEST: &str = "a0c936696eb7d5ee3192bf53b9d281cecbb40ca9db520de72cb
 /// A repository whose pin names the digest of `kernel\n`, and whose test runs
 /// `body` with `tree`, the path of the kernel that t1 fetches.
 fn kernel_workspace(name: &str, body: &str) -> PathBuf {
-    guest_workspace(name, "guest/kernel", KERNEL_DIGEST, "vmlinux", body)
+    let pin = format!(
+        "version = \"1\"\nurl = \"https://example.com/guest\"\nsha256 = \"{KERNEL_DIGEST}\"\n"
+    );
+    guest_workspace(name, "guest/kernel", &pin, "vmlinux", body)
 }
 
-/// A repository whose `<pins>/pin.toml` names `digest`, and whose test runs
+/// A repository whose `<pins>/pin.toml` holds `pin`, and whose test runs
 /// `body` with `tree`, the path in `target/guest` that t1 fetches into.
-fn guest_workspace(name: &str, pins: &str, digest: &str, tree: &str, body: &str) -> PathBuf {
+fn guest_workspace(name: &str, pins: &str, pin: &str, tree: &str, body: &str) -> PathBuf {
     let source = format!(
         "#[test]\nfn guest() {{\n    let tree = std::path::Path::new(env!(\"CARGO_MANIFEST_DIR\")).join(\"../target/guest/{tree}\");\n    {body}\n}}\n"
     );
     let root = workspace(name, &source);
     fs::create_dir_all(root.join(pins)).unwrap();
-    fs::write(
-        root.join(pins).join("pin.toml"),
-        format!("version = \"1\"\nurl = \"https://example.com/guest\"\nsha256 = \"{digest}\"\n"),
-    )
-    .unwrap();
+    fs::write(root.join(pins).join("pin.toml"), pin).unwrap();
     formatted_repository(&root);
     root
 }
@@ -1028,8 +1027,9 @@ const DESKTOP: Layer = (
 /// `body` with `tree`, the store in `target/guest` that t1 fetches the layer
 /// into.
 fn os_workspace(name: &str, body: &str) -> PathBuf {
-    let (_, digest) = MINIMAL;
-    guest_workspace(name, "guest/os", digest, &format!("os-{digest}"), body)
+    let (layer, digest) = MINIMAL;
+    let pin = common::os_pin(layer, digest);
+    guest_workspace(name, "guest/os", &pin, &format!("os-{digest}"), body)
 }
 
 /// An OS workspace whose pin names the `desktop` layer too, in a table, as
@@ -1039,11 +1039,7 @@ fn layered_workspace(name: &str, body: &str) -> PathBuf {
     let (layer, digest) = DESKTOP;
     let pin = root.join("guest/os/pin.toml");
     let text = fs::read_to_string(&pin).unwrap();
-    fs::write(
-        pin,
-        format!("{text}\n[{layer}]\nversion = \"1\"\nurl = \"https://example.com/{layer}\"\nsha256 = \"{digest}\"\n"),
-    )
-    .unwrap();
+    fs::write(pin, text + &common::os_pin(layer, digest)).unwrap();
     root
 }
 

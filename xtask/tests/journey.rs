@@ -463,10 +463,11 @@ fn guest_workspace(
     upper_files: &[(String, String)],
     script: &str,
 ) -> PathBuf {
-    let base_pin =
-        format!("version = \"1\"\nurl = \"https://example.com/os\"\nsha256 = \"{OS_DIGEST}\"\n");
+    let base_pin = format!(
+        "version = \"1\"\nurl = \"https://example.com/kernel\"\nsha256 = \"{OS_DIGEST}\"\n"
+    );
     let kernel_pin = format!("{base_pin}\n[arm64]\n{base_pin}");
-    let os_pin = format!("{base_pin}{extra_os_pins}");
+    let os_pin = common::os_pin("minimal", OS_DIGEST) + extra_os_pins;
     let script = format!(
         "#!/bin/sh\nset -eu\n\
          store=\"$HOME/.local/share/ap\"\n\
@@ -531,11 +532,13 @@ fn upper_os_workspace(
     upper_files: &[(String, String)],
     script: &str,
 ) -> PathBuf {
-    let extra = format!(
-        "\n[standard]\nversion = \"1\"\nurl = \"https://example.com/standard\"\nsha256 = \"{STANDARD_DIGEST}\"\n\n\
-         [desktop]\nversion = \"1\"\nurl = \"https://example.com/desktop\"\nsha256 = \"{DESKTOP_DIGEST}\"\n\n\
-         [compositor]\nversion = \"1\"\nurl = \"https://example.com/compositor\"\nsha256 = \"{COMPOSITOR_DIGEST}\"\n"
-    );
+    let extra = [
+        ("standard", STANDARD_DIGEST),
+        ("desktop", DESKTOP_DIGEST),
+        ("compositor", COMPOSITOR_DIGEST),
+    ]
+    .map(|(layer, digest)| common::os_pin(layer, digest))
+    .concat();
     guest_workspace(name, steps, &extra, Some("os\n"), upper_files, script)
 }
 

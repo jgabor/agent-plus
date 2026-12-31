@@ -1538,11 +1538,15 @@ mod tests {
             fs::create_dir_all(path.parent().unwrap()).unwrap();
             fs::write(path, content).unwrap();
         };
-        // Each architecture's kernel, so that the test is the same on both.
-        let kernel_pin =
-            |digest: &str| format!("sha256 = \"{digest}\"\n\n[arm64]\nsha256 = \"{digest}\"\n");
-        let os_pin = format!("url = \"https://example.com\"\nsha256 = \"{OS_SHA256}\"\n");
-        write(root.join("guest/os/pin.toml"), &os_pin);
+        // Each architecture's files, so that the test is the same on both.
+        let pin = |arm64: &str, digest: &str| {
+            format!("sha256 = \"{digest}\"\n\n[{arm64}]\nsha256 = \"{digest}\"\n")
+        };
+        let kernel_pin = |digest: &str| pin("arm64", digest);
+        write(
+            root.join("guest/os/pin.toml"),
+            &pin("minimal_arm64", OS_SHA256),
+        );
         for kind in ["plain-layers", "zstd-layers"] {
             let copy = format!("target/guest/os-{OS_SHA256}/{kind}/{OS_SHA256}");
             write(root.join(copy), OS);
@@ -1600,9 +1604,12 @@ mod tests {
             fs::create_dir_all(path.parent().unwrap()).unwrap();
             fs::write(path, content).unwrap();
         };
-        let pin = format!(
-            "sha256 = \"0a0a\"\n\n[desktop]\nsha256 = \"{DESKTOP_SHA256}\"\n\n[compositor]\nsha256 = \"0c0c\"\n"
-        );
+        // Each architecture's layers, so that the test is the same on both.
+        let layers = [("desktop", DESKTOP_SHA256), ("compositor", "0c0c")].map(|(name, digest)| {
+            format!("[{name}]\nsha256 = \"{digest}\"\n\n[{name}_arm64]\nsha256 = \"{digest}\"\n")
+        });
+        let minimal = "sha256 = \"0a0a\"\n\n[minimal_arm64]\nsha256 = \"0a0a\"\n";
+        let pin = format!("{minimal}\n{}", layers.join("\n"));
         write(root.join("guest/os/pin.toml"), &pin);
         for kind in ["plain-layers", "zstd-layers"] {
             let copy = format!("target/guest/os-{DESKTOP_SHA256}/{kind}/{DESKTOP_SHA256}");

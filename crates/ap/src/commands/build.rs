@@ -2354,7 +2354,14 @@ fn plan(
                     headers: BTreeMap::new(),
                 };
                 let name = name.clone();
-                (*line, vec![Server { name, transport }])
+                (
+                    *line,
+                    vec![Server {
+                        name,
+                        transport,
+                        by_name: Default::default(),
+                    }],
+                )
             }
             Mcp::Declared { line, source } => {
                 let line = *line;

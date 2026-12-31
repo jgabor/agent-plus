@@ -1576,7 +1576,7 @@ fn a_codex_plugin_s_servers_keep_what_they_name_by_variable() {
         fs::write(tools.join(".mcp.json"), servers).unwrap();
     };
     let build = |agent: &str, flags: &[&str]| {
-        let lines = "OS minimal\nNETWORK example.com\nENV KEY k\nENV DOCS_TOKEN t\n";
+        let lines = "OS minimal\nNETWORK +example.com\nENV KEY k\nENV DOCS_TOKEN t\n";
         let agentfile = format!("AGENT {agent}\n{lines}PLUGIN ./tools\n");
         scratch.write_agentfile(&dir, &agentfile);
         let output = scratch.ap(&dir, &[&["build"], flags].concat());

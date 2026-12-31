@@ -117,18 +117,21 @@ impl Guest {
     /// guest of this machine's architecture: the kernel's, or the `OS minimal`
     /// layer's, then each layer's above it. A pin with no digest names none.
     fn digests(self, text: &str) -> Vec<String> {
-        let files = os_layers(text).into_iter();
-        let digest = |(_, digest)| digest;
         match self {
-            Guest::Os => files.map(digest).collect(),
-            // The kernel's pin names x86_64's at its top level, where the OS
-            // image's names `minimal`, and arm64's in a table of its name.
+            Guest::Os => {
+                let layers = os_layers(text).into_iter();
+                layers.map(|(_, digest)| digest).collect()
+            }
+            // The kernel's pin names x86_64's at its top level, and arm64's in
+            // a table of its name.
             Guest::Kernel => {
+                let document = toml::document(text).unwrap_or_default();
                 let own = match cfg!(target_arch = "aarch64") {
-                    true => "arm64",
-                    false => "minimal",
+                    true => document.table("arm64"),
+                    false => Some(&document),
                 };
-                files.filter(|(name, _)| name == own).map(digest).collect()
+                let digest = own.and_then(|table| table.str("sha256"));
+                digest.map(str::to_owned).into_iter().collect()
             }
         }
     }
@@ -160,34 +163,31 @@ impl Guest {
 
 /// The OS layers that `guest/os/pin.toml`, which holds `text`, names for a
 /// guest of this machine's architecture, each as its name and its digest:
-/// `minimal` at the top level, then each layer above it, in a table of its
-/// name. A pin with no digest at its top level names none.
+/// `minimal`, then each layer above it.
 pub fn os_layers(text: &str) -> Vec<(String, String)> {
     os_layers_for(cfg!(target_arch = "aarch64"), text)
 }
 
-/// The OS layers that `text` names for an `arm64` guest or an x86_64 one. As
-/// `ap` reads it, a layer's table `<name>_arm64` names the arm64 one. A layer
-/// without it, which `ap` has none of for arm64, gives x86_64's here, and no
-/// store or tree on that machine holds its file.
+/// The OS layers that `text` names for an `arm64` guest or an x86_64 one, as
+/// `ap` reads it: x86_64's `minimal` at the top level, and each layer above it
+/// in a table of its name, with arm64's of each in the table `<name>_arm64`.
 fn os_layers_for(arm64: bool, text: &str) -> Vec<(String, String)> {
     let Ok(document) = toml::document(text) else {
         return Vec::new();
     };
-    let Some(minimal) = document.str("sha256") else {
-        return Vec::new();
-    };
     let above = document.entries().filter_map(|(name, value)| match value {
-        Value::Table(table) if !name.ends_with("_arm64") => Some((name, table.str("sha256")?)),
+        Value::Table(table) if !name.ends_with("_arm64") => Some((name, table)),
         _ => None,
     });
-    let own = |name: &str| {
-        let table = arm64.then(|| document.table(&format!("{name}_arm64")))??;
-        table.str("sha256")
-    };
-    std::iter::once(("minimal", minimal))
+    std::iter::once(("minimal", &document))
         .chain(above)
-        .map(|(name, digest)| (name.to_string(), own(name).unwrap_or(digest).to_string()))
+        .filter_map(|(name, x86_64)| {
+            let own = match arm64 {
+                true => document.table(&format!("{name}_arm64"))?,
+                false => x86_64,
+            };
+            Some((name.to_string(), own.str("sha256")?.to_string()))
+        })
         .collect()
 }
 
@@ -1515,14 +1515,13 @@ mod tests {
     #[test]
     fn each_os_layer_is_the_one_for_the_guests_architecture() {
         let pin = "sha256 = \"0a\"\n\n[minimal_arm64]\nsha256 = \"1a\"\n\n\
-                   [standard]\nsha256 = \"0b\"\n";
+                   [standard]\nsha256 = \"0b\"\n\n[standard_arm64]\nsha256 = \"1b\"\n";
         let layers = |arm64| {
             let layers = os_layers_for(arm64, pin).into_iter();
             layers.map(|(name, digest)| format!("{name} {digest}"))
         };
         assert!(layers(false).eq(["minimal 0a", "standard 0b"]));
-        // A layer that isn't built for arm64 yet has x86_64's.
-        assert!(layers(true).eq(["minimal 1a", "standard 0b"]));
+        assert!(layers(true).eq(["minimal 1a", "standard 1b"]));
     }
 
     #[test]
@@ -1539,11 +1538,15 @@ mod tests {
             fs::create_dir_all(path.parent().unwrap()).unwrap();
             fs::write(path, content).unwrap();
         };
-        // Each architecture's kernel, so that the test is the same on both.
-        let kernel_pin =
-            |digest: &str| format!("sha256 = \"{digest}\"\n\n[arm64]\nsha256 = \"{digest}\"\n");
-        let os_pin = format!("url = \"https://example.com\"\nsha256 = \"{OS_SHA256}\"\n");
-        write(root.join("guest/os/pin.toml"), &os_pin);
+        // Each architecture's files, so that the test is the same on both.
+        let pin = |arm64: &str, digest: &str| {
+            format!("sha256 = \"{digest}\"\n\n[{arm64}]\nsha256 = \"{digest}\"\n")
+        };
+        let kernel_pin = |digest: &str| pin("arm64", digest);
+        write(
+            root.join("guest/os/pin.toml"),
+            &pin("minimal_arm64", OS_SHA256),
+        );
         for kind in ["plain-layers", "zstd-layers"] {
             let copy = format!("target/guest/os-{OS_SHA256}/{kind}/{OS_SHA256}");
             write(root.join(copy), OS);
@@ -1601,9 +1604,12 @@ mod tests {
             fs::create_dir_all(path.parent().unwrap()).unwrap();
             fs::write(path, content).unwrap();
         };
-        let pin = format!(
-            "sha256 = \"0a0a\"\n\n[desktop]\nsha256 = \"{DESKTOP_SHA256}\"\n\n[compositor]\nsha256 = \"0c0c\"\n"
-        );
+        // Each architecture's layers, so that the test is the same on both.
+        let layers = [("desktop", DESKTOP_SHA256), ("compositor", "0c0c")].map(|(name, digest)| {
+            format!("[{name}]\nsha256 = \"{digest}\"\n\n[{name}_arm64]\nsha256 = \"{digest}\"\n")
+        });
+        let minimal = "sha256 = \"0a0a\"\n\n[minimal_arm64]\nsha256 = \"0a0a\"\n";
+        let pin = format!("{minimal}\n{}", layers.join("\n"));
         write(root.join("guest/os/pin.toml"), &pin);
         for kind in ["plain-layers", "zstd-layers"] {
             let copy = format!("target/guest/os-{DESKTOP_SHA256}/{kind}/{DESKTOP_SHA256}");

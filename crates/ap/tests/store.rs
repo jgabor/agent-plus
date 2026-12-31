@@ -655,7 +655,7 @@ fn the_pins_name_each_os_layer_in_pin_toml() {
             )
         };
         for arch in Arch::ALL {
-            let pin = fetch::os_on(arch, name).expect(name);
+            let pin = fetch::os_on(arch, name);
             assert_eq!(pin.url, release(arch, fetch::os_version(name)));
             assert_eq!(image.url(arch), pin.url);
             assert!(toml.contains(&format!("sha256 = \"{}\"", pin.sha256)));

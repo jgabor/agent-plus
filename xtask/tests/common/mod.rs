@@ -431,6 +431,20 @@ pub fn workspace<'a>(
     lockfile(root);
 }
 
+/// What `guest/os/pin.toml` holds for the layer `name`, as the pin orders its
+/// layers, `minimal` first. Its digest is the same for each architecture, so
+/// that a test is the same on both.
+#[allow(dead_code, reason = "each test binary uses only some of this module")]
+pub fn os_pin(name: &str, sha256: &str) -> String {
+    let pin =
+        format!("version = \"1\"\nurl = \"https://example.com/{name}\"\nsha256 = \"{sha256}\"\n");
+    let x86_64 = match name {
+        "minimal" => pin.clone(),
+        above => format!("[{above}]\n{pin}"),
+    };
+    format!("{x86_64}\n[{name}_arm64]\n{pin}\n")
+}
+
 /// Writes `content` to `path` in `root`, with the directories it needs.
 #[allow(dead_code, reason = "each test binary uses only some of this module")]
 pub fn write(root: &Path, path: &str, content: &str) {

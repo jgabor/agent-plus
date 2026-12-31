@@ -926,7 +926,7 @@ fn each_tier_builds_on_the_layers_of_its_image() {
     let scratch = Scratch::new("os-tiers");
     common::seed_os_layers(&scratch.store());
     // Written out, because `ap` reads each tier's layers from the table that
-    // `common::os_images` reads.
+    // `ap::lock::pinned` reads.
     let minimal = &["OS minimal"][..];
     let standard = &["OS minimal", "OS standard"][..];
     let desktop = &["OS minimal", "OS standard", "OS desktop", "OS compositor"][..];
@@ -947,8 +947,8 @@ fn each_tier_builds_on_the_layers_of_its_image() {
         let hits: Vec<(&str, &str)> = labels.iter().map(|label| ("hit", *label)).collect();
         assert_eq!(built, hits, "{agentfile}");
         assert!(lines[labels.len()].1.starts_with("AGENT "), "{out}");
-        for (index, image) in common::os_images(os).iter().enumerate() {
-            assert_eq!(Some(&*agent.layers[index].digest), image.own());
+        for (index, image) in ap::lock::pinned(os).iter().enumerate() {
+            assert_eq!(agent.layers[index].digest, image.own());
             assert_eq!(agent.layers[index].instruction, labels[index]);
         }
         let lock = fs::read_to_string(dir.join("Agentfile.lock")).unwrap();
@@ -963,7 +963,7 @@ fn each_tier_builds_on_the_layers_of_its_image() {
         assert_eq!(os_lines, common::os_lines(os), "{agentfile}");
         for (line, label) in os_lines.lines().zip(labels) {
             for arch in Arch::ALL {
-                let pin = ap::fetch::os_on(arch, &label["OS ".len()..]).expect(label);
+                let pin = ap::fetch::os_on(arch, &label["OS ".len()..]);
                 let digest = format!(" {} {}", arch.name(), pin.sha256);
                 assert!(line.contains(&digest), "{line}");
             }
@@ -994,11 +994,11 @@ fn every_agent_on_a_tier_stands_on_the_same_os_layers() {
     ] {
         // A rebuild frees each layer that no agent uses.
         common::seed_os_layers(&scratch.store());
-        let pinned: Vec<(String, String)> = (common::os_images(os).into_iter())
+        let pinned: Vec<(String, String)> = (ap::lock::pinned(os).iter())
             .map(|image| {
                 (
                     format!("OS {}", image.layer.name()),
-                    image.own().unwrap().to_string(),
+                    image.own().to_string(),
                 )
             })
             .collect();

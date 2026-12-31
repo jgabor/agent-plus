@@ -26,7 +26,6 @@ use std::time::{Duration, Instant};
 
 use agentfile::Os;
 use ap::fetch::{Arch, Client};
-use ap::lock::Image;
 use graviola::hashing::sha2::Sha256Context;
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
@@ -44,8 +43,8 @@ pub fn seed_os(root: &Path) {
 /// any tier's OS image on this host.
 pub fn seed_os_layers(root: &Path) {
     // The desktop tier's image holds every layer.
-    for image in os_images(Os::Desktop) {
-        seed_layer(root, image.own().unwrap());
+    for image in ap::lock::pinned(Os::Desktop) {
+        seed_layer(root, image.own());
     }
 }
 
@@ -84,24 +83,10 @@ pub fn os_line() -> String {
     os_lines(Os::Minimal)
 }
 
-/// The layers of the image of `os` in `guest/os/pin.toml`, with a stand-in's
-/// digest for one that isn't built for this host's architecture yet, which a
-/// build takes only from a lockfile.
-pub fn os_images(os: Os) -> Vec<Image> {
-    let mut images = ap::lock::pinned(os);
-    for Image { layer, sha256, .. } in &mut images {
-        let own = match Arch::HOST {
-            Arch::X86_64 => &mut sha256.x86_64,
-            Arch::Arm64 => &mut sha256.arm64,
-        };
-        own.get_or_insert_with(|| digest(layer.name().as_bytes()));
-    }
-    images
-}
-
-/// The lockfile's lines for the [`os_images`] of `os`.
+/// The lockfile's lines for the layers of the image of `os` in
+/// `guest/os/pin.toml`.
 pub fn os_lines(os: Os) -> String {
-    (os_images(os).iter())
+    (ap::lock::pinned(os).iter())
         .map(|image| format!("{image}\n"))
         .collect()
 }
@@ -178,8 +163,7 @@ fn targz_file(member: &str) -> Vec<u8> {
 /// Puts the file for [`HARNESS`] in the download cache under `home`, and
 /// writes the lockfile next to the Agentfile in `dir` that pins it, for the
 /// harness the Agentfile names and the version it names, or `0.0.0` for a
-/// channel, and the pinned `OS minimal` layer, or each layer of the
-/// Agentfile's tier when one isn't built for this host yet. Claude Code's file is
+/// channel, and the pinned `OS minimal` layer. Claude Code's file is
 /// [`HARNESS`], Codex's is [`codex_file`], and Antigravity's and OpenCode's
 /// are a [`targz_file`] that holds a file of the harness's name. The lockfile
 /// records the file for both architectures, so a build asks for no other.
@@ -210,21 +194,12 @@ pub fn pin_harness(home: &Path, dir: &Path) {
         "codex" => format!("{sha256} - -"),
         _ => sha256,
     };
-    let tier = source.lines().find_map(|line| line.strip_prefix("OS "));
-    let os = match tier.map(str::trim) {
-        Some("minimal") => Os::Minimal,
-        Some("standard") => Os::Standard,
-        _ => Os::Desktop,
-    };
-    let image = match ap::lock::pinned(os) == os_images(os) {
-        true => os_line(),
-        false => os_lines(os),
-    };
     fs::write(
         dir.join("Agentfile.lock"),
         format!(
-            "LOCK 1\nHARNESS {harness} {version} {}\n{image}",
+            "LOCK 1\nHARNESS {harness} {version} {}\n{}",
             per_arch(&files, &files),
+            os_line(),
         ),
     )
     .unwrap();

@@ -533,12 +533,8 @@ fn a_lock_with_one_architectures_os_image_gets_the_other_ones_that_ap_pins() {
     let lock = fs::read_to_string(&path).unwrap();
     let harness = common::locked_harness(&lock);
     let version = ap::fetch::os_version("minimal");
-    let [x86_64, arm64] = Arch::ALL.map(|arch| {
-        ap::fetch::os_on(arch, "minimal")
-            .unwrap()
-            .sha256
-            .to_string()
-    });
+    let [x86_64, arm64] =
+        Arch::ALL.map(|arch| ap::fetch::os_on(arch, "minimal").sha256.to_string());
     let whole = format!("OS minimal {version} x86_64 {x86_64} arm64 {arm64}\n");
     assert_eq!(lock, format!("LOCK 1\n{harness}\n{whole}"));
     for line in [
@@ -599,29 +595,6 @@ fn an_os_layer_without_a_digest_for_this_architecture_fails() {
     let output = scratch.ap(&dir, &["update"]);
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
     assert_eq!(fs::read_to_string(&path).unwrap(), lock);
-
-    // `ap update` can't help on an architecture that `ap` pins no layer for,
-    // so there the build says only that.
-    for image in ap::lock::pinned(Os::Desktop) {
-        let (name, version) = (image.layer.name(), &image.version);
-        for arch in Arch::ALL {
-            assert_eq!(image.unsupported(arch), None);
-        }
-        if image.own().is_some() {
-            continue;
-        }
-        fs::write(dir.join("Agentfile"), "AGENT claude:2.1.3\nOS desktop\n").unwrap();
-        fs::write(&path, format!("LOCK 1\n{harness}\n")).unwrap();
-        for command in ["build", "update"] {
-            let output = scratch.ap(&dir, &[command]);
-            assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
-            assert_eq!(
-                stderr(&output),
-                format!("ap: OS {name} {version} has no digest for {own}\n")
-            );
-        }
-        break;
-    }
 }
 
 // spec(Build): Builds reuse locked resolutions; `ap update` resolves them again and rebuilds the agent.
@@ -1213,10 +1186,12 @@ fn a_lock_reads_and_writes_the_os_image() {
     assert_eq!(lock.text(), expected);
     assert_eq!(lock.os.len(), 4);
     for image in &lock.os {
-        let pin = ap::fetch::os_on(Arch::X86_64, image.layer.name()).unwrap();
-        assert_eq!(image.url(Arch::X86_64), pin.url);
-        assert_eq!(image.sha256.x86_64.as_deref(), Some(pin.sha256));
-        assert_eq!(image.unsupported(Arch::X86_64), None);
+        for arch in Arch::ALL {
+            let pin = ap::fetch::os_on(arch, image.layer.name());
+            assert_eq!(image.url(arch), pin.url);
+            assert_eq!(image.sha256.get(arch).as_deref(), Some(pin.sha256));
+            assert_eq!(image.unsupported(arch), None);
+        }
     }
     let reversed: String = text.lines().rev().map(|line| format!("{line}\n")).collect();
     assert_eq!(ap::lock::Lock::read(&reversed).unwrap().text(), expected);

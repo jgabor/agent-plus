@@ -360,6 +360,8 @@ pub fn symlinks_beneath(
         Err(error) if unreachable(&error) => return Ok(Vec::new()),
         Err(error) => return Err((path.to_owned(), error)),
     };
+    // With the device, which can't change during the walk.
+    let id_of = |dir: &File| Some((dir.metadata().ok()?.dev(), directory_id(dir).ok()?));
     let mut found = Vec::new();
     // The directory that the last of `left` is, beneath `dir`.
     let mut above = path.parent().unwrap_or(path).to_owned();
@@ -371,9 +373,12 @@ pub fn symlinks_beneath(
             let below = held.take();
             left.pop();
             above.pop();
-            if let (Some(below), Some((held @ None, Some(id), _))) = (below, left.last_mut())
+            // The first has no other name, and can be above what `dir` holds.
+            if left.len() > 1
+                && let (Some(below), Some((held @ None, id @ Some(_), _))) =
+                    (below, left.last_mut())
                 && let Ok(parent) = open_at(&below, c"..", SEARCH)
-                && directory_id(&parent).is_ok_and(|found| found == *id)
+                && id_of(&parent) == *id
             {
                 *held = Some(parent);
             }
@@ -419,7 +424,9 @@ pub fn symlinks_beneath(
         }
         if let Some(far) = left.len().checked_sub(HELD) {
             let (held, id, _) = &mut left[far];
-            *id = held.take().and_then(|dir| directory_id(&dir).ok());
+            if let Some(dir) = held.take() {
+                *id = id_of(&dir);
+            }
         }
         left.push((Some(dir), None, beneath));
         above = at;

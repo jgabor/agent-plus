@@ -5866,6 +5866,16 @@ The only channel for `antigravity` is `latest`.
   1.0.0, and a `$schema` of any other kind changes nothing. A plugin with the
   `$schema` of Agent Plugins 1.0.0 loads, but Antigravity takes its servers from
   another file, so `ap` lists none from its `mcp_config.json`.
+- In an Antigravity session, `ap` lists the servers of an Agent Plugins 1.0.0
+  plugin from the `mcp.json` at its root, which can be a symlink to any file
+  that the agent can read. It lists none from one whose `$schema` is neither a
+  string nor `null`, or is any Agent Plugins schema but that of an `mcp.json` in
+  1.0.0. It lists no server there that Antigravity wouldn't start, such as one
+  whose `type` is neither `stdio` nor `streamable-http`, a `stdio` one whose
+  `command` is neither a name nor a path that starts with `./` and stays in the
+  plugin, a `streamable-http` one with no `url`, or one with a value of the
+  wrong type in a key that Antigravity reads. A server's `disabled` counts for
+  nothing there, because Antigravity doesn't read it.
 - In an Antigravity session, `ap` reads no more than 64 KiB of each of the
   project's files, and lists none of the project's servers if they would make
   `mcp_config.json` larger than that, so the first prompt may not see them.

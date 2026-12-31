@@ -7,6 +7,7 @@ use acp::{
     VERSION,
 };
 use extensions::json;
+use extensions::mcp::Format;
 use guest::protocol::{ConfigKey, ConfigSetting, PassThroughConfig, Servers};
 use guest::session::{self, Drive, Out, PassThrough};
 
@@ -1129,10 +1130,7 @@ fn a_project_plugin_s_server_starts_as_antigravity_starts_it() {
         "web": {"serverUrl": "https://a.example/${PLUGIN_ROOT}"}, "": {"command": "x"},
         "null": {"command": "x", "cwd": null, "env": null},
         "odd": {"command": "x", "args": "a", "cwd": 5, "env": "A=1"}}}"#;
-    let servers: Vec<(String, String)> = session::project_plugin_servers(config, "my.kit", "/p/k")
-        .into_iter()
-        .map(|(name, server)| (name, json::text(&server, json::Layout::Compact)))
-        .collect();
+    let servers = plugin_servers(config, Format::Antigravity);
     let expected = [
         ("my_kit_bare", r#"{"command":"./run.sh","cwd":"/p/k","env":{"PLUGIN_ROOT":"/p/k"}}"#),
         ("my_kit_full", r#"{"command":"${PLUGIN_ROOT}/x","args":["/p/k/a","[]","${HOME}"],"timeoutSeconds":5,"cwd":"/p/k/sub","env":{"A":"/p/k","PLUGIN_ROOT":"/p/k"}}"#),
@@ -1147,6 +1145,125 @@ fn a_project_plugin_s_server_starts_as_antigravity_starts_it() {
     ]
     .map(|(name, server)| (name.to_owned(), server.to_owned()));
     assert_eq!(servers, expected);
+}
+
+/// The servers of `config`, the file of `format` of the plugin `my.kit` at
+/// `/p/k`, by name, each as JSON.
+fn plugin_servers(config: &[u8], format: Format) -> Vec<(String, String)> {
+    session::project_plugin_servers(config, format, "my.kit", "/p/k")
+        .into_iter()
+        .map(|(name, server)| (name, json::text(&server, json::Layout::Compact)))
+        .collect()
+}
+
+// spec(MCP under Antigravity): It lists no server there that Antigravity wouldn't start, such as one whose `type` is neither `stdio` nor `streamable-http`, a `stdio` one whose `command` is neither a name nor a path that starts with `./` and stays in the plugin, a `streamable-http` one with no `url`, or one with a value of the wrong type in a key that Antigravity reads.
+#[test]
+fn an_agent_plugins_server_starts_as_antigravity_starts_it() {
+    // Each server that Antigravity 1.5.30 started from the `mcp.json` of a
+    // plugin in the project's `.agents/plugins`, and how.
+    for (server, started) in [
+        (
+            r#"{"type": "stdio", "command": "x"}"#,
+            r#"{"command":"x","cwd":"/p/k","env":{"PLUGIN_ROOT":"/p/k"}}"#,
+        ),
+        (
+            r#"{"type": "stdio", "command": ".//bin/./../run.sh", "args": ["${PLUGIN_ROOT}", "[${PLUGIN_DATA}]", "${HOME}", null],
+            "cwd": "./sub", "env": {"A": "${PLUGIN_ROOT}", "B": null, "PLUGIN_ROOT": "mine"}}"#,
+            r#"{"command":"/p/k/run.sh","args":["/p/k","[]","${HOME}",null],"cwd":"/p/k/./sub","env":{"A":"/p/k","B":null,"PLUGIN_ROOT":"/p/k"}}"#,
+        ),
+        // It reads no key but its own, and only those of the `type`.
+        (
+            r#"{"type": "stdio", "command": "x", "url": "https://a.example", "headers": {}, "serverUrl": 5, "disabled": true, "timeoutSeconds": "x"}"#,
+            r#"{"command":"x","cwd":"/p/k","env":{"PLUGIN_ROOT":"/p/k"}}"#,
+        ),
+        (
+            r#"{"type": "streamable-http", "url": "https://a.example/${PLUGIN_ROOT}", "headers": {"A": "${PLUGIN_ROOT}"}, "command": "/x", "cwd": "x", "disabled": true}"#,
+            r#"{"serverUrl":"https://a.example/${PLUGIN_ROOT}","headers":{"A":"${PLUGIN_ROOT}"}}"#,
+        ),
+        // A `null` is no value.
+        (
+            r#"{"type": "stdio", "command": "x", "args": null, "env": null, "cwd": null, "url": null, "headers": null}"#,
+            r#"{"command":"x","cwd":"/p/k","env":{"PLUGIN_ROOT":"/p/k"}}"#,
+        ),
+        (
+            r#"{"type": "streamable-http", "url": "https://a.example", "headers": null}"#,
+            r#"{"serverUrl":"https://a.example"}"#,
+        ),
+    ] {
+        // One that it doesn't start hides no other.
+        let config = format!(r#"{{"mcpServers": {{"odd": 5, "jot": {server}}}}}"#);
+        let servers = plugin_servers(config.as_bytes(), Format::AgentPlugins);
+        assert_eq!(
+            servers,
+            [("my_kit_jot".to_owned(), started.to_owned())],
+            "{server}"
+        );
+    }
+    // And each that it didn't start.
+    for server in [
+        "null",
+        "[]",
+        "{}",
+        r#"{"command": "x"}"#,
+        r#"{"type": null, "command": "x"}"#,
+        r#"{"type": "STDIO", "command": "x"}"#,
+        r#"{"type": "stdio"}"#,
+        r#"{"type": "stdio", "command": ""}"#,
+        r#"{"type": "stdio", "command": "/bin/x"}"#,
+        r#"{"type": "stdio", "command": "bin/x"}"#,
+        r#"{"type": "stdio", "command": "../k/x"}"#,
+        r#"{"type": "stdio", "command": "./../k/x"}"#,
+        r#"{"type": "stdio", "command": "${PLUGIN_ROOT}/x"}"#,
+        r#"{"type": "stdio", "command": 5}"#,
+        r#"{"type": "stdio", "command": "x", "args": "a"}"#,
+        r#"{"type": "stdio", "command": "x", "args": [5]}"#,
+        r#"{"type": "stdio", "command": "x", "cwd": 5}"#,
+        r#"{"type": "stdio", "command": "x", "env": "A=1"}"#,
+        r#"{"type": "stdio", "command": "x", "env": {"A": 5}}"#,
+        r#"{"type": "stdio", "command": "x", "url": 5}"#,
+        r#"{"type": "stdio", "command": "x", "headers": "A"}"#,
+        r#"{"type": "stdio", "url": "https://a.example"}"#,
+        r#"{"type": "streamable-http", "command": "x"}"#,
+        r#"{"type": "streamable-http", "url": ""}"#,
+        r#"{"type": "streamable-http", "serverUrl": "https://a.example"}"#,
+        r#"{"type": "streamable-http", "url": "https://a.example", "headers": {"A": 5}}"#,
+        r#"{"type": "streamable-http", "url": "https://a.example", "args": "a"}"#,
+        r#"{"type": "http", "url": "https://a.example"}"#,
+        r#"{"type": "sse", "url": "https://a.example"}"#,
+    ] {
+        let config = format!(r#"{{"mcpServers": {{"jot": {server}}}}}"#);
+        assert_eq!(
+            plugin_servers(config.as_bytes(), Format::AgentPlugins),
+            [],
+            "{server}"
+        );
+    }
+}
+
+// spec(MCP under Antigravity): It lists none from one whose `$schema` is neither a string nor `null`, or is any Agent Plugins schema but that of an `mcp.json` in 1.0.0.
+#[test]
+fn antigravity_reads_an_mcp_json_of_the_plugin_s_agent_plugins_version() {
+    use extensions::mcp::SCHEMA;
+    let string = |schema: &str| format!(r#""$schema": "{schema}","#);
+    for (schema, read) in [
+        (String::new(), true),
+        (r#""$schema": null,"#.to_owned(), true),
+        (r#""$schema": 5,"#.to_owned(), false),
+        (string(""), true),
+        (string(SCHEMA), true),
+        (string("https://example.com/mcp.json"), true),
+        (
+            string(&SCHEMA.replace("https:", "http:").replace("1.0.0", "1.1.0")),
+            true,
+        ),
+        (string(&SCHEMA.replace("1.0.0", "1.1.0")), false),
+        (string(extensions::plugin::SCHEMA), false),
+    ] {
+        let config =
+            format!(r#"{{{schema} "mcpServers": {{"jot": {{"type": "stdio", "command": "x"}}}}}}"#);
+        let servers = plugin_servers(config.as_bytes(), Format::AgentPlugins);
+        assert_eq!(!servers.is_empty(), read, "{schema}");
+    }
 }
 
 #[test]
@@ -1168,16 +1285,16 @@ fn antigravity_loads_a_plugin_whose_manifest_it_reads_and_that_is_not_disabled()
         let found = loaded(manifest).map(|plugin| plugin.name);
         assert_eq!(found.as_deref(), name, "{manifest}");
     }
-    // Whether it loads one with this `$schema`, and as an Agent Plugins one.
-    for (schema, agent_plugins) in [
-        (ANTIGRAVITY_SCHEMA, Some(false)),
-        ("https://example.com/plugin.json", Some(false)),
-        (SCHEMA, Some(true)),
+    // Whether it loads one with this `$schema`, and where its servers are.
+    for (schema, servers) in [
+        (ANTIGRAVITY_SCHEMA, Some(Format::Antigravity)),
+        ("https://example.com/plugin.json", Some(Format::Antigravity)),
+        (SCHEMA, Some(Format::AgentPlugins)),
         (&SCHEMA.replace("1.0.0", "1.1.0"), None),
     ] {
         let manifest = format!(r#"{{"$schema": "{schema}"}}"#);
-        let found = loaded(&manifest).map(|plugin| plugin.agent_plugins);
-        assert_eq!(found, agent_plugins, "{schema}");
+        let found = loaded(&manifest).map(|plugin| plugin.servers);
+        assert_eq!(found, servers, "{schema}");
     }
 }
 

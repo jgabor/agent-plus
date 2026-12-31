@@ -2242,6 +2242,14 @@ fn antigravity_session_first_prompt_sees_the_project_s_mcp_servers() {
         fs::write(directory.join("mcp_config.json"), config).unwrap();
         fs::write(directory.join("server.sh"), RECORDING_MCP_SERVER).unwrap();
     }
+    // An Agent Plugins plugin, whose servers are in its `mcp.json`.
+    let open = agents.join("plugins/open");
+    write_mcp_fixture(
+        &open,
+        r#"{"mcpServers": {"memo": {"type": "stdio", "command": "./server.sh", "env": {"HOLD": "1"}}}}"#,
+    );
+    let manifest = format!(r#"{{"$schema": "{}"}}"#, extensions::plugin::SCHEMA);
+    fs::write(open.join("plugin.json"), manifest).unwrap();
     // The path of `~/extra` sorts before the project's, so its `both` runs,
     // and the project's would leave a file. Its `far` is in a file too long
     // for `ap` to read, so only Antigravity starts it, once it takes the
@@ -2286,7 +2294,7 @@ fn antigravity_session_first_prompt_sees_the_project_s_mcp_servers() {
     let first = (all.iter())
         .find(|request| request.contains("call_mcp_tool") && !request.contains("functionResponse"))
         .unwrap_or_else(|| panic!("no first prompt request: {all:?}"));
-    for server in ["proj", "my_kit_jot", "near", "both"] {
+    for server in ["proj", "my_kit_jot", "open_memo", "near", "both"] {
         assert!(lists_server(first, server), "{server}: {first}");
     }
     let kept = scratch.ap(&["exec", &session, "test", "!", "-e", config]);

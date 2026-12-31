@@ -311,7 +311,7 @@ fn ap_attach_puts_a_terminal_back_and_adds_nothing_to_a_pipe() {
         let tabbed = |shown: &str| {
             let mut model = avt::Terminal::new(80, 24).unwrap();
             model.feed(&format!("{shown}\x1b[2J\x1b[H\ta\tb\tc\td\te\tf\tg\th\ti"));
-            model.dump()
+            model.screen().text()
         };
         assert_eq!(tabbed(&modeled), tabbed(""), "{drawn:?}");
         for (in_terminal, saved, added) in [(true, "\x1b[?1007s", back.as_str()), (false, "", "")] {

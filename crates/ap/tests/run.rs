@@ -2680,6 +2680,56 @@ fn a_run_escapes_the_paths_of_the_agentfile_and_its_directory() {
     ));
 }
 
+// spec(Grants): `ap` does the same with any name, path, host, or reason that it shows and that a source, an agent, or a guest chose, with any other text that a source names in a build's warnings and errors, with the reason that it gives a client for a session it refuses to start, and with what the processes behind a run's VM, network, and shares write to standard error.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_run_escapes_the_name_of_its_directory_in_a_guest_path() {
+    let scratch = Scratch::new("escape-guest-path");
+    let (name, shown) = HIDDEN;
+    let dir = scratch.root.join(name);
+    let sub = dir.join("sub");
+    fs::create_dir_all(&sub).unwrap();
+    // `SHARE .` maps to the directory's name in the guest's home.
+    let agentfile = "AGENT antigravity:1.5.30\nOS minimal\nNETWORK -\nSHARE .\n\
+                     PERSIST sessions\nPERMISSIONS -write:.\n";
+    fs::write(dir.join("Agentfile"), agentfile).unwrap();
+    common::pin_harness(&scratch.home, &dir);
+    let approve = format!(
+        "--approve={}",
+        scratch.grants(&dir, agentfile, "approved-grants").display()
+    );
+    let output = scratch.ap(&["build", "-t", "agent", &approve, name], &[]);
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    let run = |more: &[&str]| scratch.ap(&[&["run", "agent", "-p", "hi"], more].concat(), &[]);
+    past_checks(&run(&[]));
+    let shows = |output: &Output, says: &str| {
+        refused(output, says);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(!stderr.contains(['\x1b', '\u{202e}']), "{stderr:?}");
+    };
+
+    // A `-write` rule reaches a directory that the agent can enter, and
+    // that `ap` can't list.
+    fs::set_permissions(&sub, fs::Permissions::from_mode(0o311)).unwrap();
+    let unlisted = run(&[]);
+    // The next run of this check has to remove it, even if this one fails.
+    fs::set_permissions(&sub, fs::Permissions::from_mode(0o755)).unwrap();
+    shows(
+        &unlisted,
+        &format!("can't list `/home/agent/{shown}/sub` to look for symlinks: "),
+    );
+
+    let none = format!("agent agent has no session in /home/agent/{shown} to resume");
+    shows(&run(&["--resume"]), &none);
+    let store = scratch.home.join(".local/share/ap");
+    let history = ap::store::sessions(&store, "agent", "antigravity", Some(&dir)).unwrap();
+    let lock = File::open(ap::store::state_lock(&history)).unwrap();
+    lock.lock_shared().unwrap();
+    let active = format!("another run of agent agent is active in /home/agent/{shown}, ");
+    shows(&run(&["--resume"]), &format!("{active}so its session"));
+    shows(&run(&[]), &format!("{active}and only one run"));
+}
+
 // spec(Paths): A relative path resolves against the directory that contains the Agentfile.
 #[cfg(target_os = "linux")]
 #[test]

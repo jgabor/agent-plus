@@ -3069,13 +3069,6 @@ fn failed_with_prefix(message: String) -> Error {
     Error::Failed(message.to_owned())
 }
 
-/// The run's error for `message`, one line that holds the path of the build
-/// context or of a share, which a source can choose, so it is escaped as
-/// approval prompts are.
-fn failed_escaped(message: String) -> Error {
-    Error::Failed(agentfile::printable(&message))
-}
-
 /// Your home, if `HOME` gives one, and the store's root.
 #[derive(Clone)]
 struct Places {
@@ -3179,7 +3172,8 @@ fn start_image(
     let instructions = ap::store::declared(record).map_err(fail)?;
     let unreadable = |errors: Vec<agentfile::Error>| {
         let messages: Vec<String> = errors.into_iter().map(|error| error.message).collect();
-        fail(format!("{agent} can't run: {}", messages.join("; ")))
+        let messages = output::chosen(messages.join("; "));
+        fail(format!("{agent} can't run: {messages}"))
     };
     let files = Files::read(&instructions).map_err(unreadable)?;
     let home_dir = home.clone().unwrap_or_default();
@@ -3278,7 +3272,7 @@ fn start_image(
             ShareMode::ReadOnly => share::Mode::ReadOnly,
             ShareMode::ReadWrite => share::Mode::ReadWrite,
         };
-        let opened = |error: io::Error| failed_escaped(format!("{shown}: {error}"));
+        let opened = |error: io::Error| fail(format!("{shown}: {}", output::chosen(error)));
         // The share server serves this handle, so a symlink swapped in
         // since the check fails the run instead of being followed. A file
         // is served from the directory that holds it, by its name.
@@ -3715,9 +3709,10 @@ fn start_image(
                 }
                 false => Symlinks::kept(&opened.host),
             };
-            symlinks
-                .map(Some)
-                .map_err(|error| fail(format!("can't read the symlinks in `{path}`: {error}")))
+            symlinks.map(Some).map_err(|error| {
+                let (path, error) = (output::chosen(path), output::chosen(error));
+                fail(format!("can't read the symlinks in `{path}`: {error}"))
+            })
         })
         .collect::<Result<_, _>>()?;
     for (mount, kept) in mounts.iter_mut().zip(&kept) {
@@ -3759,15 +3754,16 @@ fn start_image(
     // SPEC.md's PERSIST: `--resume` resumes the latest session in the
     // working directory, which no other run is active in. Some harnesses hold
     // a session history or sign-in alone, or find the resumed session inside
-    // the guest.
+    // the guest. The directory of `SHARE .` has the name of the build context.
+    let shown = output::chosen(&directory).to_string();
     if let Some(None) = active {
         return Err(match (session_lock, args.resume) {
             (SessionLock::Agent(line), _) => only_one(root, name, line),
             (_, true) => fail(format!(
-                "another run of {agent} is active in {directory}, so its session can't be resumed"
+                "another run of {agent} is active in {shown}, so its session can't be resumed"
             )),
             (SessionLock::Directory(who), false) => fail(format!(
-                "another run of {agent} is active in {directory}, and only one run of {who} \
+                "another run of {agent} is active in {shown}, and only one run of {who} \
                  can use a session history at a time"
             )),
             (SessionLock::Shared, false) => unreachable!("a shared lock never blocks"),
@@ -3782,7 +3778,7 @@ fn start_image(
                     ap::adapter::latest_session(harness, &tree, &keeps, directories)
                 })
                 .map_err(|error| fail(format!("can't read the agent's sessions: {error}")))?
-                .ok_or_else(|| fail(format!("{agent} has no session in {directory} to resume")))?;
+                .ok_or_else(|| fail(format!("{agent} has no session in {shown} to resume")))?;
             Some(latest)
         }
         (Some(_), None) => unreachable!("a run that resumes keeps sessions"),
@@ -4069,16 +4065,16 @@ fn check_shares(
         |source: &str| !(source.starts_with('/') || source == "~" || source.starts_with("~/"));
     if shares.iter().any(|share| relative(&share.source)) {
         let now = context.canonicalize().map_err(|error| {
-            failed_escaped(format!(
+            fail(format!(
                 "the agent was built from {}, which can't be found now: {error}",
-                context.display()
+                output::chosen(context.display())
             ))
         })?;
         if now != context {
-            return Err(failed_escaped(format!(
+            return Err(fail(format!(
                 "the agent was built from {}, which is now {}. Build it again where it is",
-                context.display(),
-                now.display()
+                output::chosen(context.display()),
+                output::chosen(now.display())
             )));
         }
     }
@@ -4103,7 +4099,7 @@ fn check_shares(
             })
             .and_then(|host| Ok((host.is_dir()?, host)));
         let (directory, host) =
-            host.map_err(|error| failed_escaped(format!("{shown}: {error}")))?;
+            host.map_err(|error| fail(format!("{shown}: {}", output::chosen(error))))?;
         let built = (image.record.kinds.iter())
             .find(|kind| kind.source == share.source)
             .ok_or_else(|| {

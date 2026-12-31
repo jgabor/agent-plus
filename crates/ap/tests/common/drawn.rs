@@ -35,9 +35,8 @@ pub fn in_exact_colors(line: &str) -> String {
 #[track_caller]
 pub fn shows_in_exact_colors(sent: &str, size: Size, lines: &[String]) {
     let (before, _) = sent.split_once(LINE).unwrap_or((sent, ""));
-    let margins = before.rsplit_once("\x1b[?69").map(|(_, set)| set);
-    let margins = margins.is_some_and(|set| set.starts_with('h'));
-    assert!(!margins, "left and right margins are on: {sent:?}");
+    let off = before.rfind("\x1b[?69h") <= before.rfind("\x1b[?69l");
+    assert!(off, "left and right margins are on: {sent:?}");
     let mut terminal = Terminal::new(size.columns.into(), size.rows.into()).unwrap();
     terminal.feed(sent);
     let rows: Vec<&[Cell]> = terminal.screen().visible_rows().map(Row::cells).collect();

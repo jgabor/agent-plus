@@ -3925,9 +3925,12 @@ const TARGETS: [Target; 59] = [
                 r#"{"type":"result","subtype":"success","is_error":false,"stop_reason":"end_turn"}"#,
             ),
             // A question, whose no makes the turn's end too long as well, a
-            // form, and a request that nothing knows.
+            // form, and a request that nothing knows, before a prompt that
+            // waits.
             concat!(
                 r#">{"jsonrpc":"2.0","id":7,"method":"session/prompt","params":{"sessionId":"run","prompt":[{"type":"text","text":"hi"}]}}"#,
+                "\n",
+                r#">{"jsonrpc":"2.0","id":8,"method":"session/prompt","params":{"sessionId":"run","prompt":[{"type":"text","text":"hi"}]}}"#,
                 "\n",
                 r#"{"type":"control_request","request_id":"r1","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"%"},"tool_use_id":"t1"}}"#,
                 "\n",
@@ -3936,6 +3939,8 @@ const TARGETS: [Target; 59] = [
                 r#"{"type":"control_request","request_id":"r3","request":{"subtype":"mcp_message","message":{"id":"%"}}}"#,
                 "\n",
                 r#"{"type":"result","subtype":"success","is_error":false,"stop_reason":"end_turn","total_cost_usd":0.1,"usage":{"input_tokens":1,"output_tokens":2},"permission_denials":[{"tool_input":{"command":"%"}}]}"#,
+                "\n",
+                r#"{"type":"result","subtype":"success","is_error":false,"stop_reason":"end_turn"}"#,
             ),
             // An ID that is too long, of a call and of a question, and text
             // that is.
@@ -4046,6 +4051,18 @@ const TARGETS: [Target; 59] = [
                 r#"{"method":"item/tool/requestUserInput","id":5,"params":{"questions":["%"]}}"#,
                 "\n",
                 r#"{"method":"item/tool/call","id":6,"params":{"arguments":"%"}}"#,
+            ),
+            // A list of skills that a prompt waits for.
+            concat!(
+                r#"{"id":0,"result":{}}"#,
+                "\n",
+                r#"{"id":1,"result":{"thread":{"id":"t"}}}"#,
+                "\n",
+                r#">{"jsonrpc":"2.0","id":7,"method":"session/prompt","params":{"sessionId":"run","prompt":[{"type":"text","text":"/a"}]}}"#,
+                "\n",
+                r#"{"id":-1,"result":{"data":"%"}}"#,
+                "\n",
+                r#"{"method":"turn/completed","params":{"threadId":"t","turn":{"id":"u","status":"completed"}}}"#,
             ),
             // The end of a call that never started, and an ID that is too long,
             // of a call and of a question.
@@ -5719,19 +5736,37 @@ fn unlimited(line: &str) -> Option<acp::Value> {
 }
 
 /// The ID of each request of the harness's that `sent` answers, as JSON, where
-/// `sent` is what a translating driver sent for a line that is too long. It
-/// sends the harness nothing else, and asks the host nothing.
+/// `sent` is what a translating driver sent for a line that is too long. Each
+/// answer is a no. The harness gets nothing else but the next prompt, and the
+/// host is asked nothing.
 fn refused(input: &str, sent: &[guest::session::Out]) -> Vec<String> {
     let answer = |line: &[u8]| {
         let answer = extensions::json::object(line.trim_ascii_end(), usize::MAX).unwrap();
-        assert!(answer.get("method").is_none(), "{answer:?} for {input:?}");
+        let prompts = text(answer.get("type")) == Some("user")
+            || text(answer.get("method")) == Some("turn/start");
+        if prompts {
+            return None;
+        }
         // Claude Code's answers name the request in what they hold.
-        let id = (answer.get("response").and_then(|r| r.get("request_id"))).or(answer.get("id"));
-        id.and_then(extensions::json::line).unwrap()
+        let (id, said) = match answer.get("response") {
+            Some(response) => (response.get("request_id"), response.get("response")),
+            None => (answer.get("id"), answer.get("result")),
+        };
+        // An error has nothing here.
+        let said = said.map(|said| extensions::json::line(said).unwrap());
+        let no = said.is_none_or(|said| {
+            said.starts_with(r#"{"behavior":"deny","#)
+                || said.starts_with(r#"{"action":"decline""#)
+                || said == r#"{"decision":"decline"}"#
+                || said == r#"{"permissions":{},"scope":"turn"}"#
+                || said == r#"{"answers":{}}"#
+        });
+        assert!(no, "{answer:?} for {input:?}");
+        id.and_then(extensions::json::line)
     };
     (sent.iter())
         .filter_map(|out| match out {
-            guest::session::Out::Harness(line) => Some(answer(line)),
+            guest::session::Out::Harness(line) => answer(line),
             guest::session::Out::Host(message) => {
                 let asks = matches!(acp::read(message), Ok(acp::Message::Request { .. }));
                 assert!(!asks, "a question the host can't see in {input:?}");
@@ -5745,18 +5780,18 @@ fn refused(input: &str, sent: &[guest::session::Out]) -> Vec<String> {
 /// The ID of each tool call that `sent` gives a status, and that status, where
 /// `sent` is what a translating driver sent for a line that is too long. It
 /// says nothing else of the call, whose start showed more. [`refused`] reads
-/// what the harness gets.
+/// what the harness gets, and the caller's own check the answer to a prompt.
 fn statuses(sent: &[guest::session::Out]) -> Vec<(String, acp::ToolStatus)> {
     let status = |out: &guest::session::Out| {
         let message = match out {
             guest::session::Out::Host(message) => message,
-            guest::session::Out::Harness(_) => return None,
+            guest::session::Out::Harness(_) | guest::session::Out::End => return None,
             _ => panic!("{out:?} for a line that is too long"),
         };
-        let Ok(acp::Message::Notification(acp::Notification::Update { update, .. })) =
-            acp::read(message)
-        else {
-            panic!("{out:?} for a line that is too long");
+        let update = match acp::read(message) {
+            Ok(acp::Message::Notification(acp::Notification::Update { update, .. })) => update,
+            Ok(acp::Message::Response { .. }) => return None,
+            _ => panic!("{out:?} for a line that is too long"),
         };
         match update {
             acp::SessionUpdate::ToolCallUpdate(call) => {
@@ -12378,10 +12413,10 @@ mod tests {
             .map(|input| claude_input(input))
             .collect();
         // Two calls that start and end, a plan, and the turn's end. Then a
-        // turn's cost and its end.
+        // turn's cost, its end, and the next turn's.
         assert_eq!(
             claude,
-            [(6, true), (2, true), (0, true), (0, true), (0, true)]
+            [(6, true), (3, true), (0, true), (0, true), (0, true)]
         );
         let codex: Vec<_> = (corpus("codex-driver-long").iter())
             .map(|input| codex_input(input))
@@ -12394,7 +12429,8 @@ mod tests {
                 (5, true),
                 (3, true),
                 (3, true),
-                (0, false),
+                (0, true),
+                (1, true),
                 (0, false),
                 (0, false),
                 (0, false)

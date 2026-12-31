@@ -176,6 +176,67 @@ fn a_question_of_claude_codes_that_is_too_long_is_denied_and_its_turn_ends() {
         extensions::json::line(result.as_ref().unwrap()).unwrap(),
         r#"{"stopReason":"end_turn","_meta":{"ap/usage":{"inputTokens":123,"cachedReadTokens":100,"cachedWriteTokens":20,"outputTokens":40,"thoughtTokens":7,"totalTokens":163}}}"#
     );
+
+    // Its ID may be as long as a message.
+    let id = "r".repeat(5000);
+    let input = "x".repeat(acp::MAX_MESSAGE);
+    let question = format!(
+        r#"{{"type":"control_request","request_id":"{id}","request":{{"subtype":"can_use_tool","tool_name":"Bash","input":{{"command":"{input}"}},"tool_use_id":"t"}}}}"#
+    );
+    let sent = Claude::new().0.harness_output((question + "\n").as_bytes());
+    let [Out::Harness(no)] = &sent[..] else {
+        panic!("{} messages for one question", sent.len());
+    };
+    let no = String::from_utf8_lossy(no);
+    assert!(
+        no.contains(&id) && no.contains(r#""behavior":"deny""#),
+        "{no}"
+    );
+}
+
+// spec(Messages): An answer that would be longer than 4 MiB is an error that says so instead.
+// spec(ap acp under Claude Code): Where the line in which Claude Code ends a turn is longer than 4 MiB, the context window keeps the size that it had, and an error's text that is longer than 4 KiB gives way to Claude Code's name for the error, such as `error_max_turns`.
+#[test]
+fn a_prompt_gets_its_answer_when_claude_codes_line_that_ends_the_turn_is_too_long() {
+    let (mut driver, _) = Claude::new();
+    let mut turn = |end: String| {
+        driver.host_message(
+            br#"{"jsonrpc":"2.0","id":1,"method":"session/prompt","params":{"sessionId":"s","prompt":[{"type":"text","text":"hi"}]}}"#,
+        );
+        let sent = host_messages(driver.harness_output((end + "\n").as_bytes()));
+        let size = updates(&sent).into_iter().find_map(|update| match update {
+            SessionUpdate::UsageUpdate(usage) => Some(usage.size),
+            _ => None,
+        });
+        let Some(Message::Response { result, .. }) = sent.into_iter().last() else {
+            panic!("the turn didn't end");
+        };
+        (size, result.err().map(|error| error.message))
+    };
+    let ends = |window: u64, denied: usize| {
+        let input = "x".repeat(denied);
+        format!(
+            r#"{{"type":"result","subtype":"success","is_error":false,"stop_reason":"end_turn","total_cost_usd":0.1,"modelUsage":{{"claude-opus-5-5":{{"contextWindow":{window}}}}},"permission_denials":[{{"tool_input":{{"command":"{input}"}}}}]}}"#
+        )
+    };
+    assert_eq!(turn(ends(200_000, 1)), (Some(200_000), None));
+    let long = turn(ends(100_000, acp::MAX_MESSAGE));
+    assert_eq!(long, (Some(200_000), None));
+
+    let fails = |error: &str, count: usize| {
+        let errors = vec![format!(r#""{error}""#); count].join(",");
+        let input = "x".repeat(acp::MAX_MESSAGE);
+        format!(
+            r#"{{"type":"result","subtype":"error_max_turns","is_error":true,"errors":[{errors}],"permission_denials":[{{"tool_input":{{"command":"{input}"}}}}]}}"#
+        )
+    };
+    let mut why = |error: &str, count| turn(fails(error, count)).1.unwrap();
+    assert_eq!(why("too many", 1), "too many");
+    assert_eq!(why(&"x".repeat(5000), 1), "error_max_turns");
+    assert_eq!(
+        why(&"x".repeat(4000), 1100),
+        "the answer is longer than 4194304 bytes"
+    );
 }
 
 // spec(ap acp across harnesses): | A file that a tool call changed, as a `diff` | Only from `Edit`, `Write`, and `NotebookEdit` | Only from `apply_patch` | Only from `write_file` and `edit_file` | Only from `edit` and `patch` |

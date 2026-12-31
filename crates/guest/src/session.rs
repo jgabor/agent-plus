@@ -1550,7 +1550,7 @@ impl Outline {
     /// Adds `byte` to the token, unless the outline leaves out what it is in.
     fn hold(&mut self, byte: u8) {
         let max = match self.member {
-            Some("id") => MAX_MESSAGE,
+            Some("id" | "request_id") => MAX_MESSAGE,
             _ => MAX_OUTLINED,
         };
         if self.left_out == 0
@@ -1784,7 +1784,8 @@ pub(crate) fn answer(id: Id, stopped: Result<StopReason, Error>) -> Option<Out> 
 }
 
 /// The answer to the prompt `id`, carrying `usage` under `_meta["ap/usage"]`
-/// when `stopped` is `Ok` and `usage` has at least one token count.
+/// when `stopped` is `Ok` and `usage` has at least one token count. The host
+/// waits for it, so one too long to write is an error that says so.
 pub(crate) fn answer_with_usage(
     id: Id,
     stopped: Result<StopReason, Error>,
@@ -1804,7 +1805,11 @@ pub(crate) fn answer_with_usage(
         }
         Err(error) => Err(error),
     };
-    to_host(&Message::Response { id, result })
+    let asked = id.clone();
+    to_host(&Message::Response { id, result }).or_else(|| {
+        let why = format!("the answer is longer than {MAX_MESSAGE} bytes");
+        to_host(&refusal(asked, Error::INTERNAL, &why))
+    })
 }
 
 /// A session's update, for the host.

@@ -60,7 +60,8 @@
 //! line the driver reads only the members in [`OUTLINED`]: a call ends with
 //! its status alone, and one starts without its content and its input, such as
 //! a patch without its `diff`s. A question about such a call is declined,
-//! because the client couldn't see what it would allow.
+//! because the client couldn't see what it would allow, and so is a question
+//! that is that long itself.
 
 use crate::session::{
     Closing, Drive, Lines, Out, answer, answer_with_usage, ask, call_update, chosen,

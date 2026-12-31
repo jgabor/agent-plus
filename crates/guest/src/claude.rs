@@ -57,7 +57,9 @@
 //! Claude Code writes a call's whole result in one line, with all of the file
 //! that `Edit` changed, which can be longer than an ACP message. Of such a
 //! line the driver reads only the members in [`OUTLINED`], so the call ends
-//! with its status alone.
+//! with its status alone. It answers a request that long as no, because Claude
+//! Code waits for an answer, and the line that ends the turn then repeats what
+//! was denied.
 
 use crate::session::{
     Closing, Drive, Lines, Out, answer, answer_with_usage, ask, call_update, chosen,

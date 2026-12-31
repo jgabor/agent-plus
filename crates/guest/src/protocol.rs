@@ -10,10 +10,10 @@
 //! and pointer, which [`ToHost::Computer`] carries on a connection of its own
 //! to [`COMPUTER_PORT`], and to call another agent, which [`ToHost::Call`]
 //! carries on a connection of its own to [`CALL_PORT`]. The host answers with
-//! its time as [`ToGuest::Time`]. It answers a computer-use tool on the same connection, with [`ToGuest::Png`] for each
-//! part of a screenshot, then [`ToGuest::Done`], with
-//! [`ToGuest::Unsettled`], with [`ToGuest::NoKey`], or with
-//! [`ToGuest::Refused`]. It answers a call on the same connection too: with
+//! its time as [`ToGuest::Time`]. It answers a computer-use tool on the same
+//! connection, with [`ToGuest::Png`] for each part of a screenshot, then
+//! [`ToGuest::Done`], with [`ToGuest::Unsettled`], with [`ToGuest::NoKey`],
+//! or with [`ToGuest::Refused`]. It answers a call on the same connection too: with
 //! a [`ToGuest::Agent`] for each agent the guest may call, then
 //! [`ToGuest::Done`], with a [`ToGuest::Text`] for each part of what the
 //! called agent wrote in its turn, then [`ToGuest::Turn`], with

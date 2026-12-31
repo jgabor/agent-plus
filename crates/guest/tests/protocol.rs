@@ -1612,7 +1612,7 @@ fn malformed_bodies_are_refused() {
             "{body:?}"
         );
     }
-    let bad_reports: [&[u8]; 3] = [&[], &[EXITED], &[EXITED, 1, 2]];
+    let bad_reports: [&[u8]; 4] = [&[], &[EXITED], &[EXITED, 1, 2], &[ASK_TIME, 0]];
     for body in bad_reports {
         assert!(
             matches!(to_host(frame(body)), Err(ProtocolError::Malformed)),
@@ -1626,6 +1626,10 @@ fn a_writer_cannot_make_a_frame_the_reader_would_misread() {
     let mut wire = Vec::new();
     assert!(matches!(
         run(&[b"a\0b"]).write(&mut wire),
+        Err(ProtocolError::Malformed)
+    ));
+    assert!(matches!(
+        ToGuest::Time(Duration::MAX).write(&mut wire),
         Err(ProtocolError::Malformed)
     ));
     assert!(matches!(

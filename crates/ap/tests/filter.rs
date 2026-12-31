@@ -1037,6 +1037,19 @@ fn text_for_a_function_key_is_removed() {
     assert_passes(b"\x1bP0;1q|17/69640d\x1b\\");
 }
 
+// spec(Run): Any `DCS $ p` is removed too, whatever its parameters, because the profile that it selects on Contour could make that question unreadable, or give the guest more permissions.
+#[test]
+fn a_switch_to_another_profile_is_removed() {
+    // The control runs, and is no part of the sequence.
+    for profile in ["$pmain", "$p", "0$pmain", "1;2$pmain", "$\npmain"] {
+        for (start, end) in [("\x1bP", "\x1b\\"), ("\u{90}", "\x1b\\")] {
+            assert_filters(format!("a{start}{profile}{end}b").as_bytes(), b"ab");
+        }
+    }
+    // A ReGIS image, a request for a mode, and a Sixel image with the same bytes.
+    assert_passes(b"\x1bP0pS(E)\x1b\\\x1b[?1$p\x1bPq$pmain\x1b\\");
+}
+
 // spec(Run): Any `CSI ? h` that sets mode 38, alone or with other modes, is removed too, because the Tektronix mode it starts on xterm and mintty could make that question unreadable.
 #[test]
 fn tektronix_mode_is_removed() {
@@ -1509,7 +1522,7 @@ fn sixel_graphics_and_other_lookalikes_pass() {
 }
 
 /// What the filter removes after an 8-bit introducer. A CSI ends by itself.
-const REMOVED: [(u8, &str); 32] = [
+const REMOVED: [(u8, &str); 33] = [
     (0x9b, "5i"),
     (0x9b, "?38h"),
     (0x9b, "20t"),
@@ -1535,6 +1548,7 @@ const REMOVED: [(u8, &str); 32] = [
     (0x9d, "7770;1"),
     (0x9d, "7777;1"),
     (0x90, "$qm"),
+    (0x90, "$pmain"),
     (0x90, "@kitty-cmd{}"),
     (0x90, "1000p"),
     (0x90, "2000p"),

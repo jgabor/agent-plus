@@ -749,7 +749,9 @@ directory) and writes an image into the local store.
   those commands, for your terminal to read later. Any DCS whose final byte
   is `|` is removed too, because as DECUDK it gives a function key, such as F6,
   text that would be typed at your shell if you press that key after the run.
-  Any `CSI ? h` that sets
+  Any `DCS $ p` is removed too, whatever its parameters, because the profile
+  that it selects on Contour could make that question unreadable, or give the
+  guest more permissions. Any `CSI ? h` that sets
   mode 38, alone or with other modes, is removed too, because the Tektronix mode
   it starts on xterm and mintty could make that question unreadable. A
   `CSI ? h` with more than 16 modes is removed too, because a terminal can read

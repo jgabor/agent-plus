@@ -2,6 +2,7 @@
 //! compositor while the PR waited.
 
 use super::*;
+use std::os::unix::fs::PermissionsExt;
 
 /// A check like the one in `crates/erofs/tests/round_trip.rs`. The pin holds
 /// the compositor built here when its `sources` is what `compositor.txt`
@@ -65,7 +66,7 @@ fn guest(
         "repository = https://github.com/o/r\ncommit = 0\n",
     );
     for (name, text) in scripts {
-        common::write(&work, &format!("os/{name}"), &script(text));
+        common::write_tool(&work.join("os").join(name), &script(text));
     }
     git(&work, &["init", "-q", "-b", "main"]);
     git(&work, &["add", "-A"]);
@@ -139,11 +140,16 @@ fn pinned(name: &str, pin: Pin, on_branch: &[(&str, &str)]) -> Repo {
 }
 
 /// Another PR that changed the compositor merges, with its own layer,
-/// `13-ap.4`, which the scripts on `main` built. The guest's repository has
-/// every layer up to it, and `scripts`. Gives the settings that send git there.
+/// `13-ap.4`, which the scripts on `main` built, now executable. The guest's
+/// repository has every layer up to it, and `scripts`. Gives the settings that
+/// send git there.
 fn replace_the_layer(repo: &Repo, pin: Pin, scripts: &[(&str, &str)]) -> [(String, String); 3] {
     repo.git(&["checkout", "-q", "main"]);
     repo.write("compositor.txt", "bb\n00\n");
+    for name in ["build.sh", "debian.sh", "rust.sh", "compositor.sh"] {
+        let script = repo.root.join("guest/os").join(name);
+        fs::set_permissions(script, fs::Permissions::from_mode(0o755)).unwrap();
+    }
     repo.write("guest/os/pin.toml", &pin("13-ap.4", "a4", "bb00ff"));
     repo.commit();
     repo.git(&["push", "-q", "origin", "main"]);
@@ -154,12 +160,11 @@ fn replace_the_layer(repo: &Repo, pin: Pin, scripts: &[(&str, &str)]) -> [(Strin
 }
 
 /// A branch that changes the compositor's script and pins its own layer,
-/// `13-ap.2`, and then pins `13-ap.3` in a commit of its own, as a worker does once
-/// `main` has moved. Meanwhile `main` gained another change to the
-/// compositor, and its layer, `13-ap.4`. Each is pinned for both
-/// architectures. The guest's repository has them all, but its scripts aren't
-/// the branch's: two differ, and one isn't there. Gives the settings that send
-/// git there.
+/// `13-ap.2`, and then pins `13-ap.3` in a commit of its own, as a worker does
+/// once `main` has moved. Meanwhile `main` gained another change to the
+/// compositor, and its layer, `13-ap.4`. Each is pinned for both architectures.
+/// The guest's repository has them all, but its scripts aren't the branch's:
+/// two differ, and one isn't there. Gives the settings that send git there.
 fn racing(name: &str) -> (Repo, [(String, String); 3]) {
     let ours = both("13-ap.2", "a2", "aa00cc");
     let again = both("13-ap.3", "a3", "aa00cc");
@@ -211,7 +216,7 @@ fn a_compositor_layer_that_main_replaced_is_published_again_from_the_rebased_bra
     let there = in_guest(&repo, &["ls-tree", "os-compositor-13-ap.5:os"]);
     let here = repo.origin(&["ls-tree", &format!("{built}:guest/os")]);
     assert_eq!(scripts_in(&there), scripts_in(&here));
-    assert_eq!(scripts_in(&here).len(), 4, "{here}");
+    assert_eq!(here.matches("100755 blob").count(), 4, "{here}");
     let published = in_guest(&repo, &["tag", "--points-at", "refs/heads/main"]);
     let tags = ["os-compositor-13-ap.5", "os-compositor-arm64-13-ap.5"];
     assert_eq!(published.lines().collect::<Vec<_>>(), tags);

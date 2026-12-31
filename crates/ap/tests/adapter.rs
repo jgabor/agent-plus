@@ -3051,6 +3051,34 @@ fn run_context<'a>(
     }
 }
 
+// spec(MCP under OpenCode): When `ap` replays an OpenCode run into its [transcript](#ap-trace), it starts no MCP server, and loads no OpenCode plugin, such as one in `~/.opencode/plugins`.
+// spec(Guest environment under OpenCode): | `AP_REPLAY_POLICIES` | A replay of an `opencode` run for its [transcript](#ap-trace) |
+#[test]
+fn only_a_replay_of_opencode_has_policies() {
+    let instructions = agentfile::parse("AGENT opencode\n").unwrap();
+    let settings = agentfile::Settings::read(&instructions).unwrap();
+    let name = opencode::REPLAY_POLICIES;
+    let denies = r#"{"policies":[
+        {"action":"mcp.use","resource":"*","effect":"deny"},
+        {"action":"plugin.use","resource":"*","effect":"deny"}]}"#;
+    let replay = adapter::replay(settings.agent.harness, false, false, None, |_| false).unwrap();
+    let given = replay.env.iter().find(|(key, _)| key == name.as_bytes());
+    let given = String::from_utf8(given.unwrap().1.clone().unwrap()).unwrap();
+    for taking in [Taking::Interactive, Taking::Headless, Taking::Session] {
+        let context = run_context(&settings, "2.5.1", taking);
+        let prepared = adapter::prepare_run(&context, None).unwrap();
+        assert!(prepared.env.iter().all(|(key, _)| key != name));
+        // OpenCode puts each variable's value into the text of the file.
+        let files = prepared.files.iter();
+        let mut written = files.filter(|(path, _)| path == opencode::REPLAY_CONFIG);
+        let written = str::from_utf8(&written.next().unwrap().1).unwrap();
+        let read = |value: &str| json::parse(&written.replace(&format!("{{env:{name}}}"), value));
+        assert_eq!(read(""), json::parse(r#"{"policies":[]}"#), "{written}");
+        assert_eq!(read(&given), json::parse(denies), "{written}");
+    }
+    assert_eq!(opencode::REPLAY_CONFIG, "/etc/opencode/opencode.jsonc");
+}
+
 // spec(MCP under Claude Code): When `--mcp-config` gives Claude Code no server, the adapter sets `CLAUDE_CODE_MCP_STARTUP_WAIT_MS` to `15000` in a headless run and in a session, so the first prompt waits for the servers that Claude Code finds on its own, such as a plugin's.
 // spec(MCP under Claude Code): When it gives one, Claude Code waits longer than that for every server, so the adapter leaves the variable out.
 // spec(MCP under Claude Code): Unlike the other variables that the adapter sets, `CLAUDE_CODE_MCP_STARTUP_WAIT_MS` can be an `ENV` key, and then its value stands.
@@ -4569,7 +4597,7 @@ fn opencode_sets_and_reserves_its_variables() {
             "{model:?}"
         );
     }
-    for name in [updates, free] {
+    for name in [updates, free, opencode::REPLAY_POLICIES] {
         for line in [
             format!("ENV {name} 0"),
             format!("SECRET {name} @example.com"),

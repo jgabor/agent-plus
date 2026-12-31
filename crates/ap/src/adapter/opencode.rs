@@ -70,12 +70,12 @@ pub const CONFIG: &str = "/etc/opencode/opencode.json";
 /// A second file that OpenCode reads beside [`CONFIG`], whose `policies` are
 /// what [`REPLAY_POLICIES`] holds. OpenCode 2.5.1 writes each variable into the
 /// text before it reads it as JSON, so a run, which has no such variable, has no
-/// policies here.
-pub(super) const REPLAY_CONFIG: &str = "/etc/opencode/opencode.jsonc";
+/// policies here. The variable is in [`SET`], so no `ENV` line can fill them.
+pub const REPLAY_CONFIG: &str = "/etc/opencode/opencode.jsonc";
 
 /// The variable with which a replay turns off every MCP server and plugin, as
 /// [`REPLAY_DENIES`] says.
-pub(super) const REPLAY_POLICIES: &str = "AP_REPLAY_POLICIES";
+pub const REPLAY_POLICIES: &str = "AP_REPLAY_POLICIES";
 
 /// The policies of a replay. Those in OpenCode's system configuration win over
 /// the ones that you, a project, or your organization can set. OpenCode loads no
@@ -83,7 +83,7 @@ pub(super) const REPLAY_POLICIES: &str = "AP_REPLAY_POLICIES";
 pub(super) const REPLAY_DENIES: &str = r#"{"action":"mcp.use","resource":"*","effect":"deny"},{"action":"plugin.use","resource":"*","effect":"deny"}"#;
 
 /// What [`REPLAY_CONFIG`] holds.
-pub(super) fn replay_config() -> String {
+fn replay_config() -> String {
     format!(r#"{{"policies":[{{env:{REPLAY_POLICIES}}}]}}"#)
 }
 
@@ -339,8 +339,9 @@ pub const DISABLE_FREE_MODELS: &str = "OPENCODE_DISABLE_FREE_MODELS";
 /// The providers whose free models [`DISABLE_FREE_MODELS`] turns off.
 const FREE_PROVIDERS: [&str; 2] = ["opencode", "opencode-go"];
 
-/// The variables the adapter sets, besides the certificate variables.
-pub const SET: &[&str] = &[DISABLE_AUTOUPDATE, DISABLE_FREE_MODELS];
+/// The variables the adapter sets, in a run or its replay, besides the
+/// certificate variables.
+pub const SET: &[&str] = &[DISABLE_AUTOUPDATE, DISABLE_FREE_MODELS, REPLAY_POLICIES];
 
 /// A provider whose key `AUTH key` knows, from SPEC.md's table of them.
 pub struct Provider {

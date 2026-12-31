@@ -24,7 +24,7 @@ pub use agents::{
 };
 pub use approvals::{Approvals, Subject};
 pub use layers::{
-    FileLock, LayerWriter, Layers, WrittenLayer, create_private_dir, hex, is_digest,
+    FileLock, LayerWriter, Layers, WrittenLayer, create_private_dir, hex, is_digest, names,
     remove_unfinished, replace, replace_locked, sha256,
 };
 pub use repositories::{Repositories, state};

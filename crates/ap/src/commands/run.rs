@@ -495,7 +495,7 @@ fn run_prepared(args: &Args, prepared: Prepared, client: Option<Client>) -> Resu
     );
     // The run is active in its history and its home until it has ended.
     if let Some(home) = &active.home {
-        if let Err(error) = home.forget() {
+        if let Err(error) = home.forget_ended(&root, &name) {
             output::eprintln(format_args!(
                 "ap: can't leave the sign-in out of the agent's home: {error}"
             ));
@@ -2861,7 +2861,7 @@ struct Active {
 /// active one, and the paths beneath the home that the run leaves out.
 struct KeptHome {
     host: PathBuf,
-    _lock: File,
+    lock: File,
     left_out: Vec<String>,
 }
 
@@ -2870,7 +2870,7 @@ impl KeptHome {
     /// `agent` active in its home, from [`hold_state`], and fails with the
     /// name of the run that holds it. Then forgets what the run leaves
     /// out, in case an earlier run ended before it could. `ap run` forgets
-    /// it again once the run has ended.
+    /// it again once the run has ended, with [`KeptHome::forget_ended`].
     fn hold(root: &Path, agent: &str, host: &Path, left_out: Vec<String>) -> Result<Self, Error> {
         let failed =
             |error: io::Error| Error::Failed(format!("can't keep the agent's home: {error}"));
@@ -2879,7 +2879,7 @@ impl KeptHome {
         };
         let home = KeptHome {
             host: host.to_owned(),
-            _lock: lock,
+            lock,
             left_out,
         };
         home.forget().map_err(failed)?;
@@ -2894,6 +2894,19 @@ impl KeptHome {
             .collect();
         let paths: Vec<&[u8]> = paths.iter().map(Vec::as_slice).collect();
         share::records::forget(&self.host, &paths)
+    }
+
+    /// Forgets it once the run of `agent` has ended, if the home is still
+    /// the run's. The run isn't active any more, so `ap reset` or `ap rm`
+    /// can have removed the home, and a later run made its own at the same
+    /// path. Each removes a home, and the file of its `flock` with it, only
+    /// while it holds the agent's lock, so this holds that too.
+    fn forget_ended(&self, root: &Path, agent: &str) -> io::Result<()> {
+        let _removing = ::store::Agents::new(root).lock(agent)?;
+        match ::store::names(&ap::store::state_lock(&self.host), &self.lock)? {
+            true => self.forget(),
+            false => Ok(()),
+        }
     }
 }
 

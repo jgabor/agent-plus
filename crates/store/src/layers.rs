@@ -588,7 +588,7 @@ pub(crate) fn remove_if_there(path: &Path) -> io::Result<()> {
 }
 
 /// Whether `path` still names the open file `file`.
-fn names(path: &Path, file: &File) -> io::Result<bool> {
+pub fn names(path: &Path, file: &File) -> io::Result<bool> {
     let held = file.metadata()?;
     match fs::metadata(path) {
         Ok(named) => Ok((named.dev(), named.ino()) == (held.dev(), held.ino())),

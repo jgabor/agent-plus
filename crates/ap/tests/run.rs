@@ -26,6 +26,10 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::thread;
 
+#[cfg(target_os = "linux")]
+use common::starts::stopped;
+#[cfg(target_os = "linux")]
+use common::{Started, open_once_read, wait_until};
 use guest::linux::{open_terminal, take_terminal};
 use guest::protocol::Size;
 
@@ -1010,6 +1014,88 @@ fn a_run_with_persist_home_removes_the_login_files_a_killed_run_left() {
             records.contains(&format!("DELETE \"upper/{rel}\"\n")),
             "{rel}: {records}"
         );
+    }
+}
+
+/// Whether each process that `ap` started has ended, apart from the one that
+/// cleans up once `ap` has ended too.
+#[cfg(target_os = "linux")]
+fn only_cleanup_is_left(ap: u32) -> bool {
+    let mut processes = fs::read_dir("/proc").unwrap();
+    processes.all(|process| {
+        let process = process.unwrap().path();
+        // One that isn't a process, or has ended meanwhile, has none.
+        let stat = fs::read_to_string(process.join("stat")).unwrap_or_default();
+        let mut fields = (stat.rsplit_once(") ").unwrap_or_default().1).split(' ');
+        let ended = fields.next().is_some_and(|state| "ZX".contains(state));
+        let ours = fields.next().is_some_and(|parent| parent == ap.to_string());
+        let command = fs::read(process.join("cmdline")).unwrap_or_default();
+        !ours || ended || command.starts_with(ap::runs::CLEANUP.as_bytes())
+    })
+}
+
+// spec(PERSIST): With `PERSIST home`, the home keeps the sign-in from `AUTH login`, so you sign in again after you add `PERSIST home`, and a run after you remove `PERSIST home` has the sign-in from before.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_run_that_ends_after_a_reset_leaves_the_new_home_s_sign_in() {
+    let scratch = Scratch::new("ending");
+    let store = scratch.home.join(".local/share/ap");
+    let runs = store::Runs::new(&store);
+    for (name, reset) in [("same", false), ("new", true)] {
+        scratch.build(name, &format!("{RUNNABLE}PERSIST home\n"));
+        // The run process can't open its first layer, whose uncompressed
+        // copy is a FIFO, until the test opens it to write.
+        let agent = store::Agents::new(&store).get(name).unwrap().unwrap();
+        let plain = store.join("plain-layers");
+        fs::create_dir_all(&plain).unwrap();
+        let gate = plain.join(&agent.layers[0].digest);
+        common::mkfifo(&gate);
+        let mut command = scratch.command(&["run", name, "-p", "hi"], &[]);
+        command.stdout(Stdio::piped()).stderr(Stdio::piped());
+        let mut ending = Started(Some(command.spawn().unwrap()));
+        let id = ending.id();
+        let signal = |signal| {
+            // SAFETY: this call takes plain integers, and the process is the
+            // `ap run` that this test started and hasn't reaped.
+            assert_eq!(unsafe { libc::kill(id as i32, signal) }, 0);
+        };
+        // `ap run` makes the transcript once it has sent the run process its
+        // request, so nothing more keeps that from its first layer.
+        wait_until("the run's transcript", || {
+            let listed = runs.list().unwrap().runs;
+            let mut ours = listed.iter().filter(|run| run.agent == name);
+            ours.any(|run| runs.transcript(&run.name).unwrap().is_some()) || ending.exited()
+        });
+        // `ap run` holds still while the run process and the share servers
+        // end, so it still has all of its own work to do.
+        signal(libc::SIGSTOP);
+        wait_until("`ap run` to stop", || stopped(id));
+        drop(open_once_read("the run's first layer", &gate, || {
+            only_cleanup_is_left(id)
+        }));
+        wait_until("the run's processes to end", || only_cleanup_is_left(id));
+        fs::remove_file(&gate).unwrap();
+
+        if reset {
+            let output = scratch.ap(&["reset", name], &[]);
+            assert_eq!(output.status.code(), Some(0), "{output:?}");
+            scratch.build(name, &format!("{RUNNABLE}AUTH login\nPERSIST home\n"));
+            past_checks(&scratch.ap(&["run", name, "-p", "hi"], &[]));
+        }
+        // The test stands in for the agent of the last run, which signed in.
+        let home = store::state(&store, name).join("home");
+        let sign_in = home.join("tree/upper/.claude/.credentials.json");
+        fs::create_dir_all(sign_in.parent().unwrap()).unwrap();
+        fs::write(&sign_in, "token\n").unwrap();
+        let record = "FILE \"upper/.claude/.credentials.json\" 600\n";
+        fs::write(home.join("records"), record).unwrap();
+
+        signal(libc::SIGCONT);
+        let ended = ending.output();
+        assert_eq!(ended.status.code(), Some(FAILED), "{ended:?}");
+        assert_eq!(sign_in.exists(), reset, "{name}");
+        let records = fs::read_to_string(home.join("records")).unwrap();
+        assert_eq!(records == record, reset, "{name}: {records}");
     }
 }
 

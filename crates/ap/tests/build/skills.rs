@@ -138,6 +138,52 @@ fn the_adapter_writes_skills_to_the_harness_skills_directory() {
     }
 }
 
+// spec(SKILL under Antigravity): Under `AGENT antigravity`, `${CLAUDE_SKILL_DIR}` in the `SKILL.md` of a skill from `SKILL` becomes the path of the skill's folder in the guest, `/home/agent/.gemini/config/skills/<skill>`, because Claude Code replaces it and Antigravity gives the model the text as written.
+// spec(SKILL under Antigravity): It stays as written in the skill's other files.
+#[test]
+fn a_skill_names_its_own_folder_by_path_under_antigravity() {
+    let scratch = Scratch::new("skill-own-folder");
+    let variable = "${CLAUDE_SKILL_DIR}";
+    let text = |folder: &str| {
+        format!(
+            "---\nname: lint\ndescription: Lints.\n---\n\
+             Run {folder}/a.sh in {folder}, not $CLAUDE_SKILL_DIR/b.sh.\n"
+        )
+    };
+    let write = |at: &Path| {
+        fs::create_dir_all(at).unwrap();
+        fs::write(at.join("SKILL.md"), text(variable)).unwrap();
+        fs::write(at.join("more.md"), text(variable)).unwrap();
+    };
+    let remote = Remote::serve_at(&scratch, "skillful/lint", Access::Public, |work| {
+        write(&work.join("lint"));
+        common::repo::run(work, &["add", "."]);
+    });
+    let antigravity = "/home/agent/.gemini/config/skills";
+    // Claude Code replaces the variable itself.
+    for (harness, skills, folder) in [
+        (
+            "antigravity:1.5.30",
+            antigravity,
+            &*format!("{antigravity}/lint"),
+        ),
+        ("claude:2.1.323", CLAUDE_SKILLS, variable),
+    ] {
+        for source in ["./lint", &remote.url] {
+            let dir = scratch.project(
+                "notes",
+                &format!("AGENT {harness}\nOS minimal\nSKILL {source}\n"),
+            );
+            write(&dir.join("lint"));
+            scratch.build(&dir, &[]);
+            let image = layer_image(&scratch, "notes", &format!("SKILL {source}"));
+            let found = under(&image, &format!("{skills}/lint/"));
+            assert_eq!(file_text(&found, "SKILL.md"), text(folder), "{source}");
+            assert_eq!(file_text(&found, "more.md"), text(variable), "{source}");
+        }
+    }
+}
+
 // Real Claude Code runs the tools a skill allows without asking in T2. This
 // checks the adapter's part: Claude Code gets the line as the skill has it,
 // and the build says nothing about it.

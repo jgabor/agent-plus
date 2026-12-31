@@ -196,7 +196,8 @@ pub fn driver(settings: &agentfile::Settings, version: &str, auth: Option<Auth>)
 
 /// The directory where `harness` reads skills, from SPEC.md's SKILL
 /// section. Skills are in the Agent Skills format for every harness, so a
-/// `SKILL` layer puts each one there as it is.
+/// `SKILL` layer puts each one there as it is, but for what [`name_skill`]
+/// does.
 pub fn skills(harness: Harness) -> &'static str {
     match harness {
         Harness::Claude => claude::SKILLS,
@@ -204,6 +205,38 @@ pub fn skills(harness: Harness) -> &'static str {
         Harness::Antigravity => antigravity::SKILLS,
         Harness::OpenCode => opencode::SKILLS,
     }
+}
+
+/// Whether `ap` puts a skill's folder in its text for `harness`, with
+/// [`name_skill`]. Claude Code 2.1.323 does that itself, and Antigravity 1.5.30
+/// gives the model the text as written.
+pub fn names_skills(harness: Harness) -> bool {
+    harness == Harness::Antigravity
+}
+
+/// What Claude Code replaces with a skill's folder in its `SKILL.md`.
+const SKILL_DIR: &[u8] = b"${CLAUDE_SKILL_DIR}";
+
+/// The length of `text`, a skill's `SKILL.md`, once [`name_skill`] puts
+/// `folder` in it, or `None` when that changes nothing.
+pub fn named_len(folder: &str, text: &[u8]) -> Option<usize> {
+    let named = text.windows(SKILL_DIR.len()).filter(|it| *it == SKILL_DIR);
+    let named = named.count();
+    (named > 0).then(|| text.len() - named * SKILL_DIR.len() + named * folder.len())
+}
+
+/// `text`, a skill's `SKILL.md`, with `folder`, the skill's folder in the
+/// guest, in place of `${CLAUDE_SKILL_DIR}`, or `None` when it has none.
+pub fn name_skill(folder: &str, text: &[u8]) -> Option<Vec<u8>> {
+    let mut named = Vec::with_capacity(named_len(folder, text)?);
+    let mut rest = text;
+    while let Some(at) = (rest.windows(SKILL_DIR.len())).position(|it| it == SKILL_DIR) {
+        named.extend_from_slice(&rest[..at]);
+        named.extend_from_slice(folder.as_bytes());
+        rest = &rest[at + SKILL_DIR.len()..];
+    }
+    named.extend_from_slice(rest);
+    Some(named)
 }
 
 /// Whether `harness` lists a skill inside another as one of its own, as

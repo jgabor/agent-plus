@@ -305,16 +305,24 @@ impl Layer {
             one_name_each(&kept, &shown)?;
             (kept, kept_installed, texts, warnings)
         };
+        let skills = crate::adapter::skills(harness);
         let mut placed = BTreeMap::new();
         for one in &found[..installed] {
-            let entry = match one.directory.as_str() {
+            let mut entry = match one.directory.as_str() {
                 "" => Entry::Dir(mode, std::mem::take(&mut entries)),
                 directory => take(&mut entries, directory.as_bytes())
                     .expect("a skill's directory is in the tree it was found in"),
             };
+            if crate::adapter::names_skills(harness)
+                && let Entry::Dir(_, skill) = &mut entry
+                && let Some(Entry::File(_, Data::Read(text))) = skill.get_mut(&b"SKILL.md"[..])
+                && let Some(named) =
+                    crate::adapter::name_skill(&format!("{skills}/{}", one.name), text)
+            {
+                *text = named;
+            }
             placed.insert(one.name.as_bytes().to_vec(), entry);
         }
-        let skills = crate::adapter::skills(harness);
         let mut layer = Layer::new(walk, skills, Some(Entry::Dir(PARENT, placed)), |hash| {
             field(hash, b"SKILL");
             field(hash, source.as_bytes());
@@ -1041,6 +1049,8 @@ fn place_plugin(
         // `ap lint` writes no layer, so it doesn't read what it copies.
         for (from, path, entry) in copied.iter_mut().filter(|_| !limited) {
             let places = rendering.places.as_ref();
+            let names_skill =
+                crate::adapter::names_skills(harness) && matches!(entry, Entry::Dir(..));
             // Where a skill's folder leaves the plugin, for a path from it.
             let left = places.filter(|_| path.starts_with('/'));
             let (front, text, left) = match entry {
@@ -1069,6 +1079,11 @@ fn place_plugin(
             }
             if let Some(places) = places {
                 places.name_in(text);
+                if names_skill
+                    && let Some(named) = crate::adapter::name_skill(&places.path(path), text)
+                {
+                    *text = named;
+                }
             }
             if let Some(places) = left {
                 places.name_outside(text, from, |path| {

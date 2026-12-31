@@ -604,8 +604,8 @@ impl Rendering {
 pub struct Places {
     /// The plugin's own.
     root: String,
-    /// Its data directory, when `ap` puts that in a component's text.
-    data: Option<String>,
+    /// Its data directory.
+    data: String,
 }
 
 impl Places {
@@ -616,11 +616,15 @@ impl Places {
     /// the model's commands.
     pub fn name_in(&self, text: &mut Vec<u8>) {
         let written = String::from_utf8_lossy(text);
-        let data = self.data.as_deref().unwrap_or(CLAUDE_VARIABLES[1]);
-        let named = replaced(&written, &CLAUDE_VARIABLES, &[&self.root, data]);
+        let named = replaced(&written, &CLAUDE_VARIABLES, &[&self.root, &self.data]);
         if named != written {
             *text = named.into_bytes();
         }
+    }
+
+    /// The path in the guest of what is at `path`, relative to the plugin.
+    pub fn path(&self, path: &str) -> String {
+        join(&self.root, path)
     }
 
     /// The path in the guest of what a symlink to `target`, in `folder` in the
@@ -629,7 +633,7 @@ impl Places {
     pub fn outside(&self, skill: &str, folder: &str, target: &str) -> Option<String> {
         let leaves = place(&folder[skill.len()..], target).is_none();
         let place = place(folder, target).filter(|_| leaves && !target.starts_with('/'))?;
-        Some(join(&self.root, &place))
+        Some(self.path(&place))
     }
 
     /// Puts its path in the guest in place of each path in `text`, the `SKILL.md`
@@ -661,7 +665,7 @@ impl Places {
                 });
             if let Some((path, place)) = found {
                 named += &written[done..at];
-                named += &join(&self.root, &place);
+                named += &self.path(&place);
                 if path.ends_with('/') {
                     named.push('/');
                 }
@@ -693,11 +697,11 @@ pub fn translate(harness: Harness, plugin: &Plugin) -> Result<Rendering, String>
             Harness::Claude | Harness::Codex => None,
             Harness::Antigravity => Some(Places {
                 root: antigravity::plugin_root(name),
-                data: None,
+                data: format!("{}/{name}", antigravity::PLUGIN_DATA),
             }),
             Harness::OpenCode => Some(Places {
                 root: opencode_root(name),
-                data: Some(opencode_data(name)),
+                data: opencode_data(name),
             }),
         },
         ..Rendering::default()

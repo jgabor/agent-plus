@@ -548,7 +548,7 @@ impl Work {
         let failed = |error: io::Error| {
             io::Error::new(error.kind(), format!("{}: {error}", parent.display()))
         };
-        fs::create_dir_all(&parent).map_err(failed)?;
+        ::store::create_private_dir(&parent).map_err(failed)?;
         loop {
             let id = NEXT.fetch_add(1, Ordering::Relaxed);
             let dir = parent.join(format!("{PARTIAL}{}.{id}", std::process::id()));

@@ -1832,6 +1832,53 @@ pub(crate) mod tests {
         );
     }
 
+    /// A session reads a lockfile that is a sparse GiB long while it has
+    /// 512 MiB of address space.
+    // spec(MODEL): It refuses a lockfile over 4 MiB, as a build does.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_session_refuses_a_lockfile_past_the_limit() {
+        const INSIDE: &str = "AP_LOCK_LIMITED";
+        const MOST: usize = 4 << 20;
+        if std::env::var_os(INSIDE).is_none() {
+            let output = std::process::Command::new("sh")
+                .args(["-c", "ulimit -v 524288 && exec \"$@\"", "sh"])
+                .arg(std::env::current_exe().unwrap())
+                .args(["--exact", "--nocapture"])
+                .arg("lock::tests::a_session_refuses_a_lockfile_past_the_limit")
+                .env(INSIDE, "1")
+                .output()
+                .unwrap();
+            let said = [output.stdout, output.stderr].concat();
+            let said = String::from_utf8_lossy(&said);
+            assert!(output.status.success(), "{said}");
+            assert!(said.contains("1 passed"), "{said}");
+            return;
+        }
+        let scratch = Scratch::new("record-model-limit");
+        let path = scratch.0.join("Agentfile.lock");
+        let record = || record_model(&path, Harness::Claude, None, "claude-opus-5-5");
+        let mut text = format!("LOCK 1\nHARNESS claude 2.1.3 x86_64 {}\n", "d".repeat(64));
+        text.push_str(&"\n".repeat(MOST - text.len()));
+
+        fs::write(&path, &text).unwrap();
+        assert_eq!(record().unwrap(), ModelRecord::Recorded);
+
+        for len in [MOST as u64 + 1, 1 << 30] {
+            fs::write(&path, &text).unwrap();
+            let file = OpenOptions::new().write(true).open(&path).unwrap();
+            file.set_len(len).unwrap();
+            assert_eq!(
+                record().unwrap_err().to_string(),
+                format!(
+                    "{} is over 4 MiB, the most that a build reads",
+                    path.display()
+                )
+            );
+            assert_eq!(fs::metadata(&path).unwrap().len(), len);
+        }
+    }
+
     #[test]
     fn harness_lock_round_trips_for_every_harness() {
         let sha = "a".repeat(64);

@@ -4363,6 +4363,9 @@ finishes.
 - A called run's question that is longer than that line also takes the lines
   above it, as many as it needs, so that all of it shows. One that needs more
   lines than the terminal has is denied, and `ap` warns how to approve it.
+  When your terminal changes size while a question is open, the question is
+  drawn again for the new size, or denied if it no longer fits, and a key that
+  comes before that denies it.
 - When the first run is an interactive `ap run`, what its called runs write to
   standard error, such as their harnesses' errors and the hosts that their
   `NETWORK` blocked, waits until the first run has ended and your terminal's

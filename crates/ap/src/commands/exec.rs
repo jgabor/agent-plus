@@ -112,7 +112,7 @@ fn exec(args: &Args) -> Result<u8, String> {
                 let mut writer = writer.lock().unwrap_or_else(PoisonError::into_inner);
                 runs::send_resize(&mut *writer, size)
             };
-            take_signals(Some(Box::new(resize)), || {});
+            take_signals(vec![Box::new(resize)], || {});
             Some(raw)
         }
         false => {

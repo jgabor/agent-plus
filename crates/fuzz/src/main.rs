@@ -5697,8 +5697,8 @@ fn statuses(sent: &[guest::session::Out]) -> Vec<(String, acp::ToolStatus)> {
 /// `passed` says what the driver has asked and sent before. The harness gets
 /// the one answer to a request, a no to a permission request and an error to
 /// any other, unless its ID leaves an answer no room. The driver doesn't check
-/// that all of a line this long is JSON, so one that isn't may get an answer,
-/// give a status, or be an answer too.
+/// that all of a line this long is JSON, or JSON-RPC, so one that isn't may get
+/// an answer, give a status, or be an answer too.
 fn pass_through_long(
     driver: &mut guest::session::PassThrough,
     line: &str,
@@ -5717,7 +5717,14 @@ fn pass_through_long(
         match out {
             guest::session::Out::Failed(_) => ended.push(None),
             guest::session::Out::Host(message) => match acp::read(message) {
-                Ok(acp::Message::Response { id, result: Err(_) }) => ended.push(Some(id)),
+                Ok(acp::Message::Response {
+                    id,
+                    result:
+                        Err(acp::Error {
+                            code: acp::Error::INTERNAL,
+                            ..
+                        }),
+                }) => ended.push(Some(id)),
                 message => updates.push(message),
             },
             other => panic!("{other:?} for {line:?}"),

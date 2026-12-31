@@ -1366,8 +1366,8 @@ pub(crate) struct Lines {
 
 impl Lines {
     /// The lines of a harness that speaks ACP itself. The outline of one says
-    /// whether it is a request, and which one, and that of a tool call's
-    /// update is one with only the call's ID and status.
+    /// whether it is a request, and which one, or what it answers, and that
+    /// of a tool call's update is one with only the call's ID and status.
     pub(crate) fn new() -> Lines {
         Lines::holding(Outlined::Levels(&[
             &["jsonrpc", "id", "method", "params"],
@@ -1644,7 +1644,8 @@ pub(crate) fn refusal(id: Id, code: i32, why: &str) -> Message {
 
 /// The message from the harness that is too long to read, and whose
 /// [`Outline`] is `outline`, as far as JSON-RPC says. The outline has none of
-/// an answer's result or error, so an answer's result here is `null`.
+/// an answer's result or error, so one with an ID and no method is taken for
+/// an answer, whose result here is `null`.
 fn long_envelope(outline: &[u8]) -> Option<Envelope> {
     let Ok(Value::Object(mut members)) = json::object(outline, usize::MAX) else {
         return None;

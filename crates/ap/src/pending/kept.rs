@@ -1057,6 +1057,53 @@ mod tests {
         fs::remove_dir_all(&scratch).unwrap();
     }
 
+    /// Not a check of its own: the next test runs it, with a limit of 256
+    /// open files.
+    #[test]
+    #[ignore = "another test runs this one"]
+    fn settle_over_nested_directories() {
+        let scratch = std::env::temp_dir().join(format!("ap-kept-nested-{}", std::process::id()));
+        let _ = store::remove_tree(&scratch);
+        let (root, repo) = (scratch.join("store"), scratch.join("repo"));
+        fs::create_dir_all(repo.join("src")).unwrap();
+        for name in ["src/a", "src/b", "src/c"] {
+            fs::write(repo.join(name), name).unwrap();
+        }
+        git(&repo, &["init", "-q"]);
+        git(&repo, &["add", "."]);
+        git(&repo, &["commit", "-q", "-m", "one"]);
+        let old = layer(&root, &repo, PATH);
+        git(&repo, &["commit", "-q", "--allow-empty", "-m", "two"]);
+        let new = layer(&root, &repo, PATH);
+        home(&root, &old, "new", true);
+        // No record names it, so the agent sees the layer's file there.
+        let left = (crate::store::home(&root, AGENT).unwrap()).join("tree/upper/git/tools/src/c");
+        fs::create_dir_all(left.join(vec!["d"; 300].join("/"))).unwrap();
+
+        settle(&root, AGENT, shown(&new)).unwrap();
+
+        assert_eq!(fs::read_to_string(&left).unwrap(), "src/c");
+        fs::remove_dir_all(&scratch).unwrap();
+    }
+
+    // From #3570: a server that was killed can leave directories of the
+    // agent's in the home that no record names, deeper than the limit on open
+    // files, where a file of the last layer goes.
+    #[test]
+    fn a_move_into_the_home_removes_directories_deeper_than_the_limit_on_open_files() {
+        let output = Command::new("sh")
+            .args(["-c", "ulimit -n 256 && exec \"$0\" \"$@\""])
+            .arg(std::env::current_exe().unwrap())
+            .args(["--exact", "--ignored", "--nocapture"])
+            .arg("pending::kept::tests::settle_over_nested_directories")
+            .output()
+            .unwrap();
+        let said = [output.stdout, output.stderr].concat();
+        let said = String::from_utf8_lossy(&said);
+        assert!(output.status.success(), "{said}");
+        assert!(said.contains("1 passed"), "{said}");
+    }
+
     // `syncfs` also fails when the disk lost what another program wrote to
     // the same file system, which says nothing of the repository.
     #[cfg(target_os = "linux")]

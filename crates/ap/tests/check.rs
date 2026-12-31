@@ -913,6 +913,114 @@ fn a_plugin_s_own_skill_past_the_size_has_the_name_that_the_build_gives_it() {
     assert!(check[0].contains("skill-size: "), "{check:?}");
 }
 
+/// Each skill here breaks a rule about its front matter or its name, which
+/// `ap build` reports, and its file is past the size.
+// spec(ap lint): | A `SKILL.md` | One finding of `skill-size`, which says that the file is past the size, and no other rule reads that skill |
+// spec(ap lint): A skill that the harness never loads because its `SKILL.md` is too long gets no finding, even past that size, because `ap build` reports it.
+// spec(ap check): A file past the size that `ap lint` reads gets what `ap lint` gives it, and no contract finding, except `ap build`'s warning of a skill that the harness never loads because its `SKILL.md` is too long.
+#[test]
+fn a_broken_skill_past_the_size_gets_no_error_from_any_source() {
+    let scratch = Scratch::new("broken-past");
+    let of = |name: &str| padded(skill_md(name, ""), MAX_FILE + 1);
+    let (moved, folder, long) = (of("Moved Here"), of("Bad_Folder"), of(&"n".repeat(300)));
+    let outer = of("outer");
+    let ignored = "---\nname: ignored\ndescription: d\nmodel: opus\n---\n";
+    let ignored = padded(ignored.to_string(), MAX_FILE + 1);
+    let manifest = "{\"name\":\"tools\"}\n";
+    // Codex lists the skills inside a skill of a plugin that has hooks.
+    let hooks =
+        "{\"hooks\":{\"Stop\":[{\"hooks\":[{\"type\":\"command\",\"command\":\"true\"}]}]}}\n";
+    let files = [
+        ("moved/moved/SKILL.md", &*moved),
+        ("folder/Bad_Folder/SKILL.md", &folder),
+        ("nested/outer/SKILL.md", &outer),
+        ("nested/outer/inner/SKILL.md", &moved),
+        ("tools/.claude-plugin/plugin.json", manifest),
+        ("tools/skills/moved/SKILL.md", &moved),
+        ("inside/.claude-plugin/plugin.json", manifest),
+        ("inside/hooks/hooks.json", hooks),
+        ("inside/skills/outer/SKILL.md", &outer),
+        ("inside/skills/outer/inner/SKILL.md", &moved),
+        ("own/.claude-plugin/plugin.json", manifest),
+        ("own/SKILL.md", &long),
+        ("ignored/.claude-plugin/plugin.json", manifest),
+        ("ignored/skills/ignored/SKILL.md", &ignored),
+    ];
+    scratch.write(&files);
+    let url = "https://github.com/skillful/broken";
+    let commit = &cached(&scratch, url, &[&files], false)[0];
+    let lock = format!("LOCK 1\nSOURCE {url} main refs/heads/main {commit}\n");
+    scratch.write(&[("Agentfile.lock", &lock)]);
+
+    let here = format!("{}/", scratch.agent().display());
+    // The skills that `ap lint` says are past the size.
+    let sizes = |skills: &[&str]| -> Vec<String> {
+        let shown = |skill| {
+            format!(
+                "Agentfile:3: warning: skill-size: the SKILL.md of skill {skill} is over 1 MiB, \
+                 the most that `ap lint` reads"
+            )
+        };
+        skills.iter().map(shown).collect()
+    };
+    // The skills of a plugin that Claude Code never loads for their size.
+    let never = |at: &str, source: &str, skills: &[(&str, &str)]| -> Vec<String> {
+        let shown = |(path, skill): &(&str, &str)| {
+            format!(
+                "Agentfile:3: warning: {at}{source}/{path}: it is over {MAX_FILE} bytes, so \
+                 Claude Code never loads the skill `{skill}` of the plugin `tools`"
+            )
+        };
+        skills.iter().map(shown).collect()
+    };
+    let named = "but a name is 1 to 64 of the letters a to z";
+    for (agent, line, source, large, unloaded, build) in [
+        ("codex", "SKILL", "moved", &["moved"][..], &[][..], named),
+        ("codex", "SKILL", "folder", &["Bad_Folder"], &[], named),
+        ("codex", "SKILL", "nested", &["inner", "outer"], &[], named),
+        ("codex", "PLUGIN", "tools", &["tools:moved"], &[], named),
+        (
+            "codex",
+            "PLUGIN",
+            "inside",
+            &["tools:inner", "tools:outer"],
+            &[],
+            named,
+        ),
+        (
+            "opencode",
+            "PLUGIN",
+            "ignored",
+            &["ignored"],
+            &[],
+            "ignores `model`",
+        ),
+        (
+            "claude",
+            "PLUGIN",
+            "own",
+            &[],
+            &[("SKILL.md", "own")],
+            named,
+        ),
+    ] {
+        for (from, at) in [
+            (format!("./{source}"), &*here),
+            (format!("skillful/broken/{source}@main"), ""),
+        ] {
+            let text = format!("AGENT {agent}\n\n{line} {from}\n");
+            scratch.write(&[("Agentfile", &text)]);
+            let large = sizes(large);
+            assert_eq!(printed(&scratch.ap(&["lint"]), 0), large, "{text}");
+            let expected = [large, never(at, source, unloaded)].concat();
+            assert_eq!(printed(&scratch.ap(&["check"]), 0), expected, "{text}");
+            let built = printed(&scratch.ap(&["build", "--strict"]), 1);
+            let has = |one: &String| one.contains(build);
+            assert!(built.iter().any(has), "{text}{built:?}");
+        }
+    }
+}
+
 /// The start of the `SKILL.md` is one byte copied 65,537 times, by a delta at the
 /// end of 100 more that each copy that byte, so a small pack could take
 /// minutes to read.

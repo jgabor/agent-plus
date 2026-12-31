@@ -220,7 +220,10 @@ fn each_download_request_names_ap_and_its_version() {
                 .map(Result::unwrap)
                 .take_while(|line| !line.is_empty())
                 .collect();
-            tls.get_mut().write_all(&reply).unwrap();
+            let tls = tls.get_mut();
+            tls.write_all(&reply).unwrap();
+            tls.conn.send_close_notify();
+            tls.flush().unwrap();
             head
         })
     });

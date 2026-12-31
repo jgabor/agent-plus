@@ -6177,6 +6177,94 @@ fn a_directory_you_can_t_list_doesn_t_stop_the_apply() {
     assert_eq!(repo::run(repository.share(), &tree), "README\nmain.rs");
 }
 
+/// From #3246: the agent removed or replaced directories that you closed
+/// since, one of them beneath one it removed, and wrote and deleted a file in
+/// another. Those changes stay pending, and once you can reach them again,
+/// each lands, or says that it changed on your side. The file that the agent
+/// wrote in a directory it replaced isn't taken for yours then.
+// spec(SHARE): `ap diff` and `ap apply` skip each such change, and say why.
+// spec(SHARE): It stays pending, with all that the agent wrote in a directory it replaced.
+// spec(SHARE): A git-ignored directory that you can't list or search counts as one file there.
+#[test]
+fn a_change_in_a_directory_you_can_t_reach_stays_pending() {
+    let is = "you have a directory there that you can't list or search";
+    let within = "it is in a directory that you can't list or search";
+    let skipped = format!(
+        "skipped conf: {is}\nskipped data/gone: {within}\nskipped data/x: {within}\nskipped fresh: {is}\nskipped fresh/f: {within}\nskipped old/pgdata: {is}\nskipped pgdata: {is}\n"
+    );
+    for mode in [0o000, 0o444, 0o311] {
+        let scratch = Scratch::new(&format!("closed-{mode:o}"));
+        let share = &scratch.share;
+        common::open(share);
+        let (run, pending) = scratch.run("notes", 1);
+        common::close(share, &pending, base, mode);
+
+        let output = scratch.ap(&["apply", &run]);
+
+        assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
+        assert_eq!(
+            stdout(&output),
+            format!("{skipped}skipped 1 git-ignored file\n"),
+            "{mode:o}"
+        );
+        assert_eq!(scratch.read("main.rs"), "two\n");
+        let output = scratch.ap(&["diff", &run]);
+        assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+        assert_eq!(stdout(&output), skipped, "{mode:o}");
+
+        common::reopen(share);
+        for _ in 0..2 {
+            let output = scratch.ap(&["apply", &run]);
+
+            let changed = "it changed on your side after the agent first changed it";
+            assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
+            assert_eq!(
+                stdout(&output),
+                ["conf", "fresh/z", "pgdata/y"]
+                    .map(|path| format!("skipped {path}: {changed}\n"))
+                    .concat(),
+                "{mode:o}"
+            );
+            assert_eq!(scratch.names("data"), ["x"]);
+            assert_eq!(scratch.names("fresh"), ["f", "z"]);
+            assert_eq!(scratch.names("old"), ["pgdata"]);
+            assert_eq!(scratch.read("fresh/f"), "f\n");
+        }
+    }
+}
+
+/// From #3246: your files stay as they are when the changes land on a
+/// branch, so it holds what the agent did in directories that you can't
+/// reach.
+// spec(SHARE): Where the share's root holds a `.git` directory, the changes land on the branch all the same, and `ap diff` shows them after a line that says why it can't show yours.
+#[test]
+fn a_change_in_a_directory_you_can_t_reach_lands_on_the_branch() {
+    let before = |share: &Path| {
+        common::open(share);
+        repo::run(share, &["add", "."]);
+        repo::run(share, &["commit", "-q", "-m", "open"]);
+    };
+    let setup = Setup {
+        before: Some(&before),
+        ..Setup::default()
+    };
+    let repository = Repository::with("closed-branch", true, setup);
+    let share = repository.share();
+    common::close(share, &repository.pending, base, 0o000);
+
+    let output = repository.apply();
+
+    common::reopen(share);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(stdout(&output), "skipped 1 git-ignored file\n");
+    let branch = repository.branch();
+    let names = repo::run(share, &["ls-tree", "-r", "--name-only", &branch]);
+    assert_eq!(names, ".gitignore\nREADME\nconf\ndata/x\nfresh/f\nmain.rs");
+    let main = repo::run(share, &["show", &format!("{branch}:main.rs")]);
+    assert_eq!(main, "two");
+    assert_eq!(repository.scratch.read("main.rs"), "one\n");
+}
+
 /// From #3421: the agent made a symlink whose target is one name of 300
 /// bytes, and a file and a symlink at paths longer than `PATH_MAX`. The first
 /// lands with its ordinary change, in a plain share and a repository, and

@@ -16,7 +16,7 @@ use std::fs;
 use std::io::{self, Read, Write};
 use std::net::TcpListener;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Output};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -619,4 +619,72 @@ pub fn write_too_long(pending: &Path) -> (String, String) {
     fs::write(tree.join("note"), "").unwrap();
     writeln!(records, "SYMLINK \"note\" \"{target}\"").unwrap();
     (target, skipped)
+}
+
+/// Makes in `share` what [`close`] closes, before the agent starts.
+pub fn open(share: &Path) {
+    for dir in ["cache", "conf", "data", "fresh", "old/pgdata", "pgdata"] {
+        fs::create_dir_all(share.join(dir)).unwrap();
+    }
+    fs::write(share.join(".gitignore"), "cache/\n").unwrap();
+    for file in ["data/gone", "main.rs"] {
+        fs::write(share.join(file), "one\n").unwrap();
+        let mode = fs::Permissions::from_mode(0o644);
+        fs::set_permissions(share.join(file), mode).unwrap();
+    }
+}
+
+/// Records in the share's directory `pending` that the agent changed
+/// `main.rs`, and something in each directory that [`open`] made. Then gives
+/// each of those that it removed or replaced `mode`, and `data`, which it
+/// didn't, a mode that lets you do nothing. You added a file to two of them
+/// first. `base` is the record of your file at a path. [`reopen`] lets you
+/// into all of them again.
+pub fn close(share: &Path, pending: &Path, base: fn(&Path, &str) -> String, mode: u32) {
+    let mut records = String::new();
+    for path in [
+        "cache",
+        "conf",
+        "data/gone",
+        "fresh",
+        "old/pgdata",
+        "old",
+        "pgdata",
+    ] {
+        records += &format!("{}\nDELETE \"{path}\"\n", base(share, path));
+    }
+    records += &format!("{}\n", base(share, "main.rs"));
+    records += "DIR \"fresh\" 755 opaque\n";
+    let tree = pending.join("tree");
+    for (path, text) in [
+        ("conf", "conf\n"),
+        ("data/x", "x\n"),
+        ("fresh/f", "f\n"),
+        ("main.rs", "two\n"),
+    ] {
+        fs::create_dir_all(tree.join(path).parent().unwrap()).unwrap();
+        fs::write(tree.join(path), text).unwrap();
+        records += &format!("BASE \"{path}\" none\nFILE \"{path}\" 644\n");
+    }
+    let mut file = fs::OpenOptions::new()
+        .append(true)
+        .open(pending.join("records"))
+        .unwrap();
+    file.write_all(records.as_bytes()).unwrap();
+    for file in ["fresh/z", "pgdata/y"] {
+        fs::write(share.join(file), "yours\n").unwrap();
+    }
+    for dir in CLOSED {
+        fs::set_permissions(share.join(dir), fs::Permissions::from_mode(mode)).unwrap();
+    }
+    fs::set_permissions(share.join("data"), fs::Permissions::from_mode(0)).unwrap();
+}
+
+/// Each directory that [`close`] gives a mode you choose.
+const CLOSED: [&str; 5] = ["cache", "conf", "fresh", "old/pgdata", "pgdata"];
+
+pub fn reopen(share: &Path) {
+    for dir in CLOSED.into_iter().chain(["data"]) {
+        fs::set_permissions(share.join(dir), fs::Permissions::from_mode(0o755)).unwrap();
+    }
 }

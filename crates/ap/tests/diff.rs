@@ -3066,3 +3066,61 @@ fn a_directory_of_yours_past_the_longest_path_doesn_t_stop_the_diff() {
         );
     }
 }
+
+/// From #3246: the agent removed or replaced directories that you closed
+/// since, one of them beneath one it removed, and wrote and deleted a file in
+/// another. `cache` is git-ignored. A branch can hold all of it, so there the
+/// diff shows what the agent has too.
+// spec(SHARE): `ap diff` and `ap apply` skip each such change, and say why.
+// spec(SHARE): Where the share's root holds a `.git` directory, the changes land on the branch all the same, and `ap diff` shows them after a line that says why it can't show yours.
+// spec(SHARE): A git-ignored directory that you can't list or search counts as one file there.
+#[test]
+fn a_change_in_a_directory_you_can_t_reach_doesn_t_stop_the_diff() {
+    let is = "you have a directory there that you can't list or search";
+    let within = "it is in a directory that you can't list or search";
+    let change =
+        "diff --git a/main.rs b/main.rs\n--- a/main.rs\n+++ b/main.rs\n@@ -1 +1 @@\n-one\n+two\n";
+    let new = |path: &str, text: &str| {
+        format!(
+            "diff --git a/{path} b/{path}\nnew file mode 100644\n--- /dev/null\n+++ b/{path}\n@@ -0,0 +1 @@\n+{text}\n"
+        )
+    };
+    let plain = format!(
+        "skipped conf: {is}\nskipped data/gone: {within}\nskipped data/x: {within}\nskipped fresh: {is}\nskipped fresh/f: {within}\n{change}skipped old/pgdata: {is}\nskipped pgdata: {is}\nskipped 1 git-ignored file\n"
+    );
+    let [conf, x, f] =
+        [("conf", "conf"), ("data/x", "x"), ("fresh/f", "f")].map(|(path, text)| new(path, text));
+    let branch = format!(
+        "unreadable conf: {is}\n{conf}unreadable data/gone: {within}\nunreadable data/x: {within}\n{x}unreadable fresh: {is}\nunreadable fresh/f: {within}\n{f}{change}unreadable old/pgdata: {is}\nunreadable pgdata: {is}\nskipped 1 git-ignored file\n"
+    );
+    for (repository, mode) in [
+        (false, 0o000),
+        (false, 0o444),
+        (false, 0o311),
+        (true, 0o000),
+    ] {
+        let scratch = Scratch::new(&format!("closed-{repository}-{mode:o}"));
+        let share = &scratch.share;
+        if repository {
+            repo::run(share, &["init", "-q"]);
+            repo::commit(share, "README", "hello\n", "start");
+        }
+        common::open(share);
+        let (run, pending) = scratch.run("notes", 1);
+        if repository {
+            repo::capture(share, &pending);
+        }
+        common::close(share, &pending, base, mode);
+
+        let output = scratch.ap(&["diff", &run]);
+
+        common::reopen(share);
+        assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+        assert_eq!(stderr(&output), "");
+        let expected = match repository {
+            true => format!("branch ap/notes/{run} would carry 0 commits\n{branch}"),
+            false => plain.clone(),
+        };
+        assert_eq!(stdout(&output), expected, "{mode:o}");
+    }
+}

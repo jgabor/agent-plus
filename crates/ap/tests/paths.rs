@@ -8,8 +8,9 @@ use std::io::{ErrorKind, Read};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
-use ap::paths::{HostPath, NewFile, directory_id, replace_in};
+use ap::paths::{HostPath, NewFile, directory_id, replace_in, symlinks_beneath};
 
 /// A test's own directory, holding a build context and a home directory.
 struct Scratch {
@@ -23,7 +24,7 @@ impl Scratch {
         let root = Path::new(env!("CARGO_TARGET_TMPDIR"))
             .join("paths")
             .join(name);
-        let _ = fs::remove_dir_all(&root);
+        let _ = store::remove_tree(&root);
         let context = root.join("context");
         let home = root.join("home");
         fs::create_dir_all(&context).unwrap();
@@ -362,4 +363,65 @@ fn a_directory_that_is_made_again_has_another_id() {
         let time = format!(":{}.{:09}", time.as_secs(), time.subsec_nanos());
         assert!(made.ends_with(&time), "{made} {time}");
     }
+}
+
+/// The share that the next test looks through.
+const NESTED: &str = "PATHS_TEST_NESTED";
+
+/// Not a check of its own: the next test runs it, with a limit of 256 open
+/// files.
+#[test]
+#[ignore = "another test runs this one"]
+fn list_nested_symlinks() {
+    let share = std::env::var_os(NESTED).expect(NESTED);
+    let share = fs::File::open(share).unwrap();
+    for path in ["", "m", "m/m"] {
+        let mut above = PathBuf::from(path);
+        let mut links = Vec::new();
+        for _ in above.components().count()..300 {
+            links.extend([above.join("a/link"), above.join("z/link")]);
+            above.push("m");
+        }
+        links.push(above.join("link"));
+        links.sort();
+        let mut found = symlinks_beneath(&share, Path::new(path), |_, _| true).unwrap();
+        found.sort();
+        assert!(
+            found == links,
+            "{path:?}: {} of {}",
+            found.len(),
+            links.len()
+        );
+    }
+}
+
+// From #4113: an agent can nest directories in a share deeper than the limit
+// on open files, each beside others that are still to be looked at.
+#[test]
+fn symlinks_are_found_in_directories_nested_deeper_than_the_limit_on_open_files() {
+    let s = Scratch::new("nested");
+    let mut above = s.context.clone();
+    for _ in 0..300 {
+        for beside in ["a", "z"] {
+            fs::create_dir_all(above.join(beside)).unwrap();
+            symlink("to", above.join(beside).join("link")).unwrap();
+        }
+        above.push("m");
+    }
+    fs::create_dir(&above).unwrap();
+    symlink("to", above.join("link")).unwrap();
+
+    let output = Command::new("sh")
+        .args(["-c", "ulimit -n 256 && exec \"$0\" \"$@\""])
+        .arg(std::env::current_exe().unwrap())
+        .args(["--exact", "--ignored", "--nocapture"])
+        .arg("list_nested_symlinks")
+        .env(NESTED, &s.context)
+        .output()
+        .unwrap();
+
+    let said = [output.stdout, output.stderr].concat();
+    let said = String::from_utf8_lossy(&said);
+    assert!(output.status.success(), "{said}");
+    assert!(said.contains("1 passed"), "{said}");
 }

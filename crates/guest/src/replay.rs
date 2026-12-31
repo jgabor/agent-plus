@@ -5,12 +5,13 @@
 //!
 //! Each replay pass runs inside a bounded time limit ([`BEFORE_RUN`] or
 //! [`AFTER_RUN`]) and ends early on a stop signal so a stalled or crashing ACP
-//! server can never hang a run's start or exit. Whenever the guest may hold prior sessions (`PERSIST sessions`,
-//! `PERSIST home`, or `--resume`), [`snapshot`] records pre-run session IDs,
-//! timestamps, and (for `--resume`) what the session replays, so [`run`] emits
-//! only sessions and turns created or added by the current run. Where only the
-//! harness knows which session a run resumes, [`find_session`] asks it first.
-//! What OpenCode copied into a fork of a session is known by its ID, and left out.
+//! server can never hang a run's start or exit. Whenever the guest may hold
+//! prior sessions (`PERSIST sessions`, `PERSIST home`, or `--resume`),
+//! [`snapshot`] records pre-run session IDs, timestamps, and (for `--resume`)
+//! what the session replays, so [`run`] emits only sessions and turns created
+//! or added by the current run. Where only the harness knows which session a
+//! run resumes, [`find_session`] asks it first. What OpenCode copied into a
+//! fork of a session is known by its ID, and left out.
 
 use crate::agent;
 use crate::linux;

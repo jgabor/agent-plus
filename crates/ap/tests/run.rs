@@ -2629,18 +2629,20 @@ fn a_run_escapes_the_paths_of_the_agentfile_and_its_directory() {
     scratch.build(&format!("{name}/agent"), &agentfile);
     let run = || scratch.ap(&["run", "agent", "-p", "hi"], &[]);
     past_checks(&run());
-    let fails = |says: &str| {
-        let output = run();
-        refused(&output, says);
+    let shows = |output: &Output, says: &str| {
+        refused(output, says);
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(!stderr.contains(['\x1b', '\u{202e}']), "{stderr:?}");
     };
+    let fails = |says: &str| shows(&run(), says);
 
     // The share's source can't be opened, can't be approved, and is gone.
     fs::set_permissions(&app, fs::Permissions::from_mode(0o000)).unwrap();
-    fails(&format!(
-        "`SHARE ./app`: {shown}/agent/app: Permission denied"
-    ));
+    let denied = run();
+    // The next run of this check has to remove it, even if this one fails.
+    fs::set_permissions(&app, fs::Permissions::from_mode(0o755)).unwrap();
+    let says = format!("`SHARE ./app`: {shown}/agent/app: Permission denied");
+    shows(&denied, &says);
     fs::remove_dir(&app).unwrap();
     let not_utf8 = dir.join(OsStr::from_bytes(b"\xff"));
     fs::create_dir(&not_utf8).unwrap();

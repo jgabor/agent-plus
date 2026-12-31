@@ -1046,17 +1046,13 @@ fn place_plugin(
         for path in rendering.removed {
             clear(&mut tree, path);
         }
-        for folder in rendering.sifted {
+        // `ap lint` writes no layer, so it doesn't read what it keeps or copies.
+        for folder in rendering.sifted.into_iter().filter(|_| !limited) {
             match tree.get_mut(folder.as_bytes()) {
-                Some(Entry::Dir(_, entries)) => {
-                    sift(entries, folder, 1, &|path| {
-                        reader.bytes(&inside(path), true)
-                    })?;
-                }
+                Some(Entry::Dir(_, entries)) => sift(origin, entries, folder, 1)?,
                 _ => clear(&mut tree, folder),
             }
         }
-        // `ap lint` writes no layer, so it doesn't read what it copies.
         for (from, path, entry) in copied.iter_mut().filter(|_| !limited) {
             let places = rendering.places.as_ref();
             let names_skill =
@@ -1244,6 +1240,18 @@ impl Origin<'_> {
         match data {
             Data::Read(bytes) => Ok(bytes),
             Data::Blob(..) => unreachable!("only a commit's tree has blobs"),
+        }
+    }
+
+    /// As much of `data` as a reader of its front matter looks at.
+    fn front(self, data: &Data) -> io::Result<Vec<u8>> {
+        match (self, data) {
+            (_, Data::Read(bytes)) => {
+                let len = bytes.len().min(extensions::skill::MAX_FRONT_MATTER + 1);
+                Ok(bytes[..len].to_vec())
+            }
+            (Origin::Commit(tree), Data::Blob(_, id)) => tree.front(id),
+            (Origin::Host(_), Data::Blob(..)) => unreachable!("only a commit's tree has blobs"),
         }
     }
 
@@ -1740,27 +1748,26 @@ fn clear(entries: &mut BTreeMap<Vec<u8>, Entry>, path: &str) {
 
 /// Takes each file and symlink that Antigravity reads a component from out of
 /// `entries`, which are at `folder` in a plugin, and of the folders up to
-/// `depth` below it. `read` gives what the file at a path in the plugin holds.
-fn sift<'a>(
+/// `depth` below it.
+fn sift(
+    origin: Origin,
     entries: &mut BTreeMap<Vec<u8>, Entry>,
     folder: &str,
     depth: usize,
-    read: &dyn Fn(&str) -> io::Result<Cow<'a, [u8]>>,
 ) -> io::Result<()> {
     let mut loaded = Vec::new();
     for (bytes, entry) in entries.iter_mut() {
         let name = String::from_utf8_lossy(bytes);
-        let path = format!("{folder}/{name}");
-        let is_symlink = match entry {
+        let (is_symlink, data) = match entry {
             Entry::Dir(_, inside) if depth > 0 => {
-                sift(inside, &path, depth - 1, read)?;
+                sift(origin, inside, &format!("{folder}/{name}"), depth - 1)?;
                 continue;
             }
             Entry::Dir(..) => continue,
-            Entry::File(..) => false,
-            Entry::Symlink(_) => true,
+            Entry::File(_, data) => (false, data),
+            Entry::Symlink(target) => (true, target),
         };
-        let text = || read(&path).map(Cow::into_owned);
+        let text = || origin.front(data);
         if crate::adapter::plugin::antigravity_loads(folder, &name, is_symlink, text)? {
             loaded.push(bytes.clone());
         }

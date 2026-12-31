@@ -1467,7 +1467,15 @@ fn antigravity_lists_a_translated_plugin_as_its_own_import_does() {
     // never loads.
     let plugins = ap::adapter::antigravity::PLUGINS;
     for (plugin, kept) in [
-        ("tools", &[".mcp.json", "commands", "hooks/hooks.json"][..]),
+        (
+            "tools",
+            &[
+                "rules/style.md",
+                ".mcp.json",
+                "commands",
+                "hooks/hooks.json",
+            ][..],
+        ),
         ("native", &[]),
     ] {
         let at = format!("{plugins}/{plugin}");

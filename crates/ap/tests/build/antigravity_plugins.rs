@@ -186,6 +186,7 @@ fn a_plugin_written_for_another_harness_is_translated_for_antigravity() {
             ".claude-plugin/plugin.json",
             ".mcp.json",
             "agents/helper.md",
+            "agents/review/helper.md",
             "commands/hello.md",
             "hooks.json",
             "hooks/hooks.json",
@@ -445,8 +446,8 @@ fn a_claude_code_plugin_s_texts_name_its_own_files_by_path_under_antigravity() {
 }
 
 // spec(PLUGIN under Antigravity): In a plugin rendered for Antigravity, `skills/`, `agents/`, and `rules/` keep each file that Antigravity reads no component from, such as `skills/shared/guide.md` or `rules/style.md`, so a text that names one by its path still finds it.
-// spec(PLUGIN under Antigravity): `ap` takes out only each `SKILL.md`, in any case, in `skills/` and directly in its folders, each Markdown file directly in `agents/`, each `agent.md`, in any case, directly in a folder of `agents/`, and, directly in `rules/`, `AGENTS.md`, `GEMINI.md`, and each Markdown file whose front matter has a `trigger`.
-// spec(PLUGIN under Antigravity): A symlink in place of one of those, or directly in one of the three folders, goes too.
+// spec(PLUGIN under Antigravity): `ap` takes out only each `SKILL.md`, with `SKILL` in any case, in `skills/` and directly in its folders, each `.md` file directly in `agents/`, each `agent.md`, with `agent` in any case, directly in a folder of `agents/`, and, directly in `rules/`, `AGENTS.md`, `GEMINI.md`, and each `.md` file whose front matter has a `trigger`.
+// spec(PLUGIN under Antigravity): A symlink at one of the three folders, directly in one, or in place of one of those files goes too.
 // spec(PLUGIN under Antigravity): The files of a skill that moves, such as from `skills/group/a/` to `skills/a/`, also stay where they were.
 #[test]
 fn a_plugin_keeps_what_antigravity_reads_no_component_from() {
@@ -479,7 +480,10 @@ fn a_plugin_keeps_what_antigravity_reads_no_component_from() {
             ("elsewhere/SKILL.md", &skill("linked")),
             ("skills/lint/SKILL.md", &skill("lint")),
             ("skills/shared/guide.md", "Guide.\n"),
+            ("skills/shared/SKILL.MD", "Index.\n"),
+            ("skills/shared/agent.md", "Agent.\n"),
             ("skills/index.md", "Index.\n"),
+            ("skills/skill.md", &skill("skills")),
             // The skill moves, and what is beside it stays.
             ("skills/group/a/SKILL.md", &skill("a")),
             ("skills/group/a/ref.md", "Ref.\n"),
@@ -491,11 +495,15 @@ fn a_plugin_keeps_what_antigravity_reads_no_component_from() {
             ("skills/unread/more.md", "More.\n"),
             ("agents/helper.md", &agent("helper")),
             ("agents/config.sh", "true\n"),
+            ("agents/more/agent.MD", &agent("more")),
             ("agents/review/audit.md", &agent("audit")),
             ("agents/review/agent.md", &agent("boss")),
             ("rules/style.md", "# Style\n\n---\ntrigger: none\n---\n"),
             ("rules/paths.md", "---\npaths: src\n---\nPull no trigger.\n"),
+            ("rules/open.md", "---\n\nPull no trigger.\n"),
+            ("rules/note.txt", always),
             ("rules/deep/AGENTS.md", always),
+            ("rules/deep/agent.md", always),
             ("rules/AGENTS.md", "Be brief.\n"),
             ("rules/GEMINI.md", "Be brief.\n"),
             ("rules/always.md", always),
@@ -509,7 +517,7 @@ fn a_plugin_keeps_what_antigravity_reads_no_component_from() {
     );
     link("guide.md", "tools/skills/shared/link.md");
     link("../elsewhere", "tools/skills/linked");
-    link("skill.md", "tools/skills/unread/Skill.md");
+    link("../unread/skill.md", "tools/skills/group/Skill.md");
     link("review", "tools/agents/linked");
     link("always.md", "tools/rules/linked.md");
     write(
@@ -538,9 +546,13 @@ fn a_plugin_keeps_what_antigravity_reads_no_component_from() {
             "agents/audit.md",
             "agents/config.sh",
             "agents/helper.md",
+            "agents/more/agent.MD",
             "agents/review/audit.md",
             "elsewhere/SKILL.md",
             "rules/deep/AGENTS.md",
+            "rules/deep/agent.md",
+            "rules/note.txt",
+            "rules/open.md",
             "rules/paths.md",
             "rules/style.md",
             "skills/a/SKILL.md",
@@ -552,6 +564,8 @@ fn a_plugin_keeps_what_antigravity_reads_no_component_from() {
             "skills/group/a/ref.md",
             "skills/index.md",
             "skills/lint/SKILL.md",
+            "skills/shared/SKILL.MD",
+            "skills/shared/agent.md",
             "skills/shared/guide.md",
             "skills/shared/link.md",
             "skills/unread/more.md",

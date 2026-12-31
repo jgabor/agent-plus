@@ -1556,7 +1556,11 @@ pub fn replay(
         // `opencode acp` loads no session while its catalog has no model, and
         // the run can end with no provider left in it but the free models.
         Harness::OpenCode => {
-            let env = vec![(opencode::DISABLE_FREE_MODELS.into(), None)];
+            let denies = opencode::REPLAY_DENIES.into();
+            let env = vec![
+                (opencode::DISABLE_FREE_MODELS.into(), None),
+                (opencode::REPLAY_POLICIES.into(), Some(denies)),
+            ];
             (&["acp"][..], env, None, true, Vec::new())
         }
         Harness::Claude | Harness::Codex => return None,
@@ -2688,7 +2692,7 @@ mod tests {
         let replay = |harness, key| super::replay(harness, false, false, None, |_| key);
         let name = opencode::DISABLE_FREE_MODELS.as_bytes().to_vec();
         let opencode = replay(Harness::OpenCode, false).unwrap();
-        assert_eq!(opencode.env, [(name, None)]);
+        assert!(opencode.env.contains(&(name, None)), "{opencode:?}");
         assert_eq!(opencode.auth_method, None);
         assert!(opencode.read_model);
 

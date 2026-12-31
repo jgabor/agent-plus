@@ -6,6 +6,7 @@
 
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
+use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -21,11 +22,11 @@ use t1::started::Started;
 
 mod common;
 use common::{
-    Interactive, LATE, MAX_VMS, NEVER, SERVER_SCRIPT, Scratch, Slots, TracedTurn, UPSTREAM_LINES,
-    assert_lists_commands, event_kinds, extensions, forget_requests, late, late_servers, listed,
-    next_run, padded_system, peak_kib, pin, plain_text, plugin, proc_stat_in_group,
-    prompt_end_turn, prompt_params, reaching, rendered, requests, start_recording_session,
-    start_upstream, wait_for_exit, whole_replay,
+    Interactive, LATE, MAX_VMS, NEVER, NOTE_START, SERVER_SCRIPT, Scratch, Slots, TracedTurn,
+    UPSTREAM_LINES, assert_lists_commands, event_kinds, extensions, forget_requests, late,
+    late_servers, listed, next_run, padded_system, peak_kib, pin, plain_text, plugin,
+    proc_stat_in_group, prompt_end_turn, prompt_params, reaching, rendered, requests,
+    start_recording_session, start_upstream, wait_for_exit, whole_replay,
 };
 
 /// How long OpenCode may take to start or answer in a guest.
@@ -60,10 +61,9 @@ done"#;
     lines
 }
 
-/// Whether one OpenCode server runs in the run `name`. The server of the
-/// replay before a resumed run waits for [`WAIT_PLUGIN`] too. Were it left, the
-/// VM could run out of memory. The kernel could then end that server, so this
-/// fails if it ended any process.
+/// Whether one OpenCode server runs in the run `name`. The replay before a
+/// resumed run has a server too. Were it left, the VM could run out of memory.
+/// The kernel could then end that server, so this fails if it ended any process.
 fn has_one_server(scratch: &Scratch, name: &str) -> bool {
     let processes = opencode_processes(scratch, name);
     if processes.iter().filter(|one| *one == SERVER).count() != 1 {
@@ -1151,9 +1151,13 @@ fn opencode_loads_each_project_above_it_and_then_the_adapters_file() {
     assert_eq!(
         documents,
         [
+            // Only the policies of this file, which it has in a replay. The
+            // first policies win, so OpenCode lists the system's here.
+            "/etc/opencode/opencode.jsonc",
             "/home/agent/work/opencode.json",
             "/home/agent/work/app/opencode.json",
             "/etc/opencode/opencode.json",
+            "/etc/opencode/opencode.jsonc",
         ]
     );
     let adapters = (sources.iter())
@@ -2224,12 +2228,6 @@ fn a_resumed_opencode_session_takes_the_model_and_the_mode_of_a_rebuild() {
     stop(&scratch, &name);
 }
 
-/// Written before a plugin, tells it whether the server that loads it is a
-/// replay's, whose parent is then `opencode acp`.
-const IN_REPLAY: &str = r#"import { readFileSync } from "node:fs"
-const replay = readFileSync(`/proc/${process.ppid}/cmdline`, "utf8").split("\0").includes("acp")
-"#;
-
 /// Where [`WAIT_PLUGIN`] looks for the file that lets OpenCode's configuration
 /// plugins, and so the model from `opencode.json`, finish loading.
 const LIST_MODEL: &str = "/tmp/list-model";
@@ -2237,12 +2235,6 @@ const LIST_MODEL: &str = "/tmp/list-model";
 /// Holds plugin activation until [`LIST_MODEL`] exists, so an
 /// interactive OpenCode opens its session before the model from `opencode.json`
 /// is listed.
-///
-/// The guest replays the session before a resumed run, through `opencode acp`,
-/// whose server loads this too. There it stops `opencode acp`, so the replay
-/// reaches its time limit, as on a slow machine, and the guest has to end that
-/// server. Left alone, OpenCode 2.5.1 waits 5 seconds for a plugin, and then the
-/// replay is done in time, and `opencode acp` ends its own server.
 ///
 /// OpenCode 2.5.1 loads its plugins in one batch, those with its agents and its
 /// free models before this one, and tells its interface that the agents or the
@@ -2253,7 +2245,6 @@ const LIST_MODEL: &str = "/tmp/list-model";
 /// the copy of that event does it for the agents.
 const WAIT_PLUGIN: &str = r#"import { existsSync } from "node:fs"
 import http from "node:http"
-if (replay && !existsSync(gate)) process.kill(process.ppid, "SIGSTOP")
 const { write } = http.ServerResponse.prototype
 http.ServerResponse.prototype.write = function (chunk, ...rest) {
   const event = this.req.url.startsWith("/api/event") ? Buffer.from(chunk).toString() : ""
@@ -2281,7 +2272,7 @@ fn write_wait_plugin(scratch: &Scratch) {
     fs::create_dir_all(&dir).unwrap();
     fs::write(
         dir.join("wait.js"),
-        format!("const gate = \"{LIST_MODEL}\"\n{IN_REPLAY}{WAIT_PLUGIN}"),
+        format!("const gate = \"{LIST_MODEL}\"\n{WAIT_PLUGIN}"),
     )
     .unwrap();
 }
@@ -2506,25 +2497,10 @@ fn a_resumed_opencode_run_with_no_model_keeps_its_model_when_free_models_list_fi
     }
 }
 
-/// Notes in the shared directory `~/work` whether OpenCode reaches the fake
-/// upstream at `url`, each time that it starts.
-///
-/// OpenCode 2.5.1 waits for its plugins before it runs a turn. Before it loads a
-/// session, `opencode acp` waits 5 seconds for them, and the guest ends a replay
-/// once it has the session. So in a replay this stops `opencode acp` until the
-/// note is written. OpenCode imports this before it lists its own agents and
-/// models, and `opencode acp` loads no session without those, so no replay gets
-/// its session before this has stopped it.
-const REACH_PLUGIN: &str = r#"import { appendFileSync } from "node:fs"
-if (replay) process.kill(process.ppid, "SIGSTOP")
-export default {
-  id: "reach",
-  setup: async () => {
-    const reached = await fetch(url).then(() => "reached", () => "no network")
-    appendFileSync("/home/agent/work/starts", reached + "\n")
-    if (replay) process.kill(process.ppid, "SIGCONT")
-  },
-}
+/// Runs `~/work/plugin.sh` each time that OpenCode loads it.
+const NOTE_PLUGIN: &str = r#"import { execFileSync } from "node:child_process"
+execFileSync("sh", ["/home/agent/work/plugin.sh"])
+export default { id: "note", setup: () => {} }
 "#;
 
 /// The updates in the transcript of `run`. Fails unless it is one whole turn
@@ -2553,6 +2529,7 @@ fn one_turn(prompt: &str, tools: &str, model: &str) -> String {
 // spec(ap trace across harnesses): | `opencode` | `opencode acp` `session/list` and `session/load` run offline in the guest after `opencode` exits, reading `~/.local/share/opencode/opencode.db` (see [PERSIST](#persist)); requires no `authenticate` (needs at least one model in OpenCode's catalog, so free models must stay enabled when no provider is configured), replays `user_message_chunk`, `agent_thought_chunk`, `tool_call`, `tool_call_update` (with `diff` for completed file edits), `agent_message_chunk`, and compaction `session_info_update`, and replays the whole session from turn 1 including on `--resume` | None (prints `-`): `session/load` emits no `usage_update` and no token counts | The `model`-category entry's `currentValue` in `session/load`'s `configOptions`, which names the session's last selected model (not per-turn when a session switches models) | None (prints `-`): `session/load` emits no `usage_update` and no cost, even when OpenCode's database records a session cost | None (`session/load` emits no per-turn stop reason) | The transcript while active or if killed before exit (replay runs only after `opencode` exits); original per-message timestamps (`session/list` carries only a session-level `updatedAt`); subagent turns (each subagent keeps its own child session, listed by `session/list` with `_meta["opencode/child-session"]`; the parent `session/load` keeps only the `subagent` `tool_call` and its result); `plan` updates; `diff` content on file edits when the file on disk was later deleted or changed so the stored patch no longer reverse-applies. Nothing is left out on compaction: earlier turns stay in the session and replay alongside a compaction `session_info_update` |
 // spec(ap trace): A resumed run's transcript holds only the turns that the run added (see [PERSIST](#persist)).
 // spec(ap trace across harnesses): A replay has no network but a loopback of its own, so neither the harness's ACP server nor an MCP server that it starts reaches the internet, your network, or a port on your host.
+// spec(MCP under OpenCode): When `ap` replays an OpenCode run into its [transcript](#ap-trace), it starts no MCP server, and loads no OpenCode plugin, such as one in `~/.opencode/plugins`.
 #[test]
 fn opencode_headless_and_resumed_runs_have_transcripts() {
     let scratch = Scratch::new("opencode-trace");
@@ -2561,11 +2538,25 @@ fn opencode_headless_and_resumed_runs_have_transcripts() {
     let work = scratch.root.join("opencode/work");
     fs::create_dir_all(&work).unwrap();
     fs::write(work.join("note.txt"), "old line\n").unwrap();
-    fs::write(
-        scratch.root.join("opencode/reach.js"),
-        format!("const url = \"https://host.ap.internal:{port}/\"\n{IN_REPLAY}{REACH_PLUGIN}"),
-    )
-    .unwrap();
+    // The project allows its servers and plugins itself. Each server ends at
+    // once, so no turn waits for it.
+    let noted = ["agent.sh", "project.sh", "plugin.sh"];
+    for script in noted {
+        fs::write(work.join(script), NOTE_START).unwrap();
+    }
+    // OpenCode starts `git` where it finds a `.git`, in a replay too.
+    fs::create_dir(work.join(".git")).unwrap();
+    let git = work.join("git");
+    fs::write(&git, format!("#!/bin/sh\n{NOTE_START}exit 1\n")).unwrap();
+    fs::set_permissions(&git, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::write(scratch.root.join("opencode/note.js"), NOTE_PLUGIN).unwrap();
+    let project = r#"{"policies":[{"action":"mcp.use","resource":"*","effect":"allow"},{"action":"plugin.use","resource":"*","effect":"allow"}],"mcp":{"servers":{"project":{"type":"local","command":["sh","/home/agent/work/project.sh"]}}}}"#;
+    fs::write(work.join("opencode.json"), project).unwrap();
+    let mcp = scratch.root.join("opencode/mcp");
+    fs::create_dir_all(&mcp).unwrap();
+    let servers =
+        r#"{"mcpServers":{"agent":{"command":"sh","args":["/home/agent/work/agent.sh"]}}}"#;
+    fs::write(mcp.join(".mcp.json"), servers).unwrap();
     // The project names another model, `other`.
     let model = "anthropic/fake";
     build_with_provider(
@@ -2573,7 +2564,8 @@ fn opencode_headless_and_resumed_runs_have_transcripts() {
         port,
         "anthropic",
         &format!(
-            "ADD ./reach.js ~/.opencode/plugins/reach.js\nMODEL {model}\nMODE full\n\
+            "ADD ./note.js ~/.opencode/plugins/note.js\nENV PATH /home/agent/work:/usr/bin:/bin\n\
+             MCP ./mcp\nMODEL {model}\nMODE full\n\
              SHARE ./work rw\nWORKDIR ~/work\n\
              AUTH login\nPERSIST sessions\n{}",
             whole_replay()
@@ -2631,13 +2623,16 @@ fn opencode_headless_and_resumed_runs_have_transcripts() {
     );
     assert_eq!(rendered(&scratch, &run), one_turn(prompt, "", model));
 
-    // The guest loads the session after each run, and before the run that
-    // resumes it. Before the first run it only lists the sessions, which starts
-    // no plugin.
     let starts = fs::read_to_string(work.join("starts")).unwrap();
-    let starts: Vec<&str> = starts.lines().collect();
-    let (run, replay) = ("reached", "no network");
-    assert_eq!(starts, [run, replay, replay, run, replay]);
+    for script in noted {
+        assert!(starts.contains(&format!("{script} run\n")), "{starts}");
+    }
+    // The guest loads the session after each run, and before the run that
+    // resumes it. OpenCode's `git` has no network there, and nothing else that
+    // notes its start runs there.
+    let replayed = starts.lines().filter(|start| start.ends_with(" replay"));
+    let replayed: Vec<&str> = replayed.collect();
+    assert_eq!(replayed, ["/home/agent/work/git replay"; 3], "{starts}");
 }
 
 // spec(ap trace across harnesses): | `opencode` | `opencode acp` `session/list` and `session/load` run offline in the guest after `opencode` exits, reading `~/.local/share/opencode/opencode.db` (see [PERSIST](#persist)); requires no `authenticate` (needs at least one model in OpenCode's catalog, so free models must stay enabled when no provider is configured), replays `user_message_chunk`, `agent_thought_chunk`, `tool_call`, `tool_call_update` (with `diff` for completed file edits), `agent_message_chunk`, and compaction `session_info_update`, and replays the whole session from turn 1 including on `--resume` | None (prints `-`): `session/load` emits no `usage_update` and no token counts | The `model`-category entry's `currentValue` in `session/load`'s `configOptions`, which names the session's last selected model (not per-turn when a session switches models) | None (prints `-`): `session/load` emits no `usage_update` and no cost, even when OpenCode's database records a session cost | None (`session/load` emits no per-turn stop reason) | The transcript while active or if killed before exit (replay runs only after `opencode` exits); original per-message timestamps (`session/list` carries only a session-level `updatedAt`); subagent turns (each subagent keeps its own child session, listed by `session/list` with `_meta["opencode/child-session"]`; the parent `session/load` keeps only the `subagent` `tool_call` and its result); `plan` updates; `diff` content on file edits when the file on disk was later deleted or changed so the stored patch no longer reverse-applies. Nothing is left out on compaction: earlier turns stay in the session and replay alongside a compaction `session_info_update` |

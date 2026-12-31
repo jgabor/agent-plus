@@ -67,6 +67,26 @@ pub const CONFIG_DIR: &str = "/etc/opencode";
 /// project's `opencode.json`.
 pub const CONFIG: &str = "/etc/opencode/opencode.json";
 
+/// A second file that OpenCode reads beside [`CONFIG`], whose `policies` are
+/// what [`REPLAY_POLICIES`] holds. OpenCode 2.5.1 writes each variable into the
+/// text before it reads it as JSON, so a run, which has no such variable, has no
+/// policies here. The variable is in [`SET`], so no `ENV` line can fill them.
+pub const REPLAY_CONFIG: &str = "/etc/opencode/opencode.jsonc";
+
+/// The variable with which a replay turns off every MCP server and plugin, as
+/// [`REPLAY_DENIES`] says.
+pub const REPLAY_POLICIES: &str = "AP_REPLAY_POLICIES";
+
+/// The policies of a replay. Those in OpenCode's system configuration win over
+/// the ones that you, a project, or your organization can set. OpenCode loads no
+/// file of a plugin that a policy denies.
+pub(super) const REPLAY_DENIES: &str = r#"{"action":"mcp.use","resource":"*","effect":"deny"},{"action":"plugin.use","resource":"*","effect":"deny"}"#;
+
+/// What [`REPLAY_CONFIG`] holds.
+fn replay_config() -> String {
+    format!(r#"{{"policies":[{{env:{REPLAY_POLICIES}}}]}}"#)
+}
+
 /// The file of [`keep_alive`], [`held_prompt`], [`first_prompt`], or
 /// [`session_prompt`]. A plugin in [`CONFIG`] is a directory, whose `index.js`
 /// OpenCode loads.
@@ -319,8 +339,9 @@ pub const DISABLE_FREE_MODELS: &str = "OPENCODE_DISABLE_FREE_MODELS";
 /// The providers whose free models [`DISABLE_FREE_MODELS`] turns off.
 const FREE_PROVIDERS: [&str; 2] = ["opencode", "opencode-go"];
 
-/// The variables the adapter sets, besides the certificate variables.
-pub const SET: &[&str] = &[DISABLE_AUTOUPDATE, DISABLE_FREE_MODELS];
+/// The variables the adapter sets, in a run or its replay, besides the
+/// certificate variables.
+pub const SET: &[&str] = &[DISABLE_AUTOUPDATE, DISABLE_FREE_MODELS, REPLAY_POLICIES];
 
 /// A provider whose key `AUTH key` knows, from SPEC.md's table of them.
 pub struct Provider {
@@ -897,8 +918,8 @@ fn typed(prompt: &[u8]) -> Vec<u8> {
     text.into_bytes()
 }
 
-/// Prepares OpenCode's per-run [`CONFIG`] and [`PLUGIN`] ([`session_prompt`]
-/// for an interactive run's prompt that goes [`through_server`],
+/// Prepares OpenCode's per-run [`CONFIG`], [`REPLAY_CONFIG`], and [`PLUGIN`]
+/// ([`session_prompt`] for an interactive run's prompt that goes [`through_server`],
 /// [`first_prompt`] for another one with `MODEL`, [`keep_alive`] for any other
 /// interactive run, or [`held_prompt`] otherwise), and takes over an
 /// interactive run's prompt so the guest doesn't append it as a positional
@@ -945,6 +966,7 @@ pub(super) fn prepare_run(
             ),
         ),
         (PLUGIN.to_owned(), plugin),
+        (REPLAY_CONFIG.to_owned(), replay_config().into_bytes()),
     ];
     Ok(PreparedRun {
         files,

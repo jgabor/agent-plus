@@ -5499,6 +5499,9 @@ ends then, with status 1.
 - Under OpenCode, the adapter expands each `${VAR}` and `${VAR:-default}` in
   its file at every run's start, as
   [MCP under Antigravity](#mcp-under-antigravity) says.
+- When `ap` replays an OpenCode run into its [transcript](#ap-trace), it starts
+  no MCP server, and loads no OpenCode plugin, such as one in
+  `~/.opencode/plugins`.
 - OpenCode replaces each `{env:VAR}` and `{file:path}` in the text of that
   file, and escapes what it puts there only when the text isn't JSON without
   that, so the adapter escapes each one. A server under OpenCode gets such
@@ -5602,6 +5605,7 @@ provider, not their hosts.
 |---|---|
 | `OPENCODE_DISABLE_AUTOUPDATE` | Every run of `opencode` |
 | `OPENCODE_DISABLE_FREE_MODELS` | A run of `opencode` with a `MODEL` of any provider but `opencode` and `opencode-go` |
+| `AP_REPLAY_POLICIES` | A replay of an `opencode` run for its [transcript](#ap-trace) |
 | The variable of `MODEL`'s provider (see [AUTH under OpenCode](#auth-under-opencode)) | A run of `opencode` with `AUTH key` |
 
 `~/.config/opencode` and `~/.local/share/opencode`, the directories of

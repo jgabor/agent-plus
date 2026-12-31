@@ -12423,13 +12423,14 @@ mod tests {
             .collect();
         // Two calls that start and end, and the turn's end. Then a call that
         // starts, and two turns' ends, whether or not the first turn starts.
+        // Then questions with no thread, and the end of a turn that waited.
         assert_eq!(
             codex,
             [
                 (5, true),
                 (3, true),
                 (3, true),
-                (0, true),
+                (0, false),
                 (1, true),
                 (0, false),
                 (0, false),

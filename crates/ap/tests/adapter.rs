@@ -3088,7 +3088,7 @@ fn only_a_replay_of_opencode_has_policies() {
     assert_eq!(opencode::REPLAY_CONFIG, "/etc/opencode/opencode.jsonc");
 }
 
-// spec(Run under OpenCode): In a headless run and in a session, OpenCode starts each shell command itself, and not through its `opencode-pty` helper, because OpenCode fails a command when that helper takes 5 seconds to answer, as it can on a busy machine.
+// spec(Run under OpenCode): **Shell commands.** In a headless run and in a session, OpenCode starts each shell command itself, and not through its `opencode-pty` helper, because OpenCode fails a command when that helper takes 5 seconds to answer, as it can on a busy machine.
 // spec(Run under OpenCode): An interactive run keeps the helper, because OpenCode opens your terminals through it.
 // spec(Guest environment under OpenCode): | `OPENCODE_PTY_BIN` | A headless run or a session of `opencode` |
 #[test]
@@ -4629,7 +4629,7 @@ fn opencode_sets_and_reserves_its_variables() {
             "{model:?}"
         );
     }
-    for name in [updates, free, opencode::REPLAY_POLICIES] {
+    for name in [updates, free, "OPENCODE_PTY_BIN", opencode::REPLAY_POLICIES] {
         for line in [
             format!("ENV {name} 0"),
             format!("SECRET {name} @example.com"),

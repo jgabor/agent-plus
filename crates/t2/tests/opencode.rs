@@ -1780,7 +1780,7 @@ export default {
 /// The command that [`HOLD_PLUGIN`] holds back.
 const HELD: &str = "echo stopped $HELPERS helpers";
 
-// spec(Run under OpenCode): In a headless run and in a session, OpenCode starts each shell command itself, and not through its `opencode-pty` helper, because OpenCode fails a command when that helper takes 5 seconds to answer, as it can on a busy machine.
+// spec(Run under OpenCode): **Shell commands.** In a headless run and in a session, OpenCode starts each shell command itself, and not through its `opencode-pty` helper, because OpenCode fails a command when that helper takes 5 seconds to answer, as it can on a busy machine.
 #[test]
 fn a_command_in_a_headless_opencode_run_waits_for_no_helper() {
     let scratch = Scratch::new("opencode-helper");

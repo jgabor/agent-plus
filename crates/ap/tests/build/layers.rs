@@ -1070,3 +1070,31 @@ fn a_layer_that_a_failed_build_stored_is_freed_by_ap_rm() {
     assert_eq!(rm.status.code(), Some(0), "{}", stderr(&rm));
     assert_eq!(scratch.layer_files(), Vec::<String>::new());
 }
+
+// spec(ADD): `ap build` reads a line's files past the first 16 MiB in all again as it writes the layer, and fails when one of them changed in between.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_build_takes_less_memory_than_the_files_that_its_lines_name() {
+    const MEMORY: u64 = 256 << 20;
+    let scratch = Scratch::new("larger-than-memory");
+    let lines = ["ADD ./tools", "SKILL ./tools", "MCP ./tools", "PLUGIN ./tools"];
+    let agentfile = format!("AGENT claude\nOS minimal\n{}\n", lines.join("\n"));
+    let dir = scratch.project("large", &agentfile);
+    let tools = dir.join("tools");
+    skill(&tools);
+    fs::write(tools.join(".mcp.json"), r#"{"mcpServers": {}}"#).unwrap();
+    fs::create_dir(tools.join(".claude-plugin")).unwrap();
+    let manifest = tools.join(".claude-plugin/plugin.json");
+    fs::write(manifest, r#"{"name": "tools"}"#).unwrap();
+    let data = fs::File::create(tools.join("data")).unwrap();
+    data.set_len(MEMORY + 1).unwrap();
+
+    let mut ap = scratch.command(&dir, &["build"], &[], "");
+    common::repo::limit_memory(&mut ap, MEMORY);
+    let output = ap.output().unwrap();
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let built = layer_lines(&stdout(&output));
+    for line in lines {
+        assert!(built.contains(&("built".into(), line.into())), "{built:?}");
+    }
+}

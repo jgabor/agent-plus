@@ -1696,9 +1696,10 @@ fn program_command(program: &str, args: &[String], harness: Harness) -> String {
 }
 
 /// Takes the `args` out of `fields`, a handler from a hook of a Claude Code
-/// plugin, if they are a list of strings, as Claude Code 2.1.323 needs. It
-/// doesn't run a handler with any other `args`.
+/// plugin, if it is a `command` one and they are a list of strings, as Claude
+/// Code 2.1.323 needs. It doesn't run such a handler with any other `args`.
 fn take_args(fields: &mut Vec<(String, Value)>) -> Option<Vec<String>> {
+    (fields.iter()).find(|(key, it)| key == "type" && it.as_str() == Some("command"))?;
     let at = fields.iter().position(|(key, _)| key == "args")?;
     let args = (fields[at].1.as_array()?.iter())
         .map(|arg| arg.as_str().map(str::to_string))

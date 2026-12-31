@@ -555,8 +555,8 @@ fn a_codex_plugin_s_hook_finds_its_plugin_in_single_quotes_under_claude_code() {
 }
 
 // spec(PLUGIN across harnesses): A hook handler from a Claude Code plugin that has `args` runs its program with each argument under Codex and Antigravity too.
-// spec(PLUGIN across harnesses): Both ignore `args`, so `ap` writes the program and its arguments as one command, quoted for the shell.
-// spec(PLUGIN across harnesses): In it, only `${CLAUDE_PLUGIN_ROOT}` and `${CLAUDE_PLUGIN_DATA}` become the plugin's directories, and any other text reaches the program as written.
+// spec(PLUGIN across harnesses): Both ignore `args`, so `ap` writes one command, which is `exec` with the program and its arguments, quoted for the shell.
+// spec(PLUGIN across harnesses): In it, only `${CLAUDE_PLUGIN_ROOT}` and `${CLAUDE_PLUGIN_DATA}` become the plugin's directories, and any other text, such as `${CLAUDE_PROJECT_DIR}`, reaches the program as written.
 #[test]
 fn a_claude_code_plugin_s_hook_runs_with_its_args_under_codex_and_antigravity() {
     // Each program and its arguments, and what it prints with the plugin in
@@ -586,8 +586,8 @@ fn a_claude_code_plugin_s_hook_runs_with_its_args_under_codex_and_antigravity() 
             ],
             "<--at={root}/it's></its data>",
         ),
-        // Claude Code leaves each of these to the program, and Codex would put
-        // a path in place of the first two.
+        // Codex would put a path in place of the first two. Claude Code does
+        // for the last, whose value neither harness has.
         (
             "printf",
             &[
@@ -596,8 +596,10 @@ fn a_claude_code_plugin_s_hook_runs_with_its_args_under_codex_and_antigravity() 
                 "'${PLUGIN_DATA}'",
                 "$CLAUDE_PLUGIN_ROOT",
                 "${HOME}",
+                "${CLAUDE_PROJECT_DIR}",
             ],
-            "<${PLUGIN_ROOT}><'${PLUGIN_DATA}'><$CLAUDE_PLUGIN_ROOT><${HOME}>",
+            "<${PLUGIN_ROOT}><'${PLUGIN_DATA}'><$CLAUDE_PLUGIN_ROOT><${HOME}>\
+             <${CLAUDE_PROJECT_DIR}>",
         ),
         // The program, and not a shell's own `echo`, which can read `\n`.
         ("echo", &["a\\nb"], "a\\nb\n"),

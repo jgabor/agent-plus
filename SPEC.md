@@ -4642,11 +4642,12 @@ Each component of a `PLUGIN` goes where this table says:
   writes a command that has one of them as an `eval`, after the `export`.
 - A hook handler from a Claude Code plugin that has `args` runs its program
   with each argument under Codex and Antigravity too. Both ignore `args`, so
-  `ap` writes the program and its arguments as one command, quoted for the
-  shell. In it, only `${CLAUDE_PLUGIN_ROOT}` and `${CLAUDE_PLUGIN_DATA}` become
-  the plugin's directories, and any other text reaches the program as written.
-  A handler whose `args` isn't a list of strings is left out with a build
-  warning that names it, because Claude Code doesn't run it.
+  `ap` writes one command, which is `exec` with the program and its arguments,
+  quoted for the shell. In it, only `${CLAUDE_PLUGIN_ROOT}` and
+  `${CLAUDE_PLUGIN_DATA}` become the plugin's directories, and any other text,
+  such as `${CLAUDE_PROJECT_DIR}`, reaches the program as written. A handler
+  whose `args` isn't a list of strings is left out with a build warning that
+  names it, because Claude Code doesn't run it.
 - A hook handler from an Antigravity plugin with no `type` gets the type
   `command`, which is Antigravity's default, because Claude Code and Codex
   load no handler without one.

@@ -474,6 +474,18 @@ fn kittys_clipboard_protocol_is_removed() {
     assert_filters(b"a\x1b]5522;type=read\x07b", b"ab");
 }
 
+#[test]
+fn minttys_copy_of_the_title_to_the_clipboard_is_removed() {
+    // mintty ignores what follows the `;`.
+    for copy in ["7721;", "7721;a"] {
+        for (start, end) in [("\x1b]", "\x07"), ("\x1b]", "\x1b\\"), ("\u{9d}", "\u{9c}")] {
+            assert_filters(format!("a{start}{copy}{end}b").as_bytes(), b"ab");
+        }
+    }
+    assert_filters(b"a\x1b]7721\x07b", b"ab");
+    assert_passes(b"\x1b]772;a\x07\x1b]7720;a\x07\x1b]7722;a\x07\x1b]77210;a\x07");
+}
+
 // spec(Run): Commands for kitty (DCS sequences whose final byte is `@`) are removed too, because kitty's remote control can run programs on your machine.
 #[test]
 fn kittys_commands_are_removed() {
@@ -1599,7 +1611,7 @@ fn sixel_graphics_and_other_lookalikes_pass() {
 }
 
 /// What the filter removes after an 8-bit introducer. A CSI ends by itself.
-const REMOVED: [(u8, &str); 33] = [
+const REMOVED: [(u8, &str); 34] = [
     (0x9b, "5i"),
     (0x9b, "?38h"),
     (0x9b, "20t"),
@@ -1608,6 +1620,7 @@ const REMOVED: [(u8, &str); 33] = [
     (0x9b, "62;0\"p"),
     (0x9d, "52;c;aGk="),
     (0x9d, "5522;type=read"),
+    (0x9d, "7721;"),
     (0x9d, "1337;Copy=:aGk="),
     (0x9d, "20;a.png"),
     (0x9d, "21;a=?"),

@@ -2903,6 +2903,7 @@ version = "0.0.0"
 dependencies = [
  "agentfile",
  "caseless",
+ "counting-alloc",
  "git",
  "landlock",
  "libc",

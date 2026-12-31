@@ -3687,19 +3687,51 @@ mod tests {
     use super::*;
     use std::os::fd::{AsRawFd, FromRawFd};
 
-    #[test]
-    fn a_removal_and_a_rename_compare_only_the_paths_beneath_theirs() {
-        let base = std::env::temp_dir().join(format!("share-cow-compared-{}", std::process::id()));
+    /// A directory for the test `name`, with `root` and `pending` in it.
+    fn directories(name: &str) -> (std::path::PathBuf, [OwnedFd; 2]) {
+        let base = std::env::temp_dir().join(format!("share-cow-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
-        let [root, pending] = ["root", "pending"].map(|name| {
+        let opened = ["root", "pending"].map(|name| {
             std::fs::create_dir_all(base.join(name)).unwrap();
             std::fs::File::open(base.join(name)).unwrap().into()
         });
+        (base, opened)
+    }
+
+    /// Makes the directory `name` in `parent`, and returns its node.
+    fn mkdir(share: &mut Cow, parent: u64, name: &[u8]) -> u64 {
+        let body = [&0o755u32.to_le_bytes()[..], &[0; 4], name, b"\0"].concat();
+        u64_at(&share.mkdir(parent, &body).unwrap(), 0).unwrap()
+    }
+
+    #[test]
+    fn nested_directories_take_memory_linear_in_their_number() {
+        let (base, [root, pending]) = directories("nested");
+        let state = std::fs::File::open(&base).unwrap().into();
+        let owner = Owner::of_server;
+        let shares = [
+            Cow::new(root, None, pending, owner()),
+            Cow::state(state, None, owner()),
+        ];
+        for share in shares {
+            let mut share = share.unwrap();
+            let (_, held) = counting_alloc::peak(|| {
+                (0..64).fold(ROOT, |node, _| mkdir(&mut share, node, &[b'd'; 255]))
+            });
+            let kept = share.kept();
+            assert!(
+                held <= 64 * 6 * 1024,
+                "{held} bytes, with kept state: {kept}"
+            );
+        }
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn a_removal_and_a_rename_compare_only_the_paths_beneath_theirs() {
+        let (base, [root, pending]) = directories("compared");
         let mut share = Cow::new(root, None, pending, Owner::of_server()).unwrap();
-        let mut mkdir = |parent, name: &[u8]| {
-            let body = [&0o755u32.to_le_bytes()[..], &[0; 4], name, b"\0"].concat();
-            u64_at(&share.mkdir(parent, &body).unwrap(), 0).unwrap()
-        };
+        let mut mkdir = |parent, name: &[u8]| mkdir(&mut share, parent, name);
         let a = mkdir(ROOT, b"a");
         let b = mkdir(a, b"b");
         mkdir(b, b"gone");

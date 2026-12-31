@@ -2009,6 +2009,9 @@ fn dispatch(share: &mut Share, request: &Request) -> Option<Answer> {
 
 #[cfg(test)]
 mod tests {
+    #[global_allocator]
+    static COUNTING: counting_alloc::Counting = counting_alloc::Counting;
+
     thread_local! {
         /// How many paths `beneath` has compared on this thread.
         pub(super) static COMPARED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };

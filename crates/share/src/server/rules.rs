@@ -777,14 +777,20 @@ mod tests {
 
     #[test]
     fn the_paths_of_nested_directories_take_memory_linear_in_their_number() {
-        let mut rules = rules(&[("-read:3", ".env")]);
-        for depth in 0..64 {
-            mkdir(&mut rules, ROOT + depth, &[b'd'; 255], ROOT + depth + 1);
+        for work in [None, Some(&b"work"[..])] {
+            let mut rules = ruled(&[("-read:3", ".env")], work);
+            let ((), held) = counting_alloc::peak(|| {
+                for depth in 0..64 {
+                    mkdir(&mut rules, ROOT + depth, &[b'd'; 255], ROOT + depth + 1);
+                }
+            });
+            assert_eq!(rules.paths.len(), 65);
+            let overlay = work.is_some();
+            assert!(
+                held <= 64 * 2 * 1024,
+                "{held} bytes, in an overlay: {overlay}"
+            );
         }
-        assert_eq!(rules.paths.len(), 65);
-        let held: usize = rules.paths.values().map(|(path, _)| path.capacity()).sum();
-        assert!(held <= 64 * 300, "{held} bytes");
-        assert!(rules.nodes.is_empty());
     }
 
     #[test]

@@ -28,7 +28,7 @@ use t1::client::runs_of;
 use t1::remote::Remote;
 use t1::report::{array, seen, sessions, shown, string};
 use t1::scratch::{Run, Scratch, opened_once};
-use t1::started::{Started, descendants, stopped, wait_until};
+use t1::started::{Started, Stop, descendants, stopped, wait_until};
 use t1::{guest_binary, os, reserve, running, server, sha256, upstream};
 
 #[path = "../../ap/tests/common/drawn.rs"]
@@ -3860,6 +3860,51 @@ fn a_run_whose_run_process_ended_is_not_listed_while_ap_run_is_stopped() {
     assert_eq!(run.0.wait().unwrap().code(), Some(STATUS));
     let exited = format!("exited {STATUS}");
     assert_eq!(scratch.status_of(&name).as_deref(), Some(&*exited));
+}
+
+// spec(ap trace): When a run has ended and its `ap run` still has to write the end of the transcript, `ap trace` and `ap trace --json` also say nothing about a last message that isn't whole yet.
+#[test]
+fn trace_says_nothing_of_a_message_that_an_ended_run_s_ap_run_still_writes() {
+    let scratch = scratch("trace-last-write");
+    let out = scratch.root.join("brief/out");
+    fs::create_dir_all(&out).unwrap();
+    scratch.build("brief", &fake("SHARE ./out /out rw\n"));
+    let mut command = run_command(&scratch, "brief", "await /out/end", &[]);
+    let mut run = Run::start(&scratch, &mut command);
+    let ap_run = run.process.0.id();
+
+    // The run ends before `ap run` writes the turn's answer.
+    let held = Stop::new(ap_run);
+    let vm = run_process(ap_run);
+    fs::write(out.join("end"), "").unwrap();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    ended(&[vm], deadline, "the run process didn't end");
+    assert_eq!(scratch.ps(), Vec::<String>::new());
+
+    // Part of a message, as a write that is still going on leaves it.
+    let path = scratch.home.join(".local/share/ap/transcripts");
+    let mut transcript = (File::options().append(true))
+        .open(path.join(&run.name))
+        .unwrap();
+    let whole = transcript.metadata().unwrap().len();
+    transcript.write_all(br#"{"jsonrpc":"2.0","#).unwrap();
+    for args in [&["trace", &run.name][..], &["trace", "--json", &run.name]] {
+        let traced = scratch.ap(args);
+        assert_eq!(traced.status.code(), Some(0), "{args:?}: {traced:?}");
+        assert_eq!(String::from_utf8_lossy(&traced.stderr), "", "{args:?}");
+        let shown = String::from_utf8(traced.stdout).unwrap();
+        assert!(!shown.contains("turn: "), "{shown}");
+        assert!(!shown.contains("stopReason"), "{shown}");
+    }
+    transcript.set_len(whole).unwrap();
+
+    drop(held);
+    assert_eq!(run.process.0.wait().unwrap().code(), Some(STATUS));
+    printed(
+        &scratch.ap(&["trace", &run.name]),
+        "> await /out/end\nturn: - in, - out, - total, model -\n\
+         run: - in, - out, - total, cost -\n",
+    );
 }
 
 /// The kernel gives an error, and doesn't suspend, a process that sets the

@@ -15,23 +15,56 @@ mkdir -p ap-only
 ln -s "$ap_bin" ap-only/ap
 ap_only_path="$PWD/ap-only"
 
+if stat -c '%n %i %s %y' . >/dev/null 2>&1; then
+  stat_kind=gnu
+elif stat -f '%N %i %z %Fm' . >/dev/null 2>&1; then
+  stat_kind=bsd
+else
+  echo "stat supports neither -c nor -f" >&2
+  exit 1
+fi
+
+if command -v sha256sum >/dev/null 2>&1; then
+  sha256_kind=sha256sum
+elif command -v shasum >/dev/null 2>&1; then
+  sha256_kind=shasum
+else
+  echo "neither sha256sum nor shasum is available" >&2
+  exit 1
+fi
+
 # Captures every directory, symlink target, and regular file's exact bytes
 # (via SHA-256) under `$1`.
 snapshot_dir() {
   if [ -d "$1" ]; then
-    find "$1" -type d | sed 's/^/D /'
+    find "$1" -type d >snapshot-dirs.tmp
+    sed 's/^/D /' snapshot-dirs.tmp >snapshot.tmp
+    rm -f snapshot-dirs.tmp
     find "$1" -type l -exec sh -c '
       for p; do
-        printf "L %s -> %s\n" "$p" "$(readlink "$p")"
+        target=$(readlink "$p") || exit 1
+        printf "L %s -> %s\n" "$p" "$target"
       done
-    ' _ {} +
-    find "$1" -type f -exec sha256sum {} +
-  fi | LC_ALL=C sort
+    ' _ {} + >>snapshot.tmp
+    if [ "$sha256_kind" = sha256sum ]; then
+      find "$1" -type f -exec sha256sum {} + >>snapshot.tmp
+    else
+      find "$1" -type f -exec shasum -a 256 {} + >>snapshot.tmp
+    fi
+    LC_ALL=C sort snapshot.tmp
+    rm -f snapshot.tmp
+  fi
 }
 
 snapshot_meta() {
   if [ -d "$1" ]; then
-    find "$1" -exec stat -c '%n %i %s %y' {} + | LC_ALL=C sort
+    if [ "$stat_kind" = gnu ]; then
+      find "$1" -exec stat -c '%n %i %s %y' {} + >snapshot.tmp
+    else
+      find "$1" -exec stat -f '%N %i %z %Fm' {} + >snapshot.tmp
+    fi
+    LC_ALL=C sort snapshot.tmp
+    rm -f snapshot.tmp
   fi
 }
 
@@ -609,7 +642,12 @@ done
 # warnings that `ap check` printed for the same directory, and `ap build
 # --strict` fails with them and stores no agent.
 fake=$(command -v fake-harness)
-digest=$(sha256sum "$fake" | cut -d ' ' -f 1)
+if [ "$sha256_kind" = sha256sum ]; then
+  digest_line=$(sha256sum "$fake")
+else
+  digest_line=$(shasum -a 256 "$fake")
+fi
+digest=${digest_line%% *}
 mkdir -p "$cache"
 cp "$fake" "$cache/$digest"
 

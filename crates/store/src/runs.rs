@@ -795,10 +795,13 @@ fn make_room(tree: &Path, dir: &Path) -> Option<PathBuf> {
     let above = (dir.ancestors().skip(1))
         .take_while(|above| above.starts_with(tree))
         .find(|above| fits(above, UNUSED + FLAT))?;
-    let to = unused(above, &mut (0..));
     // You can't move a directory that you can't write to.
-    let moved = make_writable(dir).and_then(|_| fs::rename(dir, &to));
-    moved.is_ok().then_some(to)
+    if !make_writable(dir).ok()? {
+        return None;
+    }
+    let to = unused(above, &mut (0..));
+    fs::rename(dir, &to).ok()?;
+    Some(to)
 }
 
 /// A path in `dir` where nothing is, with the first of `names` that is free.
@@ -933,8 +936,11 @@ mod tests {
     /// have 255 bytes, and you can't write to one.
     #[test]
     fn remove_tree_in_finds_room_for_the_longest_names() {
-        let root = std::env::temp_dir().join(format!("ap-room-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&root);
+        // macOS reaches its temporary directory through a symlink, whose
+        // target would make the longest path too long.
+        let temp = std::env::temp_dir().canonicalize().unwrap();
+        let root = temp.join(format!("ap-room-{}", std::process::id()));
+        let _ = remove_tree(&root);
         for len in [PATH_MAX - 1 - FLAT, PATH_MAX - FLAT, PATH_MAX - 1] {
             let mut above = root.join("tree");
             while above.as_os_str().len() + "/d/ddd".len() < len {
@@ -950,6 +956,8 @@ mod tests {
             fs::set_permissions(read_only, fs::Permissions::from_mode(0o500)).unwrap();
             fs::rename(made, &dir).unwrap();
 
+            // It never leaves its tree.
+            assert_eq!(make_room(&dir, &dir), None);
             remove_tree_in(&root.join("tree"), &dir).unwrap();
 
             // Nothing else is left, in any directory above it.

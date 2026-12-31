@@ -4850,9 +4850,9 @@ goes through a symlink.
 - With a version of Claude Code that doesn't say when it starts a prompt, such
   as 2.1.190, the end of such a turn answers the `session/prompt` that waits.
 - Where the line in which Claude Code ends a turn is longer than 4 MiB, the
-  context window keeps the size that it had, and an error's text that is longer
-  than 4 KiB gives way to Claude Code's name for the error, such as
-  `error_max_turns`.
+  context window keeps the size that it had, and an error leaves out each text
+  that is longer than 4 KiB. If that leaves none, it holds Claude Code's name
+  for the error, such as `error_max_turns`.
 
 #### OS under Claude Code
 

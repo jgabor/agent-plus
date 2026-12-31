@@ -1806,7 +1806,8 @@ enum TerminalStops {
 enum FromHost {
     /// Nothing, and the program's input is empty.
     Nothing,
-    /// The program's input, until the host ends it.
+    /// The program's input, until the host ends it. Once the host hangs up,
+    /// nothing reads the program's output any more.
     Input(File),
     /// Only a request to stop, and the program's input is empty.
     Stop(Box<dyn Read + Send>),
@@ -2073,6 +2074,7 @@ fn run(
         FromHost::Input(input) => {
             let stdin = child.stdin.take().map_or(Input::Empty, Input::Stdin);
             let target = StopTarget::for_pid(child.id());
+            let_go_once_hung_up(input.try_clone()?, ended.try_clone()?, &ended_writer)?;
             feed(Box::new(input), stdin, target, stopped);
         }
         FromHost::Stop(input) => feed(
@@ -2689,6 +2691,20 @@ fn type_into(mut from_host: File, mut terminal: File, hung_up: Option<PipeWriter
             tell(hung_up);
         }
     });
+}
+
+/// Tells `hung_up` once the host hangs up, so that [`forward`] lets go of the
+/// program's output, and its next write there gets `SIGPIPE`. `ended` ends
+/// the wait with the program. [`feed`] can't tell it, because an input that
+/// the program doesn't read holds it back.
+fn let_go_once_hung_up(from_host: File, ended: PipeReader, hung_up: &PipeWriter) -> io::Result<()> {
+    let hung_up = hung_up.try_clone()?;
+    thread::spawn(move || {
+        if linux::wait_readable_or_hung_up(ended.as_fd(), from_host.as_fd()).is_ok() {
+            tell(hung_up);
+        }
+    });
+    Ok(())
 }
 
 /// Types `bytes` as the terminal has room for them. Fails if the terminal

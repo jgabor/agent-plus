@@ -182,6 +182,7 @@ remove `AUTH key`, or change it to `AUTH login`, because the agent can then
 send data to the key's hosts with a key of its own. `AUTH login` asks for no
 grant.
 
-With OpenCode, the grant for `AUTH key` names the provider beside the
-harness. A build asks again, and names the variable, when a change of `MODEL`,
-or of `AGENT` to or from OpenCode, makes `AUTH key` read another variable.
+A build also asks again, and names the variable, when a change of `AGENT` makes
+`AUTH key` read another variable, because the agent can then send data to the
+first key's hosts with a key of its own. With OpenCode, so does a change of
+`MODEL`, and the grant for `AUTH key` names the provider beside the harness.

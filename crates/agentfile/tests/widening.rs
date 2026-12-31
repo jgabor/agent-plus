@@ -237,7 +237,8 @@ fn a_secret_that_narrows_widens_nothing() {
 // spec(Grants): A grant widens when the Agentfile asks for anything in the table, other than network policy, that the approval doesn't hold, such as a new path, write access to an approved one, or a secret that becomes `visible`.
 #[test]
 fn adding_auth_key_or_token_widens() {
-    assert_eq!(widened("", "AUTH key\n"), [Widening::Auth(Auth::Key)]);
+    let key = Widening::Key("MODEL_KEY".to_owned());
+    assert_eq!(widened("", "AUTH key\n"), [key]);
     assert_eq!(
         widened("AUTH login\n", "AUTH token\n"),
         [Widening::Auth(Auth::Token)]
@@ -253,7 +254,7 @@ fn changing_auth_key_to_token_or_back_widens() {
     );
     assert_eq!(
         widened("AUTH token\n", "AUTH key\n"),
-        [Widening::Auth(Auth::Key)]
+        [Widening::Key("MODEL_KEY".to_owned())]
     );
 }
 
@@ -608,8 +609,6 @@ fn a_change_from_opencode_to_a_harness_with_another_key_widens() {
         // Both read the same key.
         assert_eq!(key(claude, ("opencode", &model)), []);
         assert_eq!(key(("opencode", &model), claude), []);
-        // Without OpenCode, the line works the same after the change.
-        assert_eq!(key(codex, claude), []);
     }
 }
 
@@ -857,7 +856,7 @@ fn each_widening_is_listed() {
                 write: false,
             }),
             Widening::Variable("USER".to_string()),
-            Widening::Auth(Auth::Key),
+            Widening::Key("MODEL_KEY".to_owned()),
             Widening::Open,
             Widening::Call("r".to_string()),
         ]

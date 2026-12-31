@@ -772,7 +772,10 @@ directory) and writes an image into the local store.
   file or pipe that it names on your machine. Any CSI that ends in `i` is
   removed too, because it can save your screen to a new file on mlterm and
   xterm, and can make rxvt-unicode send that question to a print command instead
-  of showing it. An image for kitty (an APC that
+  of showing it. `ESC }` is removed, and the text after it passes, because
+  Terminology takes that text as a command, such as one that opens a file that
+  the guest names on your machine, or saves a new setting.
+  An image for kitty (an APC that
   starts with `G`) is removed if its `t` key has any value but `d`, because
   your terminal would open the file or shared memory that the image names on
   your machine, and could delete it. An image is removed too if a key isn't one

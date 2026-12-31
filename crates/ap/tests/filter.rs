@@ -1090,6 +1090,26 @@ fn more_modes_than_a_terminal_keeps_are_removed() {
     assert_passes(format!("\x1b[?{}8l", "1;".repeat(16)).as_bytes());
 }
 
+// spec(Run): RS (0x1E) is removed, because the Tektronix window that a guest can open on Tera Term can ignore everything after it, that question included.
+#[test]
+fn rs_is_removed() {
+    assert_filters(b"a\x1eb", b"ab");
+    // Each of these opens that window, where `RS x` would hide the question.
+    for opens in ["\x1c", "\x1d", "\x1f", "\x1b\x0c"] {
+        assert_filters(
+            format!("{opens}\x1ex").as_bytes(),
+            format!("{opens}x").as_bytes(),
+        );
+    }
+    // Tera Term acts on it inside a CSI too, and it is removed inside a string.
+    assert_filters(b"\x1b[3\x1e1m", b"\x1b[31m");
+    assert_filters(b"\x1bPq\x1e#0\x1b\\", b"\x1bPq#0\x1b\\");
+    assert_filters(b"\x1b]0;ti\x1etle\x07", b"\x1b]0;title\x07");
+    // Removing it brings no sequence past the filter.
+    assert_filters(b"\x1b\x1e]52;c;aGk=\x07", b"");
+    assert_filters(b"\xc2\x1e\x9d52;c;aGk=\x07", "\u{fffd}".as_bytes());
+}
+
 // spec(Run): `CSI ? 1010 h` and `CSI ? 1010 l`, which set whether output takes your terminal back to the bottom, pass, because neither scrolls it, so that question can be out of view after you scroll up.
 #[test]
 fn whether_output_takes_the_terminal_back_to_the_bottom_passes() {

@@ -3028,14 +3028,19 @@ mod tests {
             // Both screens share them, and a soft reset keeps them.
             ("\x1b[5G\x1bH\x1b[?1049h\x1b[H", "\ta\x1b[?1049l\r\tb"),
             ("\x1b[5G\x1bH\x1b[!p\r", "\ta\tb"),
-            // They don't move a cursor that was never saved.
-            ("\x1b[5G\x1bH\x1b[?1049h\x1b7\x1b[?1049l\x1b[!p", "\x1b8a"),
             // Every 8 columns again.
             ("\x1b[3g\x1b[5G\x1bH\x1b[?5W\r", "\ta\tb"),
             ("\x1b[3g\x1b[5G\x1bH\x1bc", "\ta\tb"),
         ] {
             an_attach_between(before, after);
         }
+        // They don't move a cursor that was never saved, which is at home.
+        let mut terminal = avt::Terminal::new(SIZE.columns.into(), SIZE.rows.into()).unwrap();
+        terminal.feed(drawn_after(
+            "\x1b[5G\x1bH\x1b[?1049h\x1b7\x1b[?1049l\x1b[!p",
+        ));
+        terminal.feed("\x1b8");
+        assert_eq!(terminal.cursor().position(), Some((0, 0)));
         let (keys, _harness) = UnixStream::pair().unwrap();
         let (execs, _run) = execs_with(Some(keys));
         execs.show(false, b"\x1b[5G\x1bH\x1b[76G\x1bH\r");

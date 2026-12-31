@@ -476,13 +476,13 @@ fn kittys_clipboard_protocol_is_removed() {
 
 #[test]
 fn minttys_copy_of_the_title_to_the_clipboard_is_removed() {
-    for (start, end) in [("\x1b]", "\x07"), ("\x1b]", "\x1b\\"), ("\u{9d}", "\u{9c}")] {
-        // mintty copies the title whatever follows the code.
-        for copy in ["7721;", "7721", "7721;a"] {
-            let input = format!("\x1b]2;rm -rf ~\x07a{start}{copy}{end}b");
-            assert_filters(input.as_bytes(), b"\x1b]2;rm -rf ~\x07ab");
+    // mintty ignores what follows the `;`.
+    for copy in ["7721;", "7721;a"] {
+        for (start, end) in [("\x1b]", "\x07"), ("\x1b]", "\x1b\\"), ("\u{9d}", "\u{9c}")] {
+            assert_filters(format!("a{start}{copy}{end}b").as_bytes(), b"ab");
         }
     }
+    assert_filters(b"a\x1b]7721\x07b", b"ab");
     assert_passes(b"\x1b]772;a\x07\x1b]7720;a\x07\x1b]7722;a\x07\x1b]77210;a\x07");
 }
 

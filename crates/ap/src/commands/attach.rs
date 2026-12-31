@@ -140,6 +140,9 @@ struct Changed {
     /// Whether what [`SAVE_SCROLL`] saved may be gone, because the harness has
     /// saved its own since, or because VTE drops it at a full reset.
     scroll_lost: bool,
+    /// Whether the harness has put yours back itself, which VTE forgets then,
+    /// and which a terminal that can't save a mode ignores.
+    scroll_restored: bool,
     /// Whether the harness has set or cleared a tab stop.
     tabs: bool,
     /// Whether it has while on the alternate screen, which has its own in kitty.
@@ -152,7 +155,7 @@ impl Changed {
             (47 | 1047 | 1049, true) => self.alternate = self.alternate.or(Some(mode)),
             (47 | 1047 | 1049, false) => self.alternate = None,
             (6, true) => self.origin = true,
-            (1007, _) => self.scroll = true,
+            (1007, _) => (self.scroll, self.scroll_restored) = (true, false),
             _ => {}
         }
     }
@@ -174,10 +177,10 @@ impl Perform for Changed {
                 }
             }
             (b"?", 's') if params.iter().any(|mode| mode == [1007]) => {
-                self.scroll_lost = self.scroll;
+                self.scroll_lost = self.scroll && !self.scroll_restored;
             }
             (b"?", 'r') if params.iter().any(|mode| mode == [1007]) => {
-                self.scroll = self.scroll_lost;
+                (self.scroll, self.scroll_restored) = (true, !self.scroll_lost);
             }
             // Clears tab stops, or changes them as its parameter says.
             (b"", 'g') | (b"" | b"?", 'W') => self.change_tabs(),
@@ -340,10 +343,14 @@ fn attach(args: &Args) -> Result<u8, String> {
             let _ = wait.recv_timeout(PUT_BACK_WAIT);
         });
     }
-    if shown.is_some() {
-        // If this fails, so does what the relay writes next, and that says so.
-        let mut stdout = output::stdout();
-        let _ = stdout.write_all(SAVE_SCROLL).and_then(|()| stdout.flush());
+    if let Some(shown) = &shown {
+        // Held, so that this doesn't come after what puts your terminal back.
+        let shown = shown.lock().unwrap_or_else(PoisonError::into_inner);
+        if shown.is_some() {
+            // If this fails, so does what the relay writes next, which says so.
+            let mut stdout = output::stdout();
+            let _ = stdout.write_all(SAVE_SCROLL).and_then(|()| stdout.flush());
+        }
     }
     if interactive {
         pass_keys(Arc::clone(&writer), false, None, Some(&LEFT));
@@ -455,6 +462,9 @@ fn put_back(shown: Option<&Shown>) {
     }
     back.extend(&tabs);
     if changed.scroll {
+        if changed.scroll_restored {
+            back.extend(SAVE_SCROLL);
+        }
         back.extend(SCROLL_ON);
         if !changed.scroll_lost {
             back.extend(RESTORE_SCROLL);

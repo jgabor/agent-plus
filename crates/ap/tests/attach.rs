@@ -237,8 +237,11 @@ fn ap_attach_puts_a_terminal_back_and_adds_nothing_to_a_pipe() {
     // This terminal saves alternate scroll before the harness can change it.
     let scroll = "\x1b[?1007h\x1b[3;3Htext";
     let scroll_back = "\x1b[?1007h\x1b[?1007r";
-    // The harness puts it back itself, or saves its own over yours.
+    // The harness puts it back itself, which Alacritty ignores and VTE does
+    // only once, or it saves its own over yours.
     let scroll_restored = "\x1b[?1007s\x1b[?1007l\x1b[?1007r\x1b[3;3Htext";
+    let scroll_saved = "\x1b[?1007s\x1b[?1007h\x1b[?1007r";
+    let scroll_again = "\x1b[?1007s\x1b[?1007l\x1b[?1007r\x1b[?1007s\x1b[?1007l\x1b[3;3Htext";
     let scroll_lost = "\x1b[?1007l\x1b[?1007s\x1b[?1007h\x1b[3;3Htext";
     // A full reset puts it back, and some terminals forget what they saved.
     let scroll_reset = "\x1b[?1007l\x1bc\x1b[3;3Htext";
@@ -287,7 +290,8 @@ fn ap_attach_puts_a_terminal_back_and_adds_nothing_to_a_pipe() {
         (half_a_color, "", "", "\x1b]111\x1b\\", (2, 6)),
         (reset, "", "", "\x1b]111\x1b\\", (2, 6)),
         (scroll, "", "", scroll_back, (2, 6)),
-        (scroll_restored, "", "", "", (2, 6)),
+        (scroll_restored, "", "", scroll_saved, (2, 6)),
+        (scroll_again, "", "", scroll_back, (2, 6)),
         (scroll_lost, "", "", "\x1b[?1007h", (2, 6)),
         (scroll_reset, "", "", "", (2, 6)),
         (reset_scroll, "", "", "\x1b[?1007h", (2, 6)),

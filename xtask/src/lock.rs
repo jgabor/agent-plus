@@ -1859,6 +1859,7 @@ mod tests {
         fs::create_dir(path.join("small")).unwrap();
         replace(&path, "small", "newer").unwrap_err();
         assert_eq!(names(), ["small"]);
+        fs::remove_dir_all(&path).unwrap();
     }
 
     /// Takes a hold on another thread. The receiver gets a sender when the

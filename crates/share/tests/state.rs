@@ -1070,7 +1070,7 @@ fn records_added_while_no_server_serves_all_count_or_none_do() {
     }
 }
 
-/// The directory of the state that a test which [`traced`] runs changes.
+/// The directory of the state that a test which another runs changes.
 const CHANGED: &str = "STATE_TEST_CHANGED";
 
 /// Runs the ignored test `name` under `strace`, for the state in `dir`, with

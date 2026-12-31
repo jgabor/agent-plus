@@ -6167,7 +6167,7 @@ fn a_directory_of_yours_past_the_longest_path_doesn_t_stop_the_apply() {
 // spec(SHARE): After `ap apply`, the only changes still pending are files it couldn't apply, because they changed on your side too or a write failed, and `ap discard` removes them.
 #[test]
 fn a_file_stays_pending_deeper_than_the_limit_on_open_files() {
-    let scratch = Scratch::new("deep-open");
+    let scratch = Scratch::new("deep");
     let deep = vec!["d"; 300].join("/");
     let mine = format!("{deep}/mine");
     let yours = scratch.share.join(&mine);

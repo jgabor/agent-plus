@@ -1076,19 +1076,24 @@ mod tests {
         git(&repo, &["commit", "-q", "--allow-empty", "-m", "two"]);
         let new = layer(&root, &repo, PATH);
         home(&root, &old, "new", true);
+        let nested = vec!["d"; 300].join("/");
         // No record names it, so the agent sees the layer's file there.
         let left = (crate::store::home(&root, AGENT).unwrap()).join("tree/upper/git/tools/src/c");
-        fs::create_dir_all(left.join(vec!["d"; 300].join("/"))).unwrap();
+        fs::create_dir_all(left.join(&nested)).unwrap();
+        let quarantine = store::state(&root, AGENT).join("quarantine");
+        fs::create_dir_all(quarantine.join("agent/refs").join(&nested)).unwrap();
 
         settle(&root, AGENT, shown(&new)).unwrap();
 
         assert_eq!(fs::read_to_string(&left).unwrap(), "src/c");
+        assert!(!quarantine.exists());
         fs::remove_dir_all(&scratch).unwrap();
     }
 
-    // From #3570: a server that was killed can leave directories of the
-    // agent's in the home that no record names, deeper than the limit on open
-    // files, where a file of the last layer goes.
+    // From #3570: directories of the agent's can be deeper than the limit on
+    // open files. A server that was killed can leave some in the home that no
+    // record names, where a file of the last layer goes, and a call that was
+    // killed can leave copies of those that held the agent's refs.
     #[test]
     fn a_move_into_the_home_removes_directories_deeper_than_the_limit_on_open_files() {
         let output = Command::new("sh")

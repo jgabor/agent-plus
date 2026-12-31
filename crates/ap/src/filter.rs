@@ -27,7 +27,9 @@
 //! It removes a `CSI ? h` that sets mode 38, because xterm and mintty then draw
 //! text as a Tektronix terminal does, which could hide a question too. It removes
 //! RS, because Tera Term has more ways into that mode, and `ap`'s next sequence
-//! ends it there unless RS and another character came first.
+//! ends it there unless RS and another character came first. It removes SYN,
+//! because rxvt-unicode reads the byte after one in a string on its own, and so
+//! splits a character that this reads whole.
 //! It removes every CSI that ends in `i`, because mlterm and xterm save the
 //! screen to a file for some, and rxvt-unicode sends what follows `CSI 5 i` to a
 //! print command, a question included.
@@ -66,6 +68,7 @@
 
 const ENQ: u8 = 0x05;
 const BEL: u8 = 0x07;
+const SYN: u8 = 0x16;
 const CAN: u8 = 0x18;
 const SUB: u8 = 0x1a;
 const ESC: u8 = 0x1b;
@@ -219,7 +222,7 @@ impl Filter {
     }
 
     fn byte(&mut self, byte: u8, out: &mut Vec<u8>) {
-        if matches!(byte, ENQ | RS) {
+        if matches!(byte, ENQ | SYN | RS) {
             return;
         }
         if self.state == State::RemovingEscape {

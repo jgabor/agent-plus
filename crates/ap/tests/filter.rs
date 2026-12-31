@@ -1139,16 +1139,16 @@ fn rs_is_removed() {
 // spec(Run): SYN (0x16) is removed, because after one in a title, rxvt-unicode reads a single byte, so part of a character there could end the title and start a sequence that this filter would remove.
 #[test]
 fn syn_splits_no_character() {
-    assert_filters(b"a\x16b", b"ab");
-    // U+171D ends in the bytes of an 8-bit ST and an 8-bit OSC.
-    for (start, end) in [("\x1b]0;", "\x07"), ("\u{9d}2;", "\x1b\\"), ("\x1bPq", "\x1b\\")] {
-        let whole = format!("{start}\x16\x16{end}");
-        assert_filters(whole.as_bytes(), format!("{start}{end}").as_bytes());
+    // U+171D ends in the bytes of an 8-bit ST and an 8-bit OSC, which
+    // rxvt-unicode reads as such only when SYN takes the byte before them.
+    for start in ["\x1b]0;", "\u{9d}2;", "\x1b]0;title\x16"] {
+        assert_filters(
+            format!("{start}\x16\u{171d}52;c;aGk=\x07").as_bytes(),
+            format!("{}\u{171d}52;c;aGk=\x07", start.trim_end_matches('\x16')).as_bytes(),
+        );
     }
-    assert_filters(
-        "\x1b]0;\x16\u{171d}52;c;aGk=\x07".as_bytes(),
-        "\x1b]0;\u{171d}52;c;aGk=\x07".as_bytes(),
-    );
+    assert_filters(b"a\x16b", b"ab");
+    assert_filters(b"\x1bPq\x16#0\x1b\\", b"\x1bPq#0\x1b\\");
     // Removing it brings no sequence past the filter.
     assert_filters(b"\x1b\x16]52;c;aGk=\x07", b"");
     assert_filters(b"\xc2\x16\x9d52;c;aGk=\x07", "\u{fffd}".as_bytes());

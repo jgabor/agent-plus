@@ -276,8 +276,8 @@ impl Scratch {
     }
 }
 
-/// The name of each entry of the download cache's directory `dir` that starts
-/// with a dot, as one that isn't finished does.
+/// The name of each entry of `dir` that starts with a dot, as one that isn't
+/// finished does.
 fn unfinished(dir: &Path) -> Vec<String> {
     let mut names: Vec<String> = (fs::read_dir(dir).into_iter().flatten())
         .map(|entry| entry.unwrap().file_name().into_string().unwrap())

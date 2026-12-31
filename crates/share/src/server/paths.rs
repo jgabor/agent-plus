@@ -348,10 +348,13 @@ mod tests {
             seed ^= seed << 17;
             (seed % below as u64) as usize
         };
-        let mut paths = Paths::default();
-        let mut map: BTreeMap<Vec<u8>, usize> = BTreeMap::new();
+        let (mut paths, mut map) = (Paths::default(), BTreeMap::<Vec<u8>, usize>::new());
         let covers = |dir: &[u8], path: &[u8]| path == dir || beneath(path, dir);
         for value in 0..20_000 {
+            // A move can put a tree deeper, so many of them never end.
+            if value % 100 == 0 {
+                (paths, map) = Default::default();
+            }
             let [path, other] = [(); 2].map(|()| {
                 let names = (0..next(5)).map(|_| [&b"a"[..], b"b", b"a-"][next(3)]);
                 names.collect::<Vec<_>>().join(&b'/')

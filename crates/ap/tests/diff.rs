@@ -2782,7 +2782,7 @@ fn a_directory_you_can_t_list_doesn_t_stop_the_diff() {
 /// From #3251: another user can leave a `.gitignore` that you can't read.
 /// Nothing says which files it names, so a change beneath it fails the diff,
 /// and one beside its directory, or to that directory's mode, doesn't.
-// spec(SHARE): If you can't read one that is in no ignored directory, `ap diff` and `ap apply` fail and name it, and that share's changes stay pending, when the agent changed anything in its directory, at any depth and outside `.git`, or removed or replaced that directory or one above it.
+// spec(SHARE): If you can't read a `.gitignore` file that is in no ignored directory, `ap diff` and `ap apply` fail and name it, and that share's changes stay pending, when the agent changed anything in its directory, at any depth and outside `.git`, or removed or replaced that directory or one above it.
 // spec(SHARE): Otherwise, both go on without it, and neither mentions it.
 #[test]
 fn a_gitignore_you_can_t_read_stops_only_a_diff_of_what_is_beneath_it() {
@@ -2830,7 +2830,7 @@ fn a_gitignore_you_can_t_read_stops_only_a_diff_of_what_is_beneath_it() {
 /// can't read stops no diff of only the agent's history. The agent removed
 /// `cache` while it was empty, so its records name nothing beneath it, but
 /// the diff would show what you put there since as deleted.
-// spec(SHARE): If you can't read one that is in no ignored directory, `ap diff` and `ap apply` fail and name it, and that share's changes stay pending, when the agent changed anything in its directory, at any depth and outside `.git`, or removed or replaced that directory or one above it.
+// spec(SHARE): If you can't read a `.gitignore` file that is in no ignored directory, `ap diff` and `ap apply` fail and name it, and that share's changes stay pending, when the agent changed anything in its directory, at any depth and outside `.git`, or removed or replaced that directory or one above it.
 // spec(SHARE): Otherwise, both go on without it, and neither mentions it.
 #[test]
 fn a_gitignore_you_can_t_read_counts_beneath_a_removed_directory_but_not_in_git() {

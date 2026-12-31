@@ -28,6 +28,9 @@ pub struct Gitignore {
     /// directory is its path relative to the root, as bytes, with a trailing
     /// `/`, and the root is empty.
     files: Vec<(Vec<u8>, Vec<Pattern>)>,
+    /// Each `.gitignore` that `load` couldn't read, by its directory, as in
+    /// `files`, and why. What this says of a path beneath one means nothing.
+    pub unread: Vec<(Vec<u8>, io::Error)>,
     /// How many more steps matching may take. A few short patterns can take
     /// longer than anyone waits.
     steps: Cell<u64>,
@@ -58,6 +61,7 @@ impl Gitignore {
     pub fn within(steps: u64) -> Self {
         Gitignore {
             files: Vec::new(),
+            unread: Vec::new(),
             steps: Cell::new(steps),
             #[cfg(test)]
             matched: Cell::default(),
@@ -75,9 +79,8 @@ impl Gitignore {
     /// including a `.gitignore` that is one. In a directory you can't list,
     /// it looks only in the directories at or above one of `changed`, paths
     /// relative to `root`, because someone who can search it can still reach
-    /// what it holds by name. A `.gitignore` you can't read fails this if
-    /// one of `changed` is beneath its directory. Otherwise nothing asks what
-    /// is ignored there, so this doesn't look any deeper.
+    /// what it holds by name. It puts a `.gitignore` you can't read in
+    /// `unread`, and looks no deeper there.
     pub fn load<'a>(
         root: &Path,
         changed: impl Iterator<Item = &'a [u8]> + Clone,
@@ -102,10 +105,6 @@ impl Gitignore {
                 continue;
             };
             let here = Rc::new(fd);
-            let mut below = changed
-                .clone()
-                .filter_map(|path| path.strip_prefix(&dir[..]))
-                .filter(|path| !path.is_empty());
             if crate::add::stat_at(&here, c".gitignore")
                 .is_ok_and(|stat| is_kind(&stat, libc::S_IFREG))
             {
@@ -118,23 +117,21 @@ impl Gitignore {
                 .and_then(|mut file| file.read_to_end(&mut content));
                 match read {
                     Ok(_) => ignore.push(dir.clone(), &content),
-                    Err(error) if below.next().is_some() => {
-                        let mut file = Vec::new();
-                        crate::pending::quote(&mut file, &dir, b".gitignore");
-                        let why = format!(
-                            "can't read {}, which may name files the agent changed: {error}",
-                            String::from_utf8_lossy(&file)
-                        );
-                        return Err(io::Error::new(error.kind(), why));
+                    Err(error) => {
+                        ignore.unread.push((dir, error));
+                        continue;
                     }
-                    Err(_) => continue,
                 }
             }
             let names = if readable {
                 directories(&here)?
             } else {
+                let below = changed
+                    .clone()
+                    .filter_map(|path| path.strip_prefix(&dir[..]));
                 let names: BTreeSet<Vec<u8>> = below
                     .filter_map(|path| path.split(|&b| b == b'/').next())
+                    .filter(|name| !name.is_empty())
                     .map(<[u8]>::to_vec)
                     .collect();
                 names
@@ -735,7 +732,7 @@ mod tests {
     }
 
     #[test]
-    fn skips_unsearchable_directories_and_fails_on_unreadable_gitignore() {
+    fn skips_unsearchable_directories_and_keeps_an_unreadable_gitignore() {
         let mut temp = TempDir::new("unsearchable");
         fs::create_dir_all(temp.root.join("locked/child")).unwrap();
         fs::create_dir_all(temp.root.join("listonly/child")).unwrap();
@@ -752,10 +749,11 @@ mod tests {
             fs::Permissions::from_mode(0o000),
         )
         .unwrap();
-        assert!(Gitignore::load(&temp.root, std::iter::empty()).is_ok());
-        let error = Gitignore::load(&temp.root, changed.into_iter())
-            .err()
-            .unwrap();
+        let ignore = Gitignore::load(&temp.root, changed.into_iter()).unwrap();
+        let [(dir, error)] = &ignore.unread[..] else {
+            panic!("{:?}", ignore.unread);
+        };
+        assert_eq!(dir, b"");
         assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
     }
 }

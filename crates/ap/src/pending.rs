@@ -242,6 +242,35 @@ impl Records {
         (self.bases.keys().chain(self.entries.keys())).map(Vec::as_slice)
     }
 
+    /// Your `.gitignore` files in the share whose root is `root`. This fails
+    /// on one you can't read if the agent changed what it could name: a path
+    /// beneath its directory, or all of it, where the agent removed or
+    /// replaced that directory or one above it. Nothing in the root's `.git`
+    /// is ever ignored.
+    fn gitignore(&self, root: &Path) -> io::Result<Gitignore> {
+        let ignore = Gitignore::load(root, self.touched())?;
+        let gone = |dir: &[u8]| match self.entries.get(dir) {
+            None | Some(Entry::Dir { opaque: false, .. }) => self.deleted.contains(dir),
+            Some(_) => true,
+        };
+        let named = |dir: &[u8]| {
+            parents(dir).any(gone)
+                || (self.touched())
+                    .any(|path| path.len() > dir.len() && path.starts_with(dir) && !in_git(path))
+        };
+        match ignore.unread.iter().find(|(dir, _)| named(dir)) {
+            Some((dir, error)) => {
+                let mut file = Vec::new();
+                quote(&mut file, dir, b".gitignore");
+                Err(io::Error::other(format!(
+                    "can't read {}, which may name files the agent changed: {error}",
+                    String::from_utf8_lossy(&file)
+                )))
+            }
+            None => Ok(ignore),
+        }
+    }
+
     /// What the agent sees at `path`, as the share server shows it.
     fn view(&self, path: &[u8]) -> View<'_> {
         let above = parents(path).fold(Above::Open, |above, dir| self.view_under(above, dir).1);
@@ -1876,9 +1905,7 @@ impl Share<'_> {
         };
         let landed = self.landed()?;
         let ignore = match host.stat(b".")? {
-            Some(metadata) if metadata.is_dir() && !one_file => {
-                Gitignore::load(directory, records.touched())?
-            }
+            Some(metadata) if metadata.is_dir() && !one_file => records.gitignore(directory)?,
             _ => Gitignore::default(),
         };
         // History that can't be read is said once, on the first line.
@@ -2022,7 +2049,7 @@ impl Share<'_> {
         }
         let ignore = match one_file {
             true => Gitignore::default(),
-            false => Gitignore::load(directory, records.touched())?,
+            false => records.gitignore(directory)?,
         };
         let mut applied = Applied {
             text: Vec::new(),
@@ -3118,7 +3145,7 @@ mod tests {
 
         let applies = [".git/out", "link/out", "sub/kept"];
         assert_eq!(synced(root), applies);
-        let ignore = Gitignore::load(root, records.touched()).unwrap();
+        let ignore = records.gitignore(root).unwrap();
         let ignored = |path: &&str| ignore.is_ignored(Path::new(path), false);
         assert!(!applies.iter().any(ignored));
         assert_eq!(files.iter().filter(|path| ignored(path)).count(), 3);

@@ -52,11 +52,6 @@ fn a_port_suffix_limits_a_rule_to_that_port() {
         "kagi.com",
         true,
     );
-    denies(
-        "NETWORK -\nNETWORK +1.2.3.4:22\nNETWORK -1.2.3.4:23\nNETWORK -1.2.3.4:24\n",
-        "1.2.3.4",
-        false,
-    );
 }
 
 // spec(NETWORK): | URL prefix | `+https://github.com/jgabor/agent-plus` | That scheme and exact host, and paths under that prefix |
@@ -115,26 +110,6 @@ fn equally_specific_rules_deny_in_any_order() {
     denies("NETWORK +kagi.com\nNETWORK -kagi.com\n", "kagi.com", true);
 }
 
-// spec(NETWORK): The proxy refuses any other connection whose real destination is a loopback or unspecified address, including IPv4-mapped forms, and an IP rule can't allow one.
-#[test]
-fn loopback_and_unspecified_addresses_are_denied() {
-    for address in ["127.0.0.1", "0.0.0.0", "::1", "::", "::ffff:127.0.0.1"] {
-        denies("NETWORK +\n", address, true);
-    }
-    denies("NETWORK +\n", "1.1.1.1", false);
-}
-
-#[test]
-fn an_ipv6_rule_never_matches_an_ipv4_address() {
-    denies(
-        "NETWORK -\nNETWORK +1.1.1.1\nNETWORK -[::]/0\n",
-        "1.1.1.1",
-        false,
-    );
-    denies("NETWORK +\nNETWORK -[2606:4700::]/64\n", "1.1.1.1", false);
-    denies("NETWORK +\nNETWORK -[2606:4700::]/104\n", "1.1.1.1", false);
-}
-
 #[test]
 fn an_ipv4_mapped_ipv6_rule_splits_the_ipv4_space() {
     // Every IPv6 address and IPv4 0.0.0.0/1 and 128.0.0.0/2 are denied,
@@ -160,20 +135,6 @@ fn an_ipv4_mapped_ipv6_rule_splits_the_ipv4_space() {
         "NETWORK -\nNETWORK +kagi.com\nNETWORK -[::]/0\nNETWORK -[::fffe:0:0]/95\n",
         "kagi.com",
         false,
-    );
-}
-
-#[test]
-fn an_ipv4_mapped_ipv6_rule_matches_its_ipv4_addresses() {
-    denies(
-        "NETWORK -\nNETWORK +[::ffff:10.0.0.0]/104\n",
-        "10.9.0.1",
-        false,
-    );
-    denies(
-        "NETWORK -\nNETWORK +[::ffff:10.0.0.0]/104\n",
-        "11.0.0.1",
-        true,
     );
 }
 

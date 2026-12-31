@@ -119,18 +119,18 @@ impl Network {
         })
     }
 
-    /// Whether these rules deny every request to `host`, by the evaluation
-    /// and the enforcement under NETWORK in SPEC.md. A name resolves only
-    /// when a name rule or the default allows it, and then its real address
-    /// still meets the IP rules, so a name is denied when no address it
-    /// could have passes. A name is in any case, with or without a final
-    /// dot.
+    /// Whether these rules deny every request to the name `host`, by the
+    /// evaluation and the enforcement under NETWORK in SPEC.md. A name
+    /// resolves only when a name rule or the default allows it, and then its
+    /// real address still meets the IP rules, so a name is denied when no
+    /// address it could have passes. A name is in any case, with or without
+    /// a final dot. It is never an address, which only the proxy decides.
     pub fn denies(&self, host: &str) -> bool {
         !self.reaches(&[], host, None)
     }
 
-    /// Whether these rules allow some request to `host`, on the port `only`
-    /// if there is one, as [`Network::denies`] reads them. A host of
+    /// Whether these rules allow some request to the name `host`, on the port
+    /// `only` if there is one, as [`Network::denies`] reads them. A host of
     /// `harness`, the harness's own hosts, is allowed wherever no rule
     /// decides.
     pub fn reaches(&self, harness: &[&str], host: &str, only: Option<u16>) -> bool {
@@ -142,13 +142,6 @@ impl Network {
         let (mut ports, paths) = self.cases();
         ports.extend(only);
         let asked = |port: u16| only.is_none_or(|only| only == port);
-        if let Ok(address) = host.parse::<IpAddr>() {
-            return !refused(address)
-                && ports.iter().any(|&port| {
-                    asked(port)
-                        && self.address_decision(address, port).unwrap_or(default) == Sign::Allow
-                });
-        }
         let mut names = Vec::new();
         for &port in &ports {
             for scheme in [Scheme::Https, Scheme::Http] {

@@ -1,4 +1,5 @@
 use ap::lock::Recorded;
+use std::io::Write;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use super::credentials::{SIGNED_IN, credential_helper, rebuild_hits};
@@ -1027,6 +1028,140 @@ fn an_update_that_fails_keeps_a_lockfile_that_changed_meanwhile() {
     let message = stderr(&output);
     assert!(message.contains("agent notes was built from"), "{message}");
     assert_eq!(fs::read_to_string(&path).unwrap(), newer);
+}
+
+/// Runs `ap` with `command` in `dir`, and calls `meanwhile` while it waits for
+/// your approval, once it has read the lockfile.
+fn ap_while(scratch: &Scratch, dir: &Path, command: &str, meanwhile: impl FnOnce()) -> Output {
+    let grants = fs::read(scratch.approval(dir, &[], "").unwrap()).unwrap();
+    let gate = dir.with_added_extension("gate");
+    common::mkfifo(&gate);
+    let mut ap = scratch.ap_command(dir);
+    ap.args([command, &format!("--approve={}", gate.display())]);
+    ap.stdout(std::process::Stdio::piped());
+    ap.stderr(std::process::Stdio::piped());
+    let mut ap = common::Started(Some(ap.spawn().unwrap()));
+    let opened = common::open_once_read(command, &gate, || ap.exited());
+    if let Some(mut approval) = opened {
+        meanwhile();
+        approval.write_all(&grants).unwrap();
+    }
+    fs::remove_file(&gate).unwrap();
+    ap.output()
+}
+
+// spec(Build): A build that writes the lockfile keeps or drops a line that a session added meanwhile by the same rule.
+// spec(Build): A layer that captures the lockfile, such as one from `ADD .`, holds it as the build leaves it, so the next build with nothing changed builds no layer again.
+#[test]
+fn a_build_keeps_the_model_that_a_session_records_meanwhile() {
+    let scratch = Scratch::new("lock-model-meanwhile");
+    let remote = Remote::new(&scratch, "tools");
+    let source = format!(
+        "SOURCE {} HEAD refs/heads/main {}\n",
+        remote.url,
+        remote.head()
+    );
+    for (name, command, model, kept) in [
+        ("kept", "build", "MODEL opus claude-opus-5-5\n", true),
+        (
+            "renamed",
+            "build",
+            "MODEL sonnet claude-sonnet-5-5\n",
+            false,
+        ),
+        ("updated", "update", "MODEL opus claude-opus-5-5\n", false),
+    ] {
+        let dir = scratch.project(name, &with_repo("MODEL opus\nADD .\n"));
+        scratch.build(&dir, &[]);
+        let path = dir.join("Agentfile.lock");
+        let lock = fs::read_to_string(&path).unwrap();
+        let agentfile = with_repo(&format!("MODEL opus\nADD .\nREPO {}\n", remote.url));
+        scratch.write_agentfile(&dir, &agentfile);
+        let output = ap_while(&scratch, &dir, command, || {
+            fs::write(&path, format!("{lock}{model}")).unwrap();
+        });
+        assert_eq!(output.status.code(), Some(0), "{name}: {}", stderr(&output));
+        let model = if kept { model } else { "" };
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            format!("{lock}{source}{model}"),
+            "{name}"
+        );
+        all_hits(&scratch, &dir);
+    }
+}
+
+// spec(Build): A build or an update that has something to record fails, and leaves the lockfile as it is, when the harness, the OS image, or the sources in it changed since the command read it, unless they are now what the command would write.
+#[test]
+fn a_build_that_finds_other_pins_in_the_lockfile_leaves_them() {
+    let scratch = Scratch::new("lock-pins-meanwhile");
+    let remote = Remote::new(&scratch, "tools");
+    let agentfile = with_repo(&format!("REPO {}\n", remote.url));
+    let pinned = ap::fetch::os("minimal").sha256;
+    let other = common::digest(b"another file");
+    let commit = "0123456789012345678901234567890123456789";
+    let source = format!("SOURCE {} HEAD refs/heads/main {commit}\n", remote.url);
+    type Change<'a> = &'a dyn Fn(&str) -> Option<String>;
+    let changes: [(&str, Change); 6] = [
+        ("os", &|lock| Some(lock.replace(pinned, &other))),
+        ("update", &|lock| Some(lock.replace(pinned, &other))),
+        ("harness", &|lock| Some(lock.replace("2.1.3", "2.1.4"))),
+        ("source", &|lock| Some(format!("{lock}{source}"))),
+        ("conflict", &|lock| Some(format!("<<<<<<< HEAD\n{lock}"))),
+        ("removed", &|_| None),
+    ];
+    for (name, change) in changes {
+        let dir = scratch.project(name, &agentfile);
+        let path = dir.join("Agentfile.lock");
+        let changed = change(&fs::read_to_string(&path).unwrap());
+        let command = if name == "update" { name } else { "build" };
+        let output = ap_while(&scratch, &dir, command, || match &changed {
+            Some(text) => fs::write(&path, text).unwrap(),
+            None => fs::remove_file(&path).unwrap(),
+        });
+        let message = stderr(&output);
+        assert_eq!(output.status.code(), Some(1), "{name}: {message}");
+        let says = match name {
+            "conflict" => "Agentfile.lock:1: unknown lockfile record `<<<<<<<`",
+            _ => "Agentfile.lock: its pins changed while this ran",
+        };
+        assert!(message.contains(says), "{name}: {message}");
+        assert_eq!(fs::read_to_string(&path).ok(), changed, "{name}");
+        assert!(scratch.agents().get(name).unwrap().is_none(), "{name}");
+    }
+
+    // Another build of the same directory records the same pins.
+    let dir = scratch.project("same", &agentfile);
+    let output = ap_while(&scratch, &dir, "build", || {
+        scratch.build(&dir, &[]);
+    });
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(source_lines(&dir).len(), 1);
+}
+
+// spec(Build): Unless it is killed, a build or an update that fails keeps the OS image that the lockfile recorded.
+#[test]
+fn a_build_that_fails_after_it_pins_a_source_keeps_the_pin_but_no_os_image() {
+    let scratch = Scratch::new("lock-source-kept");
+    let remote = Remote::new(&scratch, "tools");
+    let dir = scratch.project("notes", &with_repo(&format!("REPO {}\n", remote.url)));
+    let path = dir.join("Agentfile.lock");
+    let lock = fs::read_to_string(&path).unwrap();
+    let harness = common::locked_harness(&lock);
+    fs::write(&path, format!("LOCK 1\n{harness}\n")).unwrap();
+    let cached = common::cached(&scratch.home, &common::digest(common::HARNESS));
+    fs::write(cached, "another file").unwrap();
+    let output = scratch.ap(&dir, &["build"]);
+    assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
+    let source = format!(
+        "SOURCE {} HEAD refs/heads/main {}",
+        remote.url,
+        remote.head()
+    );
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        format!("LOCK 1\n{harness}\n{source}\n")
+    );
 }
 
 // spec(Build): A build refuses a lockfile that records an OS image older than the oldest one `ap` builds with, and says to run `ap update`.

@@ -529,25 +529,30 @@ directory) and writes an image into the local store.
   than a regular file. Unless it is killed, a build or an update that fails
   keeps the OS image that the lockfile recorded. When something else, such as a
   `git pull`, changes the lockfile after a build or an update wrote it, the
-  build or update leaves that change in place if it fails. Builds reuse locked
+  build or update leaves that change in place if it fails. A build or an update
+  that has something to record fails, and leaves the lockfile as it is, when the
+  harness, the OS image, or the sources in it changed since the command read it,
+  unless they are now what the command would write. Builds reuse locked
   resolutions; `ap update` resolves them again and rebuilds the agent. An
   `AGENT` that names an exact version keeps the digest the lockfile records for
-  it. The `MODEL` line that a session adds (see
-  [MODEL](#model)), such as `MODEL opus claude-opus-5-5`, holds the name that
-  the Agentfile's `MODEL` gives, or `-` for an Agentfile with none, and then the
-  model that the agent's harness reported. A lockfile holds one `MODEL` line at
-  most, and a build records no model. The line is part of the key only of a
-  layer that captures the lockfile, such as one from `ADD .`, so a build after a
-  session adds it builds that layer again, and no other. A build keeps the line
-  while its name is the one that the Agentfile's `MODEL` gives, or `-` for none,
-  and while the lockfile's harness is the one that `AGENT` names, at any
-  version. Otherwise, the build drops the line. `ap update` drops it too, so the
-  next session records the model again. A layer that captures the lockfile, such
-  as one from `ADD .`, holds it as the build leaves it, so the next build with
-  nothing changed builds no layer again. <!-- waived: advice -->Commit the
-  lockfile for reproducible builds. <!-- waived: summary -->Apart from the model
-  that a session records, the lockfile covers what `ap` installs at build time,
-  not what the agent downloads while it runs.
+  it. The `MODEL` line that a session adds (see [MODEL](#model)), such as
+  `MODEL opus claude-opus-5-5`, holds the name that the Agentfile's `MODEL`
+  gives, or `-` for an Agentfile with none, and then the model that the agent's
+  harness reported. A lockfile holds one `MODEL` line at most, and a build
+  records no model. The line is part of the key only of a layer that captures
+  the lockfile, such as one from `ADD .`, so a build after a session adds it
+  builds that layer again, and no other. A build keeps the line while its name
+  is the one that the Agentfile's `MODEL` gives, or `-` for none, and while the
+  lockfile's harness is the one that `AGENT` names, at any version. Otherwise,
+  the build drops the line. A build that writes the lockfile keeps or drops a
+  line that a session added meanwhile by the same rule. `ap update` drops it
+  too, so the next session records the model again. A layer that captures the
+  lockfile, such as one from `ADD .`, holds it as the build leaves it, so the
+  next build with nothing changed builds no layer
+  again. <!-- waived: advice -->Commit the lockfile for reproducible
+  builds. <!-- waived: summary -->Apart from the model that a session records,
+  the lockfile covers what `ap` installs at build time, not what the agent
+  downloads while it runs.
 - **No compiler.** `ap build` never invokes a compiler. An Agentfile with no
   remote source needs nothing beyond the `ap` binary to build (see [Host
   requirements](#host-requirements)).

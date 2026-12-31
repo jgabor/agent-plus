@@ -27,6 +27,8 @@ use std::process::{Command, Output, Stdio};
 use std::thread;
 
 #[cfg(target_os = "linux")]
+use common::linted::HIDDEN;
+#[cfg(target_os = "linux")]
 use common::starts::stopped;
 #[cfg(target_os = "linux")]
 use common::{Started, open_once_read, wait_until};
@@ -2611,6 +2613,69 @@ fn a_build_context_replaced_by_a_link_to_home_shares_nothing() {
     );
     // No other run is recorded, so nothing was shared.
     assert_eq!(counts(), (1, 1));
+}
+
+// spec(Grants): `ap` does the same with any name, path, host, or reason that it shows and that a source, an agent, or a guest chose, with any other text that a source names in a build's warnings and errors, with the reason that it gives a client for a session it refuses to start, and with what the processes behind a run's VM, network, and shares write to standard error.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_run_escapes_the_paths_of_the_agentfile_and_its_directory() {
+    let scratch = Scratch::new("escape-path");
+    let (name, shown) = HIDDEN;
+    let agentfile = format!("{RUNNABLE}SHARE ./app\n");
+    let dir = scratch.root.join(name).join("agent");
+    let shown = format!("{}/{shown}", scratch.root.display());
+    let app = dir.join("app");
+    fs::create_dir_all(&app).unwrap();
+    scratch.build(&format!("{name}/agent"), &agentfile);
+    let run = || scratch.ap(&["run", "agent", "-p", "hi"], &[]);
+    past_checks(&run());
+    let fails = |says: &str| {
+        let output = run();
+        refused(&output, says);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(!stderr.contains(['\x1b', '\u{202e}']), "{stderr:?}");
+    };
+
+    // The share's source can't be opened, can't be approved, and is gone.
+    fs::set_permissions(&app, fs::Permissions::from_mode(0o000)).unwrap();
+    fails(&format!(
+        "`SHARE ./app`: {shown}/agent/app: Permission denied"
+    ));
+    fs::remove_dir(&app).unwrap();
+    let not_utf8 = dir.join(OsStr::from_bytes(b"\xff"));
+    fs::create_dir(&not_utf8).unwrap();
+    std::os::unix::fs::symlink(&not_utf8, &app).unwrap();
+    fails(&format!("{shown}/agent/\u{fffd} isn't UTF-8"));
+    fs::remove_file(&app).unwrap();
+    fails(&format!("`SHARE ./app`: {shown}/agent/"));
+    fs::create_dir(&app).unwrap();
+
+    // The approval is damaged, before a run checks it and before it keeps
+    // what you approved since.
+    let damaged = format!("the approval for {shown}/agent/Agentfile: line 1 isn't its ");
+    let store = scratch.home.join(".local/share/ap");
+    let approvals = ::store::Approvals::new(&store);
+    let wider = "PATH /srv rw\n".parse().unwrap();
+    let subject = ::store::Subject::from(&dir.join("Agentfile"));
+    let shares = ap::approval::Shares::check(&approvals, subject, wider).unwrap();
+    for approval in fs::read_dir(store.join("approvals")).unwrap() {
+        fs::write(approval.unwrap().path(), "NOPE\n").unwrap();
+    }
+    fails(&damaged);
+    let kept = shares.keep(&approvals).unwrap_err();
+    assert!(kept.starts_with(&damaged), "{kept:?}");
+
+    // The directory is somewhere else, and then gone.
+    let moved = scratch.root.join(name).join("moved");
+    fs::rename(&dir, &moved).unwrap();
+    std::os::unix::fs::symlink(&moved, &dir).unwrap();
+    fails(&format!(
+        "the agent was built from {shown}/agent, which is now {shown}/moved. Build it again"
+    ));
+    fs::remove_file(&dir).unwrap();
+    fails(&format!(
+        "the agent was built from {shown}/agent, which can't be found now: "
+    ));
 }
 
 // spec(Paths): A relative path resolves against the directory that contains the Agentfile.

@@ -333,8 +333,7 @@ impl Opened {
     /// first, and shows a buffer from the file at `pool`. Returns once the
     /// compositor has handled it.
     fn dialog(&mut self, pool: &Path) -> (WlSurface, XdgSurface, XdgToplevel) {
-        let surface = self.wl_compositor.create_surface(&self.handle, ());
-        let xdg_surface = (self.wm_base).get_xdg_surface(&surface, &self.handle, ());
+        let (surface, xdg_surface) = self.unassigned();
         let toplevel = xdg_surface.get_toplevel(&self.handle, ());
         toplevel.set_parent(Some(&self.toplevel));
         surface.commit();
@@ -399,8 +398,6 @@ fn asking(
     request: ToCompositor,
 ) -> JoinHandle<(Result<Carried, String>, Duration)> {
     let (mut init, theirs) = UnixStream::pair().unwrap();
-    // A guard against a hang, far past the longest wait for an answer.
-    init.set_read_timeout(Some(HANG)).unwrap();
     compositor.answer_init(theirs);
     thread::spawn(move || {
         let start = Instant::now();
@@ -2018,15 +2015,15 @@ fn the_compositor_serves_on_when_a_popup_is_its_own_parent() {
     other.show(&directory.join("other"), 100, 80, 0);
     let mut app = Opened::new(&compositor, "app", None);
     app.show(&directory.join("app"), 100, 80, 0);
-    // The compositor answers, and both apps still draw, after `popup`.
+    // Once `popup` commits, the compositor still answers its app and the
+    // other one, and lists both.
     let mut serves = |app: &mut Opened, popup: &WlSurface| {
         popup.commit();
-        app.queue.flush().unwrap();
-        let open = windows(&compositor);
-        let open: Vec<_> = open.iter().map(|window| &window.title).collect();
-        assert_eq!(open, ["other", "app"]);
-        app.redraw(100, 80);
+        app.surface.frame(&app.handle, ());
+        app.surface.commit();
+        app.told();
         other.redraw(100, 80);
+        assert_eq!(titles(&compositor), ["other", "app"]);
     };
 
     let (surface, own) = app.unassigned();

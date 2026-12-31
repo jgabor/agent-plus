@@ -3725,6 +3725,77 @@ mod tests {
         std::fs::remove_dir_all(&base).unwrap();
     }
 
+    /// The group that a move of a deep directory records has a whole path for
+    /// each directory beneath it, so it is much longer than what a share keeps
+    /// of them.
+    #[test]
+    fn a_long_group_takes_a_fixed_amount_of_memory_beyond_what_a_share_keeps() {
+        const FIXED: usize = 512 << 10;
+        let (base, _) = directories("group");
+        let start = || {
+            let state = std::fs::File::open(&base).unwrap().into();
+            Cow::state(state, None, Owner::of_server()).unwrap()
+        };
+        // What a server that starts takes beyond what it keeps. Of two, the
+        // second takes that while the first is kept.
+        let starts = |step: &str| {
+            let (_, one) = counting_alloc::peak(start);
+            let (_, two) = counting_alloc::peak(|| [start(), start()]);
+            assert!(2 * one <= two + FIXED, "{step}: {one} bytes, and {two}");
+        };
+        let mut share = start();
+        let top = mkdir(&mut share, ROOT, b"old");
+        let bottom = (0..128).fold(top, |node, _| mkdir(&mut share, node, &[b'd'; 255]));
+        let names = || (0..32).map(|name| CString::new(format!("{name}")).unwrap());
+        for name in names() {
+            mkdir(&mut share, bottom, name.as_bytes());
+        }
+        let records = base.join("records");
+        let before = std::fs::read(&records).unwrap();
+        let (renamed, held) = counting_alloc::peak(|| {
+            let body = [&ROOT.to_le_bytes()[..], b"old\0new\0"].concat();
+            share.rename(ROOT, &body, false)
+        });
+        renamed.unwrap();
+        let after = std::fs::read(&records).unwrap();
+        let group = after.len() - before.len();
+        assert!(group > 6 * FIXED, "the group has {group} bytes");
+        assert!(held <= FIXED, "the rename took {held} bytes");
+        starts("after the rename");
+
+        // The tree lacks what the bottom had, as after a power loss.
+        let path = |top: &[u8]| [top, &[b"/", &[b'd'; 255][..]].concat().repeat(128)].concat();
+        let tree: OwnedFd = std::fs::File::open(base.join("tree")).unwrap().into();
+        let bottom = sys::open_beneath(tree.as_fd(), &c(&path(b"new")), PATH_FLAGS).unwrap();
+        let lose = || {
+            for name in names() {
+                sys::unlinkat(bottom.as_fd(), &name, libc::AT_REMOVEDIR).unwrap();
+            }
+        };
+        lose();
+        let (share, lost) = counting_alloc::peak(start);
+        let (_, kept) = counting_alloc::peak(start);
+        assert!(
+            lost <= kept + FIXED,
+            "{lost} bytes with lost copies, not {kept}"
+        );
+        let gone = share.entries.get(&join(&path(b"new"), b"7"));
+        assert_eq!(gone, Some(&Entry::Deleted));
+
+        // A server that stopped inside the group wrote half of it, and moved
+        // nothing.
+        std::fs::write(&records, &after[..before.len() + group / 2]).unwrap();
+        std::fs::rename(base.join("tree/new"), base.join("tree/old")).unwrap();
+        for name in names() {
+            sys::mkdirat(bottom.as_fd(), &name, DIR_MODE).unwrap();
+        }
+        let share = start();
+        assert_eq!(std::fs::read(&records).unwrap(), before);
+        assert!(share.entries.contains(&join(&path(b"old"), b"7")));
+        assert!(!share.entries.contains(b"new"));
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
     #[test]
     fn a_removal_and_a_rename_compare_only_the_paths_beneath_theirs() {
         let (base, [root, pending]) = directories("compared");

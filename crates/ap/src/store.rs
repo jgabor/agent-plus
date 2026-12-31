@@ -423,7 +423,7 @@ pub struct Store {
 impl Store {
     pub fn new(root: impl AsRef<Path>) -> Self {
         Store {
-            layers: root.as_ref().join("layers"),
+            layers: ::store::kernels(root),
         }
     }
 

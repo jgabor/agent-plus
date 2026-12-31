@@ -22,15 +22,18 @@ pub struct Layers {
     dir: PathBuf,
     /// The uncompressed copies that runs read.
     plain: PathBuf,
+    /// The kernels, from [`kernels`].
+    kernels: PathBuf,
 }
 
 impl Layers {
-    /// The layers under the store root. The kernel store already keeps its
-    /// plain downloads in `layers`, so these have a directory of their own.
+    /// The layers under the store root. They have a directory of their own,
+    /// because the one named `layers` is for [`kernels`].
     pub fn new(root: impl AsRef<Path>) -> Self {
         Layers {
             dir: root.as_ref().join("zstd-layers"),
             plain: root.as_ref().join("plain-layers"),
+            kernels: kernels(root),
         }
     }
 
@@ -204,6 +207,7 @@ impl Layers {
     pub(crate) fn remove_leftovers(&self) -> io::Result<()> {
         remove_unfinished(&self.dir)?;
         remove_unfinished(&self.plain)?;
+        remove_unfinished(&self.kernels)?;
         for name in entries(&self.plain)? {
             if is_digest(&name) && !self.path(&name).try_exists()? {
                 self.remove_copy(&name)?;
@@ -224,6 +228,12 @@ impl Layers {
     pub(crate) fn path(&self, digest: &str) -> PathBuf {
         self.dir.join(digest)
     }
+}
+
+/// Where the store at `root` keeps each kernel that `ap` downloads, as a plain
+/// file.
+pub fn kernels(root: impl AsRef<Path>) -> PathBuf {
+    root.as_ref().join("layers")
 }
 
 /// A layer being written, which [`Layers::writer`] makes.

@@ -256,7 +256,7 @@ pub fn forget(state: &Path, paths: &[&[u8]]) -> io::Result<()> {
     for path in there {
         let path = at(path);
         match fs::symlink_metadata(&path)?.is_dir() {
-            true => fs::remove_dir_all(&path)?,
+            true => store::remove_tree(&path)?,
             false => fs::remove_file(&path)?,
         }
     }

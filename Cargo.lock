@@ -2905,6 +2905,7 @@ dependencies = [
  "git",
  "landlock",
  "libc",
+ "store",
  "unicode-normalization",
  "vmm",
 ]

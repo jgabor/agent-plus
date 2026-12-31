@@ -226,7 +226,7 @@ fn ap_attach_puts_a_terminal_back_and_adds_nothing_to_a_pipe() {
         let back = format!(
             "\x1b\\\x1b[<9999u\x1b[>4m{leaves}\
              \x1b[?1;9;1000;1002;1003;1004;1005;1006;1015;1016;1047;2004l\x1b>\x1b[?25h\
-             \x1b[<9999u\x1b[>4m\x1b7\x1b[?6l\x1b[r\x1b8{homes}\
+             \x1b[<9999u\x1b[>4m\x1b7\x1b[?6l\x1b[?69l\x1b[r\x1b8{homes}\
              \x1b[m\x1b(B\x1b)B\x0f\x1b[?7h\x1b[0 q"
         );
         // `vt100` can panic on the emoji, which moves the cursor only until

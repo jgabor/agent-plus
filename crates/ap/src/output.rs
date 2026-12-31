@@ -38,10 +38,10 @@ pub const PLAIN: &str = "\x1b[0;10m\x1b(B\x0f";
 /// palette (OSC 4), and could make the text one color with what is behind it.
 pub const EXACT_COLORS: &str = "\x1b[38;2;255;255;255;48;2;0;0;0m";
 
-/// Makes the whole screen the scroll region, and turns origin mode off. Each
-/// moves the cursor to the top, so this saves the cursor and restores it. If
-/// origin mode was on, that turns it on again.
-pub const REGION_OFF: &str = "\x1b7\x1b[?6l\x1b[r\x1b8";
+/// Makes the whole screen the scroll region, and turns origin mode and left
+/// and right margins off. Each moves the cursor to the top, so this saves the
+/// cursor and restores it. If origin mode was on, that turns it on again.
+pub const REGION_OFF: &str = "\x1b7\x1b[?6l\x1b[?69l\x1b[r\x1b8";
 
 /// `text`, which `ap` says on standard error after a guest's output, as it
 /// writes it there. On a `terminal`, nothing in that output hides it. A file
@@ -287,7 +287,8 @@ mod tests {
         assert_eq!(after_guest(text, false), text);
         assert_eq!(after_guest(b"", true), b"");
         let colored = |line| format!("\x1b[J\x1b[38;2;255;255;255;48;2;0;0;0m{line}\x1b[0m");
-        let reset = "\x1b\\\x1b[?2026l\x1b7\x1b[?6l\x1b[r\x1b8\x1b[?7h\x1b[0;10m\x1b(B\x0f";
+        let reset =
+            "\x1b\\\x1b[?2026l\x1b7\x1b[?6l\x1b[?69l\x1b[r\x1b8\x1b[?7h\x1b[0;10m\x1b(B\x0f";
         assert_eq!(
             String::from_utf8(after_guest(text, true)).unwrap(),
             format!("{reset}\n{}\n\n{}", colored("one"), colored("two"))

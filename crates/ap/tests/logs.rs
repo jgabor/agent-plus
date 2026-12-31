@@ -265,6 +265,13 @@ fn the_output_s_autowrap_mode_hides_no_decision_on_a_terminal() {
 // spec(ap logs): On a terminal, it first ends and resets what the output left, as `ap run` does before it lists the hosts it blocked (see [Run](#run)).
 #[cfg(target_os = "linux")]
 #[test]
+fn the_output_s_left_and_right_margins_hide_no_decision_on_a_terminal() {
+    hides_no_decision("margins", drawn::TWO_COLUMNS);
+}
+
+// spec(ap logs): On a terminal, it first ends and resets what the output left, as `ap run` does before it lists the hosts it blocked (see [Run](#run)).
+#[cfg(target_os = "linux")]
+#[test]
 fn text_that_the_output_drew_doesn_t_follow_a_decision_on_its_row() {
     let full = "x".repeat(usize::from(SIZE.rows) * usize::from(SIZE.columns));
     hides_no_decision("text", &format!("{full}\x1b[H"));

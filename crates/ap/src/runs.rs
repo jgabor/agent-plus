@@ -3039,7 +3039,7 @@ mod tests {
         execs.show(false, b"\x1b[5G\x1bH\x1b[76G\x1bH\r");
         // A wider terminal has stops in the columns it gains, and a narrower
         // one gets none past its last column.
-        for (columns, tabs, stops_at) in [(100, 12, 88), (40, 1, 4)] {
+        for (columns, tabs, stops_at) in [(100, 13, 88), (40, 1, 4)] {
             execs.resize(Size { columns, ..SIZE }).unwrap();
             let drawn = String::from_utf8(execs.drawn()).unwrap();
             assert_eq!(drawn.contains("\x1b[76G"), columns == 100, "{drawn:?}");
@@ -3097,7 +3097,7 @@ mod tests {
             // What is inserted at the end of a line goes on in the next one,
             // and moves what is there too.
             ("\x1b[2Hsecond\x1b[1;79H\x1b[4habcd", "ef"),
-            ("\x1b[2Hsecond\x1b[1;80H\x1b[4h中", "文"),
+            ("\x1b[2Hsecond\x1b[1;80Hx\x1b[80G\x1b[4h中", "文"),
             // Here the next line is a new one, or the same one.
             ("\x1b[23Habove\x1b[24;79H\x1b[4habcd", "ef"),
             ("\x1b[2;4r\x1b[24Hlast\x1b[24;79H\x1b[4habcd", "ef"),

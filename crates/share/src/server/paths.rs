@@ -133,12 +133,15 @@ impl<T> Paths<T> {
     fn step(&mut self, above: &Place, name: &[u8]) -> Place {
         let next = self.next;
         let at = self.at(above);
-        if at.dir == NONE {
-            at.dir = next;
-            self.next += 1;
-            self.dirs.insert(next, Dir::new(above.clone()));
-        }
-        let dir = self.at(above).dir;
+        let dir = match at.dir {
+            NONE => {
+                at.dir = next;
+                self.next += 1;
+                self.dirs.insert(next, Dir::new(above.clone()));
+                next
+            }
+            dir => dir,
+        };
         let known = (self.dirs.get(&dir)).and_then(|dir| dir.names.get_key_value(name));
         let name = known.map_or_else(|| name.into(), |(name, _)| name.clone());
         let place = Place { dir, name };

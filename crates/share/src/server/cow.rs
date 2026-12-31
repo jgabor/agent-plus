@@ -2863,8 +2863,8 @@ impl Cow {
         self.place_nodes(taken, to);
     }
 
-    /// Gives each node in `taken` its place beneath `to`, or without `to`, no
-    /// path.
+    /// Gives each node in `taken` its place beneath `to`, where there is no
+    /// node, or without `to`, no path.
     fn place_nodes(&mut self, taken: Paths<u64>, to: Option<&[u8]>) {
         let mut place = |node: u64, at| {
             if let Some(found) = self.nodes.get_mut(&node) {

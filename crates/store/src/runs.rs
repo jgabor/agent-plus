@@ -921,6 +921,38 @@ mod tests {
         fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// The directory's own path is the longest that has room where it is, one
+    /// byte longer, or the longest that one call takes. The names beneath it
+    /// have 255 bytes, and you can't write to one.
+    #[test]
+    fn remove_tree_finds_room_for_the_longest_names() {
+        let root = std::env::temp_dir().join(format!("ap-room-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        for len in [PATH_MAX - 1 - FLAT, PATH_MAX - FLAT, PATH_MAX - 1] {
+            let mut above = root.join("tree");
+            while above.as_os_str().len() + "/d/ddd".len() < len {
+                above.push("d");
+            }
+            let dir = above.join("d".repeat(len - above.as_os_str().len() - 1));
+            assert_eq!(dir.as_os_str().len(), len);
+            fs::create_dir_all(&above).unwrap();
+            let names = ["a", "b", "c"].map(|name| name.repeat(255));
+            let made = root.join("made");
+            fs::create_dir_all(made.join(names.join("/"))).unwrap();
+            let read_only = made.join(&names[0]).join(&names[1]);
+            fs::set_permissions(read_only, fs::Permissions::from_mode(0o500)).unwrap();
+            fs::rename(made, &dir).unwrap();
+
+            remove_tree(&dir).unwrap();
+
+            // Nothing else is left, in any directory above it.
+            for above in dir.ancestors().skip(1).take_while(|above| *above != root) {
+                fs::remove_dir(above).unwrap();
+            }
+        }
+        fs::remove_dir(&root).unwrap();
+    }
+
     #[test]
     fn a_record_reads_back_and_a_bad_line_is_damage_or_an_error() {
         let run = read_record("k3x9q2mf", "AGENT notes\nSTARTED 12\n").unwrap();

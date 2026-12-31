@@ -244,9 +244,9 @@ fn tight(budgets: &str) -> String {
 }
 
 /// How long a slow `ap` sleeps. A sleep never ends early, so only the fast runs
-/// it is compared with can change a result, and at least 3 of 15 have to take
-/// about this long. The slowest of 56,541 runs of a program that does nothing
-/// took 104 ms, on a machine with a load of three times its processors.
+/// it is compared with can change a result, and at least 8 of a bench's have to
+/// take about this long. The slowest of 56,541 runs of a program that does
+/// nothing took 104 ms, on a machine with a load of three times its processors.
 const SLEEP_MS: u32 = 500;
 
 /// `ap`, which sleeps at `at`.
@@ -888,6 +888,22 @@ fn a_planted_idle_regression_fails() {
     );
 }
 
+/// Memory stands in for time, which the bench compares in the same way, because
+/// a busy machine doesn't change it.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_improvement_past_the_band_passes() {
+    let repo = idle_repo("idle-smaller", &larger_hold(64));
+    repo.plant(IDLES);
+    let output = repo.bench();
+    assert_passes(&output);
+    assert!(
+        stdout(&output).contains("pass idle_mib "),
+        "{}",
+        stdout(&output)
+    );
+}
+
 /// The memory is counted where it is held, and only while it is: a block the
 /// process under `ap run` holds counts, at its size.
 #[cfg(target_os = "linux")]
@@ -987,14 +1003,6 @@ fn a_planted_sleep_fails() {
         stderr(&output)
     );
     assert!(!repo.result_exists());
-}
-
-#[cfg(target_os = "linux")]
-#[test]
-fn a_faster_build_passes() {
-    let repo = Repo::with("faster", &tight(BUDGETS), &slow(FAST, "// before"), &[]);
-    repo.plant(FAST);
-    assert_passes(&repo.bench());
 }
 
 #[cfg(target_os = "linux")]

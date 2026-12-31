@@ -3,9 +3,10 @@
 //! The guest chooses every byte, so this reads them the way a terminal does:
 //! in UTF-8, with 7-bit and 8-bit introducers, and with control characters
 //! allowed inside a sequence. It removes clipboard access (OSC 52 and 5522,
-//! and the clipboard keys of iTerm2's OSC 1337), the title reports (CSI 20 t
-//! and CSI 21 t), DECRQSS, and kitty's color control (OSC 21), whose replies
-//! can echo what the guest sent. It also removes every DCS whose final byte is
+//! the clipboard keys of iTerm2's OSC 1337, and mintty's OSC 7721, which copies
+//! the title that the guest set), the title reports (CSI 20 t and CSI 21 t),
+//! DECRQSS, and kitty's color control (OSC 21), whose replies can echo what the
+//! guest sent. It also removes every DCS whose final byte is
 //! `@`, which kitty reads as its own commands, such as remote control, and the
 //! Linux console's palette sequences (`ESC ] P` and `ESC ] R`), which could
 //! hide a question of `ap`'s.
@@ -617,7 +618,11 @@ const ITERM2_IMAGE_KEY: &[u8] = b"File=";
 fn is_removed(held: &[u8]) -> bool {
     let mut digits = held.iter().filter(|byte| byte.is_ascii_digit());
     let padded = digits.next() == Some(&b'0') && digits.next().is_some();
-    padded || matches!(code(held), 20 | 21 | 52 | 720 | 721 | 5379..=5383 | 5522)
+    padded
+        || matches!(
+            code(held),
+            20 | 21 | 52 | 720 | 721 | 5379..=5383 | 5522 | 7721
+        )
 }
 
 /// Whether a whole query is held, but for its end. Every one ends in `?` but

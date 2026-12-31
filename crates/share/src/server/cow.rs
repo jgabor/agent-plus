@@ -755,6 +755,9 @@ impl<'a> Added<'a> {
     }
 
     fn flush(&mut self) -> io::Result<()> {
+        if self.text.is_empty() {
+            return Ok(());
+        }
         // The file is open to append, so this lands at its end.
         let len = sys::pwrite(self.records, &self.text, 0)?;
         if len != self.text.len() {
@@ -1396,59 +1399,60 @@ fn prune(
         mode: DIR_MODE,
         opaque: false,
     };
-    // Where the tree has no directory. All beneath it comes next, and is lost
-    // already.
-    let mut without: Option<Vec<u8>> = None;
+    // A lost path, and a directory that is another kind of file in the tree.
+    // All beneath one comes right after it.
+    let (mut gone, mut replaced) = (None::<Vec<u8>>, None::<Vec<u8>>);
+    let within = |path: &[u8], above: &Option<Vec<u8>>| {
+        (above.as_ref()).is_some_and(|above| beneath(path, above))
+    };
     for (path, entry) in std::iter::once((Vec::new(), &root)).chain(entries.beneath(b"")) {
-        if *entry == Entry::Deleted || matches!(&without, Some(above) if beneath(&path, above)) {
+        if *entry == Entry::Deleted || within(&path, &gone) {
             continue;
         }
         let above = split(&path).0;
-        if !above.is_empty() && !matches!(entries.get(above), Some(Entry::Dir { .. })) {
+        let listed = above.is_empty() || matches!(entries.get(above), Some(Entry::Dir { .. }));
+        if !listed || within(&path, &replaced) {
             lost(&path, entry)?;
-            without = Some(path);
+            gone = Some(path);
             continue;
         }
         if !matches!(entry, Entry::Dir { .. }) {
             continue;
         }
         let dir = match sys::open_beneath(tree, &c(&path), libc::O_PATH | libc::O_DIRECTORY) {
-            Ok(dir) => Some(dir),
-            // The host put another kind of file there.
-            Err(error) if error.raw_os_error() == Some(libc::ENOTDIR) => None,
+            Ok(dir) => dir,
+            Err(error) if error.raw_os_error() == Some(libc::ENOTDIR) => {
+                replaced = Some(path);
+                continue;
+            }
             // The directory above it lacked it.
             Err(error) if error.raw_os_error() == Some(libc::ENOENT) && !path.is_empty() => {
-                without = Some(path);
+                gone = Some(path);
                 continue;
             }
             Err(error) => return Err(error),
         };
         let mut there = BTreeSet::new();
-        if let Some(dir) = &dir {
-            for (name, _, _) in names(dir.as_fd()).map_err(io::Error::from_raw_os_error)? {
-                let at = join(&path, &name);
-                if !ours(&at) {
-                    continue;
+        for (name, _, _) in names(dir.as_fd()).map_err(io::Error::from_raw_os_error)? {
+            let at = join(&path, &name);
+            if !ours(&at) {
+                continue;
+            }
+            if !matches!(entries.get(&at), Some(Entry::Deleted) | None) {
+                there.insert(name);
+                continue;
+            }
+            match sys::unlinkat(dir.as_fd(), &c(&name), 0) {
+                Err(error) if error.raw_os_error() == Some(libc::EISDIR) => {
+                    remove_tree(dir.as_fd(), &c(&name))?;
                 }
-                if !matches!(entries.get(&at), Some(Entry::Deleted) | None) {
-                    there.insert(name);
-                    continue;
-                }
-                match sys::unlinkat(dir.as_fd(), &c(&name), 0) {
-                    Err(error) if error.raw_os_error() == Some(libc::EISDIR) => {
-                        remove_tree(dir.as_fd(), &c(&name))?;
-                    }
-                    removed => removed?,
-                }
+                removed => removed?,
             }
         }
         for (name, entry) in entries.within(&path) {
             if *entry != Entry::Deleted && !there.contains(name) {
                 lost(&join(&path, name), entry)?;
             }
-        }
-        if dir.is_none() {
-            without = Some(path);
         }
     }
     Ok(())
@@ -3194,7 +3198,7 @@ impl Cow {
         self.record_moved(&into)?;
         if !together {
             // The other store holds it no more.
-            self.record_all(&from, left.into_iter())?;
+            self.record(&from, left.join(&b'\n'))?;
             self.removed.insert(&from, false);
             step();
         }
@@ -3896,12 +3900,9 @@ mod tests {
         let path = |top: &[u8]| [top, &[b"/", &[b'd'; 255][..]].concat().repeat(128)].concat();
         let tree: OwnedFd = std::fs::File::open(base.join("tree")).unwrap().into();
         let bottom = sys::open_beneath(tree.as_fd(), &c(&path(b"new")), PATH_FLAGS).unwrap();
-        let lose = || {
-            for name in names() {
-                sys::unlinkat(bottom.as_fd(), &name, libc::AT_REMOVEDIR).unwrap();
-            }
-        };
-        lose();
+        for name in names() {
+            sys::unlinkat(bottom.as_fd(), &name, libc::AT_REMOVEDIR).unwrap();
+        }
         let (share, lost) = counting_alloc::peak(start);
         let (_, kept) = counting_alloc::peak(start);
         assert!(

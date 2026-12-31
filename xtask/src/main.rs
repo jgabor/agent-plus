@@ -65,7 +65,9 @@ commands:
   journey [<step>] run the journey against a release build, or one step
                    and the steps it needs
   bench            compare the budgets with the base build
-  dist [<tag>]     build the release archive, and check that it is the tag's
+  dist [<tag> [<sha256 file>]]
+                   build the release archive, and check that it is the tag's.
+                   The file is the other host's, for the installer
   notices [<directory> <package> [<cargo argument>...]]
                    print the license texts of what is in the compositor, or in
                    a package of the workspace in another directory
@@ -152,9 +154,12 @@ fn run(args: &[&str]) -> Result<Verdict, Problem> {
         ["journey", step] => journey::run(Some(step)),
         ["journey", ..] => Err(Problem(format!("`journey` takes `[<step>]`\n\n{USAGE}"))),
         ["bench"] => bench::run(),
-        ["dist"] => dist::run(None),
-        ["dist", tag] => dist::run(Some(tag)),
-        ["dist", ..] => Err(Problem(format!("`dist` takes `[<tag>]`\n\n{USAGE}"))),
+        ["dist"] => dist::run(None, None),
+        ["dist", tag] => dist::run(Some(tag), None),
+        ["dist", tag, sums] => dist::run(Some(tag), Some(Path::new(sums))),
+        ["dist", ..] => Err(Problem(format!(
+            "`dist` takes `[<tag> [<sha256 file>]]`\n\n{USAGE}"
+        ))),
         ["notices"] => dist::run_notices(Path::new(""), "compositor", &[]),
         ["notices", source, package, features @ ..] => {
             dist::run_notices(Path::new(source), package, features)

@@ -121,10 +121,11 @@ impl Gitignore {
                     Err(error) if below.next().is_some() => {
                         let mut file = Vec::new();
                         crate::pending::quote(&mut file, &dir, b".gitignore");
-                        return Err(io::Error::other(format!(
+                        let why = format!(
                             "can't read {}, which may name files the agent changed: {error}",
                             String::from_utf8_lossy(&file)
-                        )));
+                        );
+                        return Err(io::Error::new(error.kind(), why));
                     }
                     Err(_) => continue,
                 }
@@ -751,7 +752,8 @@ mod tests {
             fs::Permissions::from_mode(0o000),
         )
         .unwrap();
-        let error = Gitignore::load(&temp.root, std::iter::empty())
+        assert!(Gitignore::load(&temp.root, std::iter::empty()).is_ok());
+        let error = Gitignore::load(&temp.root, changed.into_iter())
             .err()
             .unwrap();
         assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);

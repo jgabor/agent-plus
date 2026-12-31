@@ -2075,14 +2075,16 @@ impl Cow {
         Ok(())
     }
 
-    /// Records `lines`, what a move changes, before the move: as one group
-    /// in the store that holds `path`, after a `MOVE` record of the copy
-    /// with inode `ino` moving to `path` in the tree. Returns how long the
-    /// records were before, for [`Cow::take_back`].
+    /// Records a move before it is made: as one group in the store that holds
+    /// `path`, a `MOVE` record of the copy with inode `ino` moving to `path` in
+    /// the tree, the `BASE` record of each path in `unbased`, and `lines`, what
+    /// the move changes. Returns how long the records were before, for
+    /// [`Cow::take_back`].
     fn record_move(
         &self,
         path: &[u8],
         ino: u64,
+        unbased: impl Iterator<Item = Vec<u8>> + Clone,
         lines: impl Iterator<Item = Vec<u8>> + Clone,
     ) -> Result<u64, i32> {
         let before = self.store(path).recorded.get();
@@ -2090,8 +2092,10 @@ impl Cow {
         quote(&mut head, path);
         // Counted on a pass of their own, because together they can be far
         // larger than what the share keeps.
-        head.extend(format!(" {ino} {}", lines.clone().count()).bytes());
-        self.record_all(path, std::iter::once(head).chain(lines))?;
+        let count = unbased.clone().count() + lines.clone().count();
+        head.extend(format!(" {ino} {count}").bytes());
+        let bases = unbased.map(|path| self.base_record(&path));
+        self.record_all(path, std::iter::once(head).chain(bases).chain(lines))?;
         step();
         Ok(before)
     }
@@ -2187,31 +2191,28 @@ impl Cow {
     /// Records your file at `path` as it is before the agent's first change
     /// there. `stat` is your file's, if the caller has it.
     fn base(&mut self, path: &[u8], stat: Option<&libc::stat>) -> Result<(), i32> {
-        if let Some(line) = self.base_record(path, stat) {
+        if self.lacks_base(path) {
+            let line = match stat {
+                Some(_) => base_line(path, stat),
+                None => self.base_record(path),
+            };
             self.record(path, line)?;
             self.based.insert(path, ());
         }
         Ok(())
     }
 
-    /// The `BASE` record of your file at `path`, which [`Cow::base`] makes,
-    /// unless the path has one, or the share keeps state.
-    fn base_record(&self, path: &[u8], stat: Option<&libc::stat>) -> Option<Vec<u8>> {
-        if self.kept() || self.based.contains(path) {
-            return None;
-        }
-        let found;
-        let stat = match stat {
-            Some(stat) => Some(stat),
-            None => {
-                found = self
-                    .open_lower(path, PATH_FLAGS)
-                    .ok()
-                    .and_then(|fd| sys::fstat(fd.as_fd()).ok());
-                found.as_ref()
-            }
-        };
-        Some(base_line(path, stat))
+    /// Whether `path` still needs a `BASE` record. One in a share of kept
+    /// state never does.
+    fn lacks_base(&self, path: &[u8]) -> bool {
+        !self.kept() && !self.based.contains(path)
+    }
+
+    /// The `BASE` record of your file at `path` as it is now.
+    fn base_record(&self, path: &[u8]) -> Vec<u8> {
+        let lower = self.open_lower(path, PATH_FLAGS).ok();
+        let stat = lower.and_then(|fd| sys::fstat(fd.as_fd()).ok());
+        base_line(path, stat.as_ref())
     }
 
     /// Makes `path`'s directory in the tree.
@@ -3151,10 +3152,9 @@ impl Cow {
         if let Entry::Dir { opaque, .. } = &mut entry {
             *opaque = self.open_lower(&into, PATH_FLAGS).is_ok();
         }
-        let bases = self.moving(&from).filter_map(|(path, _)| {
-            let path = [&into[..], &path[from.len()..]].concat();
-            self.base_record(&path, None)
-        });
+        let unbased = (self.moving(&from))
+            .map(|(path, _)| [&into[..], &path[from.len()..]].concat())
+            .filter(|path| self.lacks_base(path));
         // Read in order, the records drop what was there first.
         let dropped = (target.is_some() || self.entries.beneath(&into).next().is_some())
             .then(|| line(&into, &Entry::Deleted));
@@ -3164,10 +3164,10 @@ impl Cow {
             left.push(line(&from, &WHITEOUT));
         }
         let together = self.together(&from, &into);
-        let lines = (bases.chain(dropped))
+        let lines = (dropped.into_iter())
             .chain(self.moved_lines(&from, &into, &entry))
             .chain(left.iter().filter(|_| together).cloned());
-        let recorded = self.record_move(&into, self.inode_upper(&from)?, lines)?;
+        let recorded = self.record_move(&into, self.inode_upper(&from)?, unbased, lines)?;
         // A directory there is empty, as the guest sees it, so it is empty in
         // the tree, and the rename replaces it, or fails and leaves it.
         let renamed = self.sync_move(&from, &into).and_then(|()| {
@@ -3233,7 +3233,9 @@ impl Cow {
             let lines = group.iter().flat_map(|(at, to, entry)| {
                 std::iter::once(line(to, &Entry::Deleted)).chain(self.moved_lines(at, to, entry))
             });
-            match (self.inode_upper(at)).and_then(|ino| self.record_move(to, ino, lines)) {
+            match (self.inode_upper(at))
+                .and_then(|ino| self.record_move(to, ino, std::iter::empty(), lines))
+            {
                 Ok(len) => recorded.push((to, len)),
                 Err(error) => {
                     for (to, len) in recorded {

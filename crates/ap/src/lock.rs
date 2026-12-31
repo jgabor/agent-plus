@@ -382,36 +382,29 @@ impl Image {
         Image {
             layer,
             version: fetch::os_version(layer.name()).to_string(),
-            sha256: PerArch::new(|arch| {
-                fetch::os_on(arch, layer.name()).map(|pin| pin.sha256.to_string())
-            }),
+            sha256: PerArch::new(|arch| Some(fetch::os_on(arch, layer.name()).sha256.to_string())),
         }
     }
 
-    /// This layer, with each digest it lacks that this `ap` pins for its
-    /// version, unless it has a digest that isn't the one `ap` pins.
+    /// This layer, with the digest it lacks for an architecture when it is the
+    /// one that this `ap` pins: at its version, with no digest that differs.
     fn completed(&self) -> Image {
         let pinned = Image::pinned(self.layer);
         let differs = |arch| {
-            let (locked, pinned) = (self.sha256.get(arch), pinned.sha256.get(arch));
-            locked.is_some() && pinned.is_some() && locked != pinned
+            let locked = self.sha256.get(arch);
+            locked.is_some() && locked != pinned.sha256.get(arch)
         };
-        if self.version != pinned.version || Arch::ALL.into_iter().any(differs) {
-            return self.clone();
-        }
-        Image {
-            sha256: PerArch::new(|arch| {
-                (self.sha256.get(arch).as_ref())
-                    .or(pinned.sha256.get(arch).as_ref())
-                    .cloned()
-            }),
-            ..pinned
+        match self.version != pinned.version || Arch::ALL.into_iter().any(differs) {
+            true => self.clone(),
+            false => pinned,
         }
     }
 
-    /// The digest of the layer for a guest on this host, if it has one.
-    pub fn own(&self) -> Option<&str> {
-        self.sha256.get(Arch::HOST).as_deref()
+    /// The digest of the layer for a guest on this host, which a layer that
+    /// isn't [`Image::unsupported`] there has.
+    pub fn own(&self) -> &str {
+        let own = self.sha256.get(Arch::HOST).as_deref();
+        own.expect("the build stops at a layer with no digest")
     }
 
     /// Where the layer is published for a guest of `arch`. Each version has a
@@ -424,7 +417,7 @@ impl Image {
             Arch::X86_64 => "",
             Arch::Arm64 => "arm64-",
         };
-        let pin = fetch::os_on(Arch::X86_64, name).expect("each layer is built for x86_64");
+        let pin = fetch::os_on(Arch::X86_64, name);
         pin.url.replacen(
             &format!("/os-{name}-{}/", fetch::os_version(name)),
             &format!("/os-{name}-{arch}{}/", self.version),
@@ -434,14 +427,14 @@ impl Image {
 
     /// Why a build for a guest of `arch` needs `ap update` to lock another
     /// image: this layer is older than [`OsLayer::oldest`], or it has no
-    /// digest for `arch`, and `ap` pins one that does. A version that isn't
-    /// `<Debian release>-ap.<n>` counts as older.
+    /// digest for `arch`. A version that isn't `<Debian release>-ap.<n>` counts
+    /// as older.
     pub fn unsupported(&self, arch: Arch) -> Option<String> {
         let (name, version) = (self.layer.name(), &self.version);
         let oldest = self.layer.oldest();
         let why = if release(version) < release(oldest) {
             format!("is older than {oldest}, the oldest image `ap` builds with")
-        } else if self.sha256.get(arch).is_none() && fetch::os_on(arch, name).is_some() {
+        } else if self.sha256.get(arch).is_none() {
             format!("has no digest for {}", arch.name())
         } else {
             return None;

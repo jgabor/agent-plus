@@ -79,30 +79,28 @@ pub fn kernel() -> Pin<'static> {
 }
 
 /// The OS layer named `name` in `guest/os/pin.toml`, for a guest of this
-/// host's architecture, which has to be one the layer is built for.
+/// host's architecture.
 pub fn os(name: &str) -> Pin<'static> {
     os_on(Arch::HOST, name)
-        .unwrap_or_else(|| panic!("`OS {name}` isn't built for {}", Arch::HOST.name()))
 }
 
 /// The OS layer named `name` in `guest/os/pin.toml`, for a guest of the
-/// architecture `arch`, or `None` when it isn't built for that one yet. The
-/// layer is at the top level for `minimal`, and in the table of its name for
-/// each layer above it, with `_arm64` after the name for an arm64 guest.
-pub fn os_on(arch: Arch, name: &str) -> Option<Pin<'static>> {
+/// architecture `arch`: at the top level for `minimal`, and in the table of
+/// its name for each layer above it, with `_arm64` after the name for an arm64
+/// guest.
+pub fn os_on(arch: Arch, name: &str) -> Pin<'static> {
     let table = match arch {
         Arch::X86_64 => os_table(name).map(str::to_owned),
         Arch::Arm64 => Some(format!("{name}_arm64")),
     };
-    let value = |key| find(OS_PIN, table.as_deref(), key);
-    Some(Pin {
-        url: value("url")?,
-        sha256: value("sha256")?,
-    })
+    Pin {
+        url: value_in(OS_PIN, table.as_deref(), "url"),
+        sha256: value_in(OS_PIN, table.as_deref(), "sha256"),
+    }
 }
 
 /// The version of the OS layer named `name` in `guest/os/pin.toml`, which is
-/// the same for each architecture that the layer is built for.
+/// the same for each architecture.
 pub fn os_version(name: &str) -> &'static str {
     value_in(OS_PIN, os_table(name), "version")
 }
@@ -590,11 +588,11 @@ mod tests {
     /// Each layer has a release of its own for arm64, with the version that
     /// x86_64's has, because one line of a lockfile names the version for both.
     #[test]
-    fn an_arm64_guest_gets_each_layer_that_is_built_for_it() {
+    fn an_arm64_guest_gets_each_layer_from_its_own_release() {
         for name in ["minimal", "standard", "desktop", "compositor"] {
-            let x86_64 = os_on(Arch::X86_64, name).unwrap();
+            let x86_64 = os_on(Arch::X86_64, name);
             let table = format!("{name}_arm64");
-            let arm64 = os_on(Arch::Arm64, name).expect(name);
+            let arm64 = os_on(Arch::Arm64, name);
             let version = os_version(name);
             assert_eq!(find(OS_PIN, Some(&table), "version"), Some(version));
             assert_eq!(

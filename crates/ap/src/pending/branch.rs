@@ -757,7 +757,7 @@ impl Quarantine {
     }
 
     fn remove(&self) -> io::Result<()> {
-        match fs::remove_dir_all(&self.0) {
+        match store::remove_tree(&self.0) {
             Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
             _ => Ok(()),
         }

@@ -8,12 +8,19 @@
 
 use std::cell::Cell;
 use std::collections::BTreeSet;
-use std::fs::{self, File};
-use std::io;
-#[cfg(target_os = "linux")]
-use std::os::unix::fs::OpenOptionsExt;
-use std::path::{Component, Path, PathBuf};
+use std::ffi::{CStr, CString};
+use std::fs::File;
+use std::io::{self, Read};
+use std::os::fd::{AsRawFd, FromRawFd};
+use std::path::{Component, Path};
 use std::rc::Rc;
+
+/// Flag that opens a directory to traverse or stat its entries without
+/// requiring read permission (`O_PATH` on Linux, `O_SEARCH` on macOS).
+#[cfg(target_os = "linux")]
+const DIR_SEARCH: libc::c_int = libc::O_PATH;
+#[cfg(target_os = "macos")]
+const DIR_SEARCH: libc::c_int = libc::O_SEARCH;
 
 /// The `.gitignore` files under one directory.
 pub struct Gitignore {
@@ -74,41 +81,87 @@ impl Gitignore {
         changed: impl Iterator<Item = &'a [u8]> + Clone,
     ) -> io::Result<Self> {
         let mut ignore = Gitignore::default();
-        // The directories still to read, each with where it is and the open
-        // directory that this may go through. It is a list, because yours can
-        // be deeper than the stack is.
-        let mut left = vec![(root.to_owned(), None, Vec::new())];
-        while let Some((here, held, dir)) = left.pop() {
-            let (here, held) = within_reach(here, held);
-            let file = here.join(".gitignore");
-            if fs::symlink_metadata(&file).is_ok_and(|m| m.is_file()) {
-                ignore.push(dir.clone(), &fs::read(&file)?);
-            }
-            let names = match directories(&here) {
-                Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
-                    let below = changed
-                        .clone()
-                        .filter_map(|path| path.strip_prefix(&dir[..]));
-                    let mut names: BTreeSet<Vec<u8>> = below
-                        .filter_map(|path| path.split(|&b| b == b'/').next())
-                        .filter(|name| !name.is_empty())
-                        .map(<[u8]>::to_vec)
-                        .collect();
-                    names.retain(|name| {
-                        fs::symlink_metadata(here.join(bytes_to_path(name)))
-                            .is_ok_and(|m| m.is_dir())
-                    });
-                    names
-                }
-                names => names?,
+        // The directories still to read: the open anchor directory (`None`
+        // for `AT_FDCWD` at `root`), the path relative to that anchor, and
+        // the path relative to `root`. It is a list, because yours can be
+        // deeper than the stack is.
+        let mut left = vec![(
+            None::<Rc<File>>,
+            root.as_os_str().as_encoded_bytes().to_vec(),
+            Vec::new(),
+        )];
+        while let Some((anchor, rel, dir)) = left.pop() {
+            let name = c_path(&rel)?;
+            let (base, extra) = match &anchor {
+                Some(anchor) => (anchor.as_raw_fd(), libc::O_NOFOLLOW),
+                None => (libc::AT_FDCWD, 0),
             };
+            let Some((fd, readable)) = open_dir(base, &name, extra)? else {
+                continue;
+            };
+            let here = Rc::new(fd);
+            if crate::add::stat_at(&here, c".gitignore")
+                .is_ok_and(|stat| is_kind(&stat, libc::S_IFREG))
+            {
+                let mut file = open_at(
+                    here.as_raw_fd(),
+                    c".gitignore",
+                    libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY,
+                )?;
+                let mut content = Vec::new();
+                file.read_to_end(&mut content)?;
+                ignore.push(dir.clone(), &content);
+            }
+            let names = if readable {
+                directories(&here)?
+            } else {
+                let below = changed
+                    .clone()
+                    .filter_map(|path| path.strip_prefix(&dir[..]));
+                let names: BTreeSet<Vec<u8>> = below
+                    .filter_map(|path| path.split(|&b| b == b'/').next())
+                    .filter(|name| !name.is_empty())
+                    .map(<[u8]>::to_vec)
+                    .collect();
+                names
+                    .into_iter()
+                    .filter(|name| {
+                        CString::new(name.as_slice()).is_ok_and(|name| {
+                            crate::add::stat_at(&here, &name)
+                                .is_ok_and(|stat| is_kind(&stat, libc::S_IFDIR))
+                        })
+                    })
+                    .collect()
+            };
+            let mut children = Vec::new();
             for name in names {
                 let mut sub = dir.clone();
                 sub.extend_from_slice(&name);
                 if name != b".git" && !ignore.matches(&sub, true) {
                     sub.push(b'/');
-                    left.push((here.join(bytes_to_path(&name)), held.clone(), sub));
+                    children.push((name, sub));
                 }
+            }
+            // Reuse `anchor` while every child's `rel/name` plus its NUL still
+            // fits in `PATH_MAX`; otherwise anchor all children at `here` so
+            // every `openat` path fits regardless of name byte length (e.g.
+            // 255-character multibyte APFS names on macOS) and `here` is not
+            // pinned open by a single long sibling.
+            let reuse = anchor.as_ref().filter(|_| {
+                children
+                    .iter()
+                    .all(|(name, _)| rel.len() + 1 + name.len() < libc::PATH_MAX as usize)
+            });
+            for (name, sub) in children {
+                let next = match reuse {
+                    Some(anchor) => {
+                        let mut child_rel = rel.clone();
+                        crate::pending::join(&mut child_rel, &name);
+                        (Some(Rc::clone(anchor)), child_rel, sub)
+                    }
+                    None => (Some(Rc::clone(&here)), name, sub),
+                };
+                left.push(next);
             }
         }
         Ok(ignore)
@@ -467,40 +520,61 @@ fn class(name: &[u8], c: u8) -> Option<bool> {
     })
 }
 
-/// A path to the directory at `here` that leaves room for any name in it,
-/// because a path as long as `PATH_MAX` can't be opened. Past half of that, it
-/// goes through the open directory returned, and so does each path made from
-/// it, so that one must stay open. `held` is the one that `here` goes through.
-fn within_reach(here: PathBuf, held: Option<Rc<File>>) -> (PathBuf, Option<Rc<File>>) {
-    #[cfg(target_os = "linux")]
-    if here.as_os_str().len() > libc::PATH_MAX as usize / 2 {
-        // You may be able to search it and not list it.
-        let flags = libc::O_PATH | libc::O_DIRECTORY | libc::O_NOFOLLOW;
-        let opened = File::options().read(true).custom_flags(flags).open(&here);
-        // Where this fails, so does what reads the directory, and says why.
-        if let Ok(dir) = opened {
-            return (crate::runs::short_path(&dir, ""), Some(Rc::new(dir)));
+fn is_kind(stat: &libc::stat, kind: libc::mode_t) -> bool {
+    stat.st_mode & libc::S_IFMT == kind
+}
+
+fn c_path(bytes: &[u8]) -> io::Result<CString> {
+    CString::new(bytes).map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "path has NUL"))
+}
+
+/// Opens the directory `name` relative to `base`, returning it and whether it
+/// can be listed, or `None` if opening it with `DIR_SEARCH` also fails with
+/// `PermissionDenied`.
+fn open_dir(
+    base: libc::c_int,
+    name: &CStr,
+    extra: libc::c_int,
+) -> io::Result<Option<(File, bool)>> {
+    let common = extra | libc::O_DIRECTORY;
+    match open_at(base, name, libc::O_RDONLY | common) {
+        Ok(dir) => Ok(Some((dir, true))),
+        Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
+            match open_at(base, name, DIR_SEARCH | common) {
+                Ok(dir) => Ok(Some((dir, false))),
+                Err(error) if error.kind() == io::ErrorKind::PermissionDenied => Ok(None),
+                Err(error) => Err(error),
+            }
         }
+        Err(error) => Err(error),
     }
-    (here, held)
+}
+
+fn open_at(base: libc::c_int, name: &CStr, flags: libc::c_int) -> io::Result<File> {
+    // SAFETY: `base` is either `AT_FDCWD` or an open directory descriptor,
+    // and `name` is a NUL-terminated C string that outlives the call.
+    let fd = unsafe { libc::openat(base, name.as_ptr(), flags | libc::O_CLOEXEC) };
+    if fd < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: `openat` returned a new descriptor that nothing else owns.
+    Ok(unsafe { File::from_raw_fd(fd) })
 }
 
 /// The names of the directories in `dir`.
-fn directories(dir: &Path) -> io::Result<BTreeSet<Vec<u8>>> {
-    let mut names = BTreeSet::new();
-    for entry in fs::read_dir(dir)? {
-        let entry = entry?;
-        if entry.file_type()?.is_dir() {
-            names.insert(entry.file_name().into_encoded_bytes());
+fn directories(dir: &File) -> io::Result<Vec<Vec<u8>>> {
+    let mut names = Vec::new();
+    for (name, kind) in crate::add::entries(dir)? {
+        let is_dir = match kind {
+            libc::DT_DIR => true,
+            libc::DT_UNKNOWN => is_kind(&crate::add::stat_at(dir, &name)?, libc::S_IFDIR),
+            _ => false,
+        };
+        if is_dir {
+            names.push(name.into_bytes());
         }
     }
     Ok(names)
-}
-
-fn bytes_to_path(bytes: &[u8]) -> &Path {
-    // SAFETY: every byte string here was built from `OsStr` bytes and ASCII
-    // `/`, so it is valid encoded bytes.
-    Path::new(unsafe { std::ffi::OsStr::from_encoded_bytes_unchecked(bytes) })
 }
 
 /// `path` as bytes, with `/` between its names and no `.`.
@@ -513,4 +587,160 @@ fn relative(path: &Path) -> Vec<u8> {
         crate::pending::join(&mut rel, part.as_os_str().as_encoded_bytes());
     }
     rel
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::PathBuf;
+
+    /// A temporary directory that restores permissions on any locked directory
+    /// handles before removing itself on drop.
+    struct TempDir {
+        root: PathBuf,
+        restore: Vec<File>,
+    }
+
+    impl TempDir {
+        fn new(name: &str) -> Self {
+            let root =
+                std::env::temp_dir().join(format!("ap-gitignore-{name}-{}", std::process::id()));
+            let _ = fs::remove_dir_all(&root);
+            fs::create_dir_all(&root).unwrap();
+            TempDir {
+                root,
+                restore: Vec::new(),
+            }
+        }
+
+        fn chmod(&mut self, dir: &Path, mode: u32) {
+            let handle = File::open(dir).unwrap();
+            fs::set_permissions(dir, fs::Permissions::from_mode(mode)).unwrap();
+            self.restore.push(handle);
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            for handle in self.restore.drain(..).rev() {
+                // SAFETY: `handle` is an open directory descriptor.
+                unsafe { libc::fchmod(handle.as_raw_fd(), 0o755) };
+            }
+            let _ = fs::remove_dir_all(&self.root);
+        }
+    }
+
+    /// Moves `from` to `path` beneath `dir` from the innermost directory up,
+    /// so `path` can be longer than `PATH_MAX`.
+    fn move_deep(from: &Path, dir: &Path, path: &str) {
+        let (inner, outer) = (dir.join(".inner"), dir.join(".outer"));
+        fs::rename(from, &inner).unwrap();
+        let (first, below) = path.split_once('/').unwrap();
+        for name in below.rsplit('/') {
+            fs::create_dir(&outer).unwrap();
+            fs::rename(&inner, outer.join(name)).unwrap();
+            fs::rename(&outer, &inner).unwrap();
+        }
+        fs::rename(&inner, dir.join(first)).unwrap();
+    }
+
+    #[test]
+    fn loads_gitignore_inside_deep_unlistable_directory_past_path_max() {
+        let mut temp = TempDir::new("deep-unlistable");
+        let leaf = temp.root.join("leaf");
+        fs::create_dir_all(leaf.join("sub")).unwrap();
+        fs::write(leaf.join(".gitignore"), "*.tmp\n").unwrap();
+        fs::write(leaf.join("sub/.gitignore"), "*.log\n").unwrap();
+        temp.chmod(&leaf, 0o311);
+
+        let deep = vec!["d".repeat(200); libc::PATH_MAX as usize / 200 + 1].join("/");
+        move_deep(&leaf, &temp.root, &deep);
+
+        let changed_file = format!("{deep}/sub/a.log");
+        let ignore = Gitignore::load(&temp.root, std::iter::once(changed_file.as_bytes())).unwrap();
+
+        assert!(ignore.is_ignored(Path::new(&format!("{deep}/a.tmp")), false));
+        assert!(ignore.is_ignored(Path::new(&changed_file), false));
+        assert!(!ignore.is_ignored(Path::new(&format!("{deep}/sub/keep.txt")), false));
+        assert_eq!(ignore.files.len(), 2);
+    }
+
+    #[test]
+    fn loads_gitignore_across_exact_path_max_boundary() {
+        for target in [libc::PATH_MAX as usize - 1, libc::PATH_MAX as usize] {
+            let temp = TempDir::new(&format!("path-max-{target}"));
+            let leaf = temp.root.join("leaf");
+            fs::create_dir(&leaf).unwrap();
+            fs::write(leaf.join(".gitignore"), "*.log\n").unwrap();
+
+            let mut parts = Vec::new();
+            let mut len = 0usize;
+            while target - len > 256 {
+                parts.push("a".repeat(200));
+                len += if parts.len() == 1 { 200 } else { 201 };
+            }
+            parts.push("b".repeat(target - len - 1));
+            let exact = parts.join("/");
+            assert_eq!(exact.len(), target);
+            move_deep(&leaf, &temp.root, &exact);
+
+            let ignore = Gitignore::load(&temp.root, std::iter::empty()).unwrap();
+            assert!(ignore.is_ignored(Path::new(&format!("{exact}/a.log")), false));
+            assert!(!ignore.is_ignored(Path::new(&format!("{exact}/a.txt")), false));
+        }
+    }
+
+    /// APFS limits names to 255 characters rather than 255 bytes, so a single
+    /// multibyte name can be 765 bytes and push a shorter relative path past
+    /// macOS's 1024-byte `PATH_MAX`.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn loads_gitignore_inside_long_multibyte_names_past_path_max() {
+        for (name, parts) in [
+            (
+                "ascii-then-cjk",
+                vec!["a".repeat(200), "a".repeat(200), "漢".repeat(255)],
+            ),
+            ("two-cjk", vec!["漢".repeat(150), "漢".repeat(200)]),
+        ] {
+            let temp = TempDir::new(name);
+            let leaf = temp.root.join("leaf");
+            fs::create_dir(&leaf).unwrap();
+            fs::write(leaf.join(".gitignore"), "*.log\n").unwrap();
+
+            let deep = parts.join("/");
+            assert!(deep.len() > libc::PATH_MAX as usize);
+            move_deep(&leaf, &temp.root, &deep);
+
+            let ignore = Gitignore::load(&temp.root, std::iter::empty()).unwrap();
+            assert!(ignore.is_ignored(Path::new(&format!("{deep}/a.log")), false));
+            assert!(!ignore.is_ignored(Path::new(&format!("{deep}/a.txt")), false));
+        }
+    }
+
+    #[test]
+    fn skips_unsearchable_directories_and_fails_on_unreadable_gitignore() {
+        let mut temp = TempDir::new("unsearchable");
+        fs::create_dir_all(temp.root.join("locked/child")).unwrap();
+        fs::create_dir_all(temp.root.join("listonly/child")).unwrap();
+        fs::write(temp.root.join(".gitignore"), "*.tmp\n").unwrap();
+        temp.chmod(&temp.root.join("locked"), 0o000);
+        temp.chmod(&temp.root.join("listonly"), 0o444);
+
+        let changed = [&b"locked/child/a"[..], b"listonly/child/b"];
+        let ignore = Gitignore::load(&temp.root, changed.into_iter()).unwrap();
+        assert!(ignore.is_ignored(Path::new("a.tmp"), false));
+
+        fs::set_permissions(
+            temp.root.join(".gitignore"),
+            fs::Permissions::from_mode(0o000),
+        )
+        .unwrap();
+        let error = Gitignore::load(&temp.root, std::iter::empty())
+            .err()
+            .unwrap();
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+    }
 }

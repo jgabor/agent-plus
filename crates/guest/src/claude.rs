@@ -74,8 +74,30 @@ use std::collections::{BTreeMap, VecDeque};
 use std::mem;
 
 /// What the driver reads of a line that is too long for a message: how each
-/// tool call in it ended.
-const OUTLINED: [&str; 5] = ["type", "message", "content", "tool_use_id", "is_error"];
+/// tool call in it ended, which request it is, or how the turn ended and what
+/// it took.
+const OUTLINED: [&str; 20] = [
+    "type",
+    "message",
+    "content",
+    "tool_use_id",
+    "is_error",
+    "request_id",
+    "request",
+    "subtype",
+    "stop_reason",
+    "terminal_reason",
+    "result",
+    "errors",
+    "total_cost_usd",
+    "usage",
+    "input_tokens",
+    "cache_read_input_tokens",
+    "cache_creation_input_tokens",
+    "output_tokens",
+    "output_tokens_details",
+    "thinking_tokens",
+];
 
 /// The tools whose calls make a plan, and are no tool call of their own.
 const PLAN_TOOLS: [&str; 3] = ["TodoWrite", "TaskCreate", "TaskUpdate"];
@@ -539,7 +561,7 @@ impl Claude {
                     .collect()
             }
             Some("result") => self.finished(&message),
-            Some("control_request") => self.asks(&message),
+            Some("control_request") => self.asks(&message, false),
             Some("command_lifecycle") => self.progress(&message),
             Some("control_response") => self.answered(&message),
             Some("control_cancel_request") => {
@@ -553,11 +575,27 @@ impl Claude {
     }
 
     /// What a line of Claude Code's that is too long for a message sends, from
-    /// its `outline`: how each tool call in it ended, or the plan it made.
+    /// its `outline`: how each tool call in it ended, or the plan it made, the
+    /// answer to a request, or the turn's end. The `result` of a turn holds the
+    /// input of each call that was denied, so a no to a question that is too
+    /// long makes that line too long as well.
     fn long_line(&mut self, outline: &[u8]) -> Vec<Out> {
-        let message = outlined(outline).filter(|line| string(line, "type") == Some("user"));
-        let message = message.unwrap_or(Value::Null);
-        (blocks(&message).iter())
+        let message = outlined(outline).unwrap_or(Value::Null);
+        match string(&message, "type") {
+            Some("user") => self.long_results(&message),
+            // An ID that is too long itself is no string here, and gets no
+            // answer.
+            Some("control_request") if string(&message, "request_id").is_some() => {
+                self.asks(&message, true)
+            }
+            Some("result") => self.finished(&message),
+            _ => Vec::new(),
+        }
+    }
+
+    /// How each tool call ended in a message that is too long.
+    fn long_results(&mut self, message: &Value) -> Vec<Out> {
+        (blocks(message).iter())
             .filter_map(|block| self.blocks.tool_result(block, None))
             .filter_map(|ended| {
                 encode(match ended {
@@ -656,13 +694,15 @@ impl Claude {
         sent
     }
 
-    /// What a request of Claude Code's sends.
-    fn asks(&mut self, message: &Value) -> Vec<Out> {
+    /// What a request of Claude Code's sends. The host isn't asked one that is
+    /// too `long`, of which `message` is only an outline.
+    fn asks(&mut self, message: &Value, long: bool) -> Vec<Out> {
         let (Some(request_id), Some(request)) = (message.get("request_id"), message.get("request"))
         else {
             return Vec::new();
         };
         let response = match string(request, "subtype") {
+            Some("can_use_tool") if long => success(request_id, deny(UNSENT)),
             Some("can_use_tool") => return self.question(request_id, request),
             Some("elicitation") => success(request_id, object(vec![("action", text("decline"))])),
             subtype => {

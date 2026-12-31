@@ -3924,8 +3924,23 @@ const TARGETS: [Target; 59] = [
                 "\n",
                 r#"{"type":"result","subtype":"success","is_error":false,"stop_reason":"end_turn"}"#,
             ),
-            // An ID that is too long, and text that is.
+            // A question, whose no makes the turn's end too long as well, a
+            // form, and a request that nothing knows.
+            concat!(
+                r#">{"jsonrpc":"2.0","id":7,"method":"session/prompt","params":{"sessionId":"run","prompt":[{"type":"text","text":"hi"}]}}"#,
+                "\n",
+                r#"{"type":"control_request","request_id":"r1","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"%"},"tool_use_id":"t1"}}"#,
+                "\n",
+                r#"{"request":{"message":"%","subtype":"elicitation"},"request_id":"r2","type":"control_request"}"#,
+                "\n",
+                r#"{"type":"control_request","request_id":"r3","request":{"subtype":"mcp_message","message":{"id":"%"}}}"#,
+                "\n",
+                r#"{"type":"result","subtype":"success","is_error":false,"stop_reason":"end_turn","total_cost_usd":0.1,"usage":{"input_tokens":1,"output_tokens":2},"permission_denials":[{"tool_input":{"command":"%"}}]}"#,
+            ),
+            // An ID that is too long, of a call and of a question, and text
+            // that is.
             r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"%"}]}}"#,
+            r#"{"type":"control_request","request_id":"%","request":{"subtype":"can_use_tool"}}"#,
             r#"{"type":"assistant","message":{"content":[{"type":"text","text":"%"}]}}"#,
         ],
         words: &[
@@ -3947,6 +3962,11 @@ const TARGETS: [Target; 59] = [
             "\"content\":",
             "\"is_error\":true,",
             "{\"type\":\"tool_result\",\"tool_use_id\":\"t1\"}",
+            "\"type\":\"result\",",
+            "\"type\":\"control_request\",",
+            "\"request_id\":\"r1\",",
+            "\"request\":",
+            "\"subtype\":\"can_use_tool\",",
         ],
     },
     // The driver of `codex` with lines too long for a message, likewise.
@@ -4013,9 +4033,25 @@ const TARGETS: [Target; 59] = [
                 "\n",
                 r#"{"method":"turn/completed","params":{"threadId":"t","turn":{"id":"v","status":"completed"}}}"#,
             ),
-            // The end of a call that never started, and an ID that is too long.
+            // Each question, and a request that nothing knows.
+            concat!(
+                r#"{"method":"item/commandExecution/requestApproval","id":1,"params":{"threadId":"t","itemId":"c1","reason":"%"}}"#,
+                "\n",
+                r#"{"params":{"reason":"%"},"id":"two","method":"item/fileChange/requestApproval"}"#,
+                "\n",
+                r#"{"method":"item/permissions/requestApproval","id":3,"params":{"reason":"%"}}"#,
+                "\n",
+                r#"{"method":"mcpServer/elicitation/request","id":4,"params":{"message":"%"}}"#,
+                "\n",
+                r#"{"method":"item/tool/requestUserInput","id":5,"params":{"questions":["%"]}}"#,
+                "\n",
+                r#"{"method":"item/tool/call","id":6,"params":{"arguments":"%"}}"#,
+            ),
+            // The end of a call that never started, and an ID that is too long,
+            // of a call and of a question.
             r#"{"method":"item/completed","params":{"threadId":"t","item":{"type":"mcpToolCall","id":"c3","result":"%"}}}"#,
             r#"{"method":"item/completed","params":{"threadId":"t","item":{"type":"mcpToolCall","id":"%"}}}"#,
+            r#"{"method":"item/fileChange/requestApproval","id":"%"}"#,
         ],
         words: &[
             "%",
@@ -4036,6 +4072,8 @@ const TARGETS: [Target; 59] = [
             "\"threadId\":\"t\",",
             "\"method\":\"item/started\",",
             "\"method\":\"item/completed\",",
+            "\"method\":\"item/fileChange/requestApproval\",",
+            "\"id\":5,",
         ],
     },
     Target {
@@ -5680,13 +5718,40 @@ fn unlimited(line: &str) -> Option<acp::Value> {
     message.repeated().is_none().then_some(message)
 }
 
+/// The ID of each request of the harness's that `sent` answers, as JSON, where
+/// `sent` is what a translating driver sent for a line that is too long. It
+/// sends the harness nothing else, and asks the host nothing.
+fn refused(input: &str, sent: &[guest::session::Out]) -> Vec<String> {
+    let answer = |line: &[u8]| {
+        let answer = extensions::json::object(line.trim_ascii_end(), usize::MAX).unwrap();
+        assert!(answer.get("method").is_none(), "{answer:?} for {input:?}");
+        // Claude Code's answers name the request in what they hold.
+        let id = (answer.get("response").and_then(|r| r.get("request_id"))).or(answer.get("id"));
+        id.and_then(extensions::json::line).unwrap()
+    };
+    (sent.iter())
+        .filter_map(|out| match out {
+            guest::session::Out::Harness(line) => Some(answer(line)),
+            guest::session::Out::Host(message) => {
+                let asks = matches!(acp::read(message), Ok(acp::Message::Request { .. }));
+                assert!(!asks, "a question the host can't see in {input:?}");
+                None
+            }
+            _ => None,
+        })
+        .collect()
+}
+
 /// The ID of each tool call that `sent` gives a status, and that status, where
 /// `sent` is what a translating driver sent for a line that is too long. It
-/// says nothing else of the call, whose start showed more.
+/// says nothing else of the call, whose start showed more. [`refused`] reads
+/// what the harness gets.
 fn statuses(sent: &[guest::session::Out]) -> Vec<(String, acp::ToolStatus)> {
     let status = |out: &guest::session::Out| {
-        let guest::session::Out::Host(message) = out else {
-            panic!("{out:?} for a line that is too long");
+        let message = match out {
+            guest::session::Out::Host(message) => message,
+            guest::session::Out::Harness(_) => return None,
+            _ => panic!("{out:?} for a line that is too long"),
         };
         let Ok(acp::Message::Notification(acp::Notification::Update { update, .. })) =
             acp::read(message)
@@ -6125,12 +6190,32 @@ struct Drove {
 
 impl Drove {
     /// Checks what the driver `sent` for `line`, which is too long for a
-    /// message: the status of each tool call that it ends, in order.
-    fn long_line(&self, input: &str, line: &str, sent: &[guest::session::Out]) {
+    /// message: the status of each tool call that it ends, in order, a no to
+    /// the request that it is, or the end of the turn.
+    fn long_line(&mut self, input: &str, line: &str, sent: &[guest::session::Out]) {
         let ended = statuses(sent);
+        let refused = refused(input, sent);
         let Some(line) = unlimited(line) else {
+            // The driver can't tell that a line isn't JSON, or names a member
+            // twice, in what it leaves out.
+            self.asked.extend(refused);
+            self.ends = (sent.iter()).any(|out| match out {
+                guest::session::Out::Host(message) => {
+                    matches!(acp::read(message), Ok(acp::Message::Response { .. }))
+                }
+                _ => false,
+            });
             return;
         };
+        let asked = (line.get("request").and(line.get("request_id")))
+            .filter(|id| text(Some(id)).is_some_and(|id| id.len() < acp::MAX_MESSAGE))
+            .filter(|_| text(line.get("type")) == Some("control_request") && !self.ended)
+            .map(|id| extensions::json::line(id).unwrap());
+        assert_eq!(refused, Vec::from_iter(asked.clone()), "{input:?}");
+        self.asked.extend(asked);
+        if text(line.get("type")) == Some("result") {
+            self.ends = self.ends_at_result();
+        }
         let line = Some(&line).filter(|line| text(line.get("type")) == Some("user"));
         let message = line.and_then(|line| line.get("message"));
         let content = message.and_then(|message| message.get("content"));
@@ -6176,6 +6261,11 @@ impl Drove {
         }
     }
 
+    /// Whether a `result` ends the prompt that Claude Code has.
+    fn ends_at_result(&self) -> bool {
+        self.turn.is_some() && (self.started || !self.reports)
+    }
+
     fn claude_says(&mut self, line: &str) {
         let Ok(message) = extensions::json::object(line.as_bytes(), acp::MAX_MESSAGE) else {
             return;
@@ -6185,7 +6275,7 @@ impl Drove {
         }
         let of_turn = |uuid| self.turn.is_some() && text(uuid) == self.turn.as_deref();
         match message.get("type").and_then(acp::Value::as_str) {
-            Some("result") => self.ends = self.turn.is_some() && (self.started || !self.reports),
+            Some("result") => self.ends = self.ends_at_result(),
             Some("assistant") => {
                 let content = message.get("message").and_then(|m| m.get("content"));
                 let blocks = content.and_then(acp::Value::as_array).unwrap_or_default();
@@ -6435,17 +6525,31 @@ impl Coded {
 
     /// Checks what the driver `sent` for `line`, which is too long for a
     /// message: the status of the tool call that it ends, if the host saw that
-    /// start.
+    /// start, or a no to the request that it is.
     fn long_line(&mut self, input: &str, line: &str, sent: &[guest::session::Out]) {
         let ended = statuses(sent);
+        let refused = refused(input, sent);
         let Some(line) = unlimited(line) else {
             // The driver can't tell that a line isn't JSON, or names a member
             // twice, in what it leaves out.
             self.open
                 .retain(|open, _| ended.iter().all(|(id, _)| id != open));
+            self.asked.extend(refused);
             return;
         };
-        let item = self.item(&line);
+        let id = line.get("id");
+        let asked = id
+            .filter(|id| match id {
+                acp::Value::String(id) => id.len() < acp::MAX_MESSAGE,
+                acp::Value::Number(_) => true,
+                _ => false,
+            })
+            .filter(|_| text(line.get("method")).is_some() && !self.ended && !self.failed)
+            .map(|id| extensions::json::line(id).unwrap());
+        assert_eq!(refused, Vec::from_iter(asked.clone()), "{input:?}");
+        self.asked.extend(asked);
+        // With an ID, it is a request.
+        let item = self.item(&line).filter(|_| id.is_none());
         let short = |text: &&str| text.len() < acp::MAX_MESSAGE;
         let kind = item.and_then(|item| text(item.get("type"))).filter(short);
         let id = item.and_then(|item| text(item.get("id"))).filter(short);
@@ -12273,8 +12377,12 @@ mod tests {
         let claude: Vec<_> = (corpus("claude-driver-long").iter())
             .map(|input| claude_input(input))
             .collect();
-        // Two calls that start and end, a plan, and the turn's end.
-        assert_eq!(claude, [(6, true), (0, true), (0, true)]);
+        // Two calls that start and end, a plan, and the turn's end. Then a
+        // turn's cost and its end.
+        assert_eq!(
+            claude,
+            [(6, true), (2, true), (0, true), (0, true), (0, true)]
+        );
         let codex: Vec<_> = (corpus("codex-driver-long").iter())
             .map(|input| codex_input(input))
             .collect();
@@ -12282,7 +12390,15 @@ mod tests {
         // starts, and two turns' ends, whether or not the first turn starts.
         assert_eq!(
             codex,
-            [(5, true), (3, true), (3, true), (0, false), (0, false)]
+            [
+                (5, true),
+                (3, true),
+                (3, true),
+                (0, false),
+                (0, false),
+                (0, false),
+                (0, false)
+            ]
         );
     }
 

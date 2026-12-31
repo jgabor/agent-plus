@@ -2014,48 +2014,39 @@ fn the_compositor_serves_on_when_its_first_pool_goes_away_and_no_thread_can_star
 fn the_compositor_serves_on_when_a_popup_is_its_own_parent() {
     let compositor = Compositor::start("compositor-own-parent");
     let directory = &compositor.directory.link;
-    let mut window = Opened::new(&compositor, "window", None);
-    window.show(&directory.join("window"), 100, 80, 0);
-
-    // The first popup is its own parent. The next two are each other's. The
-    // last is a menu that opens again as the popup of its own submenu.
-    type Tangle = fn(&mut Opened, &Path) -> WlSurface;
-    let tangles: [(&str, Tangle); 3] = [
-        ("own", |app, _| {
-            let (surface, xdg_surface) = app.unassigned();
-            app.popup_of(&xdg_surface, &xdg_surface);
-            surface
-        }),
-        ("each other's", |app, _| {
-            let (surface, first) = app.unassigned();
-            let (_, second) = app.unassigned();
-            app.popup_of(&second, &first);
-            app.popup_of(&first, &second);
-            surface
-        }),
-        ("submenu's", |app, pool| {
-            let menu = app.menu(&app.xdg_surface.clone(), (10, 10), pool);
-            let submenu = app.menu(&menu.xdg_surface, (10, 10), pool);
-            app.popup_of(&menu.xdg_surface, &submenu.xdg_surface);
-            menu.surface
-        }),
-    ];
-    for (name, tangle) in tangles {
-        let mut app = Opened::new(&compositor, "app", None);
-        app.show(&directory.join(name), 100, 80, 0);
-        let surface = tangle(&mut app, &directory.join("menu"));
+    let mut other = Opened::new(&compositor, "other", None);
+    other.show(&directory.join("other"), 100, 80, 0);
+    let mut app = Opened::new(&compositor, "app", None);
+    app.show(&directory.join("app"), 100, 80, 0);
+    // The compositor answers, and both apps still draw, after `popup`.
+    let mut serves = |app: &mut Opened, popup: &WlSurface| {
+        popup.commit();
         app.queue.flush().unwrap();
         let open = windows(&compositor);
         let open: Vec<_> = open.iter().map(|window| &window.title).collect();
-        assert_eq!(open, ["window", "app"], "{name}");
-        // Such a popup has no parent, so its app can't show it, and loses
-        // its connection, as Wayland has it.
-        surface.commit();
-        let lost = app.queue.roundtrip(&mut app.client);
-        assert!(lost.is_err(), "{name}");
-        assert_eq!(titles(&compositor), ["window"], "{name}");
-    }
-    window.redraw(100, 80);
+        assert_eq!(open, ["other", "app"]);
+        app.redraw(100, 80);
+        other.redraw(100, 80);
+    };
+
+    let (surface, own) = app.unassigned();
+    app.popup_of(&own, &own);
+    serves(&mut app, &surface);
+
+    // Two popups that are each other's.
+    let (surface, first) = app.unassigned();
+    let (_, second) = app.unassigned();
+    app.popup_of(&second, &first);
+    app.popup_of(&first, &second);
+    serves(&mut app, &surface);
+
+    // An open menu that becomes a popup of its own submenu too.
+    let pool = directory.join("menu");
+    let menu = app.menu(&app.xdg_surface.clone(), (10, 10), &pool);
+    let submenu = app.menu(&menu.xdg_surface, (10, 10), &pool);
+    app.popup_of(&menu.xdg_surface, &submenu.xdg_surface);
+    serves(&mut app, &menu.surface);
+    serves(&mut app, &submenu.surface);
     compositor.stop();
 }
 

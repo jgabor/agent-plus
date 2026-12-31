@@ -3169,14 +3169,14 @@ impl XdgShellHandler for State {
     fn new_popup(&mut self, popup: PopupSurface, _: PositionerState) {
         // Popups that name each other in a circle name no window, and Smithay
         // would follow them forever. Only a new popup can close a circle, so
-        // that one gets no parent, which is an error once its app shows it.
+        // that one gets no parent.
         let mut parents = iter::successors(popup.get_parent_surface(), |parent| {
             popup_data(parent, |data| data.parent.clone()).flatten()
         });
         if parents.any(|parent| parent == *popup.wl_surface()) {
             popup_data(popup.wl_surface(), |data| data.parent = None);
         }
-        // An error means that the popup's parent has gone, and the popup
+        // A popup with no parent, or whose parent has gone, which is an error,
         // shows nowhere.
         let _ = self.popups.track_popup(PopupKind::Xdg(popup));
     }

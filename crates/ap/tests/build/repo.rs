@@ -11,6 +11,7 @@ use super::skills::{skill, skills_remote};
 use super::*;
 
 use std::net::{TcpListener, TcpStream};
+use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
 use std::process::Stdio;
 #[cfg(target_os = "macos")]
@@ -154,6 +155,25 @@ fn a_repo_keeps_one_commit_unless_it_asks_for_history() {
     );
     assert_eq!(count(&whole), "2");
     assert!(!whole.join(".git/shallow").exists());
+}
+
+// spec(Build): `ap` makes the download cache's directory in the same way, so only you can read a cache that `ap` makes.
+#[test]
+fn a_fetch_makes_the_download_cache_for_only_you_to_read() {
+    let scratch = Scratch::new("repo-private-cache");
+    let remote = Remote::new(&scratch, "tools");
+    let dir = scratch.project("notes", &with_repo(&format!("REPO {}\n", remote.url)));
+    let above = scratch.home.join(".cache");
+    assert!(!above.exists());
+
+    scratch.build(&dir, &[]);
+
+    let cache = above.join("ap");
+    assert!(cache.join("git").join(remote.head()).is_dir());
+    for made in [&above, &cache, &cache.join("git")] {
+        let mode = fs::metadata(made).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o700, "{}", made.display());
+    }
 }
 
 /// A commit the lockfile locks, which neither the store nor the download

@@ -156,9 +156,12 @@ impl Terminal {
             drawn.push_str(PLAIN);
         }
         let cursor = state.cursor();
-        // Otherwise the cursor is where drawing the screen left it.
+        // Otherwise the cursor is where drawing the screen left it. To leave
+        // it past the last column, `vt100` can count on a line feed that
+        // keeps it there.
         let plain = !cursor.origin && cursor.wraps && cursor.sets == Sets::default();
-        if saved || state.region.is_some() || !plain {
+        let waits = cursor.column == state.columns();
+        if saved || state.region.is_some() || !plain || waits {
             place(&mut drawn, &cursor, screen, state.region);
         }
         if state.inserts {
@@ -370,6 +373,17 @@ impl State {
         self.flush();
         let column = self.model.screen().cursor_position().1;
         column.min(self.columns() - 1)
+    }
+
+    /// Moves the cursor down, or scrolls at the end of the scroll region.
+    /// `vt100` would still wrap the next character after a full line.
+    fn index(&mut self) {
+        self.flush();
+        let columns = self.columns();
+        if self.model.screen().cursor_position().1 == columns {
+            push(&mut self.pending, format_args!("\x1b[{columns}G"));
+        }
+        self.pending.push('\n');
     }
 
     /// Moves the cursor to the next tab stop, or to the one before, so many
@@ -660,6 +674,7 @@ impl Perform for State {
     fn execute(&mut self, control: u8) {
         match control {
             b'\t' => self.tab(1, true),
+            b'\n' | 0x0b | 0x0c => self.index(),
             0x0e => self.sets.shifted = true,
             0x0f => self.sets.shifted = false,
             _ => self.pending.push(control.into()),
@@ -674,8 +689,8 @@ impl Perform for State {
                 let (rows, columns) = self.model.screen().size();
                 *self = State::new(rows, columns);
             }
-            // `vt100` knows these as controls.
-            ([], b'D') => self.pending.push('\n'),
+            ([], b'D') => self.index(),
+            // `vt100` knows it as controls.
             ([], b'E') => self.pending.push_str("\r\n"),
             ([], b'H') => {
                 let column = self.column();

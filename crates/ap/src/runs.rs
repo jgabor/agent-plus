@@ -3002,6 +3002,12 @@ mod tests {
             "\x1b[2;4r\x1b[2;1Htop\x1b[4;3Hlast\x1bDnew\x1bEline",
             "\x1bEmore",
         );
+        // After a full line, xterm doesn't wrap what comes next.
+        let full = "x".repeat(80);
+        for down in ["\n", "\x0b", "\x0c", "\x1bD"] {
+            an_attach_between(&format!("{full}{down}"), "yz");
+            an_attach_between(&format!("{full}{down}y"), "z");
+        }
     }
 
     // spec(ap attach): Its terminal also takes the tab stops, autowrap, insert mode, mouse encoding, alternate scroll, and color scheme reports that the harness has set.
@@ -3306,7 +3312,7 @@ mod tests {
             let mut reports = Reports::default();
             let mut parser = vte::ansi::Processor::<Never>::new();
             parser.advance(&mut reports, shown.as_bytes());
-            keyboard
+            reports
         }
 
         fn set(&mut self, mode: vte::ansi::PrivateMode, on: bool) {

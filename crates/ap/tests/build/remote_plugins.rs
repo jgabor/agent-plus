@@ -180,6 +180,10 @@ fn a_remote_plugin_is_rendered_as_a_local_one_is() {
         fs::write(work.join("skills/lint/SKILL.md"), text).unwrap();
         skill(&work.join("skills/lint/inner"));
         symlink("../../server.sh", work.join("skills/lint/run")).unwrap();
+        // It leaves out a rule only for what its file says.
+        fs::create_dir_all(work.join("rules")).unwrap();
+        fs::write(work.join("rules/style.md"), "Be brief.\n").unwrap();
+        fs::write(work.join("rules/always.md"), "---\ntrigger: glob\n---\n").unwrap();
         plain_modes(work);
     };
     let remote = plugin_remote(&scratch, "plugged/tools", fill);

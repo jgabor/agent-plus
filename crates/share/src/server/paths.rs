@@ -1,41 +1,71 @@
 //! What a share has at each of many paths beneath its root.
 //!
 //! The guest can nest directories without end, so a map with a whole path for
-//! each key takes memory that grows with the square of their depth. This is a
-//! tree of places, one for each name on the way to a value, and each holds its
-//! own name alone. A place has a number, which stays the same while it is there,
-//! so a node can hold that in place of its path.
+//! each key takes memory that grows with the square of their depth. This has a
+//! map for each directory instead, by the names in it. A directory has a
+//! number, which stays the same while anything is in it, so a node can hold
+//! that and its own name in place of its path.
 
 use std::collections::{BTreeMap, btree_map};
 use std::rc::Rc;
 
-/// The number of the place that has the path `""`.
-pub(super) const TOP: u64 = 0;
+/// The number of the directory that has only the root, as the name `""`.
+const OUTSIDE: u64 = 0;
+
+/// The number that a name has when nothing is beneath it.
+const NONE: u64 = u64::MAX;
+
+/// Where a path is. This leads there while there is a value at the path or
+/// beneath it.
+#[derive(Clone)]
+pub(super) struct Place {
+    /// The number of the directory that has the name.
+    dir: u64,
+    name: Rc<[u8]>,
+}
+
+impl Place {
+    /// The place of the path `""`.
+    pub(super) fn root() -> Self {
+        Self {
+            dir: OUTSIDE,
+            name: Rc::default(),
+        }
+    }
+}
 
 /// A value for each of some paths. Each path is names joined by `/`.
 pub(super) struct Paths<T> {
-    /// Each place, by its number. A place other than `top` has a value, or
-    /// others beneath it.
-    places: BTreeMap<u64, Place<T>>,
-    /// The place that each path here starts from, which has no name.
-    top: u64,
+    /// Each directory, by its number. Only `OUTSIDE` can be empty.
+    dirs: BTreeMap<u64, Dir<T>>,
     next: u64,
 }
 
-struct Place<T> {
-    /// The place that this is beneath.
-    above: u64,
-    name: Rc<[u8]>,
-    beneath: BTreeMap<Rc<[u8]>, u64>,
+struct Dir<T> {
+    at: Place,
+    names: BTreeMap<Rc<[u8]>, Named<T>>,
+}
+
+impl<T> Dir<T> {
+    fn new(at: Place) -> Self {
+        Self {
+            at,
+            names: BTreeMap::new(),
+        }
+    }
+}
+
+/// What a name has: a value, something beneath it, or both.
+struct Named<T> {
+    /// The number of the directory that it is, or `NONE`.
+    dir: u64,
     value: Option<T>,
 }
 
-impl<T> Place<T> {
-    fn new(above: u64, name: Rc<[u8]>) -> Self {
+impl<T> Default for Named<T> {
+    fn default() -> Self {
         Self {
-            above,
-            name,
-            beneath: BTreeMap::new(),
+            dir: NONE,
             value: None,
         }
     }
@@ -44,9 +74,8 @@ impl<T> Place<T> {
 impl<T> Default for Paths<T> {
     fn default() -> Self {
         Self {
-            places: BTreeMap::from([(TOP, Place::new(TOP, Rc::default()))]),
-            top: TOP,
-            next: TOP + 1,
+            dirs: BTreeMap::from([(OUTSIDE, Dir::new(Place::root()))]),
+            next: OUTSIDE + 1,
         }
     }
 }
@@ -57,65 +86,85 @@ pub(super) fn names(path: &[u8]) -> impl Iterator<Item = &[u8]> {
         .filter(|_| !path.is_empty())
 }
 
-/// Counts a place that a walk of all beneath one visits, for a test.
+/// Counts a name that a walk of all beneath one visits, for a test.
 fn visit() {
     #[cfg(test)]
     super::tests::COMPARED.set(super::tests::COMPARED.get() + 1);
 }
 
 impl<T> Paths<T> {
-    /// The place `id`, which must be here.
-    fn place(&mut self, id: u64) -> &mut Place<T> {
-        (self.places.entry(id)).or_insert_with(|| Place::new(TOP, Rc::default()))
+    /// What `name` has in the directory `dir`, if both are here.
+    fn named(&self, dir: u64, name: &[u8]) -> Option<&Named<T>> {
+        self.dirs.get(&dir)?.names.get(name)
     }
 
-    fn find(&self, path: &[u8]) -> Option<u64> {
-        names(path).try_fold(self.top, |id, name| {
-            self.places[&id].beneath.get(name).copied()
+    /// The number of the directory that has the last name of `path`, and that
+    /// name, unless something above it is missing.
+    fn last<'a>(&self, path: &'a [u8]) -> Option<(u64, &'a [u8])> {
+        let root = (OUTSIDE, &b""[..]);
+        names(path).try_fold(root, |(dir, above), name| {
+            Some((self.named(dir, above)?.dir, name))
         })
     }
 
-    /// The place beneath `above` with `name`, made if there is none.
-    fn step(&mut self, above: u64, name: &Rc<[u8]>) -> u64 {
+    fn find(&self, path: &[u8]) -> Option<&Named<T>> {
+        let (dir, name) = self.last(path)?;
+        self.named(dir, name)
+    }
+
+    /// The place of `path`, if anything is there or beneath it.
+    fn place(&self, path: &[u8]) -> Option<Place> {
+        let (dir, name) = self.last(path)?;
+        let (name, _) = self.dirs.get(&dir)?.names.get_key_value(name)?;
+        let name = name.clone();
+        Some(Place { dir, name })
+    }
+
+    /// What is at the place `at`, whose directory must be here.
+    fn at(&mut self, at: &Place) -> &mut Named<T> {
+        let dir = (self.dirs.entry(at.dir)).or_insert_with(|| Dir::new(Place::root()));
+        dir.names.entry(at.name.clone()).or_default()
+    }
+
+    /// The place of `name` in what is at `above`, made if there is none.
+    fn step(&mut self, above: &Place, name: &[u8]) -> Place {
         let next = self.next;
-        let id = *(self.place(above).beneath)
-            .entry(name.clone())
-            .or_insert(next);
-        if id == next {
+        let at = self.at(above);
+        if at.dir == NONE {
+            at.dir = next;
             self.next += 1;
-            self.places.insert(id, Place::new(above, name.clone()));
+            self.dirs.insert(next, Dir::new(above.clone()));
         }
-        id
+        let dir = self.at(above).dir;
+        let known = (self.dirs.get(&dir)).and_then(|dir| dir.names.get_key_value(name));
+        let name = known.map_or_else(|| name.into(), |(name, _)| name.clone());
+        let place = Place { dir, name };
+        self.at(&place);
+        place
     }
 
     pub(super) fn is_empty(&self) -> bool {
-        let top = &self.places[&self.top];
-        top.value.is_none() && top.beneath.is_empty()
+        self.dirs[&OUTSIDE].names.is_empty()
     }
 
     pub(super) fn get(&self, path: &[u8]) -> Option<&T> {
-        self.places[&self.find(path)?].value.as_ref()
+        self.find(path)?.value.as_ref()
     }
 
     pub(super) fn get_mut(&mut self, path: &[u8]) -> Option<&mut T> {
-        let id = self.find(path)?;
-        self.place(id).value.as_mut()
+        self.at_mut(&self.place(path)?)
     }
 
     pub(super) fn contains(&self, path: &[u8]) -> bool {
         self.get(path).is_some()
     }
 
-    /// The number of the place at `path`, and what it has. The caller must
-    /// leave a value there.
-    pub(super) fn entry(&mut self, path: &[u8]) -> (u64, &mut Option<T>) {
-        let id = names(path).fold(self.top, |above, name| {
-            match self.places[&above].beneath.get(name) {
-                Some(&id) => id,
-                None => self.step(above, &name.into()),
-            }
-        });
-        (id, &mut self.place(id).value)
+    /// The place of `path`, and what it has. The caller must leave a value
+    /// there.
+    pub(super) fn entry(&mut self, path: &[u8]) -> (Place, &mut Option<T>) {
+        let place = names(path).fold(Place::root(), |above, name| self.step(&above, name));
+        let value = &mut self.at(&place).value;
+        (place, value)
     }
 
     /// Puts `value` at `path`, and returns what was there.
@@ -124,41 +173,48 @@ impl<T> Paths<T> {
     }
 
     pub(super) fn remove(&mut self, path: &[u8]) -> Option<T> {
-        self.remove_at(self.find(path)?)
+        self.remove_at(&self.place(path)?)
     }
 
-    /// Removes what the place `id` has.
-    pub(super) fn remove_at(&mut self, id: u64) -> Option<T> {
-        let value = self.place(id).value.take();
-        self.drop_empty(id);
+    /// Removes the value at the place `at`.
+    pub(super) fn remove_at(&mut self, at: &Place) -> Option<T> {
+        let named = self.dirs.get_mut(&at.dir)?.names.get_mut(&at.name)?;
+        let value = named.value.take();
+        self.tidy(at.clone());
         value
     }
 
-    /// Removes the place `id`, and each above it, while it has nothing.
-    fn drop_empty(&mut self, mut id: u64) {
-        while id != self.top {
-            let place = self.place(id);
-            if place.value.is_some() || !place.beneath.is_empty() {
+    /// Removes the name at the place `at`, and each directory above it, while
+    /// it has nothing.
+    fn tidy(&mut self, mut at: Place) {
+        while let Some(dir) = self.dirs.get_mut(&at.dir) {
+            let named = dir.names.get(&at.name);
+            if named.is_some_and(|named| named.value.is_some() || named.dir != NONE) {
                 break;
             }
-            let (above, name) = (place.above, place.name.clone());
-            self.places.remove(&id);
-            self.place(above).beneath.remove(&name);
-            id = above;
+            dir.names.remove(&at.name);
+            if at.dir == OUTSIDE || !dir.names.is_empty() {
+                break;
+            }
+            let above = dir.at.clone();
+            self.dirs.remove(&at.dir);
+            self.at(&above).dir = NONE;
+            at = above;
         }
     }
 
-    pub(super) fn at_mut(&mut self, id: u64) -> Option<&mut T> {
-        self.places.get_mut(&id)?.value.as_mut()
+    pub(super) fn at_mut(&mut self, at: &Place) -> Option<&mut T> {
+        let named = self.dirs.get_mut(&at.dir)?.names.get_mut(&at.name)?;
+        named.value.as_mut()
     }
 
-    /// The path of the place `id`, which must be here.
-    pub(super) fn path(&self, mut id: u64) -> Vec<u8> {
+    /// The path of the place `at`, whose directory must be here.
+    pub(super) fn path(&self, at: &Place) -> Vec<u8> {
+        let mut at = at;
         let mut names = Vec::new();
-        while id != self.top {
-            let place = &self.places[&id];
-            names.push(&place.name[..]);
-            id = place.above;
+        while at.dir != OUTSIDE {
+            names.push(&at.name[..]);
+            at = &self.dirs[&at.dir].at;
         }
         names.reverse();
         names.join(&b'/')
@@ -166,11 +222,11 @@ impl<T> Paths<T> {
 
     /// What each directory above `path` has, from the root down.
     pub(super) fn above(&self, path: &[u8]) -> impl Iterator<Item = &T> {
-        let mut at = Some(self.top);
+        let mut at = self.named(OUTSIDE, b"");
         names(path).filter_map(move |name| {
-            let place = &self.places[&at?];
-            at = place.beneath.get(name).copied();
-            place.value.as_ref()
+            let above = at?;
+            at = self.named(above.dir, name);
+            above.value.as_ref()
         })
     }
 
@@ -182,14 +238,14 @@ impl<T> Paths<T> {
         // How long the path of each directory on the way is, and what is left
         // to visit in it. The guest decides how many there are, so this calls
         // nothing for each.
-        let mut left: Vec<(usize, btree_map::Iter<Rc<[u8]>, u64>)> = Vec::new();
+        let mut left: Vec<(usize, btree_map::Iter<Rc<[u8]>, Named<T>>)> = Vec::new();
         std::iter::from_fn(move || {
             loop {
-                let id = match (found.take(), left.last_mut()) {
-                    (Some(id), _) => id,
+                let named = match (found.take(), left.last_mut()) {
+                    (Some(named), _) => named,
                     (None, None) => return None,
                     (None, Some((len, beneath))) => {
-                        let Some((name, &id)) = beneath.next() else {
+                        let Some((name, named)) = beneath.next() else {
                             left.pop();
                             continue;
                         };
@@ -198,13 +254,14 @@ impl<T> Paths<T> {
                             path.push(b'/');
                         }
                         path.extend_from_slice(name);
-                        id
+                        named
                     }
                 };
                 visit();
-                let place = &self.places[&id];
-                left.push((path.len(), place.beneath.iter()));
-                if let Some(value) = &place.value {
+                if let Some(dir) = self.dirs.get(&named.dir) {
+                    left.push((path.len(), dir.names.iter()));
+                }
+                if let Some(value) = &named.value {
                     return Some((path.clone(), value));
                 }
             }
@@ -220,75 +277,69 @@ impl<T> Paths<T> {
     /// Takes what is at `path` and beneath it, each now at its path from
     /// there.
     pub(super) fn take(&mut self, path: &[u8]) -> Self {
-        let Some(top) = self.find(path) else {
-            return Self::default();
+        let mut taken = Self::default();
+        let Some(at) = self.place(path) else {
+            return taken;
         };
-        if top == self.top {
-            return std::mem::take(self);
-        }
-        let mut places = BTreeMap::new();
-        let mut left = vec![top];
+        let top = std::mem::take(self.at(&at));
+        self.tidy(at);
+        visit();
+        let mut left = vec![top.dir];
         while let Some(id) = left.pop() {
-            visit();
-            if let Some(place) = self.places.remove(&id) {
-                left.extend(place.beneath.values());
-                places.insert(id, place);
+            if let Some(dir) = self.dirs.remove(&id) {
+                let beneath = dir.names.values().inspect(|_| visit());
+                left.extend(beneath.map(|named| named.dir));
+                taken.dirs.insert(id, dir);
             }
         }
-        if let Some(place) = places.get(&top) {
-            let above = place.above;
-            self.place(above).beneath.remove(&place.name);
-            self.drop_empty(above);
+        if let Some(dir) = taken.dirs.get_mut(&top.dir) {
+            dir.at = Place::root();
         }
-        Self {
-            places,
-            top,
-            next: self.next,
-        }
+        *taken.at(&Place::root()) = top;
+        taken.next = self.next;
+        taken
     }
 
     /// Puts each value that `taken` has at its path from `path`. `merge` says
-    /// what the place there has then, if anything, from its number, what it
+    /// what the place there has then, if anything, from the place, what it
     /// had, and the value.
     pub(super) fn put(
         &mut self,
         path: &[u8],
         mut taken: Self,
-        mut merge: impl FnMut(u64, Option<T>, T) -> Option<T>,
+        mut merge: impl FnMut(&Place, Option<T>, T) -> Option<T>,
     ) {
         if taken.is_empty() {
             return;
         }
-        let top = self.entry(path).0;
-        let mut left = vec![(taken.top, top)];
+        let top = std::mem::take(taken.at(&Place::root()));
+        let mut left = vec![(top, self.entry(path).0)];
         let mut empty = Vec::new();
-        while let Some((from, to)) = left.pop() {
+        while let Some((named, to)) = left.pop() {
             visit();
-            let Some(place) = taken.places.remove(&from) else {
-                continue;
-            };
-            if let Some(value) = place.value {
-                let there = self.place(to).value.take();
-                self.place(to).value = merge(to, there, value);
+            if let Some(value) = named.value {
+                let there = self.at(&to).value.take();
+                self.at(&to).value = merge(&to, there, value);
             }
-            if self.place(to).value.is_none() {
+            if let Some(dir) = taken.dirs.remove(&named.dir) {
+                for (name, named) in dir.names {
+                    left.push((named, self.step(&to, &name)));
+                }
+            }
+            if self.at(&to).value.is_none() {
                 empty.push(to);
-            }
-            for (name, from) in place.beneath {
-                left.push((from, self.step(to, &name)));
             }
         }
         // Those beneath a place come after it.
-        for id in empty.into_iter().rev() {
-            if self.places.contains_key(&id) {
-                self.drop_empty(id);
-            }
+        for at in empty.into_iter().rev() {
+            self.tidy(at);
         }
     }
 
     /// Each value, in no order.
     pub(super) fn into_values(self) -> impl Iterator<Item = T> {
-        self.places.into_values().filter_map(|place| place.value)
+        let names = self.dirs.into_values().flat_map(|dir| dir.names);
+        names.filter_map(|(_, named)| named.value)
     }
 }
 
@@ -308,13 +359,17 @@ mod tests {
         all.collect()
     }
 
-    /// Checks that each place has something, and that its number and its name
-    /// lead to it.
+    /// Checks that each name and each directory has something, and that the
+    /// place of each leads to it.
     fn check(paths: &Paths<usize>) {
-        for (&id, place) in &paths.places {
-            if id != paths.top {
-                assert!(place.value.is_some() || !place.beneath.is_empty());
-                assert_eq!(paths.find(&paths.path(id)), Some(id));
+        for (&dir, held) in &paths.dirs {
+            assert!(dir == OUTSIDE || !held.names.is_empty());
+            assert!(dir == OUTSIDE || paths.named(held.at.dir, &held.at.name).unwrap().dir == dir);
+            for (name, named) in &held.names {
+                assert!(named.value.is_some() || paths.dirs.contains_key(&named.dir));
+                let name = name.clone();
+                let path = paths.path(&Place { dir, name });
+                assert!(std::ptr::eq(paths.find(&path).unwrap(), named));
             }
         }
     }
@@ -369,9 +424,9 @@ mod tests {
                     moved.retain(|key, _| covers(&path, key));
                     map.retain(|key, _| !covers(&path, key));
                     assert_eq!(all(&paths), map);
-                    let mut numbers = Vec::new();
-                    paths.put(&other, taken, |id, there, value| {
-                        numbers.push((id, value));
+                    let mut places = Vec::new();
+                    paths.put(&other, taken, |at, there, value| {
+                        places.push((at.clone(), value));
                         match value % 3 {
                             0 => there,
                             _ => Some(value),
@@ -383,8 +438,8 @@ mod tests {
                         let rest = rest.strip_prefix(b"/").unwrap_or(rest);
                         map.insert(join(&other, rest), *value);
                     }
-                    for (id, value) in numbers.into_iter().filter(|(_, value)| value % 3 != 0) {
-                        assert_eq!(map.get(&paths.path(id)), Some(&value));
+                    for (at, value) in places.into_iter().filter(|(_, value)| value % 3 != 0) {
+                        assert_eq!(map.get(&paths.path(&at)), Some(&value));
                     }
                 }
                 _ => {

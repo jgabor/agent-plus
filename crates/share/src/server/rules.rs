@@ -43,7 +43,7 @@ use std::ops::ControlFlow;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
 
 use super::cow::{Cow, Layer};
-use super::paths::{Paths, TOP, names};
+use super::paths::{Paths, Place, names};
 use super::{
     Answer, BATCH_FORGET, CREATE, FORGET, LINK, LOOKUP, MKDIR, MKNOD, OPEN, OPENDIR, READLINK,
     REMOVEXATTR, RENAME, RENAME2, RMDIR, ROOT, Request, SETATTR, SETXATTR, SYMLINK, UNLINK,
@@ -128,7 +128,7 @@ pub(super) struct Rules {
     depth: usize,
     /// Each node's place in `nodes`, and how many times the guest was given
     /// it.
-    paths: BTreeMap<u64, (u64, u64)>,
+    paths: BTreeMap<u64, (Place, u64)>,
     /// The nodes at each path beneath the root, but for the root's own, up to
     /// `depth` names of it, so that a rename visits only those it moves. A
     /// path has more than one while the guest holds a node whose file is
@@ -349,7 +349,7 @@ impl Rules {
         Ok(Some(Self {
             rules,
             depth,
-            paths: BTreeMap::from([(ROOT, (TOP, 1))]),
+            paths: BTreeMap::from([(ROOT, (Place::root(), 1))]),
             nodes: Paths::default(),
             casefold,
             root,
@@ -436,7 +436,7 @@ impl Rules {
 
     fn path(&self, node: u64) -> Result<Vec<u8>, i32> {
         let (at, _) = self.paths.get(&node).ok_or(libc::EACCES)?;
-        Ok(self.nodes.path(*at))
+        Ok(self.nodes.path(at))
     }
 
     /// Refuses `path` unless the rules allow reading it, if `read`, and
@@ -604,7 +604,7 @@ impl Rules {
                 };
                 let mut lookups = 0;
                 if let Some((old, held)) = self.paths.remove(&given) {
-                    self.leave(old, given);
+                    self.leave(&old, given);
                     lookups = held;
                 }
                 let (at, nodes) = self.nodes.entry(&path);
@@ -627,7 +627,7 @@ impl Rules {
             self.nodes.put(to, taken, |at, held, mut nodes| {
                 for node in &nodes {
                     if let Some(known) = self.paths.get_mut(node) {
-                        known.0 = at;
+                        known.0 = at.clone();
                     }
                 }
                 nodes.extend(held.unwrap_or_default());
@@ -637,7 +637,7 @@ impl Rules {
     }
 
     /// Takes `node` from those at the place `at`.
-    fn leave(&mut self, at: u64, node: u64) {
+    fn leave(&mut self, at: &Place, node: u64) {
         if let Some(nodes) = self.nodes.at_mut(at) {
             nodes.remove(&node);
             if nodes.is_empty() {
@@ -655,7 +655,7 @@ impl Rules {
             if *lookups == 0
                 && let Some((at, _)) = self.paths.remove(&node)
             {
-                self.leave(at, node);
+                self.leave(&at, node);
             }
         }
     }

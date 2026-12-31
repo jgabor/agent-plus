@@ -142,7 +142,7 @@ use std::collections::BTreeSet;
 use std::fs::File;
 use std::io::Write;
 
-use super::paths::{Paths, TOP};
+use super::paths::{Paths, Place};
 use super::*;
 use crate::records::{self, Words, mode, number, quote, valid_path};
 use crate::times::Times;
@@ -275,7 +275,7 @@ impl View {
 /// Where a node is.
 enum NodePath {
     /// Its place in [`Cow::paths`].
-    Place(u64),
+    Place(Place),
     /// The path it had when another node took its place. Only a node that has
     /// your file open gets this, so the guest can't make the path long.
     Replaced(Vec<u8>),
@@ -1596,7 +1596,7 @@ impl Cow {
             nodes: BTreeMap::from([(
                 ROOT,
                 Node {
-                    path: NodePath::Place(TOP),
+                    path: NodePath::Place(Place::root()),
                     lookups: 1,
                     number: None,
                     mode: None,
@@ -1884,7 +1884,7 @@ impl Cow {
     /// node, and then the guest's kernel looks its name up again.
     fn path(&self, node: u64) -> Result<Vec<u8>, i32> {
         match &self.nodes.get(&node).ok_or(libc::ESTALE)?.path {
-            NodePath::Place(id) => Ok(self.paths.path(*id)),
+            NodePath::Place(at) => Ok(self.paths.path(at)),
             NodePath::Replaced(_) => Err(libc::ESTALE),
             NodePath::Gone => Err(libc::ENOENT),
         }
@@ -2374,8 +2374,8 @@ impl Cow {
             _ => {
                 let node = self.next_node;
                 self.next_node += 1;
-                let (id, at) = self.paths.entry(&path);
-                if let Some(replaced) = at.replace(node)
+                let (at, value) = self.paths.entry(&path);
+                if let Some(replaced) = value.replace(node)
                     && let Some(found) = self.nodes.get_mut(&replaced)
                 {
                     found.path = NodePath::Replaced(path);
@@ -2383,7 +2383,7 @@ impl Cow {
                 self.nodes.insert(
                     node,
                     Node {
-                        path: NodePath::Place(id),
+                        path: NodePath::Place(at),
                         lookups: 1,
                         number: None,
                         mode: None,
@@ -2414,8 +2414,8 @@ impl Cow {
         };
         found.lookups = found.lookups.saturating_sub(count);
         if found.lookups == 0 {
-            if let NodePath::Place(id) = found.path {
-                self.paths.remove_at(id);
+            if let NodePath::Place(at) = &found.path {
+                self.paths.remove_at(at);
             }
             self.nodes.remove(&node);
             self.locks.retain(|key, _| key.0 != node);
@@ -2872,8 +2872,8 @@ impl Cow {
             }
         };
         match to {
-            Some(to) => self.paths.put(to, taken, |id, _, node| {
-                place(node, NodePath::Place(id));
+            Some(to) => self.paths.put(to, taken, |at, _, node| {
+                place(node, NodePath::Place(at.clone()));
                 Some(node)
             }),
             None => taken

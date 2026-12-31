@@ -2655,7 +2655,7 @@ fn a_run_escapes_the_paths_of_the_agentfile_and_its_directory() {
     let damaged = format!("the approval for {shown}/agent/Agentfile: line 1 isn't its ");
     let store = scratch.home.join(".local/share/ap");
     let approvals = ::store::Approvals::new(&store);
-    let wider = "PATH /srv rw\n".parse().unwrap();
+    let wider = "PATH /srv rw\nNETWORK -\nPOLICY -\n".parse().unwrap();
     let subject = ::store::Subject::from(&dir.join("Agentfile"));
     let shares = ap::approval::Shares::check(&approvals, subject, wider).unwrap();
     for approval in fs::read_dir(store.join("approvals")).unwrap() {

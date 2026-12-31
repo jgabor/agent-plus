@@ -30,6 +30,9 @@
 //! It removes every CSI that ends in `i`, because mlterm and xterm save the
 //! screen to a file for some, and rxvt-unicode sends what follows `CSI 5 i` to a
 //! print command, a question included.
+//! It removes `ESC }`, because Terminology takes a command from the text up to the
+//! next NUL, such as one that opens a file on the host. That text passes, as other
+//! terminals show it.
 //! It removes ENQ, CSI 1337 n, and DCS 1000 p and 2000 p, which some terminals
 //! reply to with text that no sequence frames, so that it looks typed, and
 //! `ESC SP G` and DECSCL, which can make a terminal reply with 8-bit controls,
@@ -307,6 +310,10 @@ impl Filter {
             b'P' => self.state = State::Dcs,
             b'_' => self.state = State::Apc,
             b'X' | b'^' => self.remove(out),
+            b'}' => {
+                self.close_string(out);
+                self.discard();
+            }
             _ => self.pass(out),
         }
     }

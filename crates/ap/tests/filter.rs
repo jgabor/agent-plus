@@ -1188,6 +1188,39 @@ fn a_command_to_print_is_removed() {
     assert_passes(b"\x1b[5I\x1b[5mi\x1b[?5h\x1bi");
 }
 
+// spec(Run): `ESC }` is removed, and the text after it passes, because Terminology takes that text as a command, such as one that opens a file that the guest names on your machine, or saves a new setting.
+#[test]
+fn a_command_for_terminology_is_only_text() {
+    for command in [
+        "pn/tmp/a.png",
+        "pqhttps://example.com/a.mp4",
+        "is#10;5;/tmp/a.png",
+        "bt/tmp/a.png",
+        "bp/tmp/a.png",
+        "apon",
+        // Types the size of the window, and a newline.
+        "qs",
+        "",
+    ] {
+        // A control after the ESC is removed with it, and a NUL ends the command.
+        for introducer in ["\x1b}", "\x1b\0}", "\x1b\n}", "\x1b\x1b}"] {
+            assert_filters(
+                format!("a{introducer}{command}\0b").as_bytes(),
+                format!("a{command}\0b").as_bytes(),
+            );
+        }
+    }
+    // `ESC }` would have ended the title, so the filter ends it.
+    assert_filters(b"\x1b]0;a\x1b}bt/a\0", b"\x1b]0;a\x1b\\bt/a\0");
+    // A sequence in a command is judged as anywhere else.
+    assert_filters(b"\x1b}bt\x1b]52;c;aGk=\x07\0", b"bt\0");
+    // Removing what is between them doesn't join an ESC to a `}`.
+    assert_filters(b"\x1b\x1b[21t}bt/a\0", b"}bt/a\0");
+    assert_filters(b"\x1b[21t\x1b\x1e}bt/a\0", b"bt/a\0");
+    // Only a `}` right after the ESC starts one.
+    assert_passes(b"}\x1b(}\x1b[1}\x1b]0;}\x07");
+}
+
 // spec(Run): ENQ (0x05), `CSI 1337 n`, `DCS 1000 p`, and `DCS 2000 p` are removed, because some terminals, such as PuTTY and iTerm2, reply to them with text that looks typed, which could answer that question.
 #[test]
 fn a_query_whose_reply_looks_typed_is_removed_wherever_it_is() {

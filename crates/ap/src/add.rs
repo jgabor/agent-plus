@@ -3,8 +3,8 @@
 //! source is captured the same way, by SPEC.md's `### SKILL`, `### MCP`, and
 //! `### PLUGIN`.
 //!
-//! The key and the image come from the same bytes. The first [`MAX_HELD`] of
-//! what the files hold stays in memory. Any other file is a [`HostFile`],
+//! The key and the image come from the same bytes. Files stay in memory while
+//! they fit in [`MAX_HELD`] in all. Any other file is a [`HostFile`],
 //! which is read once for the key, and again when its bytes are needed, and
 //! has to be the same then. A directory is walked through the handles it
 //! opens, one name at a time, and a symlink inside it is never followed.

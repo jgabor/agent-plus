@@ -17,5 +17,8 @@ vmm = { path = "../vmm" }
 git = { path = "../git" }
 landlock = { path = "../landlock" }
 
+[dev-dependencies]
+counting-alloc = { path = "../counting-alloc" }
+
 [lints]
 workspace = true

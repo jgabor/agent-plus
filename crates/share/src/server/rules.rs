@@ -11,8 +11,9 @@
 //!
 //! Of each path, this keeps only as many names as the longest rule's path
 //! has, except in an overlay's share. Every rule treats what is beneath
-//! those as it treats them, and the guest can nest directories without end.
-//! So a path here says what the rules decide, and not where the file is.
+//! those as it treats them, and the guest can nest directories without end,
+//! which would make each request take longer. So a path here says what the
+//! rules decide, and not where the file is.
 //!
 //! `read` covers opening a file to read or run it, reading a symlink, and
 //! listing a directory. `write` covers opening a file to change it, and
@@ -41,7 +42,8 @@ use std::io;
 use std::ops::ControlFlow;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
 
-use super::cow::{Cow, Layer, take};
+use super::cow::{Cow, Layer};
+use super::paths::{Paths, Place, names};
 use super::{
     Answer, BATCH_FORGET, CREATE, FORGET, LINK, LOOKUP, MKDIR, MKNOD, OPEN, OPENDIR, READLINK,
     REMOVEXATTR, RENAME, RENAME2, RMDIR, ROOT, Request, SETATTR, SETXATTR, SYMLINK, UNLINK,
@@ -121,16 +123,17 @@ impl Canonical<'_> {
 /// One share's rules, and the path of each node the guest holds.
 pub(super) struct Rules {
     rules: Vec<Rule>,
-    /// How many names, from the root down, `paths` keeps of a path: all of
+    /// How many names, from the root down, `nodes` keeps of a path: all of
     /// them in a share that holds an overlay's upper layer.
     depth: usize,
-    /// Each node's path beneath the root, its names joined by `/`, up to
-    /// `depth` of them, and how many times the guest was given it.
-    paths: BTreeMap<u64, (Vec<u8>, u64)>,
-    /// The nodes at each path, in a share that holds an overlay's upper
-    /// layer, so that a rename visits only those it moves. A path has more
-    /// than one while the guest holds a node whose file is gone.
-    nodes: BTreeMap<Vec<u8>, BTreeSet<u64>>,
+    /// Each node's place in `nodes`, and how many times the guest was given
+    /// it.
+    paths: BTreeMap<u64, (Place, u64)>,
+    /// The nodes at each path beneath the root, but for the root's own, up to
+    /// `depth` names of it, so that a rename visits only those it moves. A
+    /// path has more than one while the guest holds a node whose file is
+    /// gone, or once it leaves out names.
+    nodes: Paths<BTreeSet<u64>>,
     /// Directories at or beneath the share's root whose entries match
     /// case-insensitively (`""` for the root itself).
     casefold: Vec<Vec<u8>>,
@@ -162,14 +165,6 @@ fn exchanges(request: &Request) -> bool {
 /// Whether `path` is `dir` or beneath it.
 fn covers(dir: &[u8], path: &[u8]) -> bool {
     path == dir || beneath(path, dir)
-}
-
-/// How many names `path` has. The root's path has none.
-fn names(path: &[u8]) -> usize {
-    match path.is_empty() {
-        true => 0,
-        false => path.split(|&byte| byte == b'/').count(),
-    }
 }
 
 /// Whether `covering`, the rules that cover a path for one access, allow it.
@@ -343,7 +338,10 @@ impl Rules {
                 libc::O_PATH | libc::O_DIRECTORY,
             )?),
         };
-        let longest = rules.iter().map(|rule| names(rule.path.to_bytes())).max();
+        let longest = rules
+            .iter()
+            .map(|rule| names(rule.path.to_bytes()).count())
+            .max();
         let depth = match work {
             Some(_) => usize::MAX,
             None => longest.unwrap_or(0),
@@ -351,8 +349,8 @@ impl Rules {
         Ok(Some(Self {
             rules,
             depth,
-            paths: BTreeMap::from([(ROOT, (Vec::new(), 1))]),
-            nodes: BTreeMap::new(),
+            paths: BTreeMap::from([(ROOT, (Place::root(), 1))]),
+            nodes: Paths::default(),
             casefold,
             root,
             work,
@@ -436,9 +434,9 @@ impl Rules {
         }))
     }
 
-    fn path(&self, node: u64) -> Result<&[u8], i32> {
-        let (path, _) = self.paths.get(&node).ok_or(libc::EACCES)?;
-        Ok(path)
+    fn path(&self, node: u64) -> Result<Vec<u8>, i32> {
+        let (at, _) = self.paths.get(&node).ok_or(libc::EACCES)?;
+        Ok(self.nodes.path(at))
     }
 
     /// Refuses `path` unless the rules allow reading it, if `read`, and
@@ -510,16 +508,16 @@ impl Rules {
             OPEN => {
                 let flags = u32_at(body, 0).ok_or(libc::EINVAL)? as i32;
                 let read = flags & libc::O_ACCMODE != libc::O_WRONLY;
-                self.check(self.path(node)?, read, writes(flags))
+                self.check(&self.path(node)?, read, writes(flags))
             }
-            OPENDIR | READLINK => self.check(self.path(node)?, true, false),
+            OPENDIR | READLINK => self.check(&self.path(node)?, true, false),
             SETXATTR
                 if self.work.is_some()
                     && body.get(8..).is_some_and(|name| name.starts_with(IMPURE)) =>
             {
                 Ok(())
             }
-            SETATTR | SETXATTR | REMOVEXATTR => self.check(self.path(node)?, false, true),
+            SETATTR | SETXATTR | REMOVEXATTR => self.check(&self.path(node)?, false, true),
             CREATE => {
                 let flags = u32_at(body, 0).ok_or(libc::EINVAL)? as i32;
                 let read = flags & libc::O_ACCMODE != libc::O_WRONLY;
@@ -529,7 +527,7 @@ impl Rules {
             SYMLINK => self.check_tree(&self.named(request)?),
             LINK => {
                 let linked = u64_at(body, 0).ok_or(libc::EINVAL)?;
-                self.check_tree(self.path(linked)?)?;
+                self.check_tree(&self.path(linked)?)?;
                 self.check_tree(&self.named(request)?)
             }
             RENAME | RENAME2 => {
@@ -553,7 +551,7 @@ impl Rules {
     fn named(&self, request: &Request) -> Result<Vec<u8>, i32> {
         let at = named_at(request.opcode).ok_or(libc::EINVAL)?;
         let name = entry_name(request.body.get(at..).ok_or(libc::EINVAL)?)?;
-        Ok(join(self.path(request.node)?, name.to_bytes()))
+        Ok(join(&self.path(request.node)?, name.to_bytes()))
     }
 
     /// The old path and the new one of a rename, each beneath what this
@@ -566,8 +564,8 @@ impl Rules {
             _ => body.get(8..),
         };
         let (old, new) = two_names(names.ok_or(libc::EINVAL)?)?;
-        let old = join(self.path(request.node)?, old.to_bytes());
-        Ok((old, join(self.path(to)?, new.to_bytes())))
+        let old = join(&self.path(request.node)?, old.to_bytes());
+        Ok((old, join(&self.path(to)?, new.to_bytes())))
     }
 
     /// Learns from the share's answer to `request`, or from the lack of
@@ -600,19 +598,18 @@ impl Rules {
                 if given == 0 {
                     return;
                 }
-                let path = match names(parent) < self.depth {
-                    true => join(parent, name.to_bytes()),
-                    false => parent.to_vec(),
+                let path = match names(&parent).count() < self.depth {
+                    true => join(&parent, name.to_bytes()),
+                    false => parent,
                 };
                 let mut lookups = 0;
                 if let Some((old, held)) = self.paths.remove(&given) {
                     self.leave(&old, given);
                     lookups = held;
                 }
-                if self.work.is_some() {
-                    self.nodes.entry(path.clone()).or_default().insert(given);
-                }
-                self.paths.insert(given, (path, lookups.saturating_add(1)));
+                let (at, nodes) = self.nodes.entry(&path);
+                nodes.get_or_insert_default().insert(given);
+                self.paths.insert(given, (at, lookups.saturating_add(1)));
             }
             _ => {}
         }
@@ -621,30 +618,30 @@ impl Rules {
     /// Gives each node at `old`, and beneath it, the same place at `new`,
     /// and with `trade`, the other way too.
     fn moved(&mut self, old: &[u8], new: &[u8], trade: bool) {
-        let there = take(&mut self.nodes, old);
+        let there = self.nodes.take(old);
         let back = match trade {
-            true => take(&mut self.nodes, new),
-            false => Vec::new(),
+            true => self.nodes.take(new),
+            false => Paths::default(),
         };
-        for (taken, from, to) in [(there, old, new), (back, new, old)] {
-            for (path, nodes) in taken {
-                let path = [to, &path[from.len()..]].concat();
+        for (taken, to) in [(there, new), (back, old)] {
+            self.nodes.put(to, taken, |at, held, mut nodes| {
                 for node in &nodes {
                     if let Some(known) = self.paths.get_mut(node) {
-                        known.0.clone_from(&path);
+                        known.0 = at.clone();
                     }
                 }
-                self.nodes.entry(path).or_default().extend(nodes);
-            }
+                nodes.extend(held.unwrap_or_default());
+                Some(nodes)
+            });
         }
     }
 
-    /// Takes `node` from those at `path`.
-    fn leave(&mut self, path: &[u8], node: u64) {
-        if let Some(nodes) = self.nodes.get_mut(path) {
+    /// Takes `node` from those at the place `at`.
+    fn leave(&mut self, at: &Place, node: u64) {
+        if let Some(nodes) = self.nodes.at_mut(at) {
             nodes.remove(&node);
             if nodes.is_empty() {
-                self.nodes.remove(path);
+                self.nodes.remove_at(at);
             }
         }
     }
@@ -656,9 +653,9 @@ impl Rules {
         if let Some((_, lookups)) = self.paths.get_mut(&node) {
             *lookups = lookups.saturating_sub(count);
             if *lookups == 0
-                && let Some((path, _)) = self.paths.remove(&node)
+                && let Some((at, _)) = self.paths.remove(&node)
             {
-                self.leave(&path, node);
+                self.leave(&at, node);
             }
         }
     }
@@ -737,7 +734,7 @@ mod tests {
         mkdir(&mut rules, 5, b"found", 9);
         let paths = |rules: &Rules| {
             [3, 5, 6, 7, 8, 9].map(|node| match rules.path(node) {
-                Ok(path) => String::from_utf8(path.to_vec()).unwrap(),
+                Ok(path) => String::from_utf8(path).unwrap(),
                 Err(_) => "none".into(),
             })
         };
@@ -761,13 +758,13 @@ mod tests {
         );
         assert_eq!(rules.paths.len(), 100_008);
         // The index holds what `paths` does, but for the root, and no more.
-        assert!(rules.nodes.values().all(|nodes| !nodes.is_empty()));
-        let indexed: BTreeSet<_> = (rules.nodes.iter())
-            .flat_map(|(path, nodes)| nodes.iter().map(move |node| (*node, path)))
+        assert!(rules.nodes.tree(b"").all(|(_, nodes)| !nodes.is_empty()));
+        let indexed: BTreeSet<_> = (rules.nodes.tree(b""))
+            .flat_map(|(path, nodes)| nodes.iter().map(move |node| (*node, path.clone())))
             .collect();
-        let held: BTreeSet<_> = (rules.paths.iter())
-            .filter(|(node, _)| **node != ROOT)
-            .map(|(node, (path, _))| (*node, path))
+        let held: BTreeSet<_> = (rules.paths.keys())
+            .filter(|node| **node != ROOT)
+            .map(|node| (*node, rules.path(*node).unwrap()))
             .collect();
         assert!(indexed == held);
         for (what, count) in [("exchange", trade), ("rename", plain), ("next", again)] {
@@ -777,14 +774,20 @@ mod tests {
 
     #[test]
     fn the_paths_of_nested_directories_take_memory_linear_in_their_number() {
-        let mut rules = rules(&[("-read:3", ".env")]);
-        for depth in 0..64 {
-            mkdir(&mut rules, ROOT + depth, &[b'd'; 255], ROOT + depth + 1);
+        for work in [None, Some(&b"work"[..])] {
+            let mut rules = ruled(&[("-read:3", ".env")], work);
+            let ((), held) = counting_alloc::peak(|| {
+                for depth in 0..64 {
+                    mkdir(&mut rules, ROOT + depth, &[b'd'; 255], ROOT + depth + 1);
+                }
+            });
+            assert_eq!(rules.paths.len(), 65);
+            let overlay = work.is_some();
+            assert!(
+                held <= 64 * 2 * 1024,
+                "{held} bytes, in an overlay: {overlay}"
+            );
         }
-        assert_eq!(rules.paths.len(), 65);
-        let held: usize = rules.paths.values().map(|(path, _)| path.capacity()).sum();
-        assert!(held <= 64 * 300, "{held} bytes");
-        assert!(rules.nodes.is_empty());
     }
 
     #[test]
@@ -816,9 +819,9 @@ mod tests {
             let name = String::from_utf8_lossy(full);
             let first: Vec<_> = full.split(|&byte| byte == b'/').take(3).collect();
             assert_eq!(kept, first.join(&b'/'), "{name}");
-            assert_eq!(decide(kept), decide(full), "{name}");
+            assert_eq!(decide(&kept), decide(full), "{name}");
             for entry in [&b"a"[..], b"bb"] {
-                let (kept, full) = (join(kept, entry), join(full, entry));
+                let (kept, full) = (join(&kept, entry), join(full, entry));
                 assert_eq!(decide(&kept), decide(&full), "an entry of {name}");
             }
         }

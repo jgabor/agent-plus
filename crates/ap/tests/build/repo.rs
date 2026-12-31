@@ -162,9 +162,12 @@ fn a_repo_keeps_one_commit_unless_it_asks_for_history() {
 fn a_fetch_makes_the_download_cache_for_only_you_to_read() {
     let scratch = Scratch::new("repo-private-cache");
     let remote = Remote::new(&scratch, "tools");
-    let dir = scratch.project("notes", &with_repo(&format!("REPO {}\n", remote.url)));
+    // The store holds the harness then, so only the fetch needs the cache.
+    let dir = scratch.project("notes", &with_repo(""));
+    scratch.build(&dir, &[]);
+    scratch.write_agentfile(&dir, &with_repo(&format!("REPO {}\n", remote.url)));
     let above = scratch.home.join(".cache");
-    assert!(!above.exists());
+    fs::remove_dir_all(&above).unwrap();
 
     scratch.build(&dir, &[]);
 

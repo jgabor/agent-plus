@@ -509,8 +509,8 @@ fn a_plugin_keeps_what_antigravity_reads_no_component_from() {
     );
     link("guide.md", "tools/skills/shared/link.md");
     link("../elsewhere", "tools/skills/linked");
-    link("../shared/guide.md", "tools/skills/unread/SKILL.md");
-    link("../elsewhere/SKILL.md", "tools/agents/linked.md");
+    link("skill.md", "tools/skills/unread/Skill.md");
+    link("review", "tools/agents/linked");
     link("always.md", "tools/rules/linked.md");
     write(
         "linked",

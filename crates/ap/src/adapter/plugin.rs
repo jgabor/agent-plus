@@ -9,7 +9,8 @@
 //! are, so a script that a server or a hook runs is still there, and the
 //! adapter takes out each place the harness would read a component from
 //! that the neutral model didn't read, and puts the model's components
-//! there instead.
+//! there instead. For Antigravity, a folder that it reads components from
+//! keeps its other files.
 //!
 //! OpenCode has no format for a plugin, so each component goes where it reads
 //! one of that kind, and the plugin's files stay in a directory that it reads
@@ -79,6 +80,39 @@ const CODEX_PLUGIN_LOCATIONS: [&str; 7] = [
 /// its manifest, as the `plugin` guide it carries lists them.
 const ANTIGRAVITY_LOCATIONS: [&str; 5] =
     ["skills", "agents", "hooks.json", "mcp_config.json", "rules"];
+
+/// Whether Antigravity reads a component from the file or symlink `name` in
+/// `folder`, a folder in [`ANTIGRAVITY_LOCATIONS`] or one directly in it.
+/// `text` gives the start of a file. Antigravity 1.5.30 was run with files in
+/// each place to learn this. It follows each symlink, which can lead to a folder
+/// too, and leaves out a rule with no `trigger` unless it has one of two names.
+pub fn antigravity_loads<E>(
+    folder: &str,
+    name: &str,
+    is_symlink: bool,
+    text: impl FnOnce() -> Result<Vec<u8>, E>,
+) -> Result<bool, E> {
+    Ok(match folder {
+        "skills" => is_symlink || plugin::is_skill_md(name),
+        "agents" => is_symlink || name.ends_with(".md"),
+        "rules" => {
+            is_symlink
+                || ["AGENTS.md", "GEMINI.md"].contains(&name)
+                || (name.ends_with(".md") && has_trigger(&text()?))
+        }
+        _ if folder.starts_with("skills/") => plugin::is_skill_md(name),
+        _ => folder.starts_with("agents/") && name.eq_ignore_ascii_case("agent.md"),
+    })
+}
+
+/// Whether the front matter of `rule` has the text `trigger`, in any YAML, as
+/// Antigravity finds the front matter: after a byte order mark and whitespace.
+fn has_trigger(rule: &[u8]) -> bool {
+    let rule = String::from_utf8_lossy(rule);
+    let mut lines = (rule.trim_start_matches('\u{feff}').trim_start()).lines();
+    lines.next().is_some_and(|line| line.trim_end() == "---")
+        && (lines.take_while(|line| line.trim_end() != "---")).any(|line| line.contains("trigger"))
+}
 
 /// The events Antigravity 1.5.30 fires a hook on, as the hooks guide it
 /// carries lists them, and the only type of handler it runs, the only one
@@ -577,6 +611,9 @@ pub struct Rendering {
     pub places: Option<Places>,
     /// What to take out, relative to the plugin, each a file or a folder.
     pub removed: Vec<&'static str>,
+    /// The folders to take out only what [`antigravity_loads`] from, because a
+    /// component's text can name what else is in them.
+    pub sifted: Vec<&'static str>,
     /// The files to write, each at a path as in `copied`, with their content,
     /// once the rest is done.
     pub written: Vec<(String, Vec<u8>)>,
@@ -1043,7 +1080,8 @@ pub fn translate(harness: Harness, plugin: &Plugin) -> Result<Rendering, String>
                      Antigravity keeps each plugin in"
                 ));
             }
-            rendering.removed = ANTIGRAVITY_LOCATIONS.to_vec();
+            (rendering.removed, rendering.sifted) =
+                (ANTIGRAVITY_LOCATIONS.iter()).partition(|place| place.ends_with(".json"));
             let version = (plugin.version.as_deref())
                 .map(|version| format!(",\n  \"version\": {}", json(version)))
                 .unwrap_or_default();

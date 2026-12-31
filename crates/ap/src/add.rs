@@ -1046,6 +1046,16 @@ fn place_plugin(
         for path in rendering.removed {
             clear(&mut tree, path);
         }
+        for folder in rendering.sifted {
+            match tree.get_mut(folder.as_bytes()) {
+                Some(Entry::Dir(_, entries)) => {
+                    sift(entries, folder, 1, &|path| {
+                        reader.bytes(&inside(path), true)
+                    })?;
+                }
+                _ => clear(&mut tree, folder),
+            }
+        }
         // `ap lint` writes no layer, so it doesn't read what it copies.
         for (from, path, entry) in copied.iter_mut().filter(|_| !limited) {
             let places = rendering.places.as_ref();
@@ -1604,14 +1614,27 @@ fn find<'a>(entries: &'a BTreeMap<Vec<u8>, Entry>, path: &str) -> Option<&'a Ent
     }
 }
 
+/// Puts `entry` at `name` in `entries`, as [`put`] does.
+fn lay(entries: &mut BTreeMap<Vec<u8>, Entry>, name: Vec<u8>, entry: Entry) {
+    match (entries.get_mut(&name), entry) {
+        (Some(Entry::Dir(mode, inside)), Entry::Dir(new, laid)) => {
+            *mode = new;
+            for (name, entry) in laid {
+                lay(inside, name, entry);
+            }
+        }
+        (_, entry) => {
+            entries.insert(name, entry);
+        }
+    }
+}
+
 /// Puts `entry` at `path`, relative to `entries`, in place of what is
 /// there, with a directory of mode [`PARENT`] for each folder above it
-/// that isn't one.
+/// that isn't one. A directory keeps what the one there has beside it.
 fn put(entries: &mut BTreeMap<Vec<u8>, Entry>, path: &str, entry: Entry) {
     match path.split_once('/') {
-        None => {
-            entries.insert(path.as_bytes().to_vec(), entry);
-        }
+        None => lay(entries, path.as_bytes().to_vec(), entry),
         Some((name, rest)) => {
             let folder = (entries.entry(name.as_bytes().to_vec()))
                 .and_modify(|it| {
@@ -1713,6 +1736,37 @@ fn mcp_error(error: extensions::mcp::Error, at: impl Fn(&str) -> String, shown: 
 fn clear(entries: &mut BTreeMap<Vec<u8>, Entry>, path: &str) {
     let path = symlink_at(entries, path, 0).unwrap_or_else(|| path.as_bytes().to_vec());
     take(entries, &path);
+}
+
+/// Takes each file and symlink that Antigravity reads a component from out of
+/// `entries`, which are at `folder` in a plugin, and of the folders up to
+/// `depth` below it. `read` gives what the file at a path in the plugin holds.
+fn sift<'a>(
+    entries: &mut BTreeMap<Vec<u8>, Entry>,
+    folder: &str,
+    depth: usize,
+    read: &dyn Fn(&str) -> io::Result<Cow<'a, [u8]>>,
+) -> io::Result<()> {
+    let mut loaded = Vec::new();
+    for (bytes, entry) in entries.iter_mut() {
+        let name = String::from_utf8_lossy(bytes);
+        let path = format!("{folder}/{name}");
+        let is_symlink = match entry {
+            Entry::Dir(_, inside) if depth > 0 => {
+                sift(inside, &path, depth - 1, read)?;
+                continue;
+            }
+            Entry::Dir(..) => continue,
+            Entry::File(..) => false,
+            Entry::Symlink(_) => true,
+        };
+        let text = || read(&path).map(Cow::into_owned);
+        if crate::adapter::plugin::antigravity_loads(folder, &name, is_symlink, text)? {
+            loaded.push(bytes.clone());
+        }
+    }
+    loaded.iter().for_each(|name| drop(entries.remove(name)));
+    Ok(())
 }
 
 /// The path of the first symlink that a reader of `place`, relative to

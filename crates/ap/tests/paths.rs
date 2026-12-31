@@ -426,3 +426,27 @@ fn symlinks_are_found_in_directories_nested_deeper_than_the_limit_on_open_files(
     assert!(output.status.success(), "{said}");
     assert!(said.contains("1 passed"), "{said}");
 }
+
+// From #4130: the walk comes back to a directory whose subdirectory, which it
+// is still in, has moved out of the share.
+#[test]
+fn symlinks_are_found_only_in_the_share_when_a_directory_moves_out_of_it() {
+    let s = Scratch::new("moves");
+    let deep = ["m"; 100].join("/");
+    fs::create_dir_all(s.context.join(&deep)).unwrap();
+    symlink("to", s.context.join(&deep).join("link")).unwrap();
+    for (dir, link) in [(s.context.join("m/a"), "link"), (s.home.join("a"), "other")] {
+        fs::create_dir(&dir).unwrap();
+        symlink("to", dir.join(link)).unwrap();
+    }
+
+    let share = fs::File::open(&s.context).unwrap();
+    let bottom = Path::new(&deep).join("link");
+    let found = symlinks_beneath(&share, Path::new(""), |path, _| {
+        if path == bottom {
+            fs::rename(s.context.join("m/m"), s.home.join("m")).unwrap();
+        }
+        true
+    });
+    assert_eq!(found.unwrap(), [bottom, PathBuf::from("m/a/link")]);
+}

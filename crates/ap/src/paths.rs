@@ -439,6 +439,12 @@ fn open_to_list(parent: &File, name: &CStr) -> io::Result<Option<File>> {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many times [`openat`] ran.
+    static OPENS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Opens `name` in `dir` with `flags`, refusing a symlink there. A file that
 /// this makes gets the mode that `File::create` gives one.
 fn open_at(dir: &File, name: &CStr, flags: libc::c_int) -> io::Result<File> {
@@ -448,6 +454,8 @@ fn open_at(dir: &File, name: &CStr, flags: libc::c_int) -> io::Result<File> {
 /// Opens `name` in `dir` with `flags`, as [`open_at`] does, following a
 /// symlink there unless `flags` refuses one.
 fn openat(dir: &File, name: &CStr, flags: libc::c_int) -> io::Result<File> {
+    #[cfg(test)]
+    OPENS.set(OPENS.get() + 1);
     let flags = flags | libc::O_CLOEXEC;
     // SAFETY: the descriptor is open, and the name is a valid C string
     // that outlives the call.
@@ -510,4 +518,42 @@ fn canonical(path: &Path) -> io::Result<PathBuf> {
 /// `error`, from an operation on `path`, with the path in its message.
 pub fn with_path(path: &Path, error: io::Error) -> io::Error {
     io::Error::new(error.kind(), format!("{}: {error}", path.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::os::unix::fs::symlink;
+
+    use super::*;
+
+    // From #4130: an agent can nest directories in a share, each beside others
+    // that are still to be looked at.
+    #[test]
+    fn a_deep_tree_is_looked_through_with_few_opens_for_each_directory() {
+        const LEVELS: usize = 2000;
+        let name = format!("ap-test-paths-opens-{}", std::process::id());
+        let root = std::env::temp_dir().join(name);
+        let _ = store::remove_tree(&root);
+        // From the bottom up, because the path of the last one is too long.
+        fs::create_dir_all(root.join("m")).unwrap();
+        for _ in 0..LEVELS {
+            let next = root.join("next");
+            for beside in ["a", "z"] {
+                fs::create_dir_all(next.join(beside)).unwrap();
+                symlink("to", next.join(beside).join("link")).unwrap();
+            }
+            fs::rename(root.join("m"), next.join("m")).unwrap();
+            fs::rename(next, root.join("m")).unwrap();
+        }
+
+        let share = File::open(root.join("m")).unwrap();
+        let before = OPENS.get();
+        let found = symlinks_beneath(&share, Path::new(""), |_, _| true).unwrap();
+        let opens = OPENS.get() - before;
+        store::remove_tree(&root).unwrap();
+        assert_eq!(found.len(), 2 * LEVELS);
+        let directories = 3 * LEVELS + 1;
+        assert!(opens < 10 * directories, "{opens} for {directories}");
+    }
 }

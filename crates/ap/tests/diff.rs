@@ -2779,6 +2779,50 @@ fn a_directory_you_can_t_list_doesn_t_stop_the_diff() {
     );
 }
 
+/// From #3251: another user can leave a `.gitignore` that you can't read.
+/// Nothing says which files it names, so a change beneath it fails the diff,
+/// and one beside its directory doesn't.
+// spec(SHARE): If you can't read a `.gitignore` file there, both go on without it when the agent changed nothing in its directory, at any depth, and otherwise fail and name it.
+#[test]
+fn a_gitignore_you_can_t_read_stops_only_a_diff_of_what_is_beneath_it() {
+    let scratch = Scratch::new("unreadable-gitignore");
+    let share = &scratch.share;
+    fs::create_dir(share.join("cache")).unwrap();
+    fs::write(share.join("cache/.gitignore"), "*\n").unwrap();
+    fs::set_permissions(
+        share.join("cache/.gitignore"),
+        fs::Permissions::from_mode(0o000),
+    )
+    .unwrap();
+    yours(share, "main.rs", b"one\n");
+    let (run, pending) = scratch.run("notes", 1);
+    record(&pending, &base(share, "main.rs"));
+    write(&pending, "main.rs", 0o644, b"two\n");
+
+    let output = scratch.ap(&["diff", &run]);
+
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(stderr(&output), "");
+    assert_eq!(
+        stdout(&output),
+        "diff --git a/main.rs b/main.rs\n--- a/main.rs\n+++ b/main.rs\n@@ -1 +1 @@\n-one\n+two\n"
+    );
+
+    write(&pending, "cache/deep/new", 0o644, b"new\n");
+
+    let output = scratch.ap(&["diff", &run]);
+
+    assert_eq!(output.status.code(), Some(1), "{}", stdout(&output));
+    assert_eq!(stdout(&output), "");
+    assert_eq!(
+        stderr(&output),
+        format!(
+            "ap: run {run}: {}: can't read cache/.gitignore, which may name files the agent changed: Permission denied (os error 13)\n",
+            share.display()
+        )
+    );
+}
+
 /// From #3138: a run can share a file whose directory you can search but not
 /// list. Such a directory can't be synced by itself, so everything is, after
 /// the agent's file lands there and before the records let go of it. In one

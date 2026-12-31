@@ -1516,6 +1516,60 @@ fn git_ignored_files_are_counted_and_not_applied() {
     assert!(!scratch.store().join("pending").join(&run).exists());
 }
 
+/// From #3251: another user can leave a `.gitignore` that you can't read.
+/// Nothing says which files it names, so a run that removed its directory
+/// lands nothing and stays pending, and a run that didn't touch it lands.
+// spec(SHARE): If you can't read a `.gitignore` file there, both go on without it when the agent changed nothing in its directory, at any depth, and otherwise fail and name it.
+#[test]
+fn a_gitignore_you_can_t_read_stops_only_an_apply_of_what_is_beneath_it() {
+    let scratch = Scratch::new("unreadable-gitignore");
+    let share = &scratch.share;
+    fs::create_dir(share.join("cache")).unwrap();
+    for (path, data) in [
+        ("cache/.gitignore", "*\n"),
+        ("cache/notes.txt", "notes\n"),
+        ("main.rs", "one\n"),
+    ] {
+        fs::write(share.join(path), data).unwrap();
+    }
+    fs::set_permissions(
+        share.join("cache/.gitignore"),
+        fs::Permissions::from_mode(0o000),
+    )
+    .unwrap();
+    let (run, pending) = scratch.run("notes", 1);
+    change(share, &pending, "main.rs", 0o644, b"two\n");
+
+    let output = scratch.ap(&["apply", &run]);
+
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!((stdout(&output), stderr(&output)), Default::default());
+    assert_eq!(scratch.read("main.rs"), "two\n");
+    assert!(!pending.exists());
+
+    let (run, pending) = scratch.run("notes", 2);
+    change(share, &pending, "main.rs", 0o644, b"three\n");
+    // The agent empties a directory before it removes it.
+    for path in ["cache/.gitignore", "cache/notes.txt", "cache"] {
+        delete(share, &pending, path);
+    }
+
+    let output = scratch.ap(&["apply", &run]);
+
+    assert_eq!(output.status.code(), Some(1), "{}", stdout(&output));
+    assert_eq!(stdout(&output), "");
+    assert_eq!(
+        stderr(&output),
+        format!(
+            "ap: run {run}: {}: can't read cache/.gitignore, which may name files the agent changed: Permission denied (os error 13)\n",
+            share.display()
+        )
+    );
+    assert_eq!(scratch.read("main.rs"), "two\n");
+    assert_eq!(scratch.names("cache"), [".gitignore", "notes.txt"]);
+    assert!(scratch.runs().has_pending(&run).unwrap());
+}
+
 /// A file and a symlink the agent wrote in place of your directories that
 /// hold a git-ignored file, at any depth, are skipped, and each directory
 /// stays with its git-ignored files, as if the agent had deleted it. A file

@@ -2,17 +2,19 @@
 //! another one can be brought to the same state.
 //!
 //! `vt100` models the text, how each cell is drawn, the cursor, and some of
-//! the modes. It drops the rest: it ignores the character sets, the keyboard
-//! modes, and the screens of modes 1047 and 1048, and it gives out neither
-//! the scroll region nor the saved cursors. So [`Terminal`] reads the output
-//! first, with the parser that `vt100` uses. It keeps what `vt100` drops, and
-//! passes the rest on in terms that `vt100` knows.
+//! the modes. It drops the rest: it ignores the character sets, the tab
+//! stops, autowrap, insert mode, the keyboard modes, some of the mouse modes,
+//! and the screens of modes 1047 and 1048, and it gives out neither the scroll
+//! region nor the saved cursors. So [`Terminal`] reads the output first, with
+//! the parser that `vt100` uses. It keeps what `vt100` drops, and passes the
+//! rest on in terms that `vt100` knows.
 //!
 //! Where terminals differ, this does what xterm does. Its two screens share
-//! the cursor, the scroll region, and the character sets, and each has its
-//! own saved cursor. Each has its own kitty keyboard flags too, as that
+//! the cursor, the scroll region, the tab stops, and the character sets, and
+//! each has its own saved cursor. Each has its own kitty keyboard flags too, as that
 //! protocol says.
 
+use std::collections::BTreeSet;
 use std::fmt::Write;
 use std::num::NonZeroU16;
 
@@ -37,8 +39,9 @@ const MAX_FLAGS: usize = 8;
 /// Shows the character before it as an emoji, which can make it wide.
 const WIDENS: char = '\u{fe0f}';
 
-/// Turns off origin mode, the scroll region, and the character sets.
-const PLAIN: &str = "\x1b[?6l\x1b[r\x1b(B\x1b)B\x0f";
+/// Turns off origin mode, the scroll region, and the character sets, and turns
+/// on autowrap, which drawing a screen needs.
+const PLAIN: &str = "\x1b[?6l\x1b[r\x1b(B\x1b)B\x0f\x1b[?7h";
 
 /// The DEC special graphics, from `_` to `~`.
 const GRAPHICS: [char; 32] = [
@@ -111,7 +114,13 @@ impl Terminal {
             (state.active() == 1).then_some(state.entered),
             (state.region, state.origin, state.sets),
             state.saved.clone().map(Option::unwrap_or_default),
+            (
+                state.wraps,
+                state.inserts,
+                state.stops.within(state.columns()),
+            ),
             (state.flags.clone(), state.other_keys, state.focus),
+            (state.mouse, state.alternate_scroll, state.color_scheme),
             self.unfinished.begun().to_owned(),
         )
     }
@@ -124,6 +133,8 @@ impl Terminal {
         let screen = state.model.screen();
         let active = state.active();
         let mut drawn = String::new();
+        // First, because it moves the cursor.
+        state.stops.draw(&mut drawn, state.columns());
         if active == 1 {
             let saved = state.draw(&mut drawn, 0);
             push(&mut drawn, format_args!("\x1b[?{}h", state.entered));
@@ -133,7 +144,8 @@ impl Terminal {
         } else if state.keeps_alternate() {
             // Leaving with 1047 would clear what this draws.
             let mode = if state.entered == 1049 { 1049 } else { 47 };
-            push(&mut drawn, format_args!("\x1b[?{mode}h"));
+            // 1049 saves the cursor, which is at home unless one is saved.
+            push(&mut drawn, format_args!("\x1b[H\x1b[?{mode}h"));
             let saved = state.draw(&mut drawn, 1);
             push(&mut drawn, format_args!("\x1b[?{mode}l"));
             if saved {
@@ -145,9 +157,16 @@ impl Terminal {
             drawn.push_str(PLAIN);
         }
         let cursor = state.cursor();
-        // Otherwise the cursor is where drawing the screen left it.
-        if saved || state.region.is_some() || cursor.origin || cursor.sets != Sets::default() {
+        // Otherwise the cursor is where drawing the screen left it. To leave
+        // it past the last column, `vt100` can count on a line feed that
+        // keeps it there.
+        let plain = !cursor.origin && cursor.wraps && cursor.sets == Sets::default();
+        let waits = cursor.column == state.columns();
+        if saved || state.region.is_some() || !plain || waits {
             place(&mut drawn, &cursor, screen, state.region);
+        }
+        if state.inserts {
+            drawn.push_str("\x1b[4h");
         }
         drawn.push_str(&screen.input_mode_formatted());
         if state.other_keys != 0 {
@@ -155,6 +174,15 @@ impl Terminal {
         }
         if state.focus {
             drawn.push_str("\x1b[?1004h");
+        }
+        if let Some(encoding) = state.mouse {
+            push(&mut drawn, format_args!("\x1b[?{encoding}h"));
+        }
+        if let Some(on) = state.alternate_scroll {
+            drawn.push_str(if on { "\x1b[?1007h" } else { "\x1b[?1007l" });
+        }
+        if state.color_scheme {
+            drawn.push_str("\x1b[?2031h");
         }
         // Last, because what comes next goes on with it.
         drawn.push_str(self.unfinished.begun());
@@ -170,7 +198,14 @@ struct State {
     /// The first and last rows that scroll, from 1, unless all do.
     region: Option<(u16, u16)>,
     origin: bool,
+    /// Whether a character past the last column goes on the next line.
+    wraps: bool,
+    /// Whether a character moves what is at the cursor, and doesn't replace it.
+    inserts: bool,
     sets: Sets,
+    stops: Stops,
+    /// The last character drawn, which `CSI b` repeats.
+    last: Option<char>,
     /// The mode that switched to the alternate screen: 47, 1047, or 1049.
     entered: u16,
     /// The saved cursors of the normal and the alternate screen.
@@ -182,6 +217,14 @@ struct State {
     other_keys: u16,
     /// Whether focus is reported.
     focus: bool,
+    /// The mode that says how the mouse is reported, 1005, 1006, 1015, or
+    /// 1016. A terminal has one at a time.
+    mouse: Option<u16>,
+    /// Whether the wheel sends arrow keys on the alternate screen, once the
+    /// harness has said so. Terminals differ on it until then.
+    alternate_scroll: Option<bool>,
+    /// Whether a new color scheme is reported.
+    color_scheme: bool,
 }
 
 /// Where a terminal draws next, and how.
@@ -194,6 +237,9 @@ struct Cursor {
     /// resets them.
     attributes: String,
     origin: bool,
+    /// As in [`State`]. xterm doesn't save it, and kitty does, so it is drawn
+    /// with a saved cursor, and restoring one leaves it as it is.
+    wraps: bool,
     sets: Sets,
 }
 
@@ -205,6 +251,7 @@ impl Default for Cursor {
             column: 0,
             attributes: "\x1b[m".to_owned(),
             origin: false,
+            wraps: true,
             sets: Sets::default(),
         }
     }
@@ -227,6 +274,48 @@ impl Default for Sets {
     }
 }
 
+/// The tab stops, which are every 8 columns until the harness changes them.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Stops {
+    /// Whether the harness has cleared all of them.
+    cleared: bool,
+    /// The columns, from 0, that have been set or cleared since.
+    changed: BTreeSet<u16>,
+}
+
+impl Stops {
+    fn has(&self, column: u16) -> bool {
+        let first = !self.cleared && column.is_multiple_of(8);
+        first != self.changed.contains(&column)
+    }
+
+    fn set(&mut self, column: u16, on: bool) {
+        if self.has(column) != on && !self.changed.remove(&column) {
+            self.changed.insert(column);
+        }
+    }
+
+    /// Those that a terminal of so many `columns` has.
+    fn within(&self, columns: u16) -> Stops {
+        Stops {
+            cleared: self.cleared,
+            changed: self.changed.range(..columns).copied().collect(),
+        }
+    }
+
+    /// Sets these in a new terminal, and leaves its cursor anywhere. The rest
+    /// stay as they are, because a wider terminal can have more of them.
+    fn draw(&self, out: &mut String, columns: u16) {
+        if self.cleared {
+            out.push_str("\x1b[3g");
+        }
+        for &column in self.changed.range(..columns) {
+            let change = if self.has(column) { "\x1bH" } else { "\x1b[g" };
+            push(out, format_args!("\x1b[{}G{change}", column + 1));
+        }
+    }
+}
+
 impl State {
     fn new(rows: NonZeroU16, columns: NonZeroU16) -> State {
         State {
@@ -234,12 +323,19 @@ impl State {
             pending: String::new(),
             region: None,
             origin: false,
+            wraps: true,
+            inserts: false,
             sets: Sets::default(),
+            stops: Stops::default(),
+            last: None,
             entered: 1049,
             saved: [None, None],
             flags: [vec![0], vec![0]],
             other_keys: 0,
             focus: false,
+            mouse: None,
+            alternate_scroll: None,
+            color_scheme: false,
         }
     }
 
@@ -263,8 +359,115 @@ impl State {
             column,
             attributes: screen.attributes_formatted(),
             origin: self.origin,
+            wraps: self.wraps,
             sets: self.sets,
         }
+    }
+
+    fn columns(&self) -> u16 {
+        self.model.screen().size().1.get()
+    }
+
+    /// The column that the cursor is in. It is in the last one while it waits
+    /// past it.
+    fn column(&mut self) -> u16 {
+        self.flush();
+        let column = self.model.screen().cursor_position().1;
+        column.min(self.columns() - 1)
+    }
+
+    /// Puts a cursor that waits past the last column back in it, where xterm
+    /// carries out what comes next. `vt100` would do it past that column.
+    fn settle(&mut self) {
+        self.flush();
+        let columns = self.columns();
+        if self.model.screen().cursor_position().1 == columns {
+            push(&mut self.pending, format_args!("\x1b[{columns}G"));
+        }
+    }
+
+    /// Moves the cursor down, or scrolls at the end of the scroll region.
+    fn index(&mut self) {
+        self.settle();
+        self.pending.push('\n');
+    }
+
+    /// Moves the cursor to the next tab stop, or to the one before, so many
+    /// times. The first and the last column end the way.
+    fn tab(&mut self, count: u16, forward: bool) {
+        let (mut column, last) = (self.column(), self.columns() - 1);
+        for _ in 0..count.min(last) {
+            column = if forward {
+                (column + 1..last).find(|column| self.stops.has(*column))
+            } else {
+                (0..column).rfind(|column| self.stops.has(*column))
+            }
+            .unwrap_or(if forward { last } else { 0 });
+        }
+        push(&mut self.pending, format_args!("\x1b[{}G", column + 1));
+    }
+
+    /// Whether `vt100`, which always wraps and never inserts, would draw a
+    /// character as the terminal does.
+    fn draws_plainly(&self) -> bool {
+        self.wraps && !self.inserts
+    }
+
+    /// Draws a character of `width` columns where `vt100` alone would do it
+    /// wrong, so this makes room for it first.
+    fn draw_in_room(&mut self, character: char, width: u16) {
+        if width == 0 || self.draws_plainly() || self.make_room(width) {
+            self.pending.push(character);
+        }
+    }
+
+    /// Draws the last character so many times more. As in xterm, that is
+    /// nothing for one that only combines with another.
+    fn repeat(&mut self, count: u16) {
+        let Some(last) = self.last else { return };
+        let width = width(&last.to_string());
+        if width == 0 {
+            return;
+        }
+        // Once the screen is full of it, a whole line more changes nothing.
+        let (rows, columns) = self.model.screen().size();
+        let line = u32::from((columns.get() / width).max(1));
+        let full = line * (u32::from(rows.get()) + 1);
+        let count = u32::from(count);
+        for _ in 0..count.min(full + count.saturating_sub(full) % line) {
+            self.draw_in_room(last, width);
+        }
+        // A few bytes can ask for a whole screen, which mustn't pile up.
+        self.flush();
+    }
+
+    /// Makes room for a character of `width` columns, or returns whether it
+    /// has none.
+    fn make_room(&mut self, width: u16) -> bool {
+        self.flush();
+        let (rows, columns) = self.model.screen().size();
+        let (row, mut column) = self.model.screen().cursor_position();
+        if !self.wraps {
+            // It replaces the last one, and xterm draws no half of a wide one.
+            column = column.min(columns.get() - 1);
+            if column + width > columns.get() {
+                return false;
+            }
+            push(&mut self.pending, format_args!("\x1b[{}G", column + 1));
+        }
+        if !self.inserts || width > columns.get() {
+            return true;
+        }
+        if column + width <= columns.get() {
+            push(&mut self.pending, format_args!("\x1b[{width}@"));
+        } else if row + 1 != self.region.map_or(rows.get(), |(_, bottom)| bottom) {
+            // It wraps to the start of the next line, which makes room before
+            // that. The end of the scroll region gets a new line.
+            let cursor = self.cursor();
+            push(&mut self.pending, format_args!("\r\x1b[B\x1b[{width}@"));
+            self.move_to(cursor);
+        }
+        true
     }
 
     /// The normal or the alternate screen, once `model` has read everything.
@@ -369,6 +572,13 @@ impl State {
             ([1048], true) => self.save_cursor(),
             ([1048], false) => self.restore_cursor(),
             ([1004], _) => self.focus = on,
+            ([7], _) => self.wraps = on,
+            ([1007], _) => self.alternate_scroll = Some(on),
+            ([2031], _) => self.color_scheme = on,
+            ([mode @ (1005 | 1006 | 1015 | 1016)], true) => self.mouse = Some(*mode),
+            ([mode @ (1005 | 1006 | 1015 | 1016)], false) => {
+                self.mouse = self.mouse.filter(|encoding| encoding != mode);
+            }
             _ => {
                 if mode == [6] {
                     self.origin = on;
@@ -399,6 +609,7 @@ impl State {
         self.flush();
         let (row, column) = self.model.screen().cursor_position();
         self.region = None;
+        (self.wraps, self.inserts) = (true, false);
         self.saved[self.active()] = None;
         self.flags = [vec![0], vec![0]];
         self.other_keys = 0;
@@ -413,8 +624,8 @@ impl State {
     /// Reads [`WIDENS`]. A character in the last column has no room to become
     /// wide, so it moves to the next line. If that scrolls, `vt100` 0.18.1
     /// moves another cell, and can panic later, so it gets the character
-    /// where it fits instead. On a screen of one column, that is nowhere, and
-    /// the character stays as it is.
+    /// where it fits instead. On a screen of one column, or with autowrap off,
+    /// that is nowhere, and the character stays as it is.
     fn widen(&mut self) {
         self.flush();
         let screen = self.model.screen();
@@ -424,12 +635,8 @@ impl State {
             && let Some(cell) = screen.cell(row, column - 1)
         {
             let emoji = format!("{}{WIDENS}", cell.contents());
-            // Two columns have room for it.
-            let two = NonZeroU16::MIN.saturating_add(1);
-            let mut alone = vt100::Parser::new(NonZeroU16::MIN, two, 0);
-            alone.process(emoji.as_bytes());
-            if alone.screen().cell(0, 0).is_some_and(vt100::Cell::is_wide) {
-                if columns > NonZeroU16::MIN {
+            if width(&emoji) > 1 {
+                if columns > NonZeroU16::MIN && self.wraps {
                     let moved = format_args!("\x1b[{columns}G\x1b[X\r\n{emoji}");
                     push(&mut self.pending, moved);
                 }
@@ -471,17 +678,30 @@ impl State {
 impl Perform for State {
     fn print(&mut self, character: char) {
         if character == WIDENS {
+            self.last = Some(character);
             return self.widen();
         }
         let set = self.sets.names[usize::from(self.sets.shifted)];
-        self.pending.push(match character {
+        let character = match character {
             '_'..='~' if set == b'0' => GRAPHICS[character as usize - '_' as usize],
             _ => character,
-        });
+        };
+        self.last = Some(character);
+        if self.draws_plainly() {
+            self.pending.push(character);
+        } else {
+            self.draw_in_room(character, width(&character.to_string()));
+        }
     }
 
     fn execute(&mut self, control: u8) {
         match control {
+            b'\t' => self.tab(1, true),
+            b'\n' | 0x0b | 0x0c => self.index(),
+            0x08 if !self.wraps => {
+                self.settle();
+                self.pending.push('\x08');
+            }
             0x0e => self.sets.shifted = true,
             0x0f => self.sets.shifted = false,
             _ => self.pending.push(control.into()),
@@ -496,6 +716,17 @@ impl Perform for State {
                 let (rows, columns) = self.model.screen().size();
                 *self = State::new(rows, columns);
             }
+            ([], b'D') => self.index(),
+            ([], b'M') if !self.wraps => {
+                self.settle();
+                self.pending.push_str("\x1bM");
+            }
+            // `vt100` knows it as controls.
+            ([], b'E') => self.pending.push_str("\r\n"),
+            ([], b'H') => {
+                let column = self.column();
+                self.stops.set(column, true);
+            }
             ([], _) => push(&mut self.pending, format_args!("\x1b{}", char::from(last))),
             ([b'('], _) => self.sets.names[0] = last,
             ([b')'], _) => self.sets.names[1] = last,
@@ -508,12 +739,40 @@ impl Perform for State {
     fn csi_dispatch(&mut self, params: &Params, intermediates: &[u8], _ignore: bool, last: char) {
         // A parameter that isn't there is 0, as an empty one is.
         let param = |index| params.iter().nth(index).map_or(0, |param| param[0]);
+        // What xterm does in the last column, and `vt100` past it.
+        let acts = match intermediates {
+            [] => "@ABCDJKLMPXd",
+            b"?" => "JK",
+            _ => "",
+        };
+        if !self.wraps && acts.contains(last) {
+            self.settle();
+        }
         match (intermediates, last) {
             (b"?", 'h' | 'l') => {
                 for mode in params {
                     self.set_mode(mode, last == 'h');
                 }
             }
+            ([], 'h' | 'l') => {
+                if params.iter().any(|mode| mode == [4]) {
+                    self.inserts = last == 'h';
+                }
+            }
+            ([], 'I') => self.tab(param(0).max(1), true),
+            ([], 'Z') => self.tab(param(0).max(1), false),
+            ([], 'g') if param(0) == 0 => {
+                let column = self.column();
+                self.stops.set(column, false);
+            }
+            ([], 'g') if param(0) == 3 => {
+                self.stops = Stops {
+                    cleared: true,
+                    changed: BTreeSet::new(),
+                };
+            }
+            (b"?", 'W') if param(0) == 5 => self.stops = Stops::default(),
+            ([], 'b') => self.repeat(param(0).max(1)),
             ([], 'r') => self.set_region(param(0), param(1)),
             // With a parameter, these are other sequences.
             ([], 's') if params.len() == 1 && param(0) == 0 => self.save_cursor(),
@@ -614,6 +873,16 @@ impl Unfinished {
     }
 }
 
+/// How many columns `text` takes, which is one character and what combines
+/// with it.
+fn width(text: &str) -> u16 {
+    // Two columns have room for any.
+    let two = NonZeroU16::MIN.saturating_add(1);
+    let mut alone = vt100::Parser::new(NonZeroU16::MIN, two, 0);
+    alone.process(text.as_bytes());
+    alone.screen().cursor_position().1
+}
+
 /// Sets the scroll `region`, then puts the cursor at `cursor`, in a terminal
 /// that is [`PLAIN`] and shows `screen`.
 fn place(out: &mut String, cursor: &Cursor, screen: &vt100::Screen, region: Option<(u16, u16)>) {
@@ -647,6 +916,9 @@ fn place(out: &mut String, cursor: &Cursor, screen: &vt100::Screen, region: Opti
         out.push_str("\x1b[?6h");
     }
     push(out, format_args!("\x1b[{};{}H", row + 1, column + 1));
+    if !cursor.wraps {
+        out.push_str("\x1b[?7l");
+    }
     out.push_str(&last);
     out.push_str(&cursor.attributes);
     for (slot, name) in ['(', ')'].into_iter().zip(cursor.sets.names) {

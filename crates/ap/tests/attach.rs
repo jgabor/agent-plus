@@ -245,6 +245,8 @@ fn ap_attach_puts_a_terminal_back_and_adds_nothing_to_a_pipe() {
     let reset_scroll = "\x1bc\x1b[?1007l\x1b[3;3Htext";
     let set_tab = "\x1b[3;3H\x1bHtext";
     let cleared_tabs = "\x1b[3g\x1b[3;3Htext";
+    let current_tab = "\x1b[W\x1b[3;3Htext";
+    let default_tabs = "\x1b[?5W\x1b[3;3Htext";
     let tab_reset = "\x1b[3g\x1bc\x1b[3;3Htext";
     let alternate_tab = format!("\x1b[?1049h{set_tab}");
     // kitty keeps the tab stops of the alternate screen for the next program.
@@ -291,6 +293,8 @@ fn ap_attach_puts_a_terminal_back_and_adds_nothing_to_a_pipe() {
         (reset_scroll, "", "", "\x1b[?1007h", (2, 6)),
         (set_tab, "", "", &tabs, (2, 6)),
         (cleared_tabs, "", "", &tabs, (2, 6)),
+        (current_tab, "", "", &tabs, (2, 6)),
+        (default_tabs, "", "", &tabs, (2, 6)),
         (tab_reset, "", "", "", (2, 6)),
         (&alternate_tab, &leave_tabs, "", &tabs, (0, 0)),
         (&left_tab, &tabs_off, "", &tabs, (2, 6)),
@@ -310,7 +314,7 @@ fn ap_attach_puts_a_terminal_back_and_adds_nothing_to_a_pipe() {
         // `vt100` has no tab stops to set.
         let tabbed = |shown: &str| {
             let mut model = avt::Terminal::new(80, 24).unwrap();
-            model.feed(&format!("{shown}\x1b[2J\x1b[H\ta\tb\tc\td\te\tf\tg\th\ti"));
+            model.feed(format!("{shown}\x1b[2J\x1b[H\ta\tb\tc\td\te\tf\tg\th\ti"));
             model.screen().text()
         };
         assert_eq!(tabbed(&modeled), tabbed(""), "{drawn:?}");

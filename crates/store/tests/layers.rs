@@ -553,6 +553,22 @@ fn a_copy_that_a_killed_run_left_unfinished_is_freed() {
 }
 
 #[test]
+fn an_unfinished_kernel_is_freed_and_a_finished_one_stays() {
+    let dir = empty_root("kernels");
+    let root = store_root(&dir);
+    let kernels = store::kernels(&root);
+    // The kernels that an earlier `ap` downloaded are there.
+    assert_eq!(kernels, root.join("layers"));
+    fs::create_dir_all(&kernels).unwrap();
+    fs::write(kernels.join(DATA_SHA256), DATA).unwrap();
+    fs::write(kernels.join(format!(".{DATA_SHA256}.1.0")), b"the start").unwrap();
+
+    Agents::new(&root).remove("notes").unwrap();
+
+    assert_eq!(files(&kernels), [DATA_SHA256]);
+}
+
+#[test]
 fn a_copy_that_a_killed_removal_left_without_its_layer_is_freed() {
     let dir = empty_root("killed-free");
     let root = store_root(&dir);

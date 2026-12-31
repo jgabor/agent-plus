@@ -235,9 +235,11 @@ fn a_secret_that_narrows_widens_nothing() {
 }
 
 // spec(Grants): A grant widens when the Agentfile asks for anything in the table, other than network policy, that the approval doesn't hold, such as a new path, write access to an approved one, or a secret that becomes `visible`.
+// spec(Grants): A later build that asks for `AUTH key` names the variable that it reads.
 #[test]
 fn adding_auth_key_or_token_widens() {
     let key = Widening::Key("MODEL_KEY".to_owned());
+    assert_eq!(key.to_string(), "AUTH key, which reads MODEL_KEY");
     assert_eq!(widened("", "AUTH key\n"), [key]);
     assert_eq!(
         widened("AUTH login\n", "AUTH token\n"),
@@ -522,7 +524,7 @@ fn another_provider_under_network_deny_widens_by_its_new_hosts() {
     assert_eq!(widened_with(("claude", "NETWORK -\n"), model), []);
 }
 
-// spec(Grants): changing `AGENT` so that `AUTH key` reads another variable, which the build names, because the agent can then send data to the first key's hosts with a key it brought itself
+// spec(Grants): changing `AGENT` so that `AUTH key` reads another variable, because the agent can then send data to the first key's hosts with a key it brought itself
 #[test]
 fn another_harness_whose_auth_key_reads_another_variable_widens() {
     let key = Widening::Key("GEMINI_KEY".to_owned());
@@ -532,7 +534,6 @@ fn another_harness_whose_auth_key_reads_another_variable_widens() {
         widened_with(("claude", open), ("antigravity", open)),
         std::slice::from_ref(&key)
     );
-    assert_eq!(key.to_string(), "AUTH key, which reads GEMINI_KEY");
     let rule = "NETWORK -\nNETWORK +model.test\nAUTH key\n";
     let wider = widened_with(("claude", rule), ("antigravity", rule));
     assert!(matches!(wider[0], Widening::Harness { .. }), "{wider:?}");

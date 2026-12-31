@@ -343,7 +343,7 @@ const FREE_PROVIDERS: [&str; 2] = ["opencode", "opencode-go"];
 /// which starts shell commands and holds terminals. OpenCode 2.5.1 fails a
 /// command when the helper has its request and doesn't answer within 5 seconds.
 /// It starts the command itself when the helper can't start.
-const HELPER: &str = "OPENCODE_PTY_BIN";
+pub const HELPER: &str = "OPENCODE_PTY_BIN";
 
 /// A path for [`HELPER`] that can't start, because it is no program.
 const NO_HELPER: &str = "/dev/null";
@@ -937,7 +937,7 @@ fn typed(prompt: &[u8]) -> Vec<u8> {
 /// [`first_prompt`] for another one with `MODEL`, [`keep_alive`] for any other
 /// interactive run, or [`held_prompt`] otherwise), and takes over an
 /// interactive run's prompt so the guest doesn't append it as a positional
-/// argument.
+/// argument. Any other run gets [`NO_HELPER`].
 pub(super) fn prepare_run(
     context: &RunContext<'_>,
     mut prompt: Option<Vec<u8>>,

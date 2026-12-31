@@ -77,7 +77,10 @@ pub fn guest_env(
         }
         Harness::Codex => codex::environment(),
         Harness::Antigravity => antigravity::environment(),
-        Harness::OpenCode => opencode::environment(settings.provider()),
+        Harness::OpenCode => {
+            vars.push(opencode::HELPER.to_owned());
+            opencode::environment(settings.provider())
+        }
     };
     vars.extend(harness_env.into_iter().map(|(name, _)| name));
     let kept = |state: agentfile::State| persist.iter().any(|p| p.state == state);

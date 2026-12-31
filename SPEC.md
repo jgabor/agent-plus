@@ -770,14 +770,16 @@ directory) and writes an image into the local store.
   because the 8-bit controls that they make your terminal send could hide a
   reply from `ap`, which could then answer that question. Any OSC 21 is removed
   too, because kitty 0.48.2 and older can answer it with text that the guest
-  chose, such as a command for your shell. Any OSC 20 is removed too, because
-  mlterm and rxvt-unicode take a background picture from it, and would open the
-  file or pipe that it names on your machine. Any CSI that ends in `i` is
-  removed too, because it can save your screen to a new file on mlterm and
-  xterm, and can make rxvt-unicode send that question to a print command instead
-  of showing it. `ESC }` is removed, and the text after it passes, because
-  Terminology takes that text as a command, such as one that opens a file that
-  the guest names on your machine, or saves a new setting.
+  chose, such as a command for your shell. A title report (`CSI 20 t` or
+  `CSI 21 t`) is removed too if two or more bytes from 0x20 to 0x2F come before
+  its `t`, because Contour reads it as one without them. Any OSC 20 is removed
+  too, because mlterm and rxvt-unicode take a background picture from it, and
+  would open the file or pipe that it names on your machine. Any CSI that ends
+  in `i` is removed too, because it can save your screen to a new file on mlterm
+  and xterm, and can make rxvt-unicode send that question to a print command
+  instead of showing it. `ESC }` is removed, and the text after it passes,
+  because Terminology takes that text as a command, such as one that opens a
+  file that the guest names on your machine, or saves a new setting.
   An image for kitty (an APC that
   starts with `G`) is removed if its `t` key has any value but `d`, because
   your terminal would open the file or shared memory that the image names on

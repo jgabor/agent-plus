@@ -371,6 +371,20 @@ fn title_reports_are_removed() {
     assert_filters(b"a\xc2\x9b21tb", b"ab");
 }
 
+// spec(Run): A title report (`CSI 20 t` or `CSI 21 t`) is removed too if two or more bytes from 0x20 to 0x2F come before its `t`, because Contour reads it as one without them.
+#[test]
+fn a_title_report_that_only_contour_reads_is_removed() {
+    for report in ["21!!t", "20!!t", "21  t", "21 !t", "021;0$$$t", "21!\n!t"] {
+        for start in [&b"\x1b["[..], b"\x9b", b"\xc2\x9b"] {
+            assert_filters(&[b"a", start, report.as_bytes(), b"b"].concat(), b"ab");
+        }
+    }
+    // The first sets the volume of the bell, and Contour knows no such second.
+    assert_passes(b"\x1b[20 t\x1b[21!t");
+    // A query for the size of the text, and one that reverses a rectangle.
+    assert_passes(b"\x1b[18!!t\x1b[1;1;20;21;7$t");
+}
+
 #[test]
 fn setting_a_status_request_echo_is_removed() {
     assert_filters(b"a\x1bP$qm\x1b\\b", b"ab");

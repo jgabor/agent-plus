@@ -693,11 +693,12 @@ fn names_nothing(held: &[u8]) -> bool {
 /// Whether a whole CSI is a title report, iTerm2's query for its version,
 /// DECSCL, which also says whether your terminal sends 8-bit controls, a DECSET
 /// that can start Tektronix mode, or a command to print, whose intermediates
-/// rxvt-unicode ignores.
+/// rxvt-unicode ignores. Contour ignores two intermediates or more, which matters
+/// only for a title report.
 fn is_removed_csi(held: &[u8]) -> bool {
     let (final_byte, body) = held.split_last().expect("a final byte was just held");
     match (final_byte, &intermediates(body)[..]) {
-        (b't', b"") => matches!(&parameters(body)[0][..], b"20" | b"21"),
+        (b't', [] | [_, _, ..]) => matches!(&parameters(body)[0][..], b"20" | b"21"),
         (b'n', b"") => parameters(body)
             .iter()
             .any(|parameter| parameter == b"1337"),

@@ -6192,10 +6192,7 @@ fn only_mine_stays_pending(
     );
     assert_eq!(output.status.code(), Some(1));
     let why = "it changed on your side after the agent first changed it";
-    assert_eq!(
-        stdout(&output),
-        format!("skipped {mine}: {why}\n{skipped}")
-    );
+    assert_eq!(stdout(&output), format!("skipped {mine}: {why}\n{skipped}"));
     assert_eq!(scratch.read(&mine), "yours\n");
     let left = fs::read_dir(beside).unwrap();
     let left: Vec<_> = left.map(|entry| entry.unwrap().file_name()).collect();

@@ -56,7 +56,7 @@
 
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, Write};
-use std::ops::Deref;
+use std::ops::{Deref, RangeFrom};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
@@ -738,6 +738,20 @@ fn port(text: &str) -> Option<u16> {
 /// [`io::ErrorKind`] isn't stable.
 const TOO_MANY_OPEN_FILES: i32 = 24;
 
+/// How long a path one call takes, with its NUL.
+const PATH_MAX: usize = if cfg!(target_os = "macos") {
+    1024
+} else {
+    4096
+};
+
+/// The longest that [`unused`] adds to a path.
+const UNUSED: usize = "/.flat-4294967295-18446744073709551615".len();
+
+/// The longest that [`flatten`] adds to a path: a name from [`unused`], and
+/// one of 255 bytes in it.
+const FLAT: usize = UNUSED + "/".len() + 255;
+
 /// Removes `dir` and everything beneath it, as [`fs::remove_dir_all`]
 /// does, following no symlink. That can't empty a directory you can't write
 /// to, and a run's copy of your `.git` keeps your modes. It also holds a
@@ -746,7 +760,8 @@ const TOO_MANY_OPEN_FILES: i32 = 24;
 /// directory beneath `dir`, as when a run that ended cleans up during an
 /// `ap reset`, and move something into it once it was emptied. If one of
 /// these stops it, this makes the directories writable, puts them side by
-/// side, and tries again.
+/// side, and tries again. For that, `dir` first moves to the nearest
+/// directory above it where the paths fit, if they don't where it is.
 pub fn remove_tree(dir: impl AsRef<Path>) -> io::Result<()> {
     use io::ErrorKind::{DirectoryNotEmpty, PermissionDenied};
     let dir = dir.as_ref();
@@ -755,11 +770,36 @@ pub fn remove_tree(dir: impl AsRef<Path>) -> io::Result<()> {
             if matches!(error.kind(), DirectoryNotEmpty | PermissionDenied)
                 || error.raw_os_error() == Some(TOO_MANY_OPEN_FILES) =>
         {
-            flatten(dir)?;
+            let dir = with_room(dir)?;
+            flatten(&dir)?;
             fs::remove_dir_all(dir)
         }
         removed => removed,
     }
+}
+
+/// Where `dir` is once its path leaves room for what [`flatten`] adds. If it
+/// doesn't, this moves `dir` to the nearest directory above it where it does.
+fn with_room(dir: &Path) -> io::Result<PathBuf> {
+    let fits = |path: &Path, more| path.as_os_str().len() + more < PATH_MAX;
+    let above = dir.ancestors().find(|above| fits(above, UNUSED + FLAT));
+    match above {
+        // You can't move a directory that you can't write to.
+        Some(above) if !fits(dir, FLAT) && make_writable(dir)? => {
+            let to = unused(above, &mut (0..));
+            fs::rename(dir, &to)?;
+            Ok(to)
+        }
+        _ => Ok(dir.to_owned()),
+    }
+}
+
+/// A path in `dir` where nothing is, with the first of `names` that is free.
+fn unused(dir: &Path, names: &mut RangeFrom<u64>) -> PathBuf {
+    names
+        .map(|number| dir.join(format!(".flat-{}-{number}", std::process::id())))
+        .find(|to| fs::symlink_metadata(to).is_err())
+        .unwrap_or_default()
 }
 
 /// Moves each directory beneath `dir` into `dir` itself, under a name of its
@@ -773,13 +813,10 @@ fn flatten(dir: &Path) -> io::Result<()> {
         return Ok(());
     }
     let mut left = directories(dir)?;
-    let mut names = 0_u64..;
+    let mut names = 0..;
     while let Some(parent) = left.pop() {
         for directory in directories(&parent)? {
-            let to = (names.by_ref())
-                .map(|number| dir.join(format!(".flat-{}-{number}", std::process::id())))
-                .find(|to| fs::symlink_metadata(to).is_err())
-                .unwrap_or_default();
+            let to = unused(dir, &mut names);
             match fs::rename(directory, &to) {
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {}
                 moved => {

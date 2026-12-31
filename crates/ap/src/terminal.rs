@@ -376,14 +376,40 @@ impl State {
         column.min(self.columns() - 1)
     }
 
+    /// Whether the cursor waits past the last column, so that the next
+    /// character wraps.
+    fn waits(&mut self) -> bool {
+        self.flush();
+        self.model.screen().cursor_position().1 == self.columns()
+    }
+
     /// Puts a cursor that waits past the last column back in it, where xterm
     /// carries out what comes next. `vt100` would do it past that column.
     fn settle(&mut self) {
-        self.flush();
-        let columns = self.columns();
-        if self.model.screen().cursor_position().1 == columns {
+        if self.waits() {
+            let columns = self.columns();
             push(&mut self.pending, format_args!("\x1b[{columns}G"));
         }
+    }
+
+    /// Erases a wide character that the cursor is in the right half of, as
+    /// xterm does before it inserts there. `vt100` would keep the left half.
+    fn split(&mut self) {
+        self.flush();
+        let screen = self.model.screen();
+        let (row, column) = screen.cursor_position();
+        let cell = screen.cell(row, column);
+        if cell.is_some_and(vt100::Cell::is_wide_continuation) {
+            self.pending.push_str("\x1b[X");
+        }
+    }
+
+    /// Whether the cursor is in the scroll region.
+    fn scrolls(&mut self) -> bool {
+        self.flush();
+        let row = self.model.screen().cursor_position().0 + 1;
+        self.region
+            .is_none_or(|(top, bottom)| (top..=bottom).contains(&row))
     }
 
     /// Moves the cursor down, or scrolls at the end of the scroll region.
@@ -393,8 +419,12 @@ impl State {
     }
 
     /// Moves the cursor to the next tab stop, or to the one before, so many
-    /// times. The first and the last column end the way.
+    /// times. The first and the last column end the way, and a cursor that
+    /// waits past the last one has no next stop.
     fn tab(&mut self, count: u16, forward: bool) {
+        if forward && self.waits() {
+            return;
+        }
         let (mut column, last) = (self.column(), self.columns() - 1);
         for _ in 0..count.min(last) {
             column = if forward {
@@ -530,13 +560,15 @@ impl State {
     }
 
     /// Switches to the alternate screen by `mode`, which saves the cursor
-    /// first and clears that screen if it is 1049.
+    /// first and clears that screen if it is 1049. Clearing ends the wait for
+    /// a wrap, as any erase does.
     fn enter(&mut self, mode: u16) {
-        self.flush();
-        let cursor = self.cursor();
         if mode == 1049 {
             self.save_cursor();
+            self.settle();
         }
+        self.flush();
+        let cursor = self.cursor();
         if self.active() == 0 {
             self.entered = mode;
         }
@@ -548,14 +580,17 @@ impl State {
     }
 
     /// Switches to the normal screen by `mode`, which clears the alternate
-    /// one first if it is 1047, and then restores the cursor if it is 1049.
+    /// one first if it is 1047, which ends the wait for a wrap, and then
+    /// restores the cursor if it is 1049.
     fn leave(&mut self, mode: u16) {
         self.flush();
         if self.active() == 1 {
-            let cursor = self.cursor();
             if mode == 1047 {
+                self.settle();
                 self.pending.push_str("\x1b[2J");
+                self.flush();
             }
+            let cursor = self.cursor();
             self.pending.push_str("\x1b[?47l");
             self.move_to(cursor);
         }
@@ -698,7 +733,7 @@ impl Perform for State {
         match control {
             b'\t' => self.tab(1, true),
             b'\n' | 0x0b | 0x0c => self.index(),
-            0x08 if !self.wraps => {
+            0x08 => {
                 self.settle();
                 self.pending.push('\x08');
             }
@@ -717,7 +752,7 @@ impl Perform for State {
                 *self = State::new(rows, columns);
             }
             ([], b'D') => self.index(),
-            ([], b'M') if !self.wraps => {
+            ([], b'M') => {
                 self.settle();
                 self.pending.push_str("\x1bM");
             }
@@ -739,14 +774,17 @@ impl Perform for State {
     fn csi_dispatch(&mut self, params: &Params, intermediates: &[u8], _ignore: bool, last: char) {
         // A parameter that isn't there is 0, as an empty one is.
         let param = |index| params.iter().nth(index).map_or(0, |param| param[0]);
-        // What xterm does in the last column, and `vt100` past it.
-        let acts = match intermediates {
-            [] => "@ABCDJKLMPXd",
-            b"?" => "JK",
-            _ => "",
-        };
-        if !self.wraps && acts.contains(last) {
-            self.settle();
+        match (intermediates, last) {
+            ([], '@') => {
+                self.settle();
+                self.split();
+            }
+            ([], 'A'..='D' | 'P' | 'X' | 'd') => self.settle(),
+            // The rest erase nothing on the screen, and the wrap outlasts them.
+            ([] | b"?", 'J' | 'K') if param(0) <= 2 => self.settle(),
+            // xterm goes to the first column, and `vt100` stays.
+            ([], 'L' | 'M') if self.scrolls() => self.pending.push('\r'),
+            _ => {}
         }
         match (intermediates, last) {
             (b"?", 'h' | 'l') => {

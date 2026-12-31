@@ -279,8 +279,8 @@ its session.
 Every `SECRET` and `SEAL` is a grant, and so are `AUTH key` and
 `AUTH token`. A build asks again when the Agentfile adds a secret or a bound
 host, makes a secret `visible`, moves one from `SECRET` to `SEAL`, adds or
-switches `AUTH key` and `AUTH token`, or removes `AUTH key`. With OpenCode, it
-also asks when `AUTH key` reads another variable.
+switches `AUTH key` and `AUTH token`, or removes `AUTH key`. It also asks when
+`AUTH key` reads another variable.
 [Security](../security/_index.md) explains each grant.
 
 ## Related

@@ -235,9 +235,12 @@ fn a_secret_that_narrows_widens_nothing() {
 }
 
 // spec(Grants): A grant widens when the Agentfile asks for anything in the table, other than network policy, that the approval doesn't hold, such as a new path, write access to an approved one, or a secret that becomes `visible`.
+// spec(Grants): A later build that asks for `AUTH key` names the variable that it reads.
 #[test]
 fn adding_auth_key_or_token_widens() {
-    assert_eq!(widened("", "AUTH key\n"), [Widening::Auth(Auth::Key)]);
+    let key = Widening::Key("MODEL_KEY".to_owned());
+    assert_eq!(key.to_string(), "AUTH key, which reads MODEL_KEY");
+    assert_eq!(widened("", "AUTH key\n"), [key]);
     assert_eq!(
         widened("AUTH login\n", "AUTH token\n"),
         [Widening::Auth(Auth::Token)]
@@ -253,7 +256,7 @@ fn changing_auth_key_to_token_or_back_widens() {
     );
     assert_eq!(
         widened("AUTH token\n", "AUTH key\n"),
-        [Widening::Auth(Auth::Key)]
+        [Widening::Key("MODEL_KEY".to_owned())]
     );
 }
 
@@ -521,6 +524,22 @@ fn another_provider_under_network_deny_widens_by_its_new_hosts() {
     assert_eq!(widened_with(("claude", "NETWORK -\n"), model), []);
 }
 
+// spec(Grants): changing `AGENT` so that `AUTH key` reads another variable, because the agent can then send data to the first key's hosts with a key it brought itself
+#[test]
+fn another_harness_whose_auth_key_reads_another_variable_widens() {
+    let key = Widening::Key("GEMINI_KEY".to_owned());
+    // Both rules still allow `model.test`, the first key's host.
+    let open = "NETWORK +\nAUTH key\n";
+    assert_eq!(
+        widened_with(("claude", open), ("antigravity", open)),
+        std::slice::from_ref(&key)
+    );
+    let rule = "NETWORK -\nNETWORK +model.test\nAUTH key\n";
+    let wider = widened_with(("claude", rule), ("antigravity", rule));
+    assert!(matches!(wider[0], Widening::Harness { .. }), "{wider:?}");
+    assert_eq!(wider[1..], [key]);
+}
+
 // spec(Grants under OpenCode): With `AUTH key` under OpenCode, a `MODEL` whose provider's key is in another variable widens a grant.
 #[test]
 fn a_provider_whose_key_is_in_another_variable_widens() {
@@ -591,8 +610,6 @@ fn a_change_from_opencode_to_a_harness_with_another_key_widens() {
         // Both read the same key.
         assert_eq!(key(claude, ("opencode", &model)), []);
         assert_eq!(key(("opencode", &model), claude), []);
-        // Without OpenCode, the line works the same after the change.
-        assert_eq!(key(codex, claude), []);
     }
 }
 
@@ -840,7 +857,7 @@ fn each_widening_is_listed() {
                 write: false,
             }),
             Widening::Variable("USER".to_string()),
-            Widening::Auth(Auth::Key),
+            Widening::Key("MODEL_KEY".to_owned()),
             Widening::Open,
             Widening::Call("r".to_string()),
         ]

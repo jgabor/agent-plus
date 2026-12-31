@@ -125,8 +125,8 @@ A later build asks again for:
 - adding `AUTH key` or `AUTH token`, or changing one to the other
 - removing `AUTH key`, or changing it to `AUTH login`, because the agent can
   then send data to the key's hosts with a key of its own
-- with `AUTH key`, a change of `MODEL`, or of `AGENT` to or from OpenCode,
-  that makes it read another variable
+- with `AUTH key`, a change of `AGENT`, or with OpenCode, of `MODEL`, that
+  makes it read another variable
 
 These are build errors, which no approval gets past:
 

@@ -384,6 +384,9 @@ How approval works:
   - changing `AUTH key` to `AUTH token`, or `AUTH token` to `AUTH key`
   - removing `AUTH key`, or changing it to `AUTH login`, because the agent can
     then send data to the key's hosts with a key it brought itself
+  - changing `AGENT` so that `AUTH key` reads another variable, because the
+    agent can then send data to the first key's hosts with a key it brought
+    itself
   - any network change other than adding a `-` rule or removing a `+` rule
     outside the next two cases, including a change in the harness hosts that
     stay allowed under `NETWORK -`
@@ -396,6 +399,7 @@ How approval works:
   that touches no grant, such as a new `PLUGIN`.
 - With `AUTH key`, the grants name the harness under `NETWORK +` too, because
   the harness decides which key `ap` reads.
+- A later build that asks for `AUTH key` names the variable that it reads.
 - Share sources resolve at run time, so they are checked again at every
   run. If a share now resolves somewhere you haven't approved, for example
   because `data` became a symlink to `~/.ssh`, the run asks again. What

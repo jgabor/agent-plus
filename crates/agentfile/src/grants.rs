@@ -273,10 +273,10 @@ pub enum Widening {
     Visible(String),
     /// An approved secret that moves from `SECRET` to `SEAL`.
     Sealed(String),
-    /// `AUTH key` or `AUTH token`, added or changed from the other one.
+    /// `AUTH token`, added or changed from `AUTH key`, or `AUTH key` in
+    /// grants that name no harness.
     Auth(Auth),
-    /// The variable that `AUTH key` now reads and didn't before, where the
-    /// provider that `MODEL` names decides it, or did.
+    /// The variable that `AUTH key` now reads and didn't before.
     Key(String),
     /// An approved `AUTH key` that is gone, so the proxy no longer refuses
     /// another key on its hosts.
@@ -389,14 +389,11 @@ impl Grants {
             }
         }
         if let Some(auth) = self.auth {
-            // Under OpenCode, before or now, `MODEL` decides which key
+            // `AGENT`, and under OpenCode `MODEL`, decides which key
             // `AUTH key` reads, so the method alone doesn't say.
-            let decided = [self, approved]
-                .iter()
-                .any(|grants| grants.harness == Some(Harness::OpenCode));
             let key = |grants: &Grants, kept: &Option<Reserved<'a>>| {
                 let kept = kept.as_ref().filter(|_| grants.auth == Some(Auth::Key));
-                kept.filter(|_| decided).map(|kept| kept.key)
+                kept.map(|kept| kept.key)
             };
             match key(self, &now_kept) {
                 Some(now) if key(approved, &old_kept) != Some(now) => {

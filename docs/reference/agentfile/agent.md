@@ -123,6 +123,6 @@ again, and names the hosts the new harness adds, unless your approved
 rules already allow them (see [`NETWORK`](network.md#grant)). For OpenCode,
 the hosts follow from the provider that [`MODEL`](model.md) names too.
 
-With `AUTH key`, a change to or from OpenCode can make `ap` read another
-variable on your host, and then the build asks you again too (see
+With `AUTH key`, a change of harness can make `ap` read another variable on
+your host, and then the build asks you again too (see
 [`AUTH`](auth.md#grant)).

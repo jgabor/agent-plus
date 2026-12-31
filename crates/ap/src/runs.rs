@@ -2992,6 +2992,114 @@ mod tests {
         }
     }
 
+    // spec(ap attach): When `ap attach` attaches to an interactive run, its terminal shows the harness's whole screen at once, as `ap run`'s terminal shows it.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_attach_shows_the_lines_that_esc_d_and_esc_e_moved_to() {
+        an_attach_between("one\x1bDtwo\x1bEthree", "\x1bDfour\x1bEfive");
+        // At the end of the scroll region, they scroll it.
+        an_attach_between(
+            "\x1b[2;4r\x1b[2;1Htop\x1b[4;3Hlast\x1bDnew\x1bEline",
+            "\x1bEmore",
+        );
+    }
+
+    // spec(ap attach): Its terminal also takes the tab stops, autowrap, insert mode, mouse encoding, alternate scroll, and color scheme reports that the harness has set.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_attach_gets_the_tab_stops() {
+        for (before, after) in [
+            ("\x1b[5G\x1bH\x1b[12G\x1bH\r", "\ta\tb\tc"),
+            ("\x1b[5G\x1bH\r\ta\tb", "\tc\r\td"),
+            // One is cleared, or all of them are.
+            ("\x1b[9G\x1b[g\r\ta", "\r\tb\tc"),
+            ("\x1b[3g\x1b[5G\x1bH\r\ta\tb", "\r\tc\td"),
+            // Several at once, to the right and back.
+            ("\x1b[5G\x1bH\r\x1b[3Ia\x1b[2Zb", "\x1b[2Ic\x1b[9Zd\x1b[99Ie"),
+            // Both screens share them, and a soft reset keeps them.
+            ("\x1b[5G\x1bH\x1b[?1049h\x1b[H", "\ta\x1b[?1049l\r\tb"),
+            ("\x1b[5G\x1bH\x1b[!p\r", "\ta\tb"),
+            // Every 8 columns again.
+            ("\x1b[3g\x1b[5G\x1bH\x1b[?5W\r", "\ta\tb"),
+            ("\x1b[3g\x1b[5G\x1bH\x1bc", "\ta\tb"),
+        ] {
+            an_attach_between(before, after);
+        }
+        let (keys, _harness) = UnixStream::pair().unwrap();
+        let (execs, _run) = execs_with(Some(keys));
+        execs.show(false, b"\x1b[5G\x1bH\x1b[76G\x1bH\r");
+        // A wider terminal has stops in the columns it gains, and a narrower
+        // one gets none past its last column.
+        for (columns, tabs, stops_at) in [(100, 12, 88), (40, 1, 4)] {
+            execs.resize(Size { columns, ..SIZE }).unwrap();
+            let drawn = String::from_utf8(execs.drawn()).unwrap();
+            assert_eq!(drawn.contains("\x1b[76G"), columns == 100, "{drawn:?}");
+            let mut terminal = avt::Terminal::new(columns.into(), SIZE.rows.into()).unwrap();
+            terminal.feed(&drawn);
+            terminal.feed("\t".repeat(tabs));
+            assert_eq!(terminal.cursor().position(), Some((stops_at, 0)));
+        }
+    }
+
+    // spec(ap attach): Its terminal also takes the tab stops, autowrap, insert mode, mouse encoding, alternate scroll, and color scheme reports that the harness has set.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_attach_gets_autowrap_that_is_off_and_what_it_cut_off() {
+        let long = format!("{}end", "x".repeat(90));
+        for (before, after) in [
+            // The last column shows the last character.
+            (format!("\x1b[?7l\x1b[5;1H{long}"), format!("Y\r\n{long}")),
+            ("\x1b[?7l\x1b[1;75Hx\x1b[20b".to_owned(), "y".to_owned()),
+            // A line that wrapped before is drawn as it was.
+            (format!("{long}\x1b[?7l\x1b[9H"), long.clone()),
+            (format!("{long}\x1b[?1049h\x1b[?7l\x1b[H{long}"), long.clone()),
+            // It is on again.
+            (format!("\x1b[?7l{long}\x1b[?7h\x1b[5H{long}"), long.clone()),
+            ("\x1b[?7l\x1b[!p".to_owned(), long.clone()),
+            ("\x1b[?7l\x1bc".to_owned(), long.clone()),
+            // Some terminals save it with the cursor.
+            (
+                "\x1b[?7l\x1b[3;3H\x1b7\x1b[?7h".to_owned(),
+                format!("\x1b8{long}"),
+            ),
+            ("\x1b7\x1b[?7l".to_owned(), format!("{long}\x1b8{long}")),
+        ] {
+            an_attach_between(&before, &after);
+        }
+        // A wide character has no room in the last column, so xterm draws
+        // none, and an emoji stays narrow there.
+        let edge = "\x1b[?7l\x1b[1;80H";
+        assert_eq!(drawn_after(&format!("{edge}中")), drawn_after(edge));
+        let drawn = drawn_after(&format!("{edge}\u{2764}\u{fe0f}"));
+        assert_eq!(drawn, drawn_after(&format!("{edge}\u{2764}")));
+    }
+
+    // spec(ap attach): Its terminal also takes the tab stops, autowrap, insert mode, mouse encoding, alternate scroll, and color scheme reports that the harness has set.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_attach_gets_insert_mode_and_what_it_moved() {
+        for (before, after) in [
+            ("text\r\x1b[4hin", "sert"),
+            ("text\r\x1b[4h中", "文"),
+            ("text\r\x1b[4hx\x1b[3b", "y"),
+            // What is inserted at the end of a line goes on in the next one,
+            // and moves what is there too.
+            ("\x1b[2Hsecond\x1b[1;79H\x1b[4habcd", "ef"),
+            ("\x1b[2Hsecond\x1b[1;80H\x1b[4h中", "文"),
+            // Here the next line is a new one, or the same one.
+            ("\x1b[23Habove\x1b[24;79H\x1b[4habcd", "ef"),
+            ("\x1b[2;4r\x1b[24Hlast\x1b[24;79H\x1b[4habcd", "ef"),
+            // With no autowrap, the last column shows the last character.
+            ("\x1b[?7l\x1b[1;75Habcdef\x1b[4h\x1b[1;78Hxyzw", "v\rstart"),
+            // It is off again.
+            ("text\r\x1b[4h\x1b[4l", "over"),
+            ("text\r\x1b[4h\x1b[!p", "over"),
+            ("\x1b[4h\x1bctext\r", "over"),
+        ] {
+            an_attach_between(before, after);
+        }
+    }
+
     // spec(ap attach): Its terminal also takes the scroll region, origin mode, G0 and G1 character sets, and saved cursor that the harness has set, so that later output draws there as it does in `ap run`'s terminal.
     #[cfg(target_os = "linux")]
     #[test]
@@ -3153,16 +3261,21 @@ mod tests {
         }
     }
 
-    /// The keyboard of a terminal, as what it is sent sets it: `vte` reads
-    /// each sequence, and the kitty keyboard protocol says what each does.
+    /// What a terminal reports, as what it is sent sets it: `vte` reads each
+    /// sequence, the kitty keyboard protocol says what its own do, and xterm
+    /// has one mouse encoding at a time.
     #[cfg(target_os = "linux")]
     #[derive(Default, Debug, PartialEq)]
-    struct Keyboard {
+    struct Reports {
         alternate: usize,
         /// The flags of each screen, with those that came before them.
         flags: [Vec<vte::ansi::KeyboardModes>; 2],
         focus: bool,
         other_keys: Option<String>,
+        mouse_encoding: Option<u16>,
+        /// Terminals differ on whether it is on at first.
+        alternate_scroll: Option<bool>,
+        color_scheme: bool,
     }
 
     /// Synchronized output has no time limit here, because none is sent.
@@ -3182,11 +3295,11 @@ mod tests {
     }
 
     #[cfg(target_os = "linux")]
-    impl Keyboard {
-        fn after(shown: &str) -> Keyboard {
-            let mut keyboard = Keyboard::default();
+    impl Reports {
+        fn after(shown: &str) -> Reports {
+            let mut reports = Reports::default();
             let mut parser = vte::ansi::Processor::<Never>::new();
-            parser.advance(&mut keyboard, shown.as_bytes());
+            parser.advance(&mut reports, shown.as_bytes());
             keyboard
         }
 
@@ -3196,13 +3309,26 @@ mod tests {
                 PrivateMode::Named(NamedPrivateMode::ReportFocusInOut) => self.focus = on,
                 PrivateMode::Named(NamedPrivateMode::SwapScreenAndSetRestoreCursor)
                 | PrivateMode::Unknown(47 | 1047) => self.alternate = on.into(),
+                PrivateMode::Named(NamedPrivateMode::AlternateScroll) => {
+                    self.alternate_scroll = Some(on);
+                }
+                PrivateMode::Unknown(2031) => self.color_scheme = on,
+                PrivateMode::Named(NamedPrivateMode::Utf8Mouse | NamedPrivateMode::SgrMouse)
+                | PrivateMode::Unknown(1015 | 1016) => {
+                    let encoding = Some(mode.raw());
+                    if on {
+                        self.mouse_encoding = encoding;
+                    } else if self.mouse_encoding == encoding {
+                        self.mouse_encoding = None;
+                    }
+                }
                 _ => {}
             }
         }
     }
 
     #[cfg(target_os = "linux")]
-    impl vte::ansi::Handler for Keyboard {
+    impl vte::ansi::Handler for Reports {
         fn set_private_mode(&mut self, mode: vte::ansi::PrivateMode) {
             self.set(mode, true);
         }
@@ -3247,7 +3373,7 @@ mod tests {
         }
 
         fn reset_state(&mut self) {
-            *self = Keyboard::default();
+            *self = Reports::default();
         }
     }
 
@@ -3270,9 +3396,9 @@ mod tests {
             "\x1b[>4;2m",
             "\x1b[>4;1m\x1b[?1004h\x1b[>1u",
         ] {
-            let (yours, drawn) = (Keyboard::after(before), drawn_after(before));
-            assert_ne!(yours, Keyboard::default(), "{before:?}");
-            assert_eq!(Keyboard::after(&drawn), yours, "{before:?} {drawn:?}");
+            let (yours, drawn) = (Reports::after(before), drawn_after(before));
+            assert_ne!(yours, Reports::default(), "{before:?}");
+            assert_eq!(Reports::after(&drawn), yours, "{before:?} {drawn:?}");
         }
         for before in [
             "\x1b[>1u\x1b[>5u\x1b[<2u",
@@ -3294,6 +3420,36 @@ mod tests {
         let drawn = drawn_after(&pushed);
         assert!(drawn.contains("\x1b[=2;1u\x1b[>3u"), "{drawn:?}");
         assert!(drawn.contains("\x1b[>8u\x1b[>9u"), "{drawn:?}");
+    }
+
+    // spec(ap attach): Its terminal also takes the tab stops, autowrap, insert mode, mouse encoding, alternate scroll, and color scheme reports that the harness has set.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_attach_gets_the_mouse_encoding_alternate_scroll_and_color_scheme_reports() {
+        for before in [
+            "\x1b[?1000;1015h",
+            "\x1b[?1003;1016h",
+            // The last encoding counts, and only turning off that one does.
+            "\x1b[?1006h\x1b[?1016h",
+            "\x1b[?1016h\x1b[?1006h",
+            "\x1b[?1015h\x1b[?1005h\x1b[?1015l",
+            // Some terminals have alternate scroll on until it is turned off.
+            "\x1b[?1007h",
+            "\x1b[?1007l",
+            "\x1b[?2031h",
+            "\x1b[?1016h\x1b[?1007h\x1b[?2031h\x1b[!p",
+        ] {
+            let (yours, drawn) = (Reports::after(before), drawn_after(before));
+            assert_ne!(yours, Reports::default(), "{before:?}");
+            assert_eq!(Reports::after(&drawn), yours, "{before:?} {drawn:?}");
+        }
+        for before in [
+            "\x1b[?1006h\x1b[?1016h\x1b[?1016l",
+            "\x1b[?2031h\x1b[?2031l",
+            "\x1b[?1016h\x1b[?1007h\x1b[?2031h\x1bc",
+        ] {
+            assert_eq!(drawn_after(before), drawn_after(""), "{before:?}");
+        }
     }
 
     #[cfg(target_os = "linux")]

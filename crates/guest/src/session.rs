@@ -818,9 +818,8 @@ impl PassThrough {
             Stage::SettingMode { id, .. } => (*id, Method::SetMode),
             Stage::SettingOption { id, .. } => (*id, Method::SetConfigOption),
             Stage::Open(_) => {
-                let why = format!("the answer is longer than {MAX_MESSAGE} bytes");
                 let asked = self.take_prompt(&id);
-                let sent = asked.then(|| to_host(&refusal(id, Error::INTERNAL, &why)));
+                let sent = asked.then(|| to_host(&answer_too_long(id)));
                 return sent.flatten().into_iter().collect();
             }
             Stage::Starting { .. } | Stage::SignedOut { .. } | Stage::Failed => return Vec::new(),
@@ -1647,6 +1646,12 @@ pub(crate) fn refusal(id: Id, code: i32, why: &str) -> Message {
     }
 }
 
+/// What answers the host's request `id` in place of an answer that is too long.
+fn answer_too_long(id: Id) -> Message {
+    let why = format!("the answer is longer than {MAX_MESSAGE} bytes");
+    refusal(id, Error::INTERNAL, &why)
+}
+
 /// The message from the harness that is too long to read, and whose
 /// [`Outline`] is `outline`, as far as JSON-RPC says. The outline has none of
 /// an answer's result or error, so one with an ID and no method is taken for
@@ -1810,10 +1815,7 @@ pub(crate) fn answer_with_usage(
         }
         Err(error) => Err(error),
     };
-    let short = result.is_err().then(|| {
-        let why = format!("the answer is longer than {MAX_MESSAGE} bytes");
-        refusal(id.clone(), Error::INTERNAL, &why)
-    });
+    let short = result.is_err().then(|| answer_too_long(id.clone()));
     to_host(&Message::Response { id, result }).or_else(|| to_host(&short?))
 }
 

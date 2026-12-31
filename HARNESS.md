@@ -1740,9 +1740,9 @@ its branch. The planner gives the blocker a label if it has none, as
 
 A worker on a Mac does steps 1 to 5 and 8, with the checks that run there,
 because the gate needs Linux, KVM, and systemd. Those checks include `cargo
-xtask journey <step>` for journey steps 1 to 6, which pass on macOS so far, and
-it leaves the later ones to Linux. It then opens the PR with its proof, its
-review, and any outstanding Linux checks (including each changed
+xtask journey <step>` for journey steps 1 to 6, 24, and 25, which pass on macOS
+so far, and it leaves the others to Linux. It then opens the PR with its proof,
+its review, and any outstanding Linux checks (including each changed
 `harness/journey/` step, whether or not it ran on the Mac), parks its status
 comment noting those checks for the Linux handoff, removes `host:macos` and
 `in-progress`, and removes its worktree as step 11 does. The issue is Available

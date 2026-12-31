@@ -3096,6 +3096,11 @@ mod tests {
         // none, and an emoji stays narrow there.
         let edge = "\x1b[?7l\x1b[1;80H";
         assert_eq!(drawn_after(&format!("{edge}中")), drawn_after(edge));
+        // It is still the one that is repeated, once there is room.
+        assert_eq!(
+            drawn_after(&format!("a{edge}中\x1b[?7h\x1b[2b")),
+            drawn_after(&format!("a{edge}\x1b[?7h中中"))
+        );
         let drawn = drawn_after(&format!("{edge}\u{2764}\u{fe0f}"));
         assert_eq!(drawn, drawn_after(&format!("{edge}\u{2764}")));
     }
@@ -3127,12 +3132,14 @@ mod tests {
         ] {
             an_attach_between(before, after);
         }
-        // xterm repeats no accent.
-        let accent = "e\u{301}\x1b[4h";
-        assert_eq!(
-            drawn_after(&format!("{accent}\x1b[3b")),
-            drawn_after(accent)
-        );
+        // xterm repeats no accent, and nothing else that has no width.
+        for text in ["e\u{301}", "\u{2764}\u{fe0f}"] {
+            for mode in ["", "\x1b[4h"] {
+                let text = format!("{text}{mode}");
+                let repeated = drawn_after(&format!("{text}\x1b[3b"));
+                assert_eq!(repeated, drawn_after(&text));
+            }
+        }
     }
 
     // spec(ap attach): Its terminal also takes the scroll region, origin mode, G0 and G1 character sets, and saved cursor that the harness has set, so that later output draws there as it does in `ap run`'s terminal.

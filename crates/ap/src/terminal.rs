@@ -416,7 +416,7 @@ impl State {
     /// Draws a character of `width` columns where `vt100` alone would do it
     /// wrong, so this makes room for it first.
     fn draw_in_room(&mut self, character: char, width: u16) {
-        if width == 0 || self.make_room(width) {
+        if width == 0 || self.draws_plainly() || self.make_room(width) {
             self.pending.push(character);
         }
     }
@@ -437,6 +437,8 @@ impl State {
         for _ in 0..count.min(full + count.saturating_sub(full) % line) {
             self.draw_in_room(last, width);
         }
+        // A few bytes can ask for a whole screen, which mustn't pile up.
+        self.flush();
     }
 
     /// Makes room for a character of `width` columns, or returns whether it
@@ -676,6 +678,7 @@ impl State {
 impl Perform for State {
     fn print(&mut self, character: char) {
         if character == WIDENS {
+            self.last = Some(character);
             return self.widen();
         }
         let set = self.sets.names[usize::from(self.sets.shifted)];
@@ -736,7 +739,13 @@ impl Perform for State {
     fn csi_dispatch(&mut self, params: &Params, intermediates: &[u8], _ignore: bool, last: char) {
         // A parameter that isn't there is 0, as an empty one is.
         let param = |index| params.iter().nth(index).map_or(0, |param| param[0]);
-        if !self.wraps && matches!(intermediates, [] | b"?") && "@ABCDJKLMPXd".contains(last) {
+        // What xterm does in the last column, and `vt100` past it.
+        let acts = match intermediates {
+            [] => "@ABCDJKLMPXd",
+            b"?" => "JK",
+            _ => "",
+        };
+        if !self.wraps && acts.contains(last) {
             self.settle();
         }
         match (intermediates, last) {
@@ -763,7 +772,7 @@ impl Perform for State {
                 };
             }
             (b"?", 'W') if param(0) == 5 => self.stops = Stops::default(),
-            ([], 'b') if !self.draws_plainly() => self.repeat(param(0).max(1)),
+            ([], 'b') => self.repeat(param(0).max(1)),
             ([], 'r') => self.set_region(param(0), param(1)),
             // With a parameter, these are other sequences.
             ([], 's') if params.len() == 1 && param(0) == 0 => self.save_cursor(),

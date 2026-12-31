@@ -381,7 +381,7 @@ fn a_title_report_that_only_contour_reads_is_removed() {
     }
     // The first sets the volume of the bell, and Contour knows no such second.
     assert_passes(b"\x1b[20 t\x1b[21!t");
-    // A query for the size of the text, and a change of colors in a rectangle.
+    // A query for the size of the text, and one that reverses a rectangle.
     assert_passes(b"\x1b[18!!t\x1b[1;1;20;21;7$t");
 }
 

@@ -38,6 +38,7 @@ use landlock::Access;
 
 mod cow;
 mod inodes;
+mod paths;
 mod rules;
 
 #[doc(hidden)]
@@ -504,9 +505,9 @@ fn forgets(body: &[u8]) -> impl Iterator<Item = (u64, u64)> + '_ {
 /// A path beneath a share's root, then `name` beneath it. The root's path
 /// is empty.
 fn join(dir: &[u8], name: &[u8]) -> Vec<u8> {
-    match dir.is_empty() {
-        true => name.to_vec(),
-        false => [dir, b"/", name].concat(),
+    match (dir, name) {
+        (b"", path) | (path, b"") => path.to_vec(),
+        _ => [dir, b"/", name].concat(),
     }
 }
 
@@ -2013,11 +2014,12 @@ mod tests {
     static COUNTING: counting_alloc::Counting = counting_alloc::Counting;
 
     thread_local! {
-        /// How many paths `beneath` has compared on this thread.
+        /// How many paths `beneath` has compared, and how many places a
+        /// walk of a [`super::paths::Paths`] has visited, on this thread.
         pub(super) static COMPARED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     }
 
-    /// How many paths `run` compares.
+    /// How many paths `run` compares or visits.
     pub(super) fn compared(run: impl FnOnce()) -> usize {
         let before = COMPARED.get();
         run();

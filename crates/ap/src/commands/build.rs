@@ -4855,6 +4855,7 @@ SKILL skillful/codex-nested@main
         let secrets = Secrets::read(&instructions).unwrap();
         let server = Server {
             name: "srv".to_owned(),
+            by_name: Default::default(),
             transport: Transport::Stdio {
                 command: "${CLAUDE_PLUGIN_ROOT}/bin".to_owned(),
                 args: vec![

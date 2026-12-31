@@ -2069,8 +2069,8 @@ toolchains, and browser.
 How the images are made:
 
 - The userland comes from Debian 13 ("trixie"), at one snapshot.debian.org
-  timestamp per `ap` release, so arm64 and x86_64 get the same package
-  versions.
+  timestamp per `ap` release, so arm64 and x86_64 get the same source
+  package versions.
 - The images have no systemd.
 - Images are read-only, versioned with `ap` releases, pinned by the
   lockfile, and updated with `ap update`.

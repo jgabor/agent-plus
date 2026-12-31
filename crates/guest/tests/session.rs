@@ -423,6 +423,96 @@ fn a_request_too_long_to_pass_on_is_answered_without_the_host() {
     }
 }
 
+// spec(Messages): An answer that would be longer than 4 MiB is an error that says so instead.
+#[test]
+fn an_answer_to_a_prompt_too_long_to_pass_on_is_an_error_that_says_so() {
+    let long = "a".repeat(acp::MAX_MESSAGE);
+    let mut driver = opened();
+    for (id, answer) in [
+        (
+            7,
+            format!(r#"{{"jsonrpc":"2.0","id":7,"result":{{"id":8,"_meta":"{long}"}}}}"#),
+        ),
+        (
+            8,
+            format!(r#"{{"error":{{"code":1,"message":"{long}"}},"id":8,"jsonrpc":"2.0"}}"#),
+        ),
+    ] {
+        driver.host_message(&prompt(id, "run", "hi"));
+        // One to a prompt that the host never sent is dropped.
+        let stray = answer.replacen(&format!(r#""id":{id}"#), r#""id":9"#, 1);
+        assert_eq!(driver.harness_output(format!("{stray}\n").as_bytes()), []);
+        // It comes in parts, as a pipe gives it.
+        let answer = format!("{answer}\n");
+        let sent: Vec<_> = (answer.as_bytes().chunks(65_536))
+            .flat_map(|part| driver.harness_output(part))
+            .collect();
+        let [Out::Host(sent)] = &sent[..] else {
+            panic!("{} for {id}", sent.len());
+        };
+        let refused = Message::Response {
+            id: Id::Number(id),
+            result: Err(Error {
+                code: Error::INTERNAL,
+                message: "the answer is longer than 4194304 bytes".to_owned(),
+                data: None,
+            }),
+        };
+        assert_eq!(acp::read(sent), Ok(refused));
+        // Each prompt takes one answer.
+        assert_eq!(driver.harness_output(answer.as_bytes()), []);
+    }
+}
+
+// spec(Messages): An answer that would be longer than 4 MiB is an error that says so instead.
+#[test]
+fn an_answer_too_long_to_read_during_setup_fails_the_session() {
+    let long = "a".repeat(acp::MAX_MESSAGE);
+    let answers = [
+        r#"{"protocolVersion":1,"authMethods":[{"id":"key","name":"Key"}]}"#,
+        "{}",
+        r#"{"sessionId":"harness","modes":{"currentModeId":"ask","availableModes":[{"id":"auto","name":"Auto"}]},"configOptions":[{"id":"m","name":"Model","category":"model","type":"select","currentValue":"a","options":[{"value":"b","name":"B"}]}]}"#,
+        "{}",
+    ];
+    for (id, method) in (0..).zip([
+        "initialize",
+        "authenticate",
+        "session/new",
+        "session/set_mode",
+        "session/set_config_option",
+    ]) {
+        let config = PassThroughConfig {
+            auth_method: Some("key".to_owned()),
+            mode: Some("auto".to_owned()),
+            config_options: vec![ConfigSetting {
+                key: ConfigKey::Id("m".to_owned()),
+                value: "b".to_owned(),
+            }],
+            ..PassThroughConfig::default()
+        };
+        let (mut driver, _) = PassThrough::new("/work", config);
+        assert_eq!(driver.host_message(&prompt(7, "run", "hi")), []);
+        for (id, answer) in (0..id).zip(answers) {
+            let sent = driver.harness_output(&result(id, answer));
+            assert!(matches!(&sent[..], [Out::Harness(_)]), "{sent:?}");
+        }
+        // One to a request that isn't waiting for its answer is dropped, and
+        // so is one to the host's prompt, which the harness doesn't have yet.
+        let answer = format!(r#"{{"sessionId":"{long}"}}"#);
+        for stray in [id + 1, 7] {
+            assert_eq!(driver.harness_output(&result(stray, &answer)), []);
+        }
+        let why = format!(
+            "the harness's answer to {method} isn't ACP's: it is longer than 4194304 bytes"
+        );
+        assert_eq!(
+            driver.harness_output(&result(id, &answer)),
+            [Out::Failed(why)]
+        );
+        assert_eq!(driver.host_message(&prompt(8, "run", "hi")), []);
+    }
+}
+
 // spec(Messages): Where a `tool_call_update` of Antigravity's or OpenCode's is longer than 4 MiB, `ap` sends one with only the call's ID and status in its place, if it has a status and no ID in it is longer than 4 KiB.
 #[test]
 fn a_tool_call_ends_when_the_update_that_ends_it_is_too_long() {

@@ -4182,7 +4182,9 @@ address that a name resolves to as one of them.
   unanswered.
 - **Connections at once.** The guest can have at most 64 TCP connections
   that it has started but not finished opening, and a SYN past that is
-  dropped unanswered, so the guest sends it again. The guest can send UDP to
+  dropped unanswered, so the guest sends it again. The guest can have at most
+  2,048 TCP connections at once, with those counted, and a SYN past that is
+  dropped unanswered too until one of them closes. The guest can send UDP to
   at most 32 destination ports at once, and a datagram to another port is
   dropped. The guest's connections and UDP flows together can outnumber your
   host's soft limit on open files.

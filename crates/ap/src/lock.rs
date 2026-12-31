@@ -21,14 +21,14 @@
 //!
 //! ```text
 //! OS minimal 13-ap.2 x86_64 92bc91d05… arm64 64a77f9ff…
-//! OS standard 13-ap.1 x86_64 2f49eb187…
+//! OS standard 13-ap.9 x86_64 ead7e739d… arm64 789c1b31c…
 //! ```
 //!
 //! Each `OS` line holds one layer of the OS image, as [`OsLayer`] names it,
-//! its version, and its SHA-256 digest for each architecture that it is built
-//! for, which [`Image::url`] downloads. A lock holds the layers of one tier,
-//! each once. A build uses them when they are the layers of the Agentfile's
-//! tier, and otherwise the layers `ap` pins for it, [`pinned`].
+//! its version, and its SHA-256 digest for each architecture, which
+//! [`Image::url`] downloads. A lock holds the layers of one tier, each once. A
+//! build uses them when they are the layers of the Agentfile's tier, and
+//! otherwise the layers `ap` pins for it, [`pinned`].
 //!
 //! On both, a digest with no architecture before it is x86_64's, from a lock
 //! that held no other.

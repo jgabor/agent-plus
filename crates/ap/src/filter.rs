@@ -24,7 +24,9 @@
 //! function key when the user presses that key, even after the run. It removes
 //! every `DCS $ p`, because Contour switches to the profile that it names.
 //! It removes a `CSI ? h` that sets mode 38, because xterm and mintty then draw
-//! text as a Tektronix terminal does, which could hide a question too.
+//! text as a Tektronix terminal does, which could hide a question too. It removes
+//! RS, because Tera Term has more ways into that mode, and `ap`'s next sequence
+//! ends it there unless RS and another character came first.
 //! It removes every CSI that ends in `i`, because mlterm and xterm save the
 //! screen to a file for some, and rxvt-unicode sends what follows `CSI 5 i` to a
 //! print command, a question included.
@@ -63,6 +65,7 @@ const BEL: u8 = 0x07;
 const CAN: u8 = 0x18;
 const SUB: u8 = 0x1a;
 const ESC: u8 = 0x1b;
+const RS: u8 = 0x1e;
 const DEL: u8 = 0x7f;
 const C1_DCS: u8 = 0x90;
 const C1_CSI: u8 = 0x9b;
@@ -212,7 +215,7 @@ impl Filter {
     }
 
     fn byte(&mut self, byte: u8, out: &mut Vec<u8>) {
-        if byte == ENQ {
+        if matches!(byte, ENQ | RS) {
             return;
         }
         if self.state == State::RemovingEscape {

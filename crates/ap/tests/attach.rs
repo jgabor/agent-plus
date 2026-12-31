@@ -211,8 +211,8 @@ fn ap_attach_puts_a_terminal_back_and_adds_nothing_to_a_pipe() {
     let origin = format!("\x1b[?6h{region}");
     // tmux still has origin mode on once the harness has left this screen.
     let left_origin = format!("\x1b[?1049h\x1b[?6h\x1b[?1049l{region}");
-    // The same, when the harness is on that screen again.
-    let entered_again = format!("\x1b[?1049h\x1b[?6h\x1b[?1049l{alternate}");
+    // It does once the harness has been on that screen again too.
+    let left_again = format!("\x1b[?1049h\x1b[?6h\x1b[?1049l\x1b[?1049h\x1b[?1049l{region}");
     // The harness leaves that screen with keyboard flags on it, or without.
     let left_flags = "\x1b[?1049h\x1b[>1u\x1b[>5u\x1b[<u\x1b[?1049l\x1b[3;3Htext";
     let set_flags = "\x1b[?1047h\x1b[=5u\x1b[?1047l\x1b[3;3Htext";
@@ -238,7 +238,7 @@ fn ap_attach_puts_a_terminal_back_and_adds_nothing_to_a_pipe() {
         (emoji, "", "", "", (2, 6)),
         (&origin, "", last_row, "", (23, 0)),
         (&left_origin, "", last_row, "", (23, 0)),
-        (&entered_again, leave, last_row, "", (23, 0)),
+        (&left_again, "", last_row, "", (23, 0)),
         (left_flags, flags_off, "", "", (2, 6)),
         (set_flags, flags_off, "", "", (2, 6)),
         (no_flags, "", "", "", (2, 6)),

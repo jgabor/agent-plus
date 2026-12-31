@@ -633,7 +633,7 @@ impl Copy<'_> {
         records::add(self.home, &self.path, &lines)?;
         step()?;
         for path in whiteouts {
-            remove(&self.home.join("tree").join(bytes_path(path)))?;
+            remove(self.home, path)?;
         }
         Ok(())
     }
@@ -647,7 +647,7 @@ impl Copy<'_> {
         let there = fs::symlink_metadata(&to).is_ok_and(|to| to.is_dir());
         let dir = matches!(entry, erofs::Entry::Dir { .. });
         if !(dir && there) {
-            remove(&to)?;
+            remove(self.home, &self.at(path))?;
         }
         let file = || {
             let mut options = File::options();
@@ -723,10 +723,12 @@ fn is_dir(seen: Seen) -> bool {
     )
 }
 
-/// Removes what is at `path`, if anything is.
-fn remove(path: &Path) -> io::Result<()> {
+/// Removes what the tree of the kept state `home` has at `path`, if anything.
+fn remove(home: &Path, path: &[u8]) -> io::Result<()> {
+    let tree = home.join("tree");
+    let path = &tree.join(bytes_path(path));
     let removed = match fs::symlink_metadata(path) {
-        Ok(metadata) if metadata.is_dir() => store::remove_tree(path),
+        Ok(metadata) if metadata.is_dir() => store::remove_tree_in(&tree, path),
         Ok(_) => fs::remove_file(path),
         Err(error) => Err(error),
     };

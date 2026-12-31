@@ -760,38 +760,45 @@ const FLAT: usize = UNUSED + "/".len() + 255;
 /// directory beneath `dir`, as when a run that ended cleans up during an
 /// `ap reset`, and move something into it once it was emptied. If one of
 /// these stops it, this makes the directories writable, puts them side by
-/// side, and tries again. For that, `dir` first moves to the nearest
-/// directory above it where the paths fit, if they don't where it is.
+/// side, and tries again.
 pub fn remove_tree(dir: impl AsRef<Path>) -> io::Result<()> {
+    remove_tree_in(dir.as_ref(), dir.as_ref())
+}
+
+/// Removes `dir`, which is in `tree`, as [`remove_tree`] does, even where its
+/// path is nearly too long for one call. It can move `dir` to a directory
+/// above it in `tree` first, and leaves it there if it is killed.
+pub fn remove_tree_in(tree: &Path, dir: &Path) -> io::Result<()> {
     use io::ErrorKind::{DirectoryNotEmpty, PermissionDenied};
-    let dir = dir.as_ref();
     match fs::remove_dir_all(dir) {
         Err(error)
             if matches!(error.kind(), DirectoryNotEmpty | PermissionDenied)
                 || error.raw_os_error() == Some(TOO_MANY_OPEN_FILES) =>
         {
-            let dir = with_room(dir)?;
-            flatten(&dir)?;
+            let moved = make_room(tree, dir);
+            let dir = moved.as_deref().unwrap_or(dir);
+            flatten(dir)?;
             fs::remove_dir_all(dir)
         }
         removed => removed,
     }
 }
 
-/// Where `dir` is once its path leaves room for what [`flatten`] adds. If it
-/// doesn't, this moves `dir` to the nearest directory above it where it does.
-fn with_room(dir: &Path) -> io::Result<PathBuf> {
+/// Moves `dir`, whose path is too long for what [`flatten`] adds, to the
+/// nearest directory above it in `tree` whose path isn't, and returns where
+/// it is then, or `None` if it didn't move.
+fn make_room(tree: &Path, dir: &Path) -> Option<PathBuf> {
     let fits = |path: &Path, more| path.as_os_str().len() + more < PATH_MAX;
-    let above = dir.ancestors().find(|above| fits(above, UNUSED + FLAT));
-    match above {
-        // You can't move a directory that you can't write to.
-        Some(above) if !fits(dir, FLAT) && make_writable(dir)? => {
-            let to = unused(above, &mut (0..));
-            fs::rename(dir, &to)?;
-            Ok(to)
-        }
-        _ => Ok(dir.to_owned()),
+    if fits(dir, FLAT) {
+        return None;
     }
+    let above = (dir.ancestors().skip(1))
+        .take_while(|above| above.starts_with(tree))
+        .find(|above| fits(above, UNUSED + FLAT))?;
+    let to = unused(above, &mut (0..));
+    // You can't move a directory that you can't write to.
+    let moved = make_writable(dir).and_then(|_| fs::rename(dir, &to));
+    moved.is_ok().then_some(to)
 }
 
 /// A path in `dir` where nothing is, with the first of `names` that is free.
@@ -812,7 +819,7 @@ fn flatten(dir: &Path) -> io::Result<()> {
     if !make_writable(dir)? {
         return Ok(());
     }
-    let mut left = directories(dir)?;
+    let mut left = vec![dir.to_owned()];
     let mut names = 0..;
     while let Some(parent) = left.pop() {
         for directory in directories(&parent)? {
@@ -925,7 +932,7 @@ mod tests {
     /// byte longer, or the longest that one call takes. The names beneath it
     /// have 255 bytes, and you can't write to one.
     #[test]
-    fn remove_tree_finds_room_for_the_longest_names() {
+    fn remove_tree_in_finds_room_for_the_longest_names() {
         let root = std::env::temp_dir().join(format!("ap-room-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         for len in [PATH_MAX - 1 - FLAT, PATH_MAX - FLAT, PATH_MAX - 1] {
@@ -943,7 +950,7 @@ mod tests {
             fs::set_permissions(read_only, fs::Permissions::from_mode(0o500)).unwrap();
             fs::rename(made, &dir).unwrap();
 
-            remove_tree(&dir).unwrap();
+            remove_tree_in(&root.join("tree"), &dir).unwrap();
 
             // Nothing else is left, in any directory above it.
             for above in dir.ancestors().skip(1).take_while(|above| *above != root) {

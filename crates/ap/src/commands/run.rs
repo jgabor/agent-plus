@@ -2901,8 +2901,9 @@ impl KeptHome {
     /// `ap build` can have removed the home, and a later run made its own at
     /// the same path. Each removes a home, and the file of its `flock` with
     /// it, only while it holds the agent's lock, so this holds that too. A
-    /// later run can hold it for long as it starts, so this takes it only
-    /// while there is something to forget.
+    /// later run shares that lock while it starts, which can take long, so
+    /// this doesn't wait for one that made a home of its own, or if the run
+    /// leaves nothing out.
     fn forget_ended(&self, root: &Path, agent: &str) -> io::Result<()> {
         let lock = ap::store::state_lock(&self.host);
         let ours = || ::store::names(&lock, &self.lock);

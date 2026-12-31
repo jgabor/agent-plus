@@ -119,8 +119,8 @@ pub fn plugin_server(plugin: &str, name: &str) -> String {
 /// Each server in `config`, the file of the plugin `plugin` at `directory` in
 /// a project's `.agents/plugins` that [`ProjectPlugin::servers`] names, as a
 /// server in an `mcp_config.json` outside any plugin that starts as
-/// Antigravity 1.5.30 starts the plugin's. Antigravity
-/// starts a command in the plugin's directory, and sets `PLUGIN_ROOT` to it.
+/// Antigravity 1.5.30 starts the plugin's. Antigravity starts a command in the
+/// plugin's directory, and sets `PLUGIN_ROOT` to it.
 /// In `args`, `env`, and `cwd`, it expands `${PLUGIN_ROOT}`, and
 /// `${PLUGIN_DATA}` to nothing, because only a plugin of the user's has a
 /// data directory. It expands nothing else. It starts no server with a value
@@ -139,7 +139,12 @@ pub fn project_plugin_servers(
     };
     let mut servers = named_servers(config, Some(plugin));
     if format == Format::AgentPlugins {
-        servers.clear();
+        servers = match reads_mcp_json(config) {
+            true => (servers.into_iter())
+                .filter_map(|(name, server)| Some((name, from_mcp_json(&server, directory)?)))
+                .collect(),
+            false => Vec::new(),
+        };
     }
     for (_, server) in &mut servers {
         let Value::Object(members) = server else {
@@ -182,6 +187,73 @@ pub fn project_plugin_servers(
         members.push(("env".to_owned(), env));
     }
     servers
+}
+
+/// Whether Antigravity 1.5.30 reads `config`, the `mcp.json` of an Agent
+/// Plugins 1.0.0 plugin. It ignores a `$schema` that isn't an Agent Plugins
+/// one, but not one that isn't a string.
+fn reads_mcp_json(config: &[u8]) -> bool {
+    let config = json::object(config, usize::MAX).ok();
+    match config.as_ref().and_then(|config| config.get("$schema")) {
+        None | Some(Value::Null) => true,
+        Some(Value::String(schema)) => schema == mcp::SCHEMA || !schema.starts_with(AGENT_PLUGINS),
+        Some(_) => false,
+    }
+}
+
+/// `server`, from the `mcp.json` of the plugin at `directory`, as an
+/// `mcp_config.json` has it, or `None`, if Antigravity 1.5.30 doesn't start
+/// it. Antigravity reads only the keys here, so a `disabled` counts for
+/// nothing, but it starts no server with a value of the wrong type in any of
+/// them, whatever the server's `type`. A `null` is no value.
+fn from_mcp_json(server: &Value, directory: &str) -> Option<Value> {
+    let is_text = |value: &Value| matches!(value, Value::String(_) | Value::Null);
+    let read = |(key, value): &(String, Value)| match (key.as_str(), value) {
+        (_, Value::Null) => true,
+        ("type" | "command" | "cwd" | "url", value) => is_text(value),
+        ("args", Value::Array(args)) => args.iter().all(is_text),
+        ("env" | "headers", Value::Object(members)) => {
+            members.iter().all(|(_, value)| is_text(value))
+        }
+        ("args" | "env" | "headers", _) => false,
+        _ => true,
+    };
+    if !server.as_object()?.iter().all(read) {
+        return None;
+    }
+    let text = |key| (server.get(key).and_then(Value::as_str)).filter(|text| !text.is_empty());
+    let (key, value, others): (_, _, &[&str]) = match text("type")? {
+        "stdio" => {
+            let command = text("command").filter(|command| mcp::bare_or_inside(command))?;
+            let command = match command.strip_prefix("./") {
+                Some(below) => format!("{directory}/{}", without_dots(below)),
+                None => command.to_owned(),
+            };
+            ("command", command, &["args", "env", "cwd"])
+        }
+        "streamable-http" => ("serverUrl", text("url")?.to_owned(), &["headers"]),
+        _ => return None,
+    };
+    let mut members = vec![(key.to_owned(), Value::String(value))];
+    for &key in others {
+        let value = server.get(key).filter(|value| **value != Value::Null);
+        members.extend(value.map(|value| (key.to_owned(), value.clone())));
+    }
+    Some(Value::Object(members))
+}
+
+/// The relative `path` with no part that is empty, `.`, or `..`, by its parts
+/// alone, as Antigravity gives a command's path to the command.
+fn without_dots(path: &str) -> String {
+    let mut parts = Vec::new();
+    for part in path.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => drop(parts.pop()),
+            part => parts.push(part),
+        }
+    }
+    parts.join("/")
 }
 
 /// What starts the `$schema` of a file of any Agent Plugins version.

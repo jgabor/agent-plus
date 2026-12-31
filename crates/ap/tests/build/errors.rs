@@ -135,7 +135,8 @@ fn text_files_past_the_limit_are_an_error() {
     let scratch = Scratch::new("text-too-long");
     for instruction in ["SYSTEM", "PROMPT"] {
         let agentfile = format!("AGENT claude\nOS minimal\n{instruction} ./text\n");
-        let dir = scratch.project("one", &agentfile);
+        // Its own project, because the build at the end approves this one.
+        let dir = scratch.project(&instruction.to_lowercase(), &agentfile);
         let text = dir.join("text");
         let error = format!(
             "Agentfile:3: {} is over 4 MiB, the most that a build reads",
@@ -182,6 +183,7 @@ fn an_agentfile_or_a_lockfile_past_the_limit_is_refused() {
     fs::write(&lock, locked).unwrap();
     scratch.build(&dir, &[]);
 
+    let dir = scratch.project("unapproved", "AGENT claude\nOS minimal\n");
     let agentfile = dir.join("Agentfile");
     let error = "ap: Agentfile is over 4 MiB, the most that a build reads";
     for len in [8 << 30, MOST + 1] {

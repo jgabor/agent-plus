@@ -828,10 +828,9 @@ fn run_agent(
         Some((client, None)) => Some((client, None)),
         None => None,
     };
-    // The run is active from here until this process has written the run's
-    // transcript, and the run process and the share server that keeps
-    // pending changes have exited, because each holds a copy of what this
-    // locked. A copy can only read the record. It is
+    // The run is active from here until the run process and the share
+    // server that keeps pending changes have exited, because each holds a
+    // copy of what this locked. A copy can only read the record. It is
     // active before it makes its directories in the store, so that another
     // run never takes one for an ended run's.
     let record = runs
@@ -914,6 +913,7 @@ fn run_agent(
     drop(held_layers);
     let their_record =
         share::inheritable(&mut command, record.as_fd()).map_err(fail("can't start the run"))?;
+    drop(record);
     // The screen that windows show, which the run process shares with the
     // VMM's display. The run process maps it before it is confined, so a
     // window that opens later can show it only if it is shared now.
@@ -1170,8 +1170,6 @@ fn run_agent(
     // Recorded as soon as it is known.
     recorded.status = ended.as_ref().copied().unwrap_or_else(Error::exit_code);
     drop(recorded);
-    // The transcript is whole, and the run's record holds its status.
-    drop(record);
     // Each share server ends once it has answered what the run process
     // sent and synced its records, and the run is active until then, so
     // `ap run` exits after it.

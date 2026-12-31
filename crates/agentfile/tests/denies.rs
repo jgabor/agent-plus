@@ -110,6 +110,28 @@ fn equally_specific_rules_deny_in_any_order() {
     denies("NETWORK +kagi.com\nNETWORK -kagi.com\n", "kagi.com", true);
 }
 
+// spec(NETWORK): The proxy refuses any other connection whose real destination is a loopback or unspecified address, including IPv4-mapped forms, and an IP rule can't allow one.
+#[test]
+fn a_name_that_only_loopback_and_unspecified_addresses_could_allow_is_denied() {
+    let only = |allowed: &str| {
+        format!(
+            "NETWORK -\nNETWORK +kagi.com\nNETWORK -0.0.0.0/0\nNETWORK -[::]/0\n\
+             NETWORK +{allowed}\n"
+        )
+    };
+    for refused in [
+        "127.0.0.0/8",
+        "0.0.0.0",
+        "[::1]",
+        "[::]",
+        "[::ffff:127.0.0.0]/104",
+        "[::ffff:0.0.0.0]",
+    ] {
+        denies(&only(refused), "kagi.com", true);
+    }
+    denies(&only("1.1.1.1"), "kagi.com", false);
+}
+
 #[test]
 fn an_ipv4_mapped_ipv6_rule_splits_the_ipv4_space() {
     // Every IPv6 address and IPv4 0.0.0.0/1 and 128.0.0.0/2 are denied,

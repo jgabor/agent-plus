@@ -384,6 +384,9 @@ How approval works:
   - changing `AUTH key` to `AUTH token`, or `AUTH token` to `AUTH key`
   - removing `AUTH key`, or changing it to `AUTH login`, because the agent can
     then send data to the key's hosts with a key it brought itself
+  - changing `AGENT` so that `AUTH key` reads another variable, which the build
+    names, because the agent can then send data to the first key's hosts with a
+    key it brought itself
   - any network change other than adding a `-` rule or removing a `+` rule
     outside the next two cases, including a change in the harness hosts that
     stay allowed under `NETWORK -`

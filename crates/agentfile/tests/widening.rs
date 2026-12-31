@@ -521,6 +521,23 @@ fn another_provider_under_network_deny_widens_by_its_new_hosts() {
     assert_eq!(widened_with(("claude", "NETWORK -\n"), model), []);
 }
 
+// spec(Grants): changing `AGENT` so that `AUTH key` reads another variable, which the build names, because the agent can then send data to the first key's hosts with a key it brought itself
+#[test]
+fn another_harness_whose_auth_key_reads_another_variable_widens() {
+    let key = Widening::Key("GEMINI_KEY".to_owned());
+    // Both rules still allow `model.test`, the first key's host.
+    let open = "NETWORK +\nAUTH key\n";
+    assert_eq!(
+        widened_with(("claude", open), ("antigravity", open)),
+        std::slice::from_ref(&key)
+    );
+    assert_eq!(key.to_string(), "AUTH key, which reads GEMINI_KEY");
+    let rule = "NETWORK -\nNETWORK +model.test\nAUTH key\n";
+    let wider = widened_with(("claude", rule), ("antigravity", rule));
+    assert!(matches!(wider[0], Widening::Harness { .. }), "{wider:?}");
+    assert_eq!(wider[1..], [key]);
+}
+
 // spec(Grants under OpenCode): With `AUTH key` under OpenCode, a `MODEL` whose provider's key is in another variable widens a grant.
 #[test]
 fn a_provider_whose_key_is_in_another_variable_widens() {

@@ -5836,6 +5836,11 @@ The only channel for `antigravity` is `latest`.
   whose path sorts first comes first. Antigravity sorts these paths as a
   `file` URL has them, with `%20` for a space, so `/srv/a b/.agents` comes
   before `/srv/a-b/.agents`, which comes before `/srv/a/.agents`.
+- Where several of the project's files have a server of the same name, the
+  `disabled` of the last in that order says whether the first prompt waits for
+  it, because that one decides whether Antigravity offers the model its tools.
+  There, an entry that isn't an object, or whose `disabled` is neither a
+  boolean nor `null`, doesn't count, because Antigravity doesn't read it.
 - Of the project's plugins whose manifests give the same name, Antigravity
   loads only the first in that order, so `ap` lists no server of the others.
 - In an Antigravity session, the manifest of a project's plugin is the first

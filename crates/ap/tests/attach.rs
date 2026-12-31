@@ -248,6 +248,7 @@ fn ap_attach_puts_a_terminal_back_and_adds_nothing_to_a_pipe() {
     let scroll_lost = "\x1b[?1007l\x1b[?1007s\x1b[?1007h\x1b[3;3Htext";
     // A full reset puts it back, and some terminals forget what they saved.
     let scroll_reset = "\x1b[?1007l\x1bc\x1b[3;3Htext";
+    let reset_restored = "\x1bc\x1b[?1007r\x1b[3;3Htext";
     let reset_scroll = "\x1bc\x1b[?1007l\x1b[3;3Htext";
     let set_tab = "\x1b[3;3H\x1bHtext";
     let cleared_tabs = "\x1b[3g\x1b[3;3Htext";
@@ -300,6 +301,7 @@ fn ap_attach_puts_a_terminal_back_and_adds_nothing_to_a_pipe() {
         (scroll_kept, "", "", "", (2, 6)),
         (scroll_lost, "", "", "\x1b[?1007h", (2, 6)),
         (scroll_reset, "", "", "", (2, 6)),
+        (reset_restored, "", "", "\x1b[?1007h", (2, 6)),
         (reset_scroll, "", "", "\x1b[?1007h", (2, 6)),
         (set_tab, "", "", &tabs, (2, 6)),
         (cleared_tabs, "", "", &tabs, (2, 6)),

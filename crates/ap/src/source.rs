@@ -91,7 +91,7 @@ const MAX_OBJECT: usize = 512 << 20;
 
 /// The most bytes of objects that a local `REPO` may take to read, 1 TiB, as
 /// [`Repository::with_total`] counts them. In December 2026, the history of
-/// python/cpython took 437 GiB, with 980,800 objects.
+/// python/cpython took 97 GiB, with 982,761 objects.
 const MAX_READ: u64 = 1 << 40;
 
 /// The most bytes of a `git`'s messages that [`run`] keeps, which are its

@@ -1885,7 +1885,7 @@ pub(crate) mod tests {
         fs::write(&path, &text).unwrap();
         assert_eq!(record().unwrap(), ModelRecord::Recorded);
 
-        for len in [MOST as u64 + 1, 1 << 30] {
+        for len in [1 << 30, MOST as u64 + 1] {
             fs::write(&path, &text).unwrap();
             let file = OpenOptions::new().write(true).open(&path).unwrap();
             file.set_len(len).unwrap();

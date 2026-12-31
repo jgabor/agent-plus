@@ -45,10 +45,14 @@ fn a_private_key_opens_what_the_reference_tool_sealed_to_it() {
         ("ed25519", None),
         ("rsa", None),
         ("ed25519_locked", Some(PASSPHRASE)),
+        ("rsa_locked", Some(PASSPHRASE)),
         ("rsa_pem", None),
     ] {
         let key = private(name, passphrase).unwrap();
-        let sealed = reference(&format!("{}.age", name.trim_end_matches("_pem")));
+        let sealed = match name {
+            "rsa_locked" | "rsa_pem" => reference("rsa.age"),
+            _ => reference(&format!("{name}.age")),
+        };
         assert_eq!(
             open_with_key(&sealed, &key),
             Ok(reference("value")),
@@ -158,12 +162,37 @@ fn a_damaged_public_key_is_not_called_a_kind_that_does_not_work() {
     }
 }
 
-/// Without `seal`'s own check, `age` 0.13.0 panics on a number that is written
-/// as zero bytes, where zero has none.
+/// Each but the first differs from a good key in a single bit, which shortens
+/// its modulus to the zero byte that starts it. `age` 0.13.0 panics on a number
+/// of only zero bytes.
 #[test]
-fn a_public_key_with_a_malformed_number_is_not_a_key() {
-    let line = "ssh-rsa AAAAB3NzaC1yc2EAAAABAAAAAAEB";
-    assert_eq!(PublicKey::parse(line).err(), Some(BadKey::NotAKey));
+fn a_key_with_a_malformed_number_is_not_a_key() {
+    let damaged = |name: &str, good: &str, bad: &str| {
+        let file = fs::read_to_string(data(&format!("keys/{name}"))).unwrap();
+        assert_eq!(file.matches(good).count(), 1, "{name}");
+        file.replace(good, bad)
+    };
+    for line in [
+        "ssh-rsa AAAAB3NzaC1yc2EAAAABAAAAAAEB",
+        &damaged("rsa.pub", "QABAAABAQD", "QABAAAAAQD"),
+    ] {
+        assert_eq!(PublicKey::parse(line).err(), Some(BadKey::NotAKey));
+    }
+    let file = damaged("rsa", "nNhAAABAQD", "nNhAAAAAQD");
+    for file in [&file, &file.replace('\n', "\r\n")] {
+        let error = PrivateKey::parse(file, None).err();
+        assert_eq!(error, Some(BadKey::NotAKey));
+    }
+}
+
+/// The same damage as in the test above, where only the passphrase shows it.
+#[test]
+fn an_encrypted_key_with_a_malformed_number_is_not_a_key() {
+    let file = fs::read_to_string(data("keys/rsa_locked")).unwrap();
+    let (good, bad) = ("3HcnVT6qzx", "3HcnVT+qzx");
+    assert_eq!(file.matches(good).count(), 1);
+    let error = PrivateKey::parse(&file.replace(good, bad), Some(PASSPHRASE)).err();
+    assert_eq!(error, Some(BadKey::NotAKey));
 }
 
 /// The length of the kind is wrong in each. When it is too long, `age` calls the

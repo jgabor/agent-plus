@@ -7,13 +7,18 @@ use std::process::Stdio;
 #[test]
 fn a_codex_older_than_the_adapter_configures_fails() {
     let scratch = Scratch::new("codex-too-old");
-    let dir = scratch.project("notes", "AGENT codex:0.136.0\nOS minimal\n");
-    let output = scratch.ap(&dir, &["build"]);
-    assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
-    assert_eq!(
-        stderr(&output),
-        "Agentfile:1: Codex 0.136.0 is older than 0.137.0, the oldest version `ap` configures\n"
-    );
+    // The lockfile pins the channel to 0.0.0.
+    for (agent, version) in [("codex:0.136.0", "0.136.0"), ("codex:latest", "0.0.0")] {
+        let dir = scratch.project("notes", &format!("AGENT {agent}\nOS minimal\n"));
+        let output = scratch.ap(&dir, &["build"]);
+        assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
+        assert_eq!(
+            stderr(&output),
+            format!(
+                "Agentfile:1: Codex {version} is older than 0.137.0, the oldest version `ap` configures\n"
+            )
+        );
+    }
     assert!(scratch.agents().get("notes").unwrap().is_none());
 }
 

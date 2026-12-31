@@ -130,9 +130,8 @@ fn claude_code_loads_a_broken_skill_by_its_folder_name_as_written() {
     let text = "---\nname: Else Where\ndescription: d\nallowed-tools: [Read]\n---\n";
     let read = |harness, folder: &str| {
         let file = format!("{folder}/SKILL.md");
-        skill::find_for(harness, None, "top", [&*file], &[folder], |_| {
-            Ok(text.as_bytes())
-        })
+        let open = |_: &str| Ok(text.as_bytes());
+        skill::find_for(harness, None, "top", [&*file], &[folder], open, &|_| false)
     };
     let refused = |harness, folder: &str| match read(harness, folder) {
         Err(Error::Invalid { path, problem }) => {
@@ -184,8 +183,9 @@ fn claude_code_loads_a_broken_skill_by_its_folder_name_as_written() {
         refused(Harness::Claude, folder);
     }
     // The root of a source at `/` has no name.
-    let nameless = skill::find_for(Harness::Claude, None, "", ["SKILL.md"], &[], |_| {
-        Ok(text.as_bytes())
+    let open = |_: &str| Ok(text.as_bytes());
+    let nameless = skill::find_for(Harness::Claude, None, "", ["SKILL.md"], &[], open, &|_| {
+        false
     });
     assert!(matches!(nameless, Err(Error::Invalid { .. })));
 }
@@ -205,7 +205,8 @@ fn codex_reads_each_skill_md_six_folders_down_in_no_hidden_folder() {
     ]);
     let codex = |dir: &str, level: usize| {
         let paths = files.keys().map(String::as_str);
-        skill::codex_find("top", paths, dir, level, |path| Ok(&files[path][..])).unwrap()
+        let open = |path: &str| Ok(&files[path][..]);
+        skill::codex_find("top", paths, dir, level, open, &|_| false).unwrap()
     };
     // The directory's own `SKILL.md` counts, and a skill inside another is
     // one of its own. A hidden folder counts only below the directory.

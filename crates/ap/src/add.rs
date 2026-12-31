@@ -271,31 +271,27 @@ impl Layer {
                 .map_or(String::new(), |name| name.to_string_lossy().into_owned());
             let asked: Vec<&str> = names.iter().map(String::as_str).collect();
             let paths = files.keys().map(String::as_str);
-            let found = extensions::skill::find_for(harness, None, &root, paths, &asked, |path| {
-                reader.open(path, true)
-            });
+            let open = |path: &str| reader.open(path, true);
+            let past = |path: &str| reader.past_size(path);
+            let found =
+                extensions::skill::find_for(harness, None, &root, paths, &asked, open, &past);
             let mut found = read_skills(found, &shown, at)?;
             let installed = found.len();
             if crate::adapter::nested_skills(harness) {
                 for index in 0..installed {
                     let directory = found[index].directory.clone();
                     found.extend(nested_skills(
-                        &root,
-                        &files,
-                        &directory,
-                        &shown,
-                        at,
-                        |path| reader.open(path, true),
+                        &root, &files, &directory, &shown, at, open, &past,
                     )?);
                 }
             }
             let texts = texts(&found, |path| reader.bytes(path, true));
             let size = |path: &str| reader.size(path);
-            let warnings = skill_warnings(&mut found, None, harness, at, size, limit);
+            let warnings = skill_warnings(&mut found, None, harness, at, size);
             let mut kept = Vec::with_capacity(found.len());
             let mut kept_installed = 0;
             for (index, one) in found.into_iter().enumerate() {
-                if !reader.past_size(&extensions::skill::skill_md(&one.directory)) {
+                if !past(&extensions::skill::skill_md(&one.directory)) {
                     if index < installed {
                         kept_installed += 1;
                     }
@@ -954,23 +950,20 @@ fn place_plugin(
     };
     let open = |path: &str| {
         let is_skill = extensions::skill::holder(&inside(path)).is_some();
-        // Claude Code names some skills by their front matter, and takes almost
-        // any. For another harness, what breaks the specification there is an
-        // error, which a file past the limit doesn't get.
+        // Claude Code names some skills by their front matter, which the
+        // warning of one that it never loads for its size has to give.
         match is_skill && harness == Harness::Claude {
             true => reader.front(&inside(path)),
             false => bytes(path, is_skill),
         }
         .map(Cursor::new)
     };
-    let mut plugin = match &merged {
-        Some(merged) => merged.read(name, paths, harness, open),
-        None => extensions::plugin::read(name, paths, harness, open),
-    }
-    .map_err(|error| plugin_error(error, |path| shown_at(path, merged_file), &shown))?;
-    let within = |one: &extensions::skill::Skill| {
-        !reader.past_size(&inside(&extensions::skill::skill_md(&one.directory)))
-    };
+    let past = |path: &str| reader.past_size(&inside(path));
+    let mut plugin =
+        extensions::plugin::read_limited(merged.as_ref(), name, paths, harness, open, &past)
+            .map_err(|error| plugin_error(error, |path| shown_at(path, merged_file), &shown))?;
+    let within =
+        |one: &extensions::skill::Skill| !past(&extensions::skill::skill_md(&one.directory));
     let as_written = |path: &str| bytes(path, true);
     plugins.warnings.extend(skill_warnings(
         &mut plugin.skills,
@@ -978,7 +971,6 @@ fn place_plugin(
         harness,
         |path| at(&inside(path)),
         |path| reader.size(&inside(path)),
-        origin.limit(),
     ));
     let mut plugin_texts = texts(&plugin.skills, as_written);
     let mut component_files = BTreeMap::new();
@@ -1136,14 +1128,12 @@ fn place_plugin(
                     Some(None) => Err(io::Error::other("it is a symlink")),
                     None => Err(io::ErrorKind::NotFound.into()),
                 };
+                let open = |path: &str| read_nested(path).map(Cursor::new);
+                let past = |path: &str| reader.past_size(&original(path));
                 let mut nested =
-                    nested_skills(&plugin.name, &rendered, to, &shown, written, |path| {
-                        read_nested(path).map(Cursor::new)
-                    })?;
+                    nested_skills(&plugin.name, &rendered, to, &shown, written, open, &past)?;
                 plugin_texts.extend(texts(&nested, read_nested));
-                nested.retain(|one| {
-                    !reader.past_size(&original(&extensions::skill::skill_md(&one.directory)))
-                });
+                nested.retain(|one| !past(&extensions::skill::skill_md(&one.directory)));
                 plugin.skills.extend(nested);
             }
         } else {
@@ -1318,7 +1308,7 @@ impl<'a> Reader<'a> {
                     (data, size)
                 };
                 let read = match (self.origin, listed) {
-                    (Origin::Commit(tree), Data::Blob(_, id)) => tree.component(path, id)?,
+                    (Origin::Commit(tree), Data::Blob(_, id)) => tree.component(id)?,
                     (Origin::Commit(_), Data::Read(data)) => whole(data.clone()),
                     (Origin::Host(walk), _) => {
                         let root = (walk.root_dir.as_ref())
@@ -1437,16 +1427,15 @@ pub fn too_long(harness: Harness, in_plugin: bool, size: usize) -> Option<usize>
 /// `SKILL.md` is too long for `harness` to load, or that breaks the Agent
 /// Skills specification, and that `harness` loads all the same. `at` shows a
 /// path in the tree they were found in, and `size` gives the length of the
-/// file there, up to a byte past `limit` if there is one. One that is too long
-/// is left with no allowed tools, because nothing checks those of a skill that
-/// the harness doesn't take. One past `limit` gets no other warning.
+/// file there, or as much of it as was read. One that is too long is left with
+/// no allowed tools, because nothing checks those of a skill that the harness
+/// doesn't take.
 pub fn skill_warnings<'a>(
     skills: impl IntoIterator<Item = &'a mut extensions::skill::Skill>,
     plugin: Option<&str>,
     harness: Harness,
     at: impl Fn(&str) -> String,
     size: impl Fn(&str) -> usize,
-    limit: Option<usize>,
 ) -> Vec<String> {
     let of = plugin.map_or(String::new(), |plugin| format!(" of the plugin `{plugin}`"));
     let harness_name = crate::adapter::name(harness);
@@ -1465,9 +1454,6 @@ pub fn skill_warnings<'a>(
                  `{name}`{of}",
                 at(&file)
             ));
-        }
-        if limit.is_some_and(|max| size > max) {
-            return None;
         }
         let fault = skill.fault.as_ref()?;
         Some(format!(
@@ -1501,7 +1487,8 @@ pub fn one_name_each(found: &[extensions::skill::Skill], shown: &str) -> io::Res
 /// The skills in the tree whose files are `files` that Codex lists inside
 /// the skill in `directory`, one folder below its skills directory, as
 /// [`extensions::skill::codex_find`] reads them, with each path as `at`
-/// shows it. A symlink is no `SKILL.md` to the harness.
+/// shows it, and `past` as its `unchecked`. A symlink is no `SKILL.md` to the
+/// harness.
 fn nested_skills<R: Read>(
     root: &str,
     files: &BTreeMap<String, Option<&Data>>,
@@ -1509,11 +1496,12 @@ fn nested_skills<R: Read>(
     shown: &str,
     at: impl Fn(&str) -> String,
     open: impl FnMut(&str) -> io::Result<R>,
+    past: &dyn Fn(&str) -> bool,
 ) -> io::Result<Vec<extensions::skill::Skill>> {
     let inside = (files.iter())
         .filter(|(path, data)| data.is_some() && extensions::skill::holder(path) != Some(directory))
         .map(|(path, _)| path.as_str());
-    let found = extensions::skill::codex_find(root, inside, directory, 1, open);
+    let found = extensions::skill::codex_find(root, inside, directory, 1, open, past);
     read_skills(found, shown, at)
 }
 

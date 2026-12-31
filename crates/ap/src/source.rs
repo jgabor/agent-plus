@@ -1812,8 +1812,7 @@ impl Skills {
         // the size of the file, by its path.
         let read_mds = std::cell::RefCell::new(BTreeMap::new());
         let read_md = |path: &str, id: &Id| -> io::Result<io::Cursor<Vec<u8>>> {
-            let data = blob_limited(&repository, id, bounded)?
-                .unwrap_or_else(|| stand_in(path, root, limit));
+            let data = blob_limited(&repository, id, bounded)?.unwrap_or_else(|| stand_in(limit));
             let head = lint::head(&data).to_vec();
             (read_mds.borrow_mut()).insert(path.to_string(), (head, data.len()));
             Ok(io::Cursor::new(data))
@@ -1822,14 +1821,14 @@ impl Skills {
             "" => path.to_string(),
             subdirectory => format!("{subdirectory}/{path}"),
         };
+        let past = |path: &str| limit.is_some_and(|max| read_mds.borrow()[path].1 > max);
         let paths = files.keys().map(String::as_str);
-        let found = extensions::skill::find_for(harness, None, root, paths, &asked, |path| {
-            match files.get(path) {
-                Some((0o120000, ..)) => Err(io::Error::other("it is a symlink")),
-                Some((_, id, _)) => read_md(path, id),
-                None => Err(io::ErrorKind::NotFound.into()),
-            }
-        });
+        let open = |path: &str| match files.get(path) {
+            Some((0o120000, ..)) => Err(io::Error::other("it is a symlink")),
+            Some((_, id, _)) => read_md(path, id),
+            None => Err(io::ErrorKind::NotFound.into()),
+        };
+        let found = extensions::skill::find_for(harness, None, root, paths, &asked, open, &past);
         let shown = commit.to_string();
         let mut found = crate::add::read_skills(found, &shown, at)?;
         let ids = |directory: &str| {
@@ -1862,15 +1861,14 @@ impl Skills {
             }
             for (skill, listed) in &inner {
                 let paths = listed.keys().map(String::as_str);
-                let one = extensions::skill::codex_find(root, paths, skill, 1, |path| {
-                    read_md(path, &listed[path])
-                });
+                let open = |path: &str| read_md(path, &listed[path]);
+                let one = extensions::skill::codex_find(root, paths, skill, 1, open, &past);
                 found.extend(crate::add::read_skills(one, &shown, at)?);
             }
         }
         let mut read_mds = read_mds.into_inner();
         let size = |path: &str| read_mds[path].1;
-        let warnings = crate::add::skill_warnings(&mut found, None, harness, at, size, limit);
+        let warnings = crate::add::skill_warnings(&mut found, None, harness, at, size);
         let mut texts = Vec::with_capacity(found.len());
         let mut kept = Vec::with_capacity(found.len());
         let mut kept_installed = 0;
@@ -2058,15 +2056,11 @@ fn root_name(remote: &agentfile::Remote) -> &str {
     }
 }
 
-/// What `ap lint` reads in place of the `SKILL.md` at `path` that is larger
-/// than its `limit`: a byte more than that, with the name of the skill's
-/// directory, which is `root` for one at the top.
-fn stand_in(path: &str, root: &str, limit: Option<usize>) -> Vec<u8> {
+/// What `ap lint` reads in place of a file that is larger than its `limit`: a
+/// byte more than that.
+fn stand_in(limit: Option<usize>) -> Vec<u8> {
     let max = limit.expect("only a limited read leaves out a large blob");
-    let name = yaml_quoted(path.rsplit('/').nth(1).unwrap_or(root));
-    let mut text = format!("---\nname: {name}\ndescription: x\n---\n").into_bytes();
-    text.resize(text.len().max(max + 1), b'\n');
-    text
+    vec![b'\n'; max + 1]
 }
 
 /// What the trees that one `PLUGIN` or `MCP` line reads may still take.
@@ -2212,14 +2206,14 @@ impl Tree {
         &self.name
     }
 
-    /// As much as a reader looks at of the manifest or component at `path`,
-    /// whose blob is `id`: a byte more than [`MAX_COMPONENT`], or all of it
-    /// with a limit, past which a [`stand_in`] takes its place. The size of
-    /// the whole of it, or of its stand-in, comes after. It takes its size up
-    /// to [`MAX_COMPONENT`] of [`MAX_COMPONENTS`].
-    pub(crate) fn component(&self, path: &str, id: &Id) -> io::Result<(Vec<u8>, usize)> {
+    /// As much as a reader looks at of the manifest or component whose blob is
+    /// `id`: a byte more than [`MAX_COMPONENT`], or all of it with a limit,
+    /// past which a [`stand_in`] takes its place. The size of the whole of it,
+    /// or of its stand-in, comes after. It takes its size up to
+    /// [`MAX_COMPONENT`] of [`MAX_COMPONENTS`].
+    pub(crate) fn component(&self, id: &Id) -> io::Result<(Vec<u8>, usize)> {
         let mut data = blob_limited(&self.fetched.repository, id, self.bounded())?
-            .unwrap_or_else(|| stand_in(path, &self.name, self.limit));
+            .unwrap_or_else(|| stand_in(self.limit));
         let size = data.len();
         let len = size.min(MAX_COMPONENT);
         self.budget.components.borrow_mut().take(len as u64)?;
@@ -2385,26 +2379,6 @@ fn blob_limited(
         Err(error) if limit.is_some() && is_past_limit(&error) => Ok(None),
         Err(error) => Err(read_failed(error)),
     }
-}
-
-/// Quotes `value` as a YAML double-quoted scalar.
-fn yaml_quoted(value: &str) -> String {
-    let mut out = String::from("\"");
-    for c in value.chars() {
-        match c {
-            '"' | '\\' => {
-                out.push('\\');
-                out.push(c);
-            }
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c if (c as u32) < 0x20 || c == '\x7f' => out.push_str(&format!("\\x{:02x}", c as u32)),
-            c => out.push(c),
-        }
-    }
-    out.push('"');
-    out
 }
 
 /// Adds the `SKILL.md` of each directory in the tree `id`, which is `rel`

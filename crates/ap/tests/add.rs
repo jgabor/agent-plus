@@ -279,11 +279,11 @@ fn the_content_lands_at_the_guest_path_the_parser_resolved() {
 /// How many bytes of its files a layer holds in memory.
 const HELD: u64 = 16 << 20;
 
-/// Makes a sparse file of `len` bytes at `path` that starts with `text`.
+/// Makes a sparse file of `len` bytes at `path` that starts with `text`, with
+/// the mode that [`write`] gives one.
 fn sparse(path: &Path, text: &str, len: u64) {
-    write(path, text);
-    let file = fs::File::options().write(true).open(path).unwrap();
-    file.set_len(len).unwrap();
+    write(path, "");
+    common::sparse(path, text.as_bytes(), len);
 }
 
 /// The error of a build that reads `result`.
@@ -294,7 +294,7 @@ fn error<T>(result: std::io::Result<T>) -> String {
     }
 }
 
-// spec(ADD): `ap build` reads a line's files past the first 16 MiB in all again as it writes the layer, and fails when one of them changed in between.
+// spec(ADD): `ap build` keeps up to 16 MiB of a line's files in memory, reads each file that doesn't fit again as it writes the layer, and fails when one of those changed in between.
 #[test]
 fn a_file_past_what_a_layer_holds_is_read_again_and_must_be_the_same() {
     let s = Scratch::new("read-again");
@@ -327,7 +327,8 @@ fn a_file_past_what_a_layer_holds_is_read_again_and_must_be_the_same() {
             fs::remove_file(&late).unwrap();
             symlink(elsewhere.join("late.txt"), &late).unwrap();
         }),
-        ("Not a directory", &|| {
+        // The system's own words, which differ.
+        ("", &|| {
             fs::remove_dir_all(&dir).unwrap();
             symlink(&elsewhere, &dir).unwrap();
         }),
@@ -366,11 +367,15 @@ fn a_file_past_what_a_layer_holds_is_read_again_and_must_be_the_same() {
 #[test]
 fn a_file_longer_than_its_size_is_not_read_to_its_end() {
     let s = Scratch::new("pagemap");
-    let host = s.host("/proc/self/pagemap");
-    let read = Layer::read(&add("/proc/self/pagemap", None), &host, "/opt/pagemap");
-    let error = error(read);
-    let path = format!("{}: ", host.path().display());
-    assert!(error.starts_with(&path), "{error}");
+    for (source, why) in [
+        ("/proc/self/pagemap", ""),
+        ("/proc/version", "it changed while it was read"),
+    ] {
+        let host = s.host(source);
+        let error = error(Layer::read(&add(source, None), &host, "/opt/file"));
+        let named = format!("{}: {why}", host.path().display());
+        assert!(error.starts_with(&named), "{error}");
+    }
 }
 
 // spec(ADD): A file of 4 GiB or more is an error.
@@ -433,7 +438,7 @@ fn files_that_are_read_whole_have_a_limit_in_all() {
     fails(read(), "two/.gitignore");
 }
 
-// spec(ADD): `ap build` reads a line's files past the first 16 MiB in all again as it writes the layer, and fails when one of them changed in between.
+// spec(ADD): `ap build` keeps up to 16 MiB of a line's files in memory, reads each file that doesn't fit again as it writes the layer, and fails when one of those changed in between.
 #[test]
 fn a_plugin_past_what_a_layer_holds_is_the_same() {
     let s = Scratch::new("late-plugin");

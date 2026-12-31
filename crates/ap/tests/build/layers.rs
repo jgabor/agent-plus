@@ -1071,7 +1071,7 @@ fn a_layer_that_a_failed_build_stored_is_freed_by_ap_rm() {
     assert_eq!(scratch.layer_files(), Vec::<String>::new());
 }
 
-// spec(ADD): `ap build` reads a line's files past the first 16 MiB in all again as it writes the layer, and fails when one of them changed in between.
+// spec(ADD): `ap build` keeps up to 16 MiB of a line's files in memory, reads each file that doesn't fit again as it writes the layer, and fails when one of those changed in between.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_build_takes_less_memory_than_the_files_that_its_lines_name() {
@@ -1091,8 +1091,7 @@ fn a_build_takes_less_memory_than_the_files_that_its_lines_name() {
     fs::create_dir(tools.join(".claude-plugin")).unwrap();
     let manifest = tools.join(".claude-plugin/plugin.json");
     fs::write(manifest, r#"{"name": "tools"}"#).unwrap();
-    let data = fs::File::create(tools.join("data")).unwrap();
-    data.set_len(MEMORY + 1).unwrap();
+    common::sparse(&tools.join("data"), b"", MEMORY + 1);
 
     let mut ap = scratch.command(&dir, &["build"], &[], "");
     common::repo::limit_memory(&mut ap, MEMORY);

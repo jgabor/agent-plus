@@ -183,6 +183,12 @@ impl HostFile {
         open_below(&self.root.dir, &self.path)
     }
 
+    /// `error`, from reading it, after its path.
+    fn error(&self, error: io::Error) -> io::Error {
+        let path = self.root.path.join(OsStr::from_bytes(&self.path));
+        io::Error::new(error.kind(), format!("{}: {error}", path.display()))
+    }
+
     /// Its first bytes, up to `max` of them. It is read to its end, because
     /// it is an error if it isn't what the key covers.
     fn front(&self, max: usize) -> io::Result<Vec<u8>> {
@@ -235,10 +241,7 @@ impl Again {
 
 impl Read for Again {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        self.next(buf).map_err(|error| {
-            let path = (self.host.root.path).join(OsStr::from_bytes(&self.host.path));
-            io::Error::new(error.kind(), format!("{}: {error}", path.display()))
-        })
+        self.next(buf).map_err(|error| self.host.error(error))
     }
 }
 
@@ -1348,7 +1351,10 @@ impl Origin<'_> {
     fn load(self, data: &mut Data) -> io::Result<&mut Vec<u8>> {
         match (self, &*data) {
             (Origin::Commit(tree), Data::Blob(_, id)) => *data = Data::Read(tree.whole(id)?),
-            (_, Data::Host(file)) => *data = Data::Read(file.front(usize::MAX)?),
+            (_, Data::Host(file)) => {
+                let read = file.front(usize::MAX);
+                *data = Data::Read(read.map_err(|error| file.error(error))?);
+            }
             _ => {}
         }
         match data {
@@ -1365,7 +1371,9 @@ impl Origin<'_> {
                 let len = bytes.len().min(extensions::skill::MAX_FRONT_MATTER + 1);
                 Ok(bytes[..len].to_vec())
             }
-            (_, Data::Host(file)) => file.front(extensions::skill::MAX_FRONT_MATTER + 1),
+            (_, Data::Host(file)) => file
+                .front(extensions::skill::MAX_FRONT_MATTER + 1)
+                .map_err(|error| file.error(error)),
             (Origin::Commit(tree), Data::Blob(_, id)) => tree.front(id),
             (Origin::Host(_), Data::Blob(..)) => unreachable!("only a commit's tree has blobs"),
         }
@@ -1399,8 +1407,9 @@ impl Origin<'_> {
 
 /// Reads files from a source tree: from the bytes already in `files`, or on
 /// demand from where the tree came from, once each, when `files` doesn't have
-/// them, and then no more than a reader looks at. A walk with a limit leaves each file empty, so with one, a file is
-/// read through the opened root directory, up to `limit + 1` bytes.
+/// them, and then no more than a reader looks at. A walk with a limit leaves
+/// each file empty, so with one, a file is read through the opened root
+/// directory, up to `limit + 1` bytes.
 struct Reader<'a> {
     files: &'a BTreeMap<String, Option<&'a Data>>,
     origin: Origin<'a>,
@@ -2186,17 +2195,17 @@ impl Walk<'_> {
         stat: &libc::stat,
         path: &[u8],
     ) -> io::Result<Entry> {
-        if stat.st_size as u64 > MAX_FILE {
-            return Err(io::Error::other(
-                "it is 4 GiB or larger, and a layer holds no file that large",
-            ));
-        }
         if self.limit.is_some() && !self.check_files {
             return Ok(Entry::File(permissions(stat), Data::Read(Vec::new())));
         }
         let file = open_file(dir, name)?;
         let stat = same(&file, stat)?;
         let size = stat.st_size as u64;
+        if size > MAX_FILE {
+            return Err(io::Error::other(
+                "it is 4 GiB or larger, and a layer holds no file that large",
+            ));
+        }
         let data = if self.limit.is_some() {
             Data::Read(Vec::new())
         } else if size <= self.hold {

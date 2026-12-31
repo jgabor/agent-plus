@@ -1533,11 +1533,15 @@ fn claude_code_reads_system_text_at_4_mib_and_skips_past_it() {
     let run_case = |agent: &str, start: &str, end: &str, size: usize| -> Vec<String> {
         let dir = scratch.root.join(agent);
         fs::create_dir_all(&dir).unwrap();
-        fs::write(dir.join("system.md"), padded_system(start, end, size)).unwrap();
+        // A build refuses `SYSTEM` files over 4 MiB in all, so a line of text
+        // after the file takes `CLAUDE.md` to `size`.
+        let line = format!("\n{end}\n");
+        let file = padded_system(start, "FILE_END", size - line.len());
+        fs::write(dir.join("system.md"), file).unwrap();
         scratch.build(
             agent,
             &format!(
-                "AGENT claude:{}\nOS minimal\nMODE full\nSYSTEM ./system.md\nAUTH key\n\
+                "AGENT claude:{}\nOS minimal\nMODE full\nSYSTEM ./system.md\nSYSTEM {end}\nAUTH key\n\
                  ENV ANTHROPIC_BASE_URL https://host.ap.internal:{port}\n{UPSTREAM_LINES}",
                 pin.version
             ),

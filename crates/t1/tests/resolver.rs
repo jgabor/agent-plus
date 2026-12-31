@@ -3,12 +3,14 @@
 //! `ap run` under `NETWORK -`, and looks names up from inside the guest with
 //! `ap exec`. The second connects to names, which `ap` looks up through the
 //! host's resolver configuration, and changes that while the run goes on.
+//! The third opens more UDP flows than the host has ports, and any other
+//! program on the host needs one of those for a lookup.
 //!
 //! Each runs in a user, network, and mount namespace of its own, where the
-//! host has only a loopback interface, and its resolver configuration names
-//! DNS servers there that the check plays. So a name that `ap` looks up
-//! through the host's resolver reaches the check on any host, and no answer
-//! can come from anywhere else.
+//! host has only a loopback interface. In the first two, its resolver
+//! configuration names DNS servers there that the check plays. So a name that
+//! `ap` looks up through the host's resolver reaches the check on any host,
+//! and no answer can come from anywhere else.
 //!
 //! Its tests read the whole tree, because they mount files over the host's
 //! resolver configuration, which `confine` can't allow.
@@ -39,6 +41,7 @@ const TIMEOUT: Duration = Duration::from_secs(240);
 const INSIDE_VARIABLE: &str = "AP_RESOLVER_INSIDE";
 const TEST: &str = "the_guest_s_only_resolver_is_ap";
 const NAMES_TEST: &str = "a_run_keeps_resolving_after_the_host_s_resolver_configuration_changes";
+const PORTS_TEST: &str = "a_guest_leaves_udp_ports_for_the_host_s_own_programs";
 /// What the guest tries: its resolver configuration, and each name looked
 /// up, as the name and the first address, or the name and `getent`'s
 /// status. `getent` stops at the first nameserver, which answers, and fails
@@ -389,6 +392,69 @@ fn follow_the_host(scratch: &Scratch) {
             "{stderr}"
         );
     }
+}
+
+// spec(NETWORK): The guest can have at most 2,048 UDP flows at once, and one more closes the flow that has gone longest without a datagram either way.
+#[test]
+fn a_guest_leaves_udp_ports_for_the_host_s_own_programs() {
+    if let Some(root) = env::var_os(INSIDE_VARIABLE) {
+        open_more_flows_than_ports(&Scratch::open(Path::new(&root), TIMEOUT));
+        return;
+    }
+    let scratch = Scratch::new("resolver-ports", os::put, TIMEOUT);
+    scratch.build(
+        "flowing",
+        &agentfile("NETWORK -\nNETWORK +host.ap.internal\n"),
+    );
+    in_namespace(PORTS_TEST, &scratch);
+}
+
+/// The check, in the namespace, on the agent that `scratch` built.
+fn open_more_flows_than_ports(scratch: &Scratch) {
+    run_ok("ip", &["link", "set", "lo", "up"]);
+    // 2,100 ports.
+    fs::write("/proc/sys/net/ipv4/ip_local_port_range", "30000 32099").unwrap();
+    // It answers each datagram with whether a new socket of the host's
+    // connects, as one does for a lookup.
+    let server = UdpSocket::bind(("127.0.0.1", PORT)).unwrap();
+    thread::spawn(move || {
+        let mut buffer = [0; 512];
+        while let Ok((_, from)) = server.recv_from(&mut buffer) {
+            let connected = UdpSocket::bind(("127.0.0.1", 0))
+                .and_then(|socket| socket.connect(("127.0.0.1", PORT)));
+            let answer = match connected {
+                Ok(()) => "y",
+                Err(error) => {
+                    println!("a new socket on the host: {error}");
+                    "n"
+                }
+            };
+            server.send_to(answer.as_bytes(), from).unwrap();
+        }
+    });
+
+    let (run, name) = scratch.run("flowing");
+    // The guest holds each socket, so that no two flows leave from one port.
+    // A loop that outlasts the 60 seconds after which an idle flow closes
+    // only makes the check weaker. `read` has no limit of its own, because
+    // its `-t` can't wait on a descriptor past 1,023.
+    let lines = scratch.try_network(
+        &name,
+        &format!(
+            "timeout $LIMIT bash -c '\n\
+             ulimit -n 4096\n\
+             host=$(getent ahostsv4 host.ap.internal)\n\
+             held=0\n\
+             while [ $held -lt 2200 ]; do\n\
+               exec {{flow}}<>/dev/udp/${{host%% *}}/{PORT} && echo ping >&$flow &&\n\
+                 read -r -n 1 -u $flow answer && [ $answer = y ] || break\n\
+               held=$((held + 1))\n\
+             done\n\
+             echo \"held $held\"'\n"
+        ),
+    );
+    assert_eq!(lines, ["held 2200"]);
+    scratch.stop(&name, run);
 }
 
 /// A DNS server at `at`, which answers `svc.test` with `svc`, `loop.test`

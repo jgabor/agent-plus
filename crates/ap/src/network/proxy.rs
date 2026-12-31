@@ -39,6 +39,9 @@ const ACCEPT_WAIT: Duration = Duration::from_secs(30);
 pub(super) const SILENT_WAIT: Duration = Duration::from_millis(250);
 /// How long a UDP flow lasts with no datagram either way.
 const UDP_IDLE: Duration = Duration::from_secs(60);
+/// The UDP flows the guest may have at once. Each one takes one of your host's
+/// ephemeral ports, which every program on it shares.
+const UDP_FLOWS: usize = 2048;
 /// The datagrams a UDP flow keeps while it waits for its lookup.
 const UDP_WAITING: usize = 16;
 /// The frames read from the link before the rest of the loop runs.
@@ -300,6 +303,9 @@ pub struct Proxy {
     pipes: Vec<Pipe>,
     decrypted: Vec<Decrypted>,
     flows: Vec<UdpFlow>,
+    /// The destination ports of the flows that closed since the stack last
+    /// gave back the buffers of those that no flow uses.
+    closed: Vec<u16>,
     /// Where it reports what it blocks, if anywhere.
     reporter: Option<Rc<Reporter>>,
     /// What it decrypts TLS with. Without it, TLS to a host with URL rules
@@ -334,6 +340,7 @@ impl Proxy {
             pipes: Vec::new(),
             decrypted: Vec::new(),
             flows: Vec::new(),
+            closed: Vec::new(),
             reporter: None,
             decryption: None,
             injection: Injection::default(),
@@ -542,13 +549,14 @@ impl Proxy {
         if !tcp {
             let known = self
                 .flows
-                .iter()
+                .iter_mut()
                 .find(|known| known.guest == guest && known.destination == destination);
             if let Some(known) = known {
-                return match known.state {
-                    UdpState::Failed => Verdict::Refuse,
-                    _ => Verdict::Take,
-                };
+                if matches!(known.state, UdpState::Failed) {
+                    return Verdict::Refuse;
+                }
+                known.used = now;
+                return Verdict::Take;
             }
         }
         let target = match destination.ip() {
@@ -632,6 +640,13 @@ impl Proxy {
                 None => return Verdict::Refuse,
             },
         };
+        if self.flows.len() >= UDP_FLOWS
+            && let Some((idlest, _)) =
+                (self.flows.iter().enumerate()).min_by_key(|(_, flow)| flow.used)
+        {
+            let flow = self.flows.remove(idlest);
+            self.closed.push(flow.destination.port());
+        }
         self.flows.push(UdpFlow {
             guest,
             destination,
@@ -919,7 +934,6 @@ impl Proxy {
                 flow.guest == datagram.source && flow.destination == datagram.destination
             });
             let Some(flow) = flow else { continue };
-            flow.used = now;
             match &mut flow.state {
                 UdpState::Open(socket) => {
                     let _ = socket.send(&datagram.payload);
@@ -933,12 +947,15 @@ impl Proxy {
         // A flow closes before its replies are read, so that one which comes
         // in the turn after the limit stays dropped. One that came before it
         // woke an earlier turn.
-        let (live, idle): (Vec<_>, Vec<_>) =
-            (self.flows.drain(..)).partition(|flow| now.duration_since(flow.used) < UDP_IDLE);
-        self.flows = live;
+        self.flows.retain(|flow| {
+            let live = now.duration_since(flow.used) < UDP_IDLE;
+            if !live {
+                self.closed.push(flow.destination.port());
+            }
+            live
+        });
         // A port that no flow uses any longer gives its buffers back.
-        for flow in idle {
-            let port = flow.destination.port();
+        for port in self.closed.drain(..) {
             let used = (self.flows.iter()).any(|other| other.destination.port() == port);
             if !used && port != resolver.port() {
                 stack.unbind(port);

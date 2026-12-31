@@ -7,10 +7,10 @@
 //! program on the host needs one of those for a lookup.
 //!
 //! Each runs in a user, network, and mount namespace of its own, where the
-//! host has only a loopback interface, and its resolver configuration names
-//! DNS servers there that the check plays. So a name that `ap` looks up
-//! through the host's resolver reaches the check on any host, and no answer
-//! can come from anywhere else.
+//! host has only a loopback interface. In the first two, its resolver
+//! configuration names DNS servers there that the check plays. So a name that
+//! `ap` looks up through the host's resolver reaches the check on any host,
+//! and no answer can come from anywhere else.
 //!
 //! Its tests read the whole tree, because they mount files over the host's
 //! resolver configuration, which `confine` can't allow.
@@ -443,10 +443,11 @@ fn open_more_flows_than_ports(scratch: &Scratch) {
         &format!(
             "timeout $LIMIT bash -c '\n\
              ulimit -n 4096\n\
+             host=$(getent ahostsv4 host.ap.internal)\n\
              held=0\n\
              while [ $held -lt 2200 ]; do\n\
-               exec {{flow}}<>/dev/udp/host.ap.internal/{PORT} && echo ping >&$flow\n\
-               read -r -n 1 -u $flow answer && [ $answer = y ] || break\n\
+               exec {{flow}}<>/dev/udp/${{host%% *}}/{PORT} && echo ping >&$flow &&\n\
+                 read -r -n 1 -u $flow answer && [ $answer = y ] || break\n\
                held=$((held + 1))\n\
              done\n\
              echo \"held $held\"'\n"

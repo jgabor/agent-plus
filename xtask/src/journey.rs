@@ -508,17 +508,12 @@ pub fn build_ap(root: &Path, target: &Path) -> Result<PathBuf, Problem> {
     build_ap_with_guest(root, target).map(|(binary, _)| binary)
 }
 
-/// Builds a statically linked `ap` for [`STATIC_TARGET`], for release archives
-/// that target Linux x86_64 regardless of the host.
-pub fn build_static_ap(root: &Path, target: &Path) -> Result<PathBuf, Problem> {
-    build_release(root, target, "ap", Some(STATIC_TARGET), None, None)
-}
-
 /// Builds `ap` for release on this host, returning the host binary and (on
 /// macOS) the packed guest binary passed to it in `AP_GUEST`.
 fn build_ap_with_guest(root: &Path, target: &Path) -> Result<(PathBuf, Option<PathBuf>), Problem> {
     if !cfg!(target_os = "macos") {
-        return Ok((build_static_ap(root, target)?, None));
+        let binary = build_release(root, target, "ap", Some(STATIC_TARGET), None, None)?;
+        return Ok((binary, None));
     }
     let packed =
         guest::build_packed(root, target, &["--release", "--locked"], true)?.ok_or_else(|| {

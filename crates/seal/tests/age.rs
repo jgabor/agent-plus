@@ -158,6 +158,14 @@ fn a_damaged_public_key_is_not_called_a_kind_that_does_not_work() {
     }
 }
 
+/// Without `seal`'s own check, `age` 0.13.0 panics on a number that is written
+/// as zero bytes, where zero has none.
+#[test]
+fn a_public_key_with_a_malformed_number_is_not_a_key() {
+    let line = "ssh-rsa AAAAB3NzaC1yc2EAAAABAAAAAAEB";
+    assert_eq!(PublicKey::parse(line).err(), Some(BadKey::NotAKey));
+}
+
 /// The length of the kind is wrong in each. When it is too long, `age` calls the
 /// kind and what follows it, which is most of the secret key, a kind of key.
 // spec(SEAL): No error shows a private key's secret bytes.

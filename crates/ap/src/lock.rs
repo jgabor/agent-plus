@@ -1273,7 +1273,7 @@ fn github_release(
 
 /// Whether a version is exact. One that starts with a digit is, and any
 /// other names a channel.
-fn is_exact(version: &str) -> bool {
+pub fn is_exact(version: &str) -> bool {
     version.starts_with(|c: char| c.is_ascii_digit())
 }
 

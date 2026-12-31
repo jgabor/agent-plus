@@ -178,6 +178,15 @@ fn refused(output: &Output, says: &str) {
     assert!(!stderr.contains(PAST_CHECKS), "{stderr}");
 }
 
+/// Fails unless `output` is a failure as [`refused`] takes it, which shows the
+/// name [`HIDDEN`] escaped.
+#[cfg(target_os = "linux")]
+fn refused_escaped(output: &Output, says: &str) {
+    refused(output, says);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!stderr.contains(['\x1b', '\u{202e}']), "{stderr:?}");
+}
+
 #[test]
 fn bad_arguments_print_usage_and_exit_2() {
     let scratch = Scratch::new("usage");
@@ -2629,12 +2638,7 @@ fn a_run_escapes_the_paths_of_the_agentfile_and_its_directory() {
     scratch.build(&format!("{name}/agent"), &agentfile);
     let run = || scratch.ap(&["run", "agent", "-p", "hi"], &[]);
     past_checks(&run());
-    let shows = |output: &Output, says: &str| {
-        refused(output, says);
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(!stderr.contains(['\x1b', '\u{202e}']), "{stderr:?}");
-    };
-    let fails = |says: &str| shows(&run(), says);
+    let fails = |says: &str| refused_escaped(&run(), says);
 
     // The share's source can't be opened, can't be approved, and is gone.
     fs::set_permissions(&app, fs::Permissions::from_mode(0o000)).unwrap();
@@ -2642,7 +2646,7 @@ fn a_run_escapes_the_paths_of_the_agentfile_and_its_directory() {
     // The next run of this check has to remove it, even if this one fails.
     fs::set_permissions(&app, fs::Permissions::from_mode(0o755)).unwrap();
     let says = format!("`SHARE ./app`: {shown}/agent/app: Permission denied");
-    shows(&denied, &says);
+    refused_escaped(&denied, &says);
     fs::remove_dir(&app).unwrap();
     let not_utf8 = dir.join(OsStr::from_bytes(b"\xff"));
     fs::create_dir(&not_utf8).unwrap();
@@ -2702,32 +2706,49 @@ fn a_run_escapes_the_name_of_its_directory_in_a_guest_path() {
     assert_eq!(output.status.code(), Some(0), "{output:?}");
     let run = |more: &[&str]| scratch.ap(&[&["run", "agent", "-p", "hi"], more].concat(), &[]);
     past_checks(&run(&[]));
-    let shows = |output: &Output, says: &str| {
-        refused(output, says);
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(!stderr.contains(['\x1b', '\u{202e}']), "{stderr:?}");
-    };
 
     // A `-write` rule reaches a directory that the agent can enter, and
     // that `ap` can't list.
     fs::set_permissions(&sub, fs::Permissions::from_mode(0o311)).unwrap();
     let unlisted = run(&[]);
+    // A typed share is opened before the rule is read.
+    let mut unopened = scratch.command(&["run", "agent", "-p", "hi", "--share", "."], &[]);
+    let unopened = unopened.current_dir(&sub).output().unwrap();
     // The next run of this check has to remove it, even if this one fails.
     fs::set_permissions(&sub, fs::Permissions::from_mode(0o755)).unwrap();
-    shows(
+    refused_escaped(
         &unlisted,
         &format!("can't list `/home/agent/{shown}/sub` to look for symlinks: "),
     );
 
+    let root = scratch.root.display();
+    refused_escaped(
+        &unopened,
+        &format!("`--share .`: {root}/{shown}/sub: Permission denied"),
+    );
+    let overlap = format!(
+        "`--share {shown}`: the destination `/home/agent/{shown}` overlaps `/home/agent/{shown}` from line 4"
+    );
+    refused_escaped(&run(&["--share", name]), &overlap);
+    let typed = format!("~/{name}");
+    let mut homeless = scratch.command(&["run", &typed, "-p", "hi"], &[]);
+    homeless
+        .env("HOME", "home")
+        .env("XDG_DATA_HOME", scratch.home.join(".local/share"));
+    refused_escaped(
+        &homeless.output().unwrap(),
+        &format!("HOME isn't an absolute path, so there's no ~/{shown}"),
+    );
+
     let none = format!("agent agent has no session in /home/agent/{shown} to resume");
-    shows(&run(&["--resume"]), &none);
+    refused_escaped(&run(&["--resume"]), &none);
     let store = scratch.home.join(".local/share/ap");
     let history = ap::store::sessions(&store, "agent", "antigravity", Some(&dir)).unwrap();
     let lock = File::open(ap::store::state_lock(&history)).unwrap();
     lock.lock_shared().unwrap();
     let active = format!("another run of agent agent is active in /home/agent/{shown}, ");
-    shows(&run(&["--resume"]), &format!("{active}so its session"));
-    shows(&run(&[]), &format!("{active}and only one run"));
+    refused_escaped(&run(&["--resume"]), &format!("{active}so its session"));
+    refused_escaped(&run(&[]), &format!("{active}and only one run"));
 }
 
 // spec(Paths): A relative path resolves against the directory that contains the Agentfile.

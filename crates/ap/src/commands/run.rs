@@ -3115,7 +3115,7 @@ fn local(args: &Args, Places { home, root }: &Places) -> Result<Image, Error> {
             let home = (home.as_deref().filter(|home| home.is_absolute())).ok_or_else(|| {
                 fail(format!(
                     "HOME isn't an absolute path, so there's no {}",
-                    args.agent.to_string_lossy()
+                    output::chosen(args.agent.to_string_lossy())
                 ))
             })?;
             // `~//dir` stays under the home, as in `HostPath::resolve`.
@@ -3324,11 +3324,13 @@ fn start_image(
     let typed = match typed {
         None => None,
         Some(typed) => 'typed: {
+            // It can be the build context, whose name you may not have chosen.
+            let shown = output::chosen(typed.to_string_lossy());
             let shown = match args.session {
-                true => format!("the session's cwd {}", typed.to_string_lossy()),
-                false => format!("`--share {}`", typed.to_string_lossy()),
+                true => format!("the session's cwd {shown}"),
+                false => format!("`--share {shown}`"),
             };
-            let opened = |error: io::Error| fail(format!("{shown}: {error}"));
+            let opened = |error: io::Error| fail(format!("{shown}: {}", output::chosen(error)));
             let host = HostPath::resolve_typed(Path::new(typed)).map_err(opened)?;
             if !host.is_dir().map_err(opened)? {
                 return Err(fail(format!("{shown}: it isn't a directory")));
@@ -3349,7 +3351,7 @@ fn start_image(
                 .to_str()
                 .ok_or_else(|| fail(format!("{shown}: its name isn't UTF-8")))?;
             let path = GuestPath::for_run_share(name, &placed)
-                .map_err(|message| fail(format!("{shown}: {message}")))?;
+                .map_err(|message| fail(format!("{shown}: {}", output::chosen(message))))?;
             roots.push(Opened {
                 directory: host.open().map_err(opened)?,
                 file: None,

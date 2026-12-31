@@ -155,6 +155,23 @@ fn contract_part_matches_ap_build_errors_warnings_and_lockfile_errors() {
     assert_eq!(built.len(), 3, "{built:?}");
     assert_eq!(printed(&scratch.ap(&["check"]), 1), built);
 
+    // `SYSTEM` files that are over the build's limit only in all.
+    let agentfile = format!("AGENT codex\n{}", "SYSTEM ./part.md\n".repeat(5));
+    scratch.write(&[
+        ("Agentfile", &*agentfile),
+        ("part.md", &padded("Go.\n".to_string(), MAX_FILE)),
+    ]);
+    let build = scratch.ap(&["build"]);
+    assert_eq!(build.status.code(), Some(1), "{build:?}");
+    let built = lines(&build);
+    assert_eq!(built.len(), 1, "{built:?}");
+    assert!(
+        built[0].starts_with("Agentfile:6: with ./part.md, "),
+        "{built:?}"
+    );
+    let checked = printed(&scratch.ap(&["check"]), 1);
+    assert_eq!(checked.last(), built.last(), "{checked:?}");
+
     // 3. Corrupt lockfile: exact same error as `ap build`.
     scratch.write(&[
         ("Agentfile", "AGENT claude\n"),

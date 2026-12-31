@@ -56,7 +56,7 @@ fn a_missing_text_file_is_an_error() {
 /// Checks that a build and an update in `dir` fail with only `error`, and so
 /// before they ask for approval. The kernel stops either one that reads on.
 #[cfg(target_os = "linux")]
-fn refuses_what_is_no_file(scratch: &Scratch, dir: &Path, error: &str) {
+fn refuses_before_approval(scratch: &Scratch, dir: &Path, error: &str) {
     for command in ["build", "update"] {
         let mut ap = scratch.ap_command(dir);
         ap.arg(command).stdin(std::process::Stdio::null());
@@ -76,17 +76,17 @@ fn a_text_path_to_no_regular_file_is_an_error() {
     for instruction in ["SYSTEM", "PROMPT"] {
         let agentfile = format!("AGENT claude\nOS minimal\n{instruction} /dev/zero\n");
         let dir = scratch.project("device", &agentfile);
-        refuses_what_is_no_file(&scratch, &dir, "Agentfile:3: /dev/zero isn't a file");
+        refuses_before_approval(&scratch, &dir, "Agentfile:3: /dev/zero isn't a file");
 
         let agentfile = format!("AGENT claude\nOS minimal\n{instruction} ./text\n");
         let dir = scratch.project("others", &agentfile);
         let text = dir.join("text");
         let error = format!("Agentfile:3: {} isn't a file", text.display());
         common::mkfifo(&text);
-        refuses_what_is_no_file(&scratch, &dir, &error);
+        refuses_before_approval(&scratch, &dir, &error);
         fs::remove_file(&text).unwrap();
         fs::create_dir(&text).unwrap();
-        refuses_what_is_no_file(&scratch, &dir, &error);
+        refuses_before_approval(&scratch, &dir, &error);
         fs::remove_dir(&text).unwrap();
     }
 }
@@ -101,16 +101,93 @@ fn a_lockfile_that_is_no_regular_file_is_refused() {
     let kept = dir.join("kept.lock");
     fs::rename(&lock, &kept).unwrap();
     symlink("/dev/zero", &lock).unwrap();
-    refuses_what_is_no_file(&scratch, &dir, "ap: Agentfile.lock: /dev/zero isn't a file");
+    refuses_before_approval(&scratch, &dir, "ap: Agentfile.lock: /dev/zero isn't a file");
     fs::remove_file(&lock).unwrap();
     common::mkfifo(&lock);
     let error = format!("ap: Agentfile.lock: {} isn't a file", lock.display());
-    refuses_what_is_no_file(&scratch, &dir, &error);
+    refuses_before_approval(&scratch, &dir, &error);
     fs::remove_file(&lock).unwrap();
     fs::create_dir(&lock).unwrap();
-    refuses_what_is_no_file(&scratch, &dir, &error);
+    refuses_before_approval(&scratch, &dir, &error);
     fs::remove_dir(&lock).unwrap();
     symlink("kept.lock", &lock).unwrap();
+    scratch.build(&dir, &[]);
+}
+
+/// The most bytes that a build reads of an Agentfile, a lockfile, a `PROMPT`
+/// file, or all the `SYSTEM` files.
+#[cfg(target_os = "linux")]
+const MOST: u64 = 4 << 20;
+
+/// Makes the file at `path` `len` bytes long, with zeros that take no space
+/// after what it holds.
+#[cfg(target_os = "linux")]
+fn extend(path: &Path, len: u64) {
+    let mut options = fs::OpenOptions::new();
+    let file = options.create(true).append(true).open(path).unwrap();
+    file.set_len(len).unwrap();
+}
+
+// spec(Text values): `ap build` and `ap update` refuse a `PROMPT` file over 4 MiB, and `SYSTEM` files over 4 MiB in all, where one that two lines name counts twice.
+#[cfg(target_os = "linux")]
+#[test]
+fn text_files_past_the_limit_are_an_error() {
+    let scratch = Scratch::new("text-too-long");
+    for instruction in ["SYSTEM", "PROMPT"] {
+        let agentfile = format!("AGENT claude\nOS minimal\n{instruction} ./text\n");
+        let dir = scratch.project("one", &agentfile);
+        let text = dir.join("text");
+        let error = format!(
+            "Agentfile:3: {} is over 4 MiB, the most that a build reads",
+            text.display()
+        );
+        for len in [8 << 30, MOST + 1] {
+            extend(&text, len);
+            refuses_before_approval(&scratch, &dir, &error);
+        }
+        extend(&text, MOST);
+        scratch.build(&dir, &[]);
+        fs::remove_file(&text).unwrap();
+    }
+
+    let agentfile = "AGENT claude\nOS minimal\nSYSTEM ./text\nSYSTEM ./text\n";
+    let dir = scratch.project("two", agentfile);
+    let text = dir.join("text");
+    extend(&text, MOST / 2 + 1);
+    let error =
+        "Agentfile:4: with ./text, the SYSTEM files are over 4 MiB, the most that a build reads";
+    refuses_before_approval(&scratch, &dir, error);
+    extend(&text, MOST / 2);
+    scratch.build(&dir, &[]);
+}
+
+// spec(Build): They also refuse an Agentfile or an `Agentfile.lock` over 4 MiB.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_agentfile_or_a_lockfile_past_the_limit_is_refused() {
+    let scratch = Scratch::new("agentfile-too-long");
+    let dir = scratch.project("notes", "AGENT claude\nOS minimal\n");
+    let lock = dir.join("Agentfile.lock");
+    let locked = fs::read(&lock).unwrap();
+    let error = format!(
+        "ap: Agentfile.lock: {} is over 4 MiB, the most that a build reads",
+        lock.display()
+    );
+    for len in [8 << 30, MOST + 1] {
+        extend(&lock, len);
+        refuses_before_approval(&scratch, &dir, &error);
+    }
+    fs::write(&lock, locked).unwrap();
+
+    let agentfile = dir.join("Agentfile");
+    let error = "ap: Agentfile is over 4 MiB, the most that a build reads";
+    for len in [8 << 30, MOST + 1] {
+        extend(&agentfile, len);
+        refuses_before_approval(&scratch, &dir, error);
+    }
+    let mut text = b"AGENT claude\nOS minimal\n#".to_vec();
+    text.resize(MOST as usize, b'-');
+    fs::write(&agentfile, text).unwrap();
     scratch.build(&dir, &[]);
 }
 

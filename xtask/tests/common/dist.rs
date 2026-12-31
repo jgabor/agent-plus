@@ -37,6 +37,11 @@ pub const MUSL: &str = "Copyright 2005 The musl authors.\n";
 const COMMITTED: &str = "2026-01-02T03:04:05Z";
 /// The repository's own, before `dist` writes a release into it.
 pub const INSTALLER: &str = include_str!("../../../install.sh");
+/// Entitlements signed onto the Mac's `ap` so it can start a VM.
+const ENTITLEMENTS: &str = include_str!("../../../crates/ap/ap.entitlements");
+#[cfg(target_os = "macos")]
+pub const NAME: &str = "ap-0.2.0-aarch64-apple-darwin";
+#[cfg(not(target_os = "macos"))]
 pub const NAME: &str = "ap-0.2.0-x86_64-unknown-linux-musl";
 
 pub struct Checkout(pub PathBuf);
@@ -58,6 +63,7 @@ impl Checkout {
             ("install.sh", INSTALLER),
             ("harness/licenses/musl-1.2.5.txt", MUSL),
             ("crates/ap/Cargo.toml", AP),
+            ("crates/ap/ap.entitlements", ENTITLEMENTS),
             ("crates/ap/build.rs", "fn main() {}\n"),
             ("others/noted/Cargo.toml", &bare("noted")),
             (

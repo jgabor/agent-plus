@@ -1040,10 +1040,20 @@ fn text_for_a_function_key_is_removed() {
 // spec(Run): Any `DCS $ p` is removed too, whatever its parameters, because the profile that it selects on Contour could make that question unreadable, or give the guest more permissions.
 #[test]
 fn a_switch_to_another_profile_is_removed() {
-    // The control runs, and is no part of the sequence.
-    for profile in ["$pmain", "$p", "0$pmain", "1;2$pmain", "$\npmain"] {
-        for (start, end) in [("\x1bP", "\x1b\\"), ("\u{90}", "\x1b\\")] {
-            assert_filters(format!("a{start}{profile}{end}b").as_bytes(), b"ab");
+    // Contour skips the control, and a parameter after the `$`.
+    for profile in [
+        "$pmain",
+        "$p",
+        "0$pmain",
+        "1;2$pmain",
+        "$\npmain",
+        "$0pmain",
+    ] {
+        for start in [&b"\x1bP"[..], b"\x90", b"\xc2\x90"] {
+            assert_filters(
+                &[b"a", start, profile.as_bytes(), b"\x1b\\b"].concat(),
+                b"ab",
+            );
         }
     }
     // A ReGIS image, a request for a mode, and a Sixel image with the same bytes.

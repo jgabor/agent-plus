@@ -472,16 +472,17 @@ impl Filter {
                 // kitty reads a DCS that starts with `@` as a command, and
                 // older versions skipped any controls before it.
                 let kitty = byte == b'@';
-                let decrqss = byte == b'q' && intermediates(&self.held) == b"$";
+                let intermediates = intermediates(&self.held);
+                let decrqss = byte == b'q' && intermediates == b"$";
                 // Contour switches to the profile that this one names.
-                let switches_profile = byte == b'p' && intermediates(&self.held) == b"$";
+                let switches_profile = byte == b'p' && intermediates == b"$";
                 // tmux's control mode, and iTerm2's helper for SSH.
                 let control = byte == b'p'
-                    && intermediates(&self.held).is_empty()
+                    && intermediates.is_empty()
                     && (parameters(&self.held).iter())
                         .any(|parameter| matches!(&parameter[..], b"1000" | b"2000"));
                 // DECDMAC. The macro can hold any sequence in hexadecimal.
-                let defines_macro = byte == b'z' && intermediates(&self.held) == b"!";
+                let defines_macro = byte == b'z' && intermediates == b"!";
                 // DECUDK. Contour reads one with two intermediates or more too.
                 let programs_keys = byte == b'|';
                 if kitty || decrqss || switches_profile || control || defines_macro || programs_keys

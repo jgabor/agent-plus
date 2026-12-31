@@ -269,10 +269,9 @@ pub(super) fn no_udp(
     if url_rules(network, name) {
         return Some(NoUdp::UrlRules);
     }
-    let mut ports = network.ports().into_iter();
-    let decrypts =
-        injection.binds(name) || ports.any(|port| net::narrowed(network, harness, name, port));
-    decrypts.then_some(NoUdp::Decryption)
+    let narrowed = |port| net::narrowed(network, harness, name, port);
+    (injection.binds(name) || network.ports().into_iter().any(narrowed))
+        .then_some(NoUdp::Decryption)
 }
 
 struct UdpFlow {

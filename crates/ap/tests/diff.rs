@@ -2724,7 +2724,8 @@ fn the_diff_counts_an_ignored_file_the_agent_committed_and_deleted() {
 /// You can neither list nor search `pgdata`, and you can only list `listed`.
 /// You can search `data`, so the agent can change a file beneath it by name,
 /// and your `.gitignore` there still counts.
-// spec(SHARE): A directory in the share, outside `.git`, that you can't list or search stops neither `ap diff` nor `ap apply`, and neither mentions it, unless the agent removed or replaced it or a directory above it, or changed something in it that you can't look up.
+// spec(SHARE): A directory in the share, outside `.git`, that you can't list or search stops neither `ap diff` nor `ap apply`.
+// spec(SHARE): Neither mentions it, unless the agent removed or replaced it or a directory above it, or changed something in it that you can't look up.
 // spec(SHARE): So does a file that `ap apply` would skip, other than a git-ignored one, and the line says why.
 // spec(SHARE): Git-ignored files are neither shown nor applied.
 #[test]
@@ -3073,7 +3074,7 @@ fn a_directory_of_yours_past_the_longest_path_doesn_t_stop_the_diff() {
 /// diff shows what the agent has too.
 // spec(SHARE): `ap diff` and `ap apply` skip each such change, and say why.
 // spec(SHARE): As an exception, where the share's root holds a `.git` directory, the changes land on the branch, and `ap diff` shows them after a line that says why it can't show yours.
-// spec(SHARE): A git-ignored directory that you can't list or search counts as one file there.
+// spec(SHARE): A git-ignored directory that you can't list or search counts as one git-ignored file.
 #[test]
 fn a_change_in_a_directory_you_can_t_reach_doesn_t_stop_the_diff() {
     let is = "you have a directory there that you can't list or search";
@@ -3085,13 +3086,19 @@ fn a_change_in_a_directory_you_can_t_reach_doesn_t_stop_the_diff() {
             "diff --git a/{path} b/{path}\nnew file mode 100644\n--- /dev/null\n+++ b/{path}\n@@ -0,0 +1 @@\n+{text}\n"
         )
     };
+    let pipe = "skipped pipe: it is a fifo, and special files are never applied\n";
     let plain = format!(
-        "skipped conf: {is}\nskipped data/gone: {within}\nskipped data/x: {within}\nskipped fresh: {is}\nskipped fresh/f: {within}\n{change}skipped old/pgdata: {is}\nskipped pgdata: {is}\nskipped 1 git-ignored file\n"
+        "skipped conf: {is}\nskipped data/gone: {within}\nskipped data/x: {within}\nskipped fresh: {is}\nskipped fresh/f: {within}\nskipped fresh/link: {within}\nskipped half/sub: {is}\nskipped half/sub/g: {within}\n{change}skipped old/pgdata: {is}\nskipped pgdata: {is}\n{pipe}skipped 1 git-ignored file\n"
     );
-    let [conf, x, f] =
-        [("conf", "conf"), ("data/x", "x"), ("fresh/f", "f")].map(|(path, text)| new(path, text));
+    let [conf, x, f, g] = [
+        ("conf", "conf"),
+        ("data/x", "x"),
+        ("fresh/f", "f"),
+        ("half/sub/g", "g"),
+    ]
+    .map(|(path, text)| new(path, text));
     let branch = format!(
-        "unreadable conf: {is}\n{conf}unreadable data/gone: {within}\nunreadable data/x: {within}\n{x}unreadable fresh: {is}\nunreadable fresh/f: {within}\n{f}{change}unreadable old/pgdata: {is}\nunreadable pgdata: {is}\nskipped 1 git-ignored file\n"
+        "unreadable conf: {is}\n{conf}unreadable data/gone: {within}\nunreadable data/x: {within}\n{x}unreadable fresh: {is}\nunreadable fresh/f: {within}\n{f}skipped fresh/link: it is a symlink whose target goes through a directory you can't search\nunreadable half/sub: {is}\nunreadable half/sub/g: {within}\n{g}{change}unreadable old/pgdata: {is}\nunreadable pgdata: {is}\n{pipe}skipped 1 git-ignored file\n"
     );
     for (repository, mode) in [
         (false, 0o000),

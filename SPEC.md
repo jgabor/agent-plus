@@ -3648,12 +3648,12 @@ those can run commands.
     or one above it.
     Otherwise, both go on without it, and neither mentions it.
   - A directory in the share, outside `.git`, that you can't list or search
-    stops neither `ap diff` nor `ap apply`, and neither mentions it, unless
-    the agent removed or replaced it or a directory above it, or changed
+    stops neither `ap diff` nor `ap apply`. Neither mentions it, unless the
+    agent removed or replaced it or a directory above it, or changed
     something in it that you can't look up. `ap diff` and `ap apply` skip
     each such change, and say why. It stays pending, with all that the agent
     wrote in a directory it replaced. A git-ignored directory that you can't
-    list or search counts as one file there. As an exception, where the
+    list or search counts as one git-ignored file. As an exception, where the
     share's root holds a `.git` directory, the changes land on the branch, and
     `ap diff` shows them after a line that says why it can't show yours.
     `ap apply` skips a symlink whose target names something in a directory you

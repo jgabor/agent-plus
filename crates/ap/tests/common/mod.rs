@@ -623,11 +623,11 @@ pub fn write_too_long(pending: &Path) -> (String, String) {
 
 /// Makes in `share` what [`close`] closes, before the agent starts.
 pub fn open(share: &Path) {
-    for dir in ["cache", "conf", "data", "fresh", "old/pgdata", "pgdata"] {
+    for dir in CLOSED.into_iter().chain(["data"]) {
         fs::create_dir_all(share.join(dir)).unwrap();
     }
-    fs::write(share.join(".gitignore"), "cache/\n").unwrap();
-    for file in ["data/gone", "main.rs"] {
+    fs::write(share.join(".gitignore"), "cache/\npipe/\n").unwrap();
+    for file in ["data/gone", "half/sub/old", "main.rs"] {
         fs::write(share.join(file), "one\n").unwrap();
         let mode = fs::Permissions::from_mode(0o644);
         fs::set_permissions(share.join(file), mode).unwrap();
@@ -635,9 +635,10 @@ pub fn open(share: &Path) {
 }
 
 /// Records in the share's directory `pending` that the agent changed
-/// `main.rs`, and something in each directory that [`open`] made. Then gives
-/// each of those that it removed or replaced `mode`, and `data`, which it
-/// didn't, a mode that lets you do nothing. You added a file to two of them
+/// `main.rs`, and something in each directory that [`open`] made. It replaced
+/// `half` with a directory that holds a `sub` too, and `pipe` with a fifo.
+/// Then gives each of those that it removed or replaced `mode`, but only `sub`
+/// of `half`, and `data`, which it didn't, a mode that lets you do nothing. You added a file to two of them
 /// first. `base` is the record of your file at a path. [`reopen`] lets you
 /// into all of them again.
 pub fn close(share: &Path, pending: &Path, base: fn(&Path, &str) -> String, mode: u32) {
@@ -650,16 +651,21 @@ pub fn close(share: &Path, pending: &Path, base: fn(&Path, &str) -> String, mode
         "old/pgdata",
         "old",
         "pgdata",
+        "pipe",
     ] {
         records += &format!("{}\nDELETE \"{path}\"\n", base(share, path));
     }
-    records += &format!("{}\n", base(share, "main.rs"));
-    records += "DIR \"fresh\" 755 opaque\n";
+    for path in ["half", "half/sub", "half/sub/old", "main.rs"] {
+        records += &format!("{}\n", base(share, path));
+    }
+    records += "DIR \"fresh\" 755 opaque\nSYMLINK \"fresh/link\" \"f\"\n";
+    records += "DIR \"half\" 755 opaque\nDIR \"half/sub\" 755\nFIFO \"pipe\" 644\n";
     let tree = pending.join("tree");
     for (path, text) in [
         ("conf", "conf\n"),
         ("data/x", "x\n"),
         ("fresh/f", "f\n"),
+        ("half/sub/g", "g\n"),
         ("main.rs", "two\n"),
     ] {
         fs::create_dir_all(tree.join(path).parent().unwrap()).unwrap();
@@ -681,7 +687,15 @@ pub fn close(share: &Path, pending: &Path, base: fn(&Path, &str) -> String, mode
 }
 
 /// Each directory that [`close`] gives a mode you choose.
-const CLOSED: [&str; 5] = ["cache", "conf", "fresh", "old/pgdata", "pgdata"];
+const CLOSED: [&str; 7] = [
+    "cache",
+    "conf",
+    "fresh",
+    "half/sub",
+    "old/pgdata",
+    "pgdata",
+    "pipe",
+];
 
 pub fn reopen(share: &Path) {
     for dir in CLOSED.into_iter().chain(["data"]) {

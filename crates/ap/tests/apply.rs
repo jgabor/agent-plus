@@ -6133,7 +6133,8 @@ fn a_directory_the_agent_deleted_isnt_a_git_ignored_file() {
 /// You can search `data`, so the agent can change a file beneath it by name,
 /// and your `.gitignore` there still counts, whether the changes land in your
 /// files or as a branch.
-// spec(SHARE): A directory in the share, outside `.git`, that you can't list or search stops neither `ap diff` nor `ap apply`, and neither mentions it, unless the agent removed or replaced it or a directory above it, or changed something in it that you can't look up.
+// spec(SHARE): A directory in the share, outside `.git`, that you can't list or search stops neither `ap diff` nor `ap apply`.
+// spec(SHARE): Neither mentions it, unless the agent removed or replaced it or a directory above it, or changed something in it that you can't look up.
 // spec(SHARE): `ap apply` skips a symlink whose target names something in a directory you can't search, and says why.
 // spec(SHARE): Git-ignored files are neither shown nor applied.
 #[test]
@@ -6186,14 +6187,15 @@ fn a_directory_you_can_t_list_doesn_t_stop_the_apply() {
 /// wrote in a directory it replaced isn't taken for yours then.
 // spec(SHARE): `ap diff` and `ap apply` skip each such change, and say why.
 // spec(SHARE): It stays pending, with all that the agent wrote in a directory it replaced.
-// spec(SHARE): A git-ignored directory that you can't list or search counts as one file there.
+// spec(SHARE): A git-ignored directory that you can't list or search counts as one git-ignored file.
 #[test]
 fn a_change_in_a_directory_you_can_t_reach_stays_pending() {
     let is = "you have a directory there that you can't list or search";
     let within = "it is in a directory that you can't list or search";
     let skipped = format!(
-        "skipped conf: {is}\nskipped data/gone: {within}\nskipped data/x: {within}\nskipped fresh: {is}\nskipped fresh/f: {within}\nskipped old/pgdata: {is}\nskipped pgdata: {is}\n"
+        "skipped conf: {is}\nskipped data/gone: {within}\nskipped data/x: {within}\nskipped fresh: {is}\nskipped fresh/f: {within}\nskipped fresh/link: {within}\nskipped half/sub: {is}\nskipped half/sub/g: {within}\nskipped old/pgdata: {is}\nskipped pgdata: {is}\n"
     );
+    let pipe = "skipped pipe: it is a fifo, and special files are never applied\n";
     for mode in [0o000, 0o444, 0o311] {
         let scratch = Scratch::new(&format!("closed-{mode:o}"));
         let share = &scratch.share;
@@ -6206,7 +6208,7 @@ fn a_change_in_a_directory_you_can_t_reach_stays_pending() {
         assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
         assert_eq!(
             stdout(&output),
-            format!("{skipped}skipped 1 git-ignored file\n"),
+            format!("{skipped}{pipe}skipped 1 git-ignored file\n"),
             "{mode:o}"
         );
         assert_eq!(scratch.read("main.rs"), "two\n");
@@ -6228,7 +6230,8 @@ fn a_change_in_a_directory_you_can_t_reach_stays_pending() {
                 "{mode:o}"
             );
             assert_eq!(scratch.names("data"), ["x"]);
-            assert_eq!(scratch.names("fresh"), ["f", "z"]);
+            assert_eq!(scratch.names("fresh"), ["f", "link", "z"]);
+            assert_eq!(scratch.names("half/sub"), ["g"]);
             assert_eq!(scratch.names("old"), ["pgdata"]);
             assert_eq!(scratch.read("fresh/f"), "f\n");
         }
@@ -6258,10 +6261,16 @@ fn a_change_in_a_directory_you_can_t_reach_lands_on_the_branch() {
 
     common::reopen(share);
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
-    assert_eq!(stdout(&output), "skipped 1 git-ignored file\n");
+    assert_eq!(
+        stdout(&output),
+        "skipped fresh/link: it is a symlink whose target goes through a directory you can't search\nskipped pipe: it is a fifo, and special files are never applied\nskipped 1 git-ignored file\n"
+    );
     let branch = repository.branch();
     let names = repo::run(share, &["ls-tree", "-r", "--name-only", &branch]);
-    assert_eq!(names, ".gitignore\nREADME\nconf\ndata/x\nfresh/f\nmain.rs");
+    assert_eq!(
+        names,
+        ".gitignore\nREADME\nconf\ndata/x\nfresh/f\nhalf/sub/g\nmain.rs"
+    );
     let main = repo::run(share, &["show", &format!("{branch}:main.rs")]);
     assert_eq!(main, "two");
     assert_eq!(repository.scratch.read("main.rs"), "one\n");

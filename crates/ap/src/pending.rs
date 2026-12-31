@@ -273,8 +273,12 @@ impl Records {
 
     /// What the agent sees at `path`, as the share server shows it.
     fn view(&self, path: &[u8]) -> View<'_> {
-        let above = parents(path).fold(Above::Open, |above, dir| self.view_under(above, dir).1);
-        self.view_under(above, path).0
+        self.view_under(self.above(path), path).0
+    }
+
+    /// What the directories above `path` say of it.
+    fn above(&self, path: &[u8]) -> Above {
+        parents(path).fold(Above::Open, |above, dir| self.view_under(above, dir).1)
     }
 
     /// Each submodule's git directory, beneath `.git/modules`, that the
@@ -2315,10 +2319,15 @@ impl Share<'_> {
                 }
             }
             base_record(&mut out, path, base.as_ref());
-            let entry = match records.view(path) {
+            let mut entry = match records.view(path) {
                 View::Agent(entry) => entry.clone(),
                 _ => Entry::Deleted,
             };
+            // It goes on hiding what you have in it, though the directory
+            // above it that hid that may not stay.
+            if let Entry::Dir { opaque, .. } = &mut entry {
+                *opaque |= records.above(path) == Above::Opaque;
+            }
             if let Entry::File { .. } = entry {
                 files.insert(path.clone());
             }
@@ -2556,7 +2565,11 @@ fn verdict(
             false => Ok(Verdict::History),
         };
     }
-    let dir_closed = closed == Some(Closed::Dir) && !records.written(path);
+    let dir_closed = closed == Some(Closed::Dir)
+        && matches!(
+            records.view(path),
+            View::Absent | View::Agent(Entry::Dir { .. })
+        );
     if ignore.is_ignored(bytes_path(path), dir_closed) {
         return Ok(Verdict::Ignored);
     }
@@ -2578,6 +2591,8 @@ fn verdict(
         View::Agent(Entry::File { .. } | Entry::Symlink { .. }) if host.too_long(dir, path) => {
             return skipped("its path is too long");
         }
+        // Where its target leads can't be told until you can look there.
+        View::Agent(Entry::Symlink { .. }) if landed.is_some() && closed.is_some() => {}
         View::Agent(Entry::Symlink { target }) => {
             if let Some(why) = leaves(records, host, path, target)? {
                 return skipped(why);

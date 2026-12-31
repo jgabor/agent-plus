@@ -2702,6 +2702,7 @@ name = "seal"
 version = "0.0.0"
 dependencies = [
  "age",
+ "base64",
  "graviola",
  "miniz_oxide 0.9.1",
 ]

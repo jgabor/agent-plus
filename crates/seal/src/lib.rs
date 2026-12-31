@@ -10,10 +10,13 @@
 
 use std::fmt;
 use std::io::{self, Read, Write};
+use std::panic::{self, AssertUnwindSafe};
 
 use age::secrecy::SecretString;
 use age::ssh::{Identity, ParseRecipientKeyError, Recipient};
 use age::{DecryptError, Decryptor, Encryptor, scrypt};
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD_NO_PAD;
 
 /// The scrypt work factor of a value sealed to a passphrase, as a power of
 /// two, which is the one the reference `age` tool uses. It doesn't depend on
@@ -29,6 +32,9 @@ pub struct PublicKey(Recipient);
 impl PublicKey {
     /// Reads a line of `~/.ssh/<name>.pub`, whose comment it ignores.
     pub fn parse(line: &str) -> Result<PublicKey, BadKey> {
+        if line.strip_prefix("ssh-rsa ").is_some_and(has_zero_bytes) {
+            return Err(BadKey::NotAKey);
+        }
         Ok(PublicKey(line.parse()?))
     }
 }
@@ -40,6 +46,9 @@ impl PrivateKey {
     /// Reads a private key file, and decrypts it with `passphrase` if it is
     /// encrypted.
     pub fn parse(file: &str, passphrase: Option<&str>) -> Result<PrivateKey, BadKey> {
+        if has_zero_bytes(&file.lines().skip(1).collect::<String>()) {
+            return Err(BadKey::NotAKey);
+        }
         let key = Identity::from_buffer(file.as_bytes(), None).map_err(|_| {
             match file.lines().next() {
                 Some("-----BEGIN EC PRIVATE KEY-----") => BadKey::Kind("ecdsa".to_string()),
@@ -57,11 +66,42 @@ impl PrivateKey {
             return Ok(PrivateKey(key));
         };
         let passphrase = passphrase.ok_or(BadKey::Locked)?;
-        locked
-            .decrypt(SecretString::from(passphrase))
+        // `has_zero_bytes` can't look inside an encrypted key, and only age
+        // decrypts one. Rust still prints the panic's message.
+        let passphrase = SecretString::from(passphrase);
+        panic::catch_unwind(AssertUnwindSafe(|| locked.decrypt(passphrase)))
+            .map_err(|_| BadKey::NotAKey)?
             .map(|key| PrivateKey(key.into()))
             .map_err(|_| BadKey::WrongPassphrase)
     }
+}
+
+/// Whether `ssh-rsa` in the base64 that `text` starts with has a number of only
+/// zero bytes, which age 0.13.0 panics on. SSH writes zero as no bytes at all.
+fn has_zero_bytes(text: &str) -> bool {
+    const KIND: &[u8] = b"\0\0\0\x07ssh-rsa";
+    let is_base64 = |c: char| c.is_ascii_alphanumeric() || c == '+' || c == '/';
+    let end = text.find(|c| !is_base64(c)).unwrap_or(text.len());
+    // What doesn't decode here doesn't in age, which says so.
+    let Ok(key) = STANDARD_NO_PAD.decode(&text[..end]) else {
+        return false;
+    };
+    // An OpenSSH private key holds the public one too, so the kind twice.
+    (0..key.len())
+        .filter_map(|at| key[at..].strip_prefix(KIND))
+        .any(|mut rest| {
+            let next = || {
+                let (length, after) = rest.split_first_chunk()?;
+                let length = u32::from_be_bytes(*length) as usize;
+                let (number, after) = after.split_at_checked(length)?;
+                rest = after;
+                Some(number)
+            };
+            // The most numbers that follow a kind, which are a private key's.
+            std::iter::from_fn(next)
+                .take(6)
+                .any(|number| !number.is_empty() && number.iter().all(|byte| *byte == 0))
+        })
 }
 
 /// Why a key can't seal or open a value.

@@ -446,13 +446,30 @@ fn a_call_ends_when_codexs_line_that_ends_it_is_too_long() {
             ("call_6".to_owned(), ToolStatus::Failed, None),
             ("call_4".to_owned(), ToolStatus::Pending, Some(0)),
             ("call_4".to_owned(), ToolStatus::Failed, None),
+            ("call_7".to_owned(), ToolStatus::Pending, Some(0)),
+            ("call_7".to_owned(), ToolStatus::Failed, Some(0)),
         ]
     );
-    let declined: Vec<Value> = (to_codex("long").into_iter())
-        .filter(|sent| sent.get("result").is_some())
+    // Each question gets a no, whether it is too long or the patch that it
+    // asks about is, and the host is asked nothing.
+    let asks = |message: &&Message| matches!(message, Message::Request { .. });
+    assert_eq!(sent.iter().find(asks), None);
+    let no: Vec<String> = (to_codex("long").iter())
+        .filter(|sent| sent.get("method").is_none())
+        .map(|sent| extensions::json::line(sent).unwrap())
         .collect();
-    let decline = r#"{"id":0,"result":{"decision":"decline"}}"#;
-    assert_eq!(declined, [extensions::json::parse(decline).unwrap()]);
+    assert_eq!(
+        no,
+        [
+            r#"{"id":0,"result":{"decision":"decline"}}"#,
+            r#"{"id":1,"result":{"decision":"decline"}}"#,
+            r#"{"id":2,"result":{"decision":"decline"}}"#,
+            r#"{"id":3,"result":{"permissions":{},"scope":"turn"}}"#,
+            r#"{"id":4,"result":{"action":"decline","content":null,"_meta":null}}"#,
+            r#"{"id":5,"result":{"answers":{}}}"#,
+            r#"{"id":"six","error":{"code":-32601,"message":"ap doesn't answer item/tool/call"}}"#,
+        ]
+    );
     assert_eq!(answers(&sent), [Ok(StopReason::EndTurn)]);
 }
 

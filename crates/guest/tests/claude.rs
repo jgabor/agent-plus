@@ -141,9 +141,41 @@ fn a_call_ends_when_claude_codes_line_that_ends_it_is_too_long() {
             ("toolu_1".to_owned(), ToolStatus::Completed, None),
             ("toolu_2".to_owned(), ToolStatus::Pending, Some(0)),
             ("toolu_2".to_owned(), ToolStatus::Failed, None),
+            ("toolu_4".to_owned(), ToolStatus::Pending, Some(0)),
+            ("toolu_4".to_owned(), ToolStatus::Failed, Some(1)),
         ]
     );
     assert_eq!(answers(&sent), [Ok(StopReason::EndTurn)]);
+}
+
+// spec(Messages): A longer question is answered as no, and a longer update is dropped.
+// spec(Turns): A turn ends with the answer to `session/prompt`, which holds ACP's stop reason.
+#[test]
+fn a_question_of_claude_codes_that_is_too_long_is_denied_and_its_turn_ends() {
+    let sent = golden("long");
+    let asks = |message: &&Message| matches!(message, Message::Request { .. });
+    assert_eq!(sent.iter().find(asks), None);
+    let no: Vec<String> = (to_claude("long").iter())
+        .filter_map(|sent| sent.get("response"))
+        .map(|response| extensions::json::line(response).unwrap())
+        .collect();
+    assert_eq!(
+        no,
+        [
+            r#"{"subtype":"success","request_id":"r1","response":{"behavior":"deny","message":"ap couldn't pass this question or its answer on, so it refused this tool call"}}"#,
+            r#"{"subtype":"success","request_id":"r2","response":{"action":"decline"}}"#,
+            r#"{"subtype":"error","request_id":"r3","error":"ap doesn't answer request_user_dialog"}"#,
+        ]
+    );
+    // The turn's end repeats the input that was denied, so it is too long as
+    // well, and still says what the turn took.
+    let Some(Message::Response { result, .. }) = sent.last() else {
+        panic!("the turn didn't end");
+    };
+    assert_eq!(
+        extensions::json::line(result.as_ref().unwrap()).unwrap(),
+        r#"{"stopReason":"end_turn","_meta":{"ap/usage":{"inputTokens":123,"cachedReadTokens":100,"cachedWriteTokens":20,"outputTokens":40,"thoughtTokens":7,"totalTokens":163}}}"#
+    );
 }
 
 // spec(ap acp across harnesses): | A file that a tool call changed, as a `diff` | Only from `Edit`, `Write`, and `NotebookEdit` | Only from `apply_patch` | Only from `write_file` and `edit_file` | Only from `edit` and `patch` |

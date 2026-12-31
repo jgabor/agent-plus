@@ -2897,13 +2897,20 @@ impl KeptHome {
     }
 
     /// Forgets it once the run of `agent` has ended, if the home is still
-    /// the run's. The run isn't active any more, so `ap reset` or `ap rm`
-    /// can have removed the home, and a later run made its own at the same
-    /// path. Each removes a home, and the file of its `flock` with it, only
-    /// while it holds the agent's lock, so this holds that too.
+    /// the run's. The run isn't active any more, so `ap reset`, `ap rm`, or
+    /// `ap build` can have removed the home, and a later run made its own at
+    /// the same path. Each removes a home, and the file of its `flock` with
+    /// it, only while it holds the agent's lock, so this holds that too. A
+    /// later run can hold it for long as it starts, so this takes it only
+    /// while there is something to forget.
     fn forget_ended(&self, root: &Path, agent: &str) -> io::Result<()> {
+        let lock = ap::store::state_lock(&self.host);
+        let ours = || ::store::names(&lock, &self.lock);
+        if self.left_out.is_empty() || !ours()? {
+            return Ok(());
+        }
         let _removing = ::store::Agents::new(root).lock(agent)?;
-        match ::store::names(&ap::store::state_lock(&self.host), &self.lock)? {
+        match ours()? {
             true => self.forget(),
             false => Ok(()),
         }

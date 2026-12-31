@@ -1027,10 +1027,10 @@ fn only_cleanup_is_left(ap: u32) -> bool {
         // One that isn't a process, or has ended meanwhile, has none.
         let stat = fs::read_to_string(process.join("stat")).unwrap_or_default();
         let mut fields = (stat.rsplit_once(") ").unwrap_or_default().1).split(' ');
-        let ended = fields.next().is_some_and(|state| "ZX".contains(state));
+        let ended = matches!(fields.next(), Some("Z" | "X"));
         let ours = fields.next().is_some_and(|parent| parent == ap.to_string());
-        let command = fs::read(process.join("cmdline")).unwrap_or_default();
-        !ours || ended || command.starts_with(ap::runs::CLEANUP.as_bytes())
+        let command = || fs::read(process.join("cmdline")).unwrap_or_default();
+        !ours || ended || command().starts_with(ap::runs::CLEANUP.as_bytes())
     })
 }
 
@@ -1041,11 +1041,12 @@ fn a_run_that_ends_after_a_reset_leaves_the_new_home_s_sign_in() {
     let scratch = Scratch::new("ending");
     let store = scratch.home.join(".local/share/ap");
     let runs = store::Runs::new(&store);
+    let agents = store::Agents::new(&store);
     for (name, reset) in [("same", false), ("new", true)] {
         scratch.build(name, &format!("{RUNNABLE}PERSIST home\n"));
         // The run process can't open its first layer, whose uncompressed
         // copy is a FIFO, until the test opens it to write.
-        let agent = store::Agents::new(&store).get(name).unwrap().unwrap();
+        let agent = agents.get(name).unwrap().unwrap();
         let plain = store.join("plain-layers");
         fs::create_dir_all(&plain).unwrap();
         let gate = plain.join(&agent.layers[0].digest);
@@ -1066,6 +1067,7 @@ fn a_run_that_ends_after_a_reset_leaves_the_new_home_s_sign_in() {
             let mut ours = listed.iter().filter(|run| run.agent == name);
             ours.any(|run| runs.transcript(&run.name).unwrap().is_some()) || ending.exited()
         });
+        assert!(!ending.exited(), "the run ended before its first layer");
         // `ap run` holds still while the run process and the share servers
         // end, so it still has all of its own work to do.
         signal(libc::SIGSTOP);
@@ -1090,9 +1092,15 @@ fn a_run_that_ends_after_a_reset_leaves_the_new_home_s_sign_in() {
         let record = "FILE \"upper/.claude/.credentials.json\" 600\n";
         fs::write(home.join("records"), record).unwrap();
 
+        // A run that starts in the new home can wait for you to approve it,
+        // and the run that ends doesn't wait for that.
+        let starting = reset.then(|| agents.hold_layers(name, &[]).unwrap().unwrap());
         signal(libc::SIGCONT);
+        wait_until("`ap run` to end", || ending.exited());
+        drop(starting);
         let ended = ending.output();
         assert_eq!(ended.status.code(), Some(FAILED), "{ended:?}");
+        assert!(!common::stderr(&ended).contains("sign-in"), "{ended:?}");
         assert_eq!(sign_in.exists(), reset, "{name}");
         let records = fs::read_to_string(home.join("records")).unwrap();
         assert_eq!(records == record, reset, "{name}: {records}");

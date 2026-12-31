@@ -3455,6 +3455,9 @@ mod layer {
     ];
     /// How long a merge waits between two looks at the layer's build.
     const LOOK_AGAIN: Duration = Duration::from_secs(15);
+    /// The scripts that build the OS layers, which the repository that
+    /// publishes them holds in `os/`.
+    const SCRIPTS: &str = "guest/os";
     /// Where a merge clones the repository that publishes the layer, in its tree.
     const CLONE: &str = "target/xtask-guest";
 
@@ -3683,9 +3686,10 @@ mod layer {
     }
 
     /// Has the repository of `releases`, which is the same for each, build each
-    /// one's layer from `commit`, and gives their version. Its `os/source.txt`
-    /// names the commit on `main`, and a tag for each release, which starts its
-    /// build, marks that. The version ends in a number after its last `.`: the
+    /// one's layer from `commit`, which `tree` holds, and gives their version.
+    /// On its `main`, `os/source.txt` names the commit, next to the tree's
+    /// scripts, and a tag for each release, which starts its build, marks
+    /// that. The version ends in a number after its last `.`: the
     /// one after the newest of any of them, or the newest that an earlier merge
     /// pushed for all of them before it stopped.
     fn build(tree: &Path, releases: &[Release], commit: &str) -> Result<String, Problem> {
@@ -3714,19 +3718,22 @@ mod layer {
             )));
         }
         let named = format!("commit = {commit}");
-        if !read.lines().any(|line| line == named) {
-            let line = |line: &str| match line.strip_prefix("commit = ") {
-                Some(_) => format!("{named}\n"),
-                None => format!("{line}\n"),
-            };
-            let written: String = read.lines().map(line).collect();
-            fs::write(&source, written)
-                .map_err(|e| Problem(format!("couldn't write os/source.txt: {e}")))?;
+        let line = |line: &str| match line.strip_prefix("commit = ") {
+            Some(_) => format!("{named}\n"),
+            None => format!("{line}\n"),
+        };
+        let written: String = read.lines().map(line).collect();
+        fs::write(&source, written)
+            .map_err(|e| Problem(format!("couldn't write os/source.txt: {e}")))?;
+        copy_scripts(&tree.join(SCRIPTS), &clone.join("os"))
+            .map_err(|e| Problem(format!("couldn't copy the scripts in {SCRIPTS}: {e}")))?;
+        base::git_text(&clone, &["add", "--", "os"])?;
+        if !base::git_text(&clone, &["status", "--porcelain"])?.is_empty() {
             let message = format!(
                 "Build the compositor's OS layer from Agent+ at {}",
                 &commit[..7]
             );
-            base::git_text(&clone, &["commit", "-q", "-a", "-m", &message])?;
+            base::git_text(&clone, &["commit", "-q", "-m", &message])?;
         }
         let head = base::git_text(&clone, &["rev-parse", "HEAD"])?;
         let head = head.trim();
@@ -3766,6 +3773,19 @@ mod layer {
         base::git_text(&clone, &pushed)?;
         let _ = fs::remove_dir_all(&clone);
         Ok(version)
+    }
+
+    /// Copies each script in `from` to `to`, with its mode.
+    fn copy_scripts(from: &Path, to: &Path) -> io::Result<()> {
+        for entry in fs::read_dir(from)? {
+            let path = entry?.path();
+            if path.extension().is_some_and(|extension| extension == "sh")
+                && let Some(name) = path.file_name()
+            {
+                fs::copy(&path, to.join(name))?;
+            }
+        }
+        Ok(())
     }
 
     /// The SHA-256 of `file` in the release that `tag` starts in `repository`,

@@ -2,11 +2,13 @@
 //! compositor while the PR waited.
 
 use super::*;
+use std::os::unix::fs::PermissionsExt;
 
 /// A check like the one in `crates/erofs/tests/round_trip.rs`. The pin holds
 /// the compositor built here when its `sources` is what `compositor.txt`
-/// holds, its lines joined. Otherwise it names the `sources` that the pin
-/// needs, as that check does. With a home outside the tree's target directory,
+/// holds, its lines joined, and then what `guest/os/compositor.sh` names, as
+/// `script` writes it. Otherwise it names the `sources` that the pin needs, as
+/// that check does. With a home outside the tree's target directory,
 /// it fails and names none, so the merge doesn't publish the layer.
 const PIN_CHECK: &str = include_str!("../fixtures/merge/pin_check.rs");
 
@@ -29,13 +31,24 @@ fn both(version: &str, sha256: &str, sources: &str) -> String {
     )
 }
 
+/// A script that builds a layer, and differs from one with another `text`.
+fn script(text: &str) -> String {
+    format!("#!/bin/sh\n: {text}\n")
+}
+
 /// What writes a pin: `pin` or `both`.
 type Pin = fn(&str, &str, &str) -> String;
 
 /// The guest's repository, as GitHub would hold it: `os/source.txt` on
-/// `main`, and the tag of each release that a pin from `pin` names, of each of
-/// `versions`. Gives the settings that send git there in place of GitHub.
-fn guest(repo: &Repo, pin: Pin, versions: &[&str]) -> [(String, String); 3] {
+/// `main`, and there each of `scripts`, by its name and `text`, and the tag of
+/// each release that a pin from `pin` names, of each of `versions`. Gives the
+/// settings that send git there in place of GitHub.
+fn guest(
+    repo: &Repo,
+    pin: Pin,
+    versions: &[&str],
+    scripts: &[(&str, &str)],
+) -> [(String, String); 3] {
     let parent = repo.root.parent().unwrap();
     let work = parent.join("guest-work");
     let git = |directory: &Path, args: &[&str]| {
@@ -52,6 +65,9 @@ fn guest(repo: &Repo, pin: Pin, versions: &[&str]) -> [(String, String); 3] {
         "os/source.txt",
         "repository = https://github.com/o/r\ncommit = 0\n",
     );
+    for (name, text) in scripts {
+        common::write_tool(&work.join("os").join(name), &script(text));
+    }
     git(&work, &["init", "-q", "-b", "main"]);
     git(&work, &["add", "-A"]);
     git(&work, &["commit", "-q", "-m", "Build"]);
@@ -93,18 +109,30 @@ fn in_guest(repo: &Repo, args: &[&str]) -> String {
     stdout(&output).trim().to_string()
 }
 
-/// `main` holds a compositor and its layer, `13-ap.1`, as `pin` writes it, and
-/// the PR's branch adds `on_branch`.
+/// The scripts that `os` holds at a commit, each by its mode, blob, and name,
+/// from what `git ls-tree` prints for it.
+fn scripts_in(listed: &str) -> Vec<&str> {
+    let lines = listed.lines();
+    lines.filter(|line| line.ends_with(".sh")).collect()
+}
+
+/// `main` holds a compositor, the scripts that build its layer, and that layer,
+/// `13-ap.1`, as `pin` writes it, and the PR's branch adds `on_branch`.
 fn pinned(name: &str, pin: Pin, on_branch: &[(&str, &str)]) -> Repo {
     let erofs = common::manifest("erofs");
     let first = pin("13-ap.1", "a1", "aa00ff");
+    let [build, debian, rust, compositor] = ["b1", "d1", "e1", "ff"].map(script);
     changing(
         name,
         &[
             ("crates/erofs/Cargo.toml", erofs.as_str()),
             ("crates/erofs/src/lib.rs", "pub fn f() {}\n"),
             ("crates/erofs/tests/round_trip.rs", PIN_CHECK),
-            ("compositor.txt", "aa\n00\nff\n"),
+            ("compositor.txt", "aa\n00\n"),
+            ("guest/os/build.sh", build.as_str()),
+            ("guest/os/debian.sh", debian.as_str()),
+            ("guest/os/rust.sh", rust.as_str()),
+            ("guest/os/compositor.sh", compositor.as_str()),
             ("guest/os/pin.toml", first.as_str()),
         ],
         on_branch,
@@ -112,37 +140,50 @@ fn pinned(name: &str, pin: Pin, on_branch: &[(&str, &str)]) -> Repo {
 }
 
 /// Another PR that changed the compositor merges, with its own layer,
-/// `13-ap.4`. The guest's repository has every layer up to it. Gives the
-/// settings that send git there.
-fn replace_the_layer(repo: &Repo, pin: Pin) -> [(String, String); 3] {
+/// `13-ap.4`, which the scripts on `main` built, now executable. The guest's
+/// repository has every layer up to it, and `scripts`. Gives the settings that
+/// send git there.
+fn replace_the_layer(repo: &Repo, pin: Pin, scripts: &[(&str, &str)]) -> [(String, String); 3] {
     repo.git(&["checkout", "-q", "main"]);
-    repo.write("compositor.txt", "bb\n00\nff\n");
+    repo.write("compositor.txt", "bb\n00\n");
+    for name in ["build.sh", "debian.sh", "rust.sh", "compositor.sh"] {
+        let script = repo.root.join("guest/os").join(name);
+        fs::set_permissions(script, fs::Permissions::from_mode(0o755)).unwrap();
+    }
     repo.write("guest/os/pin.toml", &pin("13-ap.4", "a4", "bb00ff"));
     repo.commit();
     repo.git(&["push", "-q", "origin", "main"]);
     repo.git(&["checkout", "-q", BRANCH]);
     repo.forget_calls();
-    guest(repo, pin, &["13-ap.1", "13-ap.2", "13-ap.3", "13-ap.4"])
+    let versions = ["13-ap.1", "13-ap.2", "13-ap.3", "13-ap.4"];
+    guest(repo, pin, &versions, scripts)
 }
 
-/// A branch that changes the compositor and pins its own layer, `13-ap.2`,
-/// and then pins `13-ap.3` in a commit of its own, as a worker does once
-/// `main` has moved. Meanwhile `main` gained another change to the
-/// compositor, and its layer, `13-ap.4`. Each is pinned for both
-/// architectures. The guest's repository has them all, and the settings that send git there.
+/// A branch that changes the compositor's script and pins its own layer,
+/// `13-ap.2`, and then pins `13-ap.3` in a commit of its own, as a worker does
+/// once `main` has moved. Meanwhile `main` gained another change to the
+/// compositor, and its layer, `13-ap.4`. Each is pinned for both architectures.
+/// The guest's repository has them all, but its scripts aren't the branch's:
+/// two differ, and one isn't there. Gives the settings that send git there.
 fn racing(name: &str) -> (Repo, [(String, String); 3]) {
     let ours = both("13-ap.2", "a2", "aa00cc");
     let again = both("13-ap.3", "a3", "aa00cc");
+    let changed = script("cc");
     let repo = pinned(
         name,
         both,
         &[
-            ("compositor.txt", "aa\n00\ncc\n"),
+            ("guest/os/compositor.sh", changed.as_str()),
             ("guest/os/pin.toml", ours.as_str()),
         ],
     );
     repo.change_branch("guest/os/pin.toml", &again);
-    let settings = replace_the_layer(&repo, both);
+    let theirs = [
+        ("build.sh", "b0"),
+        ("debian.sh", "d1"),
+        ("compositor.sh", "ff"),
+    ];
+    let settings = replace_the_layer(&repo, both, &theirs);
     (repo, settings)
 }
 
@@ -171,6 +212,11 @@ fn a_compositor_layer_that_main_replaced_is_published_again_from_the_rebased_bra
         source,
         format!("repository = https://github.com/o/r\ncommit = {built}")
     );
+    // The scripts there are the tree's, in place of the ones that differed.
+    let there = in_guest(&repo, &["ls-tree", "os-compositor-13-ap.5:os"]);
+    let here = repo.origin(&["ls-tree", &format!("{built}:guest/os")]);
+    assert_eq!(scripts_in(&there), scripts_in(&here));
+    assert_eq!(here.matches("100755 blob").count(), 4, "{here}");
     let published = in_guest(&repo, &["tag", "--points-at", "refs/heads/main"]);
     let tags = ["os-compositor-13-ap.5", "os-compositor-arm64-13-ap.5"];
     assert_eq!(published.lines().collect::<Vec<_>>(), tags);
@@ -282,12 +328,14 @@ fn a_pin_that_conflicts_still_fails_early_and_publishes_nothing() {
 /// The merge in the slot proves its own PR alone, and publishes nothing. The
 /// other's own run then publishes the layer, from its PR rebased onto the
 /// first one's squash, and proves that PR alone. The pin has the layer for one
-/// architecture, so the run publishes no other.
+/// architecture, so the run publishes no other. The guest's repository already
+/// has the PR's scripts, so the run changes only `os/source.txt` there.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_batch_whose_layer_needs_a_new_build_splits_and_the_prs_own_run_publishes_it() {
     let repo = pinned("layer-batch", pin, &[(JOURNEY_READS, "x\n")]);
     let ours = pin("13-ap.2", "a2", "aa00cc");
+    let changed = script("cc");
     repo.other_pr_with(
         10,
         "8-y",
@@ -296,12 +344,18 @@ fn a_batch_whose_layer_needs_a_new_build_splits_and_the_prs_own_run_publishes_it
             ..Pr::default()
         },
         &[
-            ("compositor.txt", "aa\n00\ncc\n"),
+            ("guest/os/compositor.sh", &changed),
             ("guest/os/pin.toml", &ours),
         ],
     );
     repo.set_issue_of(10, &["auto:merge"], None);
-    let settings = replace_the_layer(&repo, pin);
+    let same = [
+        ("build.sh", "b1"),
+        ("debian.sh", "d1"),
+        ("rust.sh", "e1"),
+        ("compositor.sh", "cc"),
+    ];
+    let settings = replace_the_layer(&repo, pin, &same);
     let before = repo.origin(&["rev-parse", "refs/heads/main"]);
     let xtask = || {
         let mut command = standing_in(&repo);
@@ -329,6 +383,13 @@ fn a_batch_whose_layer_needs_a_new_build_splits_and_the_prs_own_run_publishes_it
     assert_eq!(published, ["os-compositor-13-ap.5"], "{tags}");
     let source = in_guest(&repo, &["show", "os-compositor-13-ap.5:os/source.txt"]);
     let (_, built) = source.split_once("commit = ").unwrap();
+    let commit = [
+        "diff",
+        "--name-only",
+        "refs/heads/main~1",
+        "refs/heads/main",
+    ];
+    assert_eq!(in_guest(&repo, &commit), "os/source.txt");
     let below = repo.origin(&["rev-parse", &format!("{built}~1")]);
     assert_eq!(below, repo.origin(&["rev-parse", "refs/heads/main~1"]));
     let head = repo.head_of("8-y");

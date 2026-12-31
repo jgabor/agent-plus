@@ -2110,9 +2110,10 @@ to be staged: teach the reader first, and change the file in a later PR.
      it fetched, because the layer's build fetches it from GitHub. The PR
      shows that head from then on.
    - In the repository whose releases the pin names, it names that head in
-     `os/source.txt` on `main`, and pushes that with a tag for each
-     architecture, all of the layer's next version, which start the builds. If
-     an earlier run did that already, it takes that run's tags.
+     `os/source.txt` on `main`, and copies the head's scripts in `guest/os/`
+     to `os/`, so that they build the layer. It pushes that with a tag for
+     each architecture, all of the layer's next version, which start the
+     builds. If an earlier run did that already, it takes that run's tags.
    - Once the builds have passed, it pins each release's layer, with the
      `sources` that the check named, in a commit above the rebased head, and
      pushes that.

@@ -1031,7 +1031,7 @@ fn a_broken_skill_past_the_size_gets_no_error_from_any_source() {
 fn a_skill_past_the_size_takes_no_name_from_another_component() {
     let scratch = Scratch::new("same-name-past");
     let large = |name: &str| padded(skill_md(name, ""), MAX_FILE + 1);
-    // Another rule finds one of these when it reads it.
+    // `ap lint` counts the lines of each of these that it reads.
     let small = |name: &str| skill_md(name, &numbered(name, 600));
     let (large, small, inner) = (large("dup"), small("dup"), small("inner"));
     let pairs = [
@@ -1182,11 +1182,19 @@ fn a_skill_past_the_size_takes_no_name_from_another_component() {
     // Each of the two has a row of its own.
     scratch.write(&[("Agentfile", "AGENT codex\n\nPLUGIN ./plugin-last\n")]);
     let cost = scratch.ap(&["lint", "--cost"]);
+    assert_eq!(cost.status.code(), Some(0), "{cost:?}");
+    assert!(cost.stderr.is_empty(), "{cost:?}");
     let table = String::from_utf8(cost.stdout).unwrap();
-    let rows: Vec<&str> = (table.lines())
-        .filter_map(|row| row.split_once("skill ").map(|(_, name)| name))
+    // Whether each skill's row counts its tokens, and what names it.
+    let rows: Vec<(bool, &str)> = (table.lines())
+        .filter_map(|row| {
+            let (counts, name) = row.split_once("skill ")?;
+            let counts: Vec<&str> = counts.split_whitespace().collect();
+            Some((counts != ["-", "-", "3"], name))
+        })
         .collect();
-    assert_eq!(rows, ["tools:dup", "tools:dup, over 1 MiB"], "{table}");
+    let expected = [(true, "tools:dup"), (false, "tools:dup, over 1 MiB")];
+    assert_eq!(rows, expected, "{table}");
 }
 
 /// The start of the `SKILL.md` is one byte copied 65,537 times, by a delta at the

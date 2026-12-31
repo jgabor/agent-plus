@@ -1034,6 +1034,12 @@ fn run_agent(
     let transcript_file = runs
         .create_transcript(&run.name)
         .map_err(fail("can't create the run's transcript"))?;
+    // `ap trace` takes the last message for one that is still being written
+    // while this is locked. The run can end before then.
+    let unfinished = transcript_file
+        .try_clone()
+        .and_then(|file| file.lock().map(|()| file))
+        .map_err(fail("can't lock the run's transcript"))?;
     let marks = |mark| {
         let (runs, run) = (::store::Runs::new(root), run.name.clone());
         move || drop(runs.mark_transcript(&run, mark))
@@ -1167,6 +1173,8 @@ fn run_agent(
         };
         log.end(&why, models.model());
     }
+    // The transcript is whole. This unlocks each copy of the file.
+    let _ = unfinished.unlock();
     // Recorded as soon as it is known.
     recorded.status = ended.as_ref().copied().unwrap_or_else(Error::exit_code);
     drop(recorded);

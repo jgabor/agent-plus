@@ -6,6 +6,7 @@
 
 use std::collections::VecDeque;
 use std::ffi::OsString;
+use std::fs::{File, TryLockError};
 use std::io::{self, BufRead, BufReader, ErrorKind, Read, Write};
 
 use acp::{
@@ -64,7 +65,8 @@ fn print(args: &Args) -> Result<(), String> {
     let left_out = has(TranscriptMark::LeftOut)?;
     // Read before the length, or a run that ends in between could seem to have
     // cut its last message short.
-    let active = runs.active(&args.name).map_err(|error| error.to_string())?;
+    let active = runs.active(&args.name).map_err(|error| error.to_string())?
+        || unfinished(&transcript).map_err(|error| error.to_string())?;
     // An active run's transcript ends where it was when it was opened.
     let length = transcript
         .metadata()
@@ -106,10 +108,20 @@ fn print(args: &Args) -> Result<(), String> {
         .or_else(|failed| failed.report(&format!("the transcript of run {}", args.name)))
 }
 
+/// Whether the run's `ap run` still has the transcript locked, as it does
+/// until it has written the last message, which can be after the run ends.
+fn unfinished(transcript: &File) -> io::Result<bool> {
+    match transcript.try_lock_shared() {
+        Ok(()) => transcript.unlock().map(|()| false),
+        Err(TryLockError::WouldBlock) => Ok(true),
+        Err(TryLockError::Error(error)) => Err(error),
+    }
+}
+
 /// The whole messages of a transcript, in order.
 struct Messages<R> {
     reader: R,
-    /// Whether the run may still be writing the last message.
+    /// Whether the last message may still be being written.
     active: bool,
     /// Whether a message was left out because it was cut short.
     cut: bool,

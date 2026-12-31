@@ -1551,6 +1551,115 @@ fn a_codex_plugin_with_a_hook_gets_its_directories_in_its_servers() {
     );
 }
 
+// spec(PLUGIN across harnesses): In a plugin read from `.codex-plugin/plugin.json`, an MCP server's `bearer_token_env_var`, `env_http_headers`, and `env_vars` name variables, and under every harness, the server gets their values from the guest environment.
+// spec(PLUGIN across harnesses): A variable that `ap` can't give a server, because its name isn't a letter or `_` and then letters, digits, and `_`, or because its `source` is `remote`, produces a build warning that names the server, the key, and the variable, and the server runs without it.
+// spec(PLUGIN under Codex): A plugin with an MCP server that gets a variable by one of the keys in [PLUGIN across harnesses](#plugin-across-harnesses) gets `.codex-plugin/plugin.json` too, because a root `plugin.json`'s `mcp.json` has none of them.
+#[test]
+fn a_codex_plugin_s_servers_keep_what_they_name_by_variable() {
+    let scratch = Scratch::new("plugin-by-name");
+    let dir = scratch.project("notes", "AGENT claude\n");
+    let tools = dir.join("tools");
+    fs::create_dir_all(tools.join(".codex-plugin")).unwrap();
+    fs::write(
+        tools.join(".codex-plugin/plugin.json"),
+        "{\"name\": \"tools\"}\n",
+    )
+    .unwrap();
+    let servers = |local: &str| {
+        let servers = format!(
+            r#"{{"mcpServers": {{
+                "docs": {{"url": "https://example.com/mcp", "bearer_token_env_var": "DOCS_TOKEN",
+                    "http_headers": {{"X-Tenant": "t"}}, "env_http_headers": {{"X-Key": "KEY"}}}},
+                "local": {{"command": "node", "env": {{"MODE": "fast"}}, "env_vars": {local}}}
+            }}}}"#
+        );
+        fs::write(tools.join(".mcp.json"), servers).unwrap();
+    };
+    let build = |agent: &str, flags: &[&str]| {
+        let lines = "OS minimal\nNETWORK example.com\nENV KEY k\nENV DOCS_TOKEN t\n";
+        let agentfile = format!("AGENT {agent}\n{lines}PLUGIN ./tools\n");
+        scratch.write_agentfile(&dir, &agentfile);
+        let output = scratch.ap(&dir, &[&["build"], flags].concat());
+        assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+        stderr(&output)
+    };
+    let installed = |at: &str, file: &str| {
+        let found = plugin_files(&scratch, "notes", "PLUGIN ./tools", at);
+        extensions::json::parse(&file_text(&found, file)).unwrap()
+    };
+    let same = |found: &extensions::json::Value, server: &str, key: &str, expected: &str| {
+        let found = (found.get(server)).and_then(|server| server.get(key));
+        let expected = extensions::json::parse(expected).unwrap();
+        assert_eq!(found, Some(&expected), "{server}: {key}");
+    };
+    // Claude Code, Antigravity's adapter, and OpenCode's read a `${VAR}` from
+    // the guest environment.
+    let headers =
+        r#"{"Authorization": "Bearer ${DOCS_TOKEN}", "X-Key": "${KEY}", "X-Tenant": "t"}"#;
+    let env = r#"{"KEY": "${KEY}", "MODE": "fast"}"#;
+    let codex = format!("{CODEX_PLUGINS}/tools/local");
+
+    servers(r#"["KEY"]"#);
+    build("claude", &["--strict"]);
+    let found = installed(&claude_at(1, "tools"), ".mcp.json");
+    let found = found.get("mcpServers").unwrap();
+    same(found, "docs", "headers", headers);
+    same(found, "local", "env", env);
+
+    build("antigravity:1.5.30", &["--strict"]);
+    let found = installed(&format!("{ANTIGRAVITY_PLUGINS}/tools"), "mcp_config.json");
+    let found = found.get("mcpServers").unwrap();
+    same(found, "docs", "headers", headers);
+    same(found, "local", "env", env);
+
+    build("opencode:2.5.1", &["--strict"]);
+    let found = configured(&scratch, "notes", OPENCODE_MCP).unwrap();
+    let found = extensions::json::parse(&found).unwrap();
+    let found = (found.get("mcp")).and_then(|mcp| mcp.get("servers"));
+    same(found.unwrap(), "docs", "headers", headers);
+    same(found.unwrap(), "local", "environment", env);
+
+    // Codex expands no `${VAR}`, and reads these keys only here.
+    build("codex:0.171.0", &["--strict"]);
+    let found = plugin_files(&scratch, "notes", "PLUGIN ./tools", &codex);
+    assert!(!found.contains_key("plugin.json"), "{found:?}");
+    assert!(found.contains_key(".codex-plugin/plugin.json"), "{found:?}");
+    let found = installed(&codex, ".mcp.json");
+    let found = found.get("mcpServers").unwrap();
+    same(found, "docs", "bearer_token_env_var", r#""DOCS_TOKEN""#);
+    same(found, "docs", "env_http_headers", r#"{"X-Key": "KEY"}"#);
+    same(found, "docs", "http_headers", r#"{"X-Tenant": "t"}"#);
+    same(found, "local", "env_vars", r#"["KEY"]"#);
+    same(found, "local", "env", r#"{"MODE": "fast"}"#);
+
+    // A text that Codex wouldn't expand stays one, with its warning.
+    servers(r#"["KEY"], "args": ["${KEY}"]"#);
+    assert_eq!(
+        build("codex:0.171.0", &[]),
+        "Agentfile:6: warning: Codex expands no `${KEY}` in a plugin's MCP server, so the plugin \
+         `tools`'s MCP server `local` gets it as it is\n"
+    );
+
+    servers(r#"["MY-KEY", {"name": "KEY", "source": "remote"}]"#);
+    for agent in [
+        "claude",
+        "codex:0.171.0",
+        "antigravity:1.5.30",
+        "opencode:2.5.1",
+    ] {
+        let warnings: String = (["MY-KEY", "KEY"].iter())
+            .map(|variable| {
+                format!(
+                    "Agentfile:6: warning: `ap` can't give the plugin `tools`'s MCP server `local` \
+                     the variable `{variable}` that its `env_vars` names, so the server runs \
+                     without it\n"
+                )
+            })
+            .collect();
+        assert_eq!(build(agent, &[]), warnings, "{agent}");
+    }
+}
+
 // spec(PLUGIN): When `ap` renders a plugin, it leaves out an MCP server that the plugin turns off, which a plugin read from `.codex-plugin/plugin.json` does with `enabled` set to false, and an Antigravity plugin with `disabled` set to true.
 #[test]
 fn a_server_that_a_plugin_turns_off_is_left_out() {

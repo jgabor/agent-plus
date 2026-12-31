@@ -4557,6 +4557,13 @@ Each component of a `PLUGIN` goes where this table says:
   Claude Code, and with `./` for Codex. An Agent Plugins 1.0 stdio server
   with no `cwd` starts in the plugin on Claude Code too, as it does on
   Codex.
+- In a plugin read from `.codex-plugin/plugin.json`, an MCP server's
+  `bearer_token_env_var`, `env_http_headers`, and `env_vars` name variables, and
+  under every harness, the server gets their values from the guest environment.
+  A variable that `ap` can't give a server, because its name isn't a letter or
+  `_` and then letters, digits, and `_`, or because its `source` is `remote`,
+  produces a build warning that names the server, the key, and the variable, and
+  the server runs without it.
 - A hook's command from an Antigravity plugin runs in the plugin's folder
   under Claude Code and Codex too, with `PLUGIN_ROOT` and `PLUGIN_DATA` set,
   as Antigravity runs it. So `ap` writes a `cd` to that folder before the
@@ -5103,7 +5110,11 @@ the Codex version it locks again.
 - A plugin rendered for Codex gets a root `plugin.json` in the Agent Plugins
   1.0 format, unless the plugin has a hook on an event Codex fires. A plugin
   with such a hook gets `.codex-plugin/plugin.json` for Codex instead,
-  because Codex loads no hooks from a root `plugin.json`.
+  because Codex loads no hooks from a root `plugin.json`. A plugin with an MCP
+  server that gets a variable by one of the keys in
+  [PLUGIN across harnesses](#plugin-across-harnesses) gets
+  `.codex-plugin/plugin.json` too, because a root `plugin.json`'s `mcp.json` has
+  none of them.
 - In a plugin rendered with `.codex-plugin/plugin.json`, each `SKILL.md`
   inside a skill, no more than 6 folders below `skills/` and in no hidden
   folder, is checked as a skill of its own, because Codex lists it as one:

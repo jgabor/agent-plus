@@ -343,8 +343,9 @@ const HELD: usize = 64;
 /// it, unless this process can't go through it either.
 ///
 /// An agent can nest directories deeper than the limit on open files, so this
-/// closes those more than [`HELD`] above the one it looks at, and reaches each
-/// from `dir` again when it comes back to it.
+/// closes those more than [`HELD`] above the one it looks at. It comes back to
+/// each from the one below, so that the time grows with the number of
+/// directories, or from `dir` again if the one below has moved.
 pub fn symlinks_beneath(
     dir: &File,
     path: &Path,
@@ -360,13 +361,22 @@ pub fn symlinks_beneath(
         Err(error) => return Err((path.to_owned(), error)),
     };
     let mut found = Vec::new();
-    // Each directory on the way down, unless it is closed, with its path, and
-    // the names in it that are left to look at.
-    let above = path.parent().unwrap_or(path).to_owned();
-    let mut left = vec![(Some(parent), above, vec![name])];
-    while let Some((held, above, names)) = left.last_mut() {
+    // The directory that the last of `left` is, beneath `dir`.
+    let mut above = path.parent().unwrap_or(path).to_owned();
+    // Each directory on the way down, unless it is closed, with its id once it
+    // was, and the names in it that are left to look at.
+    let mut left = vec![(Some(parent), None, vec![name])];
+    while let Some((held, _, names)) = left.last_mut() {
         let Some(name) = names.pop() else {
+            let below = held.take();
             left.pop();
+            above.pop();
+            if let (Some(below), Some((held @ None, Some(id), _))) = (below, left.last_mut())
+                && let Ok(parent) = open_at(&below, c"..", SEARCH)
+                && directory_id(&parent).is_ok_and(|found| found == *id)
+            {
+                *held = Some(parent);
+            }
             continue;
         };
         let at = match name.as_c_str() == c"." {
@@ -379,6 +389,7 @@ pub fn symlinks_beneath(
                 Ok((parent, _)) => held.insert(parent),
                 Err(error) if unreachable(&error) => {
                     left.pop();
+                    above.pop();
                     continue;
                 }
                 Err(error) => return Err((at, error)),
@@ -390,9 +401,6 @@ pub fn symlinks_beneath(
             Err(error) => Err(error),
         };
         let (dir, entries) = entries.map_err(|error| (at.clone(), error))?;
-        if names.is_empty() {
-            left.pop();
-        }
         let mut beneath = Vec::new();
         for (name, kind) in entries {
             let entry = Path::new(OsStr::from_bytes(name.to_bytes()));
@@ -410,9 +418,11 @@ pub fn symlinks_beneath(
             }
         }
         if let Some(far) = left.len().checked_sub(HELD) {
-            left[far].0 = None;
+            let (held, id, _) = &mut left[far];
+            *id = held.take().and_then(|dir| directory_id(&dir).ok());
         }
-        left.push((Some(dir), at, beneath));
+        left.push((Some(dir), None, beneath));
+        above = at;
     }
     Ok(found)
 }

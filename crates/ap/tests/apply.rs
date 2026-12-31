@@ -41,7 +41,7 @@ impl Scratch {
             .join("apply")
             .join(name);
         writable(&root);
-        let _ = fs::remove_dir_all(&root);
+        let _ = store::remove_tree(&root);
         let home = root.join("home");
         let share = root.join(share);
         fs::create_dir_all(&home).unwrap();

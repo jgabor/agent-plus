@@ -2835,12 +2835,13 @@ struct Changed {
     closed: BTreeMap<Vec<u8>, Closed>,
 }
 
-/// Finds what differs between your files and the agent's view. What the agent
-/// has in a directory it put in place of one that is [`Closed`] counts as
-/// closed too. A later `ap apply` would otherwise find it there, and take it
-/// for a file of yours that the agent removed.
-/// What a stopped `ap apply` left beside your files, by its journal,
-/// `landed`, is neither, and a later one removes it.
+/// Finds what differs between your files and the agent's view. What a stopped
+/// `ap apply` left beside your files, by its journal, `landed`, is neither,
+/// and a later one removes it.
+///
+/// What the agent has in a directory it put in place of one that is
+/// [`Closed`] counts as closed too. A later `ap apply` would otherwise find it
+/// there, and take it for a file of yours that the agent removed.
 fn changed(records: &Records, landed: &Records, host: &Host) -> io::Result<Changed> {
     let mut changed = Changed::default();
     for (path, entry) in &records.entries {

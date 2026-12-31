@@ -421,9 +421,10 @@ fn reset_tabs() -> Vec<u8> {
 
 /// Leaves the alternate screen, if the harness is on it, turns off the modes
 /// it may have turned on, and puts back how your terminal draws, and the
-/// colors, tab stops, and alternate scroll that the harness changed, once. Write errors are ignored, because a
-/// terminal that went away has nothing to put back, and neither has output
-/// that isn't a terminal, which has no `shown`.
+/// colors, tab stops, and alternate scroll that the harness changed, once.
+/// Write errors are ignored, because a terminal that went away has nothing to
+/// put back, and neither has output that isn't a terminal, which has no
+/// `shown`.
 fn put_back(shown: Option<&Shown>) {
     // Held until it is all written, so that no output comes after it.
     let mut shown = shown.map(|shown| shown.lock().unwrap_or_else(PoisonError::into_inner));
@@ -445,9 +446,7 @@ fn put_back(shown: Option<&Shown>) {
         }
     } else if changed.alternate_flags > 0 || changed.alternate_tabs {
         back.extend(ALTERNATE_KEYBOARD_OFF);
-        if changed.alternate_tabs {
-            back.extend(&tabs);
-        }
+        back.extend(&tabs);
         back.extend(ALTERNATE_LEFT);
     }
     back.extend([MODES_OFF, KEYBOARD_OFF, output::REGION_OFF.as_bytes()].concat());

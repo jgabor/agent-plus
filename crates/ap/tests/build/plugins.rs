@@ -1244,8 +1244,13 @@ fn an_antigravity_plugin_s_subagents_get_claude_code_s_tools() {
         ),
         ("[list_dir]", &[], &["list_dir"]),
         (
-            "Read, Bash(git:*), Agent(a, b), mcp__github__get",
-            &["Read", "Bash(git:*)", "Agent(a, b)", "mcp__github__get"],
+            "Read, Bash(git:*), Agent(a, b), mcp__plugin_tools_notes__get",
+            &[
+                "Read",
+                "Bash(git:*)",
+                "Agent(a, b)",
+                "mcp__plugin_tools_notes__get",
+            ],
             &[],
         ),
     ];

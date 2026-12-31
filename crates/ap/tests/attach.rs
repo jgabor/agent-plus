@@ -218,12 +218,16 @@ fn ap_attach_puts_a_terminal_back_and_adds_nothing_to_a_pipe() {
     let set_flags = "\x1b[?1047h\x1b[=5u\x1b[?1047l\x1b[3;3Htext";
     let no_flags = "\x1b[>1u\x1b[?1049h\x1b[>5u\x1b[<u\x1b[?1049l\x1b[3;3Htext";
     let unset_flags = "\x1b[?1049h\x1b[=5u\x1b[=0u\x1b[=31;3u\x1b[?1049l\x1b[3;3Htext";
+    // This sets the flags in use to none, and others are still under them.
+    let flags_under = "\x1b[?1049h\x1b[>1u\x1b[>5u\x1b[=0u\x1b[?1049l\x1b[3;3Htext";
     let flags_off = "\x1b[?2026h\x1b[?1049h\x1b[<9999u\x1b[?1049l\x1b[?2026l";
     // A second color is for the next code, and `?` asks for one.
     let colors = "\x1b]4;1;?;2;red\x1b\\\x1b]10;red;?;blue\x07\x1b[3;3Htext";
     let asked = "\x1b]4;1;?\x1b\\\x1b]10;?\x07\x1b]11;?\x07\x1b]12;?\x07\x1b[3;3Htext";
     // Ending a color that the harness hasn't ended sets it.
     let half_a_color = "\x1b[3;3Htext\x1b]11;blue";
+    // A full reset leaves a color set on some terminals, and nothing else.
+    let reset = "\x1b]11;blue\x07\x1b[?6h\x1b[?1049h\x1b[>1u\x1bc\x1b[3;3Htext";
     // An emoji that doesn't fit in the last column, then a wide character
     // where it was.
     let emoji = "\x1b[24;80H\u{2764}\u{fe0f}\x1b[23;79H中\x1b[3;3Htext";
@@ -244,6 +248,7 @@ fn ap_attach_puts_a_terminal_back_and_adds_nothing_to_a_pipe() {
         (set_flags, flags_off, "", "", (2, 6)),
         (no_flags, "", "", "", (2, 6)),
         (unset_flags, "", "", "", (2, 6)),
+        (flags_under, flags_off, "", "", (2, 6)),
         (
             colors,
             "",
@@ -253,6 +258,7 @@ fn ap_attach_puts_a_terminal_back_and_adds_nothing_to_a_pipe() {
         ),
         (asked, "", "", "", (2, 6)),
         (half_a_color, "", "", "\x1b]111\x1b\\", (2, 6)),
+        (reset, "", "", "\x1b]111\x1b\\", (2, 6)),
     ] {
         let back = format!(
             "\x1b\\\x1b[<9999u\x1b[>4m{leaves}\

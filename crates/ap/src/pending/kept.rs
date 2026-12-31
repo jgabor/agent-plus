@@ -32,6 +32,9 @@ use crate::paths;
 
 /// The attribute that makes an upper directory hide the lower ones.
 const OPAQUE: &[u8] = b"trusted.overlay.opaque";
+/// How long the home's [`MADE`] may be. Each run starts it again, with a few
+/// paths for each share.
+const MAX_MADE: usize = 4 << 20;
 /// How long what a copy ignores may be in all. The patterns take far more
 /// than that in memory.
 const MAX_IGNORE: usize = 4 << 20;
@@ -65,8 +68,7 @@ pub fn settle(root: &Path, agent: &str, mut shown: BTreeMap<String, String>) -> 
         if last == shown.get(path) {
             continue;
         }
-        let mut records = read_upper(&records::read(&home)?).map_err(io::Error::other)?;
-        let lost = drop_lost(&mut records, &home)?;
+        let (mut records, lost) = read_home(&home)?;
         drop_made(&mut records, &home, &made);
         let upper = in_upper(path.as_bytes());
         // Any other copy shows nothing of a layer already, and with no entry
@@ -121,36 +123,41 @@ fn in_upper(path: &[u8]) -> Vec<u8> {
     [UPPER.as_bytes(), &path[HOME.len()..]].concat()
 }
 
-/// The home's [`MADE`]: what the last run's guest made in the home for shares
-/// to mount on, which the next one removes before the agent sees the home.
-fn read_made(home: &Path) -> io::Result<Vec<u8>> {
-    match File::open(home.join("tree").join(MADE)) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
-        file => read_within(file?, MAX_OBJECT),
+/// What the records of the kept state `home` say, as the next server reads
+/// them, and the paths that it drops from them.
+fn read_home(home: &Path) -> io::Result<(Records, BTreeSet<Vec<u8>>)> {
+    let mut records = read_upper(&records::read(home)?).map_err(io::Error::other)?;
+    let lost = drop_lost(&mut records, home)?;
+    Ok((records, lost))
+}
+
+/// The guest paths in the home's [`MADE`]: what the last run's guest made in
+/// the home for shares to mount on, which the next one removes before the
+/// agent sees the home.
+fn read_made(home: &Path) -> io::Result<BTreeSet<Vec<u8>>> {
+    // The next server removes one that the records don't hold.
+    if !read_home(home)?.0.written(MADE.as_bytes()) {
+        return Ok(BTreeSet::new());
     }
-}
-
-/// Each path that `made` names, and where the home's records have it.
-fn made_in_upper(made: &[u8]) -> impl Iterator<Item = (&[u8], Vec<u8>)> {
-    (made.split(|&byte| byte == 0))
+    let made = read_within(File::open(home.join("tree").join(MADE))?, MAX_MADE)?;
+    Ok((made.split(|&byte| byte == 0))
         .filter(|path| beneath(path, HOME.as_bytes()))
-        .map(|path| (path, in_upper(path)))
+        .map(<[u8]>::to_vec)
+        .collect())
 }
 
-/// Takes from `records` what the next guest removes of what `made` names: all
-/// but what the agent has put something in. Each is `Deleted` then, because
-/// the guest made it where the home hides the image, and that stays hidden.
-fn drop_made(records: &mut Records, home: &Path, made: &[u8]) {
-    let there: BTreeSet<_> = made_in_upper(made)
-        .map(|(_, path)| path)
-        .filter(|path| records.entries.contains_key(path))
-        .collect();
+/// Takes from `records` what the next guest removes of `made`: all but what
+/// the agent has put something in. Each is `Deleted` then, because the guest
+/// made it where the home hides the image, and that stays hidden.
+fn drop_made(records: &mut Records, home: &Path, made: &BTreeSet<Vec<u8>>) {
     // What is in a directory goes before it.
-    for path in there.into_iter().rev() {
-        let mut within = records.entries.range(below(&path));
-        let empty = match records.entries.get(&path) {
-            Some(Entry::Dir { .. }) => within.all(|(_, entry)| matches!(entry, Entry::Deleted)),
-            Some(Entry::File { .. }) => {
+    for path in made.iter().rev().map(|path| in_upper(path)) {
+        let empty = match view(records, &path) {
+            // Any other directory can show some of the image.
+            (View::Agent(Entry::Dir { .. }), Above::Opaque) => (records.entries)
+                .range(below(&path))
+                .all(|(_, entry)| matches!(entry, Entry::Deleted)),
+            (View::Agent(Entry::File { .. }), _) => {
                 let file = home.join("tree").join(bytes_path(&path));
                 fs::symlink_metadata(file).is_ok_and(|file| file.len() == 0)
             }
@@ -166,20 +173,24 @@ fn drop_made(records: &mut Records, home: &Path, made: &[u8]) {
 /// Drops from the home's [`MADE`], which held `made`, each path that the home
 /// has nothing at now. The next guest would remove an empty file there, and it
 /// can be a repository's own.
-fn forget_made(home: &Path, made: &[u8]) -> io::Result<()> {
+fn forget_made(home: &Path, made: &BTreeSet<Vec<u8>>) -> io::Result<()> {
     if made.is_empty() {
         return Ok(());
     }
-    let records = read_upper(&records::read(home)?).map_err(io::Error::other)?;
-    let left: Vec<u8> = made_in_upper(made)
-        .filter(|(_, path)| records.entries.contains_key(path))
-        .flat_map(|(path, _)| [path, b"\0"].concat())
-        .collect();
-    if left == made {
+    let (records, _) = read_home(home)?;
+    let there = |path: &&Vec<u8>| records.entries.contains_key(&in_upper(path));
+    let left: Vec<_> = made.iter().filter(there).collect();
+    let Some(file) = (records.entries.get(MADE.as_bytes())).filter(|_| left.len() < made.len())
+    else {
         return Ok(());
-    }
+    };
+    // A move that gave the last file its name could still need its inode, but
+    // not once another record follows.
+    records::add(home, MADE.as_bytes(), &[line(MADE.as_bytes(), file)])?;
     let tree = home.join("tree");
-    store::replace(&tree.join(MADE), 0o600, |file| file.write_all(&left))?;
+    store::replace(&tree.join(MADE), 0o600, |file| {
+        (left.iter()).try_for_each(|path| file.write_all(&[path, &b"\0"[..]].concat()))
+    })?;
     File::open(tree)?.sync_all()
 }
 
@@ -1174,6 +1185,8 @@ mod tests {
             fs::write(tree.join(file), holds).unwrap();
             let path = format!("git/tools/{file}");
             fs::write(&made, names(&[&path])).unwrap();
+            let records = fs::read_to_string(kept.join("records")).unwrap();
+            fs::write(kept.join("records"), records + "FILE \"made\" 644\n").unwrap();
             settle(&root, AGENT, shown(&new)).unwrap();
             assert_eq!(recorded(&root).1, work.then_some(true), "{file} {holds:?}");
             let there = tree.join(file).exists();
@@ -1187,30 +1200,36 @@ mod tests {
         }
 
         // At a new repository's path, where overlayfs made the agent's
-        // directory opaque, wherever `settle` stops. What is elsewhere stays
-        // for the guest to remove.
-        for own in [false, true] {
-            for steps in 0.. {
-                let state = store::state(&root, AGENT);
-                fs::remove_dir_all(&state).unwrap();
-                crate::store::home(&root, AGENT).unwrap();
-                fs::create_dir_all(tree.join("deep")).unwrap();
-                let mut records = "DIR \"upper\" 755\nDIR \"upper/git\" 755\n\
+        // directory opaque.
+        let inside = ["git/tools/deep/cfg", "git/tools/deep", "other"];
+        let start = |own: bool| {
+            fs::remove_dir_all(store::state(&root, AGENT)).unwrap();
+            crate::store::home(&root, AGENT).unwrap();
+            fs::create_dir_all(tree.join("deep")).unwrap();
+            let mut records = "DIR \"upper\" 755\nDIR \"upper/git\" 755\n\
                                    DIR \"upper/git/tools\" 755\n\
                                    XATTR \"upper/git/tools\" \"trusted.overlay.opaque\" \"y\"\n\
                                    DIR \"upper/git/tools/deep\" 755\n\
                                    FILE \"upper/git/tools/deep/cfg\" 644\n\
                                    FILE \"upper/other\" 644\n"
-                    .to_owned();
-                fs::write(kept.join("tree/upper/other"), "").unwrap();
-                fs::write(tree.join("deep/cfg"), "").unwrap();
-                if own {
-                    fs::write(tree.join("deep/own"), "own").unwrap();
-                    records += "FILE \"upper/git/tools/deep/own\" 644\n";
-                }
-                fs::write(kept.join("records"), records).unwrap();
-                let inside = ["git/tools/deep/cfg", "git/tools/deep", "other"];
-                fs::write(&made, names(&inside)).unwrap();
+                .to_owned();
+            fs::write(kept.join("tree/upper/other"), "").unwrap();
+            fs::write(tree.join("deep/cfg"), "").unwrap();
+            if own {
+                fs::write(tree.join("deep/own"), "own").unwrap();
+                records += "FILE \"upper/git/tools/deep/own\" 644\n";
+            }
+            fs::write(&made, names(&inside)).unwrap();
+            // The guest gave the file its name, and its server was killed.
+            let ino = std::os::unix::fs::MetadataExt::ino(&fs::metadata(&made).unwrap());
+            records += &format!("MOVE \"made\" {ino} 1\nFILE \"made\" 644\n");
+            fs::write(kept.join("records"), records).unwrap();
+        };
+        // Wherever `settle` stops, what is elsewhere stays for the guest to
+        // remove.
+        for own in [false, true] {
+            for steps in 0.. {
+                start(own);
                 STEPS.set(steps);
                 let stopped = settle(&root, AGENT, shown(&new));
                 STEPS.set(usize::MAX);
@@ -1231,6 +1250,14 @@ mod tests {
                 }
             }
         }
+
+        // The tree lost the directory, so the next guest would find the
+        // repository's own files at those paths.
+        start(false);
+        fs::remove_dir_all(&tree).unwrap();
+        settle(&root, AGENT, shown(&new)).unwrap();
+        assert_eq!(fs::read_to_string(&made).unwrap(), names(&inside[2..]));
+        assert!(recorded(&root).0.written(b"made"));
         fs::remove_dir_all(&scratch).unwrap();
     }
 

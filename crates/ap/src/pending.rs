@@ -980,6 +980,41 @@ fn open_root_no_symlinks(root: &Path) -> io::Result<Option<OwnedFd>> {
     Ok(Some(dir))
 }
 
+/// Why you can't see all that you have at a path.
+#[derive(Clone, Copy, PartialEq)]
+enum Closed {
+    /// It is a directory that you can't list or search.
+    Dir,
+    /// It is in one, so there may be nothing there.
+    Within,
+}
+
+impl Closed {
+    fn why(self) -> &'static str {
+        match self {
+            Closed::Dir => "you have a directory there that you can't list or search",
+            Closed::Within => "it is in a directory that you can't list or search",
+        }
+    }
+}
+
+/// What [`Host::beneath`] found at a path.
+#[derive(Clone, Copy, PartialEq)]
+enum Found {
+    /// Anything but a directory.
+    File,
+    Dir,
+    Closed(Closed),
+}
+
+/// What `looked` found, or `None` if you aren't allowed to look there.
+fn allowed<T>(looked: io::Result<T>) -> io::Result<Option<T>> {
+    match looked {
+        Err(error) if error.kind() == io::ErrorKind::PermissionDenied => Ok(None),
+        looked => looked.map(Some),
+    }
+}
+
 /// Your files in a share, each reached beneath the share's root and never
 /// through a symlink.
 #[derive(Default)]
@@ -1150,16 +1185,27 @@ impl Host {
     }
 
     /// Calls `found` with each of your files and directories at or beneath
-    /// `path`, and whether it is a directory.
-    fn beneath(&self, path: &[u8], found: &mut dyn FnMut(Vec<u8>, bool)) -> io::Result<()> {
-        let Some(metadata) = self.stat(path)? else {
+    /// `path`, and what it is. It goes on past what is [`Closed`].
+    fn beneath(&self, path: &[u8], found: &mut dyn FnMut(Vec<u8>, Found)) -> io::Result<()> {
+        let Some(stat) = allowed(self.stat(path))? else {
+            found(path.to_vec(), Found::Closed(Closed::Within));
             return Ok(());
         };
-        found(path.to_vec(), metadata.is_dir());
-        if !metadata.is_dir() {
+        let Some(stat) = stat else {
+            return Ok(());
+        };
+        if !stat.is_dir() {
+            found(path.to_vec(), Found::File);
             return Ok(());
         }
-        for name in self.names(path)? {
+        // Looking up `.` in it takes what looking up a name does.
+        let searched = self.stat(&[path, b"/."].concat());
+        let Some(names) = allowed(searched.and_then(|_| self.names(path)))? else {
+            found(path.to_vec(), Found::Closed(Closed::Dir));
+            return Ok(());
+        };
+        found(path.to_vec(), Found::Dir);
+        for name in names {
             let mut inner = path.to_vec();
             join(&mut inner, &name);
             self.beneath(&inner, found)?;
@@ -1950,12 +1996,14 @@ impl Share<'_> {
             Some(replacing) => Landing::Branch(replacing),
             None => {
                 bare = Bare::new(directory, &records);
-                Landing::Files(&bare)
+                Landing::Files(&bare, &landed)
             }
         };
         // A git-ignored file its `HEAD` holds stays where the agent changed
         // it, so it is counted, whether you have it or not.
-        let mut paths = changed(&records, &landed, &host)?.paths;
+        let Changed {
+            mut paths, closed, ..
+        } = changed(&records, &landed, &host)?;
         if let Some(replacing) = &replacing {
             paths.extend(replacing.stays(&records));
         }
@@ -1965,7 +2013,8 @@ impl Share<'_> {
             }
             let mut lines = Vec::new();
             let mut texts = None;
-            match verdict(&records, &landed, &host, &ignore, landing, self.dir, &path)? {
+            let closed = closed.get(&path).copied();
+            match verdict(&records, &host, &ignore, landing, self.dir, &path, closed)? {
                 Verdict::History | Verdict::Landed => {}
                 Verdict::Ignored => ignored += 1,
                 Verdict::Skipped { why, .. } => line(&mut lines, "skipped", &path, &why),
@@ -1974,7 +2023,14 @@ impl Share<'_> {
                         Ok(theirs) => theirs,
                         Err(why) => return Ok(Err(why)),
                     };
-                    texts = render(&mut lines, &path, host.yours(&path)?, theirs);
+                    let yours = match closed {
+                        Some(closed) => {
+                            line(&mut lines, "unreadable", &path, closed.why());
+                            Yours::None
+                        }
+                        None => host.yours(&path)?,
+                    };
+                    texts = render(&mut lines, &path, yours, theirs);
                 }
             }
             if lines.is_empty() {
@@ -2066,7 +2122,11 @@ impl Share<'_> {
         let mut kept = BTreeMap::new();
         let mut changes = Vec::new();
         let bare = Bare::new(directory, &records);
-        let Changed { paths, dirs } = changed(&records, &landed, &host)?;
+        let Changed {
+            paths,
+            dirs,
+            closed,
+        } = changed(&records, &landed, &host)?;
         // Each directory of yours that goes once it is empty. These are
         // chosen before anything changes, because removing a file in one
         // changes it. Nothing is ever applied under `.git` or in a bare
@@ -2091,14 +2151,15 @@ impl Share<'_> {
                 failed.insert(path, error);
                 continue;
             }
-            let landing = Landing::Files(&bare);
-            match verdict(&records, &landed, &host, &ignore, landing, self.dir, &path)? {
+            let landing = Landing::Files(&bare, &landed);
+            let closed = closed.get(&path).copied();
+            match verdict(&records, &host, &ignore, landing, self.dir, &path, closed)? {
                 Verdict::History | Verdict::Landed => {}
                 Verdict::Ignored => applied.ignored += 1,
-                Verdict::Skipped { why, conflict } => {
+                Verdict::Skipped { why, pending } => {
                     let mut out = Vec::new();
                     line(&mut out, "skipped", &path, &why);
-                    if conflict {
+                    if pending {
                         // As an earlier `ap apply` last left it, or as it
                         // was before the agent first changed it. One you put
                         // there since has no record, so you had no file
@@ -2127,8 +2188,7 @@ impl Share<'_> {
         host.journal = Some(journal.into());
         // From here on, a failure keeps its one file pending, and nothing
         // stops the rest, so the records always say what stays.
-        // Your files the agent's go in place of, deepest first. What stays
-        // pending so far changed on your side too.
+        // Your files the agent's go in place of, deepest first.
         for path in changes.iter().rev() {
             if records.written(path) {
                 continue;
@@ -2237,9 +2297,11 @@ impl Share<'_> {
         let mut dirs = BTreeSet::new();
         for (path, base) in kept {
             // The directories the agent made above it, so that a later
-            // `ap apply` makes them as the agent did.
+            // `ap apply` makes them as the agent did. One that stays pending
+            // itself has its own record.
             for dir in parents(path) {
                 if let View::Agent(Entry::Dir { mode, .. }) = records.view(dir)
+                    && !kept.contains_key(dir)
                     && dirs.insert(dir)
                 {
                     if let Some(base) = records.bases.get(dir) {
@@ -2381,10 +2443,11 @@ enum Verdict {
     History,
     Ignored,
     /// It is left out, and why. A file that changed on your side too stays
-    /// pending, and anything else left out never applies.
+    /// pending, as does what is [`Closed`], and anything else left out never
+    /// applies.
     Skipped {
         why: String,
-        conflict: bool,
+        pending: bool,
     },
     /// An `ap apply` that was stopped landed it already.
     Landed,
@@ -2445,30 +2508,45 @@ enum Landing<'a> {
     /// A branch, which leaves out what this holds, where git-ignored files
     /// and submodules stay.
     Branch(&'a Replacing),
-    /// Your files, out of the bare repositories this finds.
-    Files(&'a Bare),
+    /// Your files, out of the bare repositories this finds, where an earlier
+    /// `ap apply` left what its journal says.
+    Files(&'a Bare, &'a Records),
 }
 
 /// What becomes of the agent's change at `path`, which lands as `landing`
-/// says, from the share's pending directory, `dir`.
+/// says, from the share's pending directory, `dir`. `closed` is what
+/// [`changed`] says of the path.
 fn verdict(
     records: &Records,
-    landed: &Records,
     host: &Host,
     ignore: &Gitignore,
     landing: Landing,
     dir: &Path,
     path: &[u8],
+    closed: Option<Closed>,
 ) -> io::Result<Verdict> {
-    let (branch, bare) = match landing {
-        Landing::Branch(replacing) => (Some(replacing), None),
-        Landing::Files(bare) => (None, Some(bare)),
+    let (branch, bare, landed) = match landing {
+        Landing::Branch(replacing) => (Some(replacing), None, None),
+        Landing::Files(bare, landed) => (None, Some(bare), Some(landed)),
     };
     let skipped = |why: &str| {
         Ok(Verdict::Skipped {
             why: why.to_owned(),
-            conflict: false,
+            pending: false,
         })
+    };
+    let stays = |why: &str| {
+        Ok(Verdict::Skipped {
+            why: why.to_owned(),
+            pending: true,
+        })
+    };
+    // What can't be looked up among your files is no reason to leave the
+    // change out, because nothing of yours changes where it is: the change
+    // lands on a branch, or stays pending.
+    let known = |found: io::Result<bool>| match branch.is_some() || closed.is_some() {
+        true => Ok(allowed(found)?.unwrap_or(false)),
+        false => found,
     };
     if let Some(replacing) = branch
         && path.split(|&byte| byte == b'/').next() == Some(b".git")
@@ -2478,14 +2556,15 @@ fn verdict(
             false => Ok(Verdict::History),
         };
     }
-    if ignore.is_ignored(bytes_path(path), false) {
+    let dir_closed = closed == Some(Closed::Dir) && !records.written(path);
+    if ignore.is_ignored(bytes_path(path), dir_closed) {
         return Ok(Verdict::Ignored);
     }
-    if bare.is_some_and(|bare| bare.git) || host.in_git(path)? {
+    if bare.is_some_and(|bare| bare.git) || known(host.in_git(path))? {
         return skipped("it is under .git");
     }
     if let Some(bare) = bare
-        && bare.holds(host, path)?
+        && known(bare.holds(host, path))?
     {
         return skipped(IN_BARE);
     }
@@ -2535,17 +2614,17 @@ fn verdict(
     // A branch import leaves your working tree as it is, so a file you
     // changed too isn't skipped there. Your directory the agent wrote over
     // changed with anything in it.
-    if branch.is_none() {
+    if let Some(landed) = landed {
+        if let Some(closed) = closed {
+            return stays(closed.why());
+        }
         if landed_by_apply(records, landed, host, dir, path)? {
             return Ok(Verdict::Landed);
         }
         if changed_on_your_side(records, &landed.bases, host, path)?
             || written && changed_beneath(records, &landed.bases, host, path)?
         {
-            return Ok(Verdict::Skipped {
-                why: "it changed on your side after the agent first changed it".to_owned(),
-                conflict: true,
-            });
+            return stays("it changed on your side after the agent first changed it");
         }
     }
     // Your directory keeps its git-ignored files and repositories, as one
@@ -2752,38 +2831,58 @@ struct Changed {
     paths: BTreeSet<Vec<u8>>,
     /// Each directory of yours that the agent's view doesn't have.
     dirs: BTreeSet<Vec<u8>>,
+    /// Each of `paths` where you can't see what differs.
+    closed: BTreeMap<Vec<u8>, Closed>,
 }
 
-/// Finds what differs between your files and the agent's view.
+/// Finds what differs between your files and the agent's view. What the agent
+/// has in a directory it put in place of one that is [`Closed`] counts as
+/// closed too. A later `ap apply` would otherwise find it there, and take it
+/// for a file of yours that the agent removed.
 /// What a stopped `ap apply` left beside your files, by its journal,
 /// `landed`, is neither, and a later one removes it.
 fn changed(records: &Records, landed: &Records, host: &Host) -> io::Result<Changed> {
     let mut changed = Changed::default();
     for (path, entry) in &records.entries {
+        let agents = || matches!(records.view(path), View::Agent(entry) if !matches!(entry, Entry::Dir { .. }));
+        if parents(path).any(|dir| changed.closed.contains_key(dir)) {
+            if agents() {
+                changed.paths.insert(path.clone());
+                changed.closed.insert(path.clone(), Closed::Within);
+            }
+            continue;
+        }
         if let Entry::Dir { opaque: false, .. } = entry {
-            // A directory where you have a file replaces it.
-            if host.stat(path)?.is_some_and(|m| !m.is_dir()) {
+            // A directory where you have a file replaces it. Where that can't
+            // be looked up, neither can what the agent has in it.
+            let yours = allowed(host.stat(path))?.flatten();
+            if yours.is_some_and(|m| !m.is_dir()) {
                 changed.paths.insert(path.clone());
             }
             continue;
         }
-        if let View::Agent(entry) = records.view(path)
-            && !matches!(entry, Entry::Dir { .. })
-        {
+        if agents() {
             changed.paths.insert(path.clone());
         }
         // Whatever the agent put here hides what you have at and beneath
         // it, unless it made a directory that shows yours.
-        host.beneath(path, &mut |yours, dir| match records.view(&yours) {
-            View::Yours => {}
-            View::Agent(Entry::Dir { .. }) if dir => {}
-            _ if dir => {
-                changed.dirs.insert(yours);
-            }
-            _ => {
-                changed.paths.insert(yours);
-            }
-        })?;
+        host.beneath(
+            path,
+            &mut |yours, found| match (records.view(&yours), found) {
+                (View::Yours, _) => {}
+                (_, Found::Closed(closed)) => {
+                    changed.paths.insert(yours.clone());
+                    changed.closed.insert(yours, closed);
+                }
+                (View::Agent(Entry::Dir { .. }), Found::Dir) => {}
+                (_, Found::Dir) => {
+                    changed.dirs.insert(yours);
+                }
+                (_, Found::File) => {
+                    changed.paths.insert(yours);
+                }
+            },
+        )?;
     }
     for temp in landed.temps.values().flatten() {
         changed.paths.remove(temp);
@@ -2823,7 +2922,8 @@ fn last_base<'a>(
 }
 
 /// Whether a file or directory of yours at any depth in your directory at
-/// `path` changed on your side.
+/// `path` changed on your side. One that is [`Closed`] did, because the agent
+/// can only empty a directory that it can list and search, as you could.
 fn changed_beneath(
     records: &Records,
     landed: &BTreeMap<Vec<u8>, Option<Base>>,
@@ -2831,9 +2931,10 @@ fn changed_beneath(
     path: &[u8],
 ) -> io::Result<bool> {
     let mut yours = Vec::new();
-    host.beneath(path, &mut |inner, _| yours.push(inner))?;
-    for inner in yours {
-        if changed_on_your_side(records, landed, host, &inner)? {
+    host.beneath(path, &mut |inner, found| yours.push((inner, found)))?;
+    for (inner, found) in yours {
+        if matches!(found, Found::Closed(_)) || changed_on_your_side(records, landed, host, &inner)?
+        {
             return Ok(true);
         }
     }
@@ -2884,9 +2985,8 @@ fn leaves(
         let reached = at.join(&b'/');
         // Yours counts too, because the agent's change there may not land.
         let agent = matches!(records.view(&reached), View::Agent(Entry::Symlink { .. }));
-        let yours = match host.stat(&reached) {
-            Err(error) if error.kind() == io::ErrorKind::PermissionDenied => return Ok(UNSEEN),
-            yours => yours?,
+        let Some(yours) = allowed(host.stat(&reached))? else {
+            return Ok(UNSEEN);
         };
         if agent || yours.is_some_and(|m| m.is_symlink()) {
             return Ok(THROUGH);

@@ -2721,17 +2721,17 @@ fn the_diff_counts_an_ignored_file_the_agent_committed_and_deleted() {
     );
 }
 
-/// You can neither list nor search `pgdata`. You can search `data`, so the
-/// agent can change a file beneath it by name, and your `.gitignore` there
-/// still counts.
-// spec(SHARE): A directory in the share, outside `.git`, that you can't list stops neither `ap diff` nor `ap apply`, and neither mentions it, unless the agent made, removed, or replaced it or a directory above it, or changed anything in it.
+/// You can neither list nor search `pgdata`, and you can only list `listed`.
+/// You can search `data`, so the agent can change a file beneath it by name,
+/// and your `.gitignore` there still counts.
+// spec(SHARE): A directory in the share, outside `.git`, that you can't list or search stops neither `ap diff` nor `ap apply`, and neither mentions it, unless the agent removed or replaced it or a directory above it, or changed something in it that you can't look up.
 // spec(SHARE): So does a file that `ap apply` would skip, other than a git-ignored one, and the line says why.
 // spec(SHARE): Git-ignored files are neither shown nor applied.
 #[test]
 fn a_directory_you_can_t_list_doesn_t_stop_the_diff() {
     let scratch = Scratch::new("unlistable");
     let share = &scratch.share;
-    for dir in ["pgdata", "data/logs", "src"] {
+    for dir in ["pgdata", "listed/sub", "data/logs", "src"] {
         fs::create_dir_all(share.join(dir)).unwrap();
     }
     fs::write(share.join("data/logs/.gitignore"), "*.log\n").unwrap();
@@ -2746,16 +2746,16 @@ fn a_directory_you_can_t_list_doesn_t_stop_the_diff() {
     }
     fs::write(pending.join("tree/current"), "").unwrap();
     record(&pending, "SYMLINK \"current\" \"pgdata/base\"");
-    let modes = |pgdata, data| {
-        for (dir, mode) in [("pgdata", pgdata), ("data", data)] {
+    let modes = |pgdata, listed, data| {
+        for (dir, mode) in [("pgdata", pgdata), ("listed", listed), ("data", data)] {
             fs::set_permissions(share.join(dir), fs::Permissions::from_mode(mode)).unwrap();
         }
     };
-    modes(0o000, 0o311);
+    modes(0o000, 0o444, 0o311);
 
     let output = scratch.ap(&["diff", &run]);
 
-    modes(0o755, 0o755);
+    modes(0o755, 0o755, 0o755);
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
     assert_eq!(stderr(&output), "");
     assert_eq!(
@@ -3072,7 +3072,7 @@ fn a_directory_of_yours_past_the_longest_path_doesn_t_stop_the_diff() {
 /// another. `cache` is git-ignored. A branch can hold all of it, so there the
 /// diff shows what the agent has too.
 // spec(SHARE): `ap diff` and `ap apply` skip each such change, and say why.
-// spec(SHARE): Where the share's root holds a `.git` directory, the changes land on the branch all the same, and `ap diff` shows them after a line that says why it can't show yours.
+// spec(SHARE): As an exception, where the share's root holds a `.git` directory, the changes land on the branch, and `ap diff` shows them after a line that says why it can't show yours.
 // spec(SHARE): A git-ignored directory that you can't list or search counts as one file there.
 #[test]
 fn a_change_in_a_directory_you_can_t_reach_doesn_t_stop_the_diff() {

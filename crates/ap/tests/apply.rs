@@ -421,7 +421,7 @@ fn apply_lands_changed_added_and_deleted_files() {
 }
 
 // spec(SHARE): Where a file changed on your side after the agent first changed it, or you changed or added one after the agent removed or replaced a directory above it, the agent's change to that file is not applied, `ap apply` reports it, and it stays pending.
-// spec(SHARE): After `ap apply`, the only changes still pending are files it couldn't apply, because they changed on your side too or a write failed, and `ap discard` removes them.
+// spec(SHARE): After `ap apply`, the only changes still pending are ones it couldn't apply, because they changed on your side too, you can't reach them, or a write failed, and `ap discard` removes them.
 // spec(SHARE): `ap apply` exits 1 if anything stays pending.
 #[test]
 fn a_file_you_changed_too_is_reported_and_stays_pending() {
@@ -1523,7 +1523,7 @@ fn a_directory_in_place_of_your_file_that_holds_nothing_applied_is_not_made() {
 // spec(SHARE): Git-ignored files are neither shown nor applied.
 // spec(SHARE): `ap diff` and `ap apply` report how many files they skipped, and why.
 // spec(SHARE): Your `.gitignore` files in the share decide which files are git-ignored, and ones the agent wrote don't.
-// spec(SHARE): After `ap apply`, the only changes still pending are files it couldn't apply, because they changed on your side too or a write failed, and `ap discard` removes them.
+// spec(SHARE): After `ap apply`, the only changes still pending are ones it couldn't apply, because they changed on your side too, you can't reach them, or a write failed, and `ap discard` removes them.
 #[test]
 fn git_ignored_files_are_counted_and_not_applied() {
     let scratch = Scratch::new("ignored");
@@ -6129,32 +6129,34 @@ fn a_directory_the_agent_deleted_isnt_a_git_ignored_file() {
     repository.assert_last_commit(&tree, during);
 }
 
-/// You can neither list nor search `pgdata`. You can search `data`, so the
-/// agent can change a file beneath it by name, and your `.gitignore` there
-/// still counts, whether the changes land in your files or as a branch.
-// spec(SHARE): A directory in the share, outside `.git`, that you can't list stops neither `ap diff` nor `ap apply`, and neither mentions it, unless the agent made, removed, or replaced it or a directory above it, or changed anything in it.
+/// You can neither list nor search `pgdata`, and you can only list `listed`.
+/// You can search `data`, so the agent can change a file beneath it by name,
+/// and your `.gitignore` there still counts, whether the changes land in your
+/// files or as a branch.
+// spec(SHARE): A directory in the share, outside `.git`, that you can't list or search stops neither `ap diff` nor `ap apply`, and neither mentions it, unless the agent removed or replaced it or a directory above it, or changed something in it that you can't look up.
 // spec(SHARE): `ap apply` skips a symlink whose target names something in a directory you can't search, and says why.
 // spec(SHARE): Git-ignored files are neither shown nor applied.
 #[test]
 fn a_directory_you_can_t_list_doesn_t_stop_the_apply() {
     let files = ["data/logs/a.log", "main.rs"];
     let applied = |share: &Path, pending: &Path, apply: &dyn Fn() -> Output| {
-        fs::create_dir(share.join("pgdata")).unwrap();
-        fs::create_dir_all(share.join("data/logs")).unwrap();
+        for dir in ["pgdata", "listed/sub", "data/logs"] {
+            fs::create_dir_all(share.join(dir)).unwrap();
+        }
         fs::write(share.join("data/logs/.gitignore"), "*.log\n").unwrap();
         for file in files {
             fs::write(share.join(file), "one\n").unwrap();
             change(share, pending, file, 0o644, b"two\n");
         }
         link(pending, "current", "pgdata/base");
-        let modes = |pgdata, data| {
-            for (dir, mode) in [("pgdata", pgdata), ("data", data)] {
+        let modes = |pgdata, listed, data| {
+            for (dir, mode) in [("pgdata", pgdata), ("listed", listed), ("data", data)] {
                 fs::set_permissions(share.join(dir), fs::Permissions::from_mode(mode)).unwrap();
             }
         };
-        modes(0o000, 0o311);
+        modes(0o000, 0o444, 0o311);
         let output = apply();
-        modes(0o755, 0o755);
+        modes(0o755, 0o755, 0o755);
         assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
         assert_eq!(stderr(&output), "");
         let why = "it is a symlink whose target goes through a directory you can't search";
@@ -6236,7 +6238,7 @@ fn a_change_in_a_directory_you_can_t_reach_stays_pending() {
 /// From #3246: your files stay as they are when the changes land on a
 /// branch, so it holds what the agent did in directories that you can't
 /// reach.
-// spec(SHARE): Where the share's root holds a `.git` directory, the changes land on the branch all the same, and `ap diff` shows them after a line that says why it can't show yours.
+// spec(SHARE): As an exception, where the share's root holds a `.git` directory, the changes land on the branch, and `ap diff` shows them after a line that says why it can't show yours.
 #[test]
 fn a_change_in_a_directory_you_can_t_reach_lands_on_the_branch() {
     let before = |share: &Path| {
@@ -6418,7 +6420,7 @@ fn only_mine_stays_pending(
 
 /// From #3570: `mine` is 300 directories deep, and the directory beside it
 /// lands.
-// spec(SHARE): After `ap apply`, the only changes still pending are files it couldn't apply, because they changed on your side too or a write failed, and `ap discard` removes them.
+// spec(SHARE): After `ap apply`, the only changes still pending are ones it couldn't apply, because they changed on your side too, you can't reach them, or a write failed, and `ap discard` removes them.
 #[test]
 fn a_file_stays_pending_deeper_than_the_limit_on_open_files() {
     let scratch = Scratch::new("deep");
@@ -6432,7 +6434,7 @@ fn a_file_stays_pending_deeper_than_the_limit_on_open_files() {
 /// pending, which leaves room for one name of 255 bytes. A directory with
 /// such a name is beside it, with 300 more beneath it. The file in the last
 /// one is at a path too long for your host.
-// spec(SHARE): After `ap apply`, the only changes still pending are files it couldn't apply, because they changed on your side too or a write failed, and `ap discard` removes them.
+// spec(SHARE): After `ap apply`, the only changes still pending are ones it couldn't apply, because they changed on your side too, you can't reach them, or a write failed, and `ap discard` removes them.
 #[test]
 fn a_file_stays_pending_beside_deep_directories_where_one_more_name_fits() {
     let scratch = Scratch::new("long");

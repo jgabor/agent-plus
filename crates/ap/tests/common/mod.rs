@@ -677,7 +677,7 @@ pub fn close(share: &Path, pending: &Path, base: fn(&Path, &str) -> String, mode
     for dir in CLOSED {
         fs::set_permissions(share.join(dir), fs::Permissions::from_mode(mode)).unwrap();
     }
-    fs::set_permissions(share.join("data"), fs::Permissions::from_mode(0)).unwrap();
+    fs::set_permissions(share.join("data"), fs::Permissions::from_mode(0o000)).unwrap();
 }
 
 /// Each directory that [`close`] gives a mode you choose.

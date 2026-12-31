@@ -25,7 +25,7 @@ use control::{Host, Start, Started};
 use extensions::json::{self, Layout, Value};
 use t1::report::{array, string};
 use t1::scratch::{Scratch, opened_once};
-use t1::started::{Stop, children};
+use t1::started::{Stop, children, wait_stopped_or_ended};
 use t1::{guest_binary, os, reserve};
 
 /// How long each `ap` that a check runs may take.
@@ -491,6 +491,62 @@ fn a_run_whose_guest_reads_none_of_its_messages_ends_with_an_error_that_says_so(
         );
     }
     assert_eq!(ps(&scratch, false), Vec::<Vec<String>>::new());
+}
+
+/// `ap run` writes the answer of a turn that the run's end cut short once the
+/// run process has exited, so the run is active until then.
+#[test]
+fn a_run_stays_active_until_its_transcript_is_written() {
+    let scratch = scratch("last-write");
+    scratch.build("sessions", AGENTFILE);
+    let project = scratch.root.join("project");
+    fs::create_dir(&project).unwrap();
+    let mut client = Client::start(&scratch);
+    // With no share, no share server holds the run's record.
+    let started = client.new_session("sessions", &project, r#","ap/share":false"#);
+    let session = at(&started, &["result", "sessionId"]).unwrap_or_else(|| panic!("{started:?}"));
+    let id = client.prompt(&session, "await /home/agent/never");
+    // The turn has started once the harness reports.
+    client.next();
+    let answers = || {
+        let traced = scratch.ap(&["trace", "--json", &session]);
+        assert_eq!(traced.status.code(), Some(0), "{traced:?}");
+        (String::from_utf8(traced.stdout).unwrap().lines())
+            .filter(|line| {
+                let read = acp::read_with_meta(line.as_bytes()).unwrap();
+                matches!(read.0, acp::Message::Response { .. })
+            })
+            .count()
+    };
+
+    let ap_run = child_with(std::process::id(), project.to_str().unwrap());
+    let run_process = child_with(ap_run, ap::runs::RUN_PROCESS);
+    let held = Stop::new(ap_run);
+    kill(run_process);
+    wait_stopped_or_ended(run_process);
+    assert_eq!(answers(), 0);
+    let active = ps(&scratch, false);
+    drop(held);
+    let (_, answer) = client.answer(id);
+    assert!(answer.get("error").is_some(), "{answer:?}");
+    assert_eq!(answers(), 1);
+    assert_eq!(active.len(), 1, "{active:?}");
+    assert_eq!(active[0][0], session);
+
+    assert_eq!(ps(&scratch, false), Vec::<Vec<String>>::new());
+    for args in [&["stop", &session][..], &["rm", "sessions"]] {
+        let output = scratch.ap(args);
+        assert_eq!(output.status.code(), Some(0), "{output:?}");
+    }
+}
+
+/// Ends process `pid`, which this test's `ap run` started and hasn't reaped.
+fn kill(pid: u32) {
+    let status = Command::new("kill")
+        .args(["-KILL", &pid.to_string()])
+        .status()
+        .unwrap();
+    assert!(status.success(), "kill {pid}");
 }
 
 // spec(Sessions): When the agent isn't signed in, its run ends with the harness's error, and `session/prompt` answers with an error that says so, except under OpenCode with no `MODEL` (see [MODEL under OpenCode](#model-under-opencode)).

@@ -2568,8 +2568,8 @@ pub fn init() -> io::Result<()> {
     Err(crate::not_on_macos())
 }
 
-/// The init's one job so far: report ready, then serve the host until it
-/// hangs up.
+/// What the init does so far: it sets the clock, reports ready, and serves the
+/// host until it hangs up.
 #[cfg(target_os = "linux")]
 struct Host;
 

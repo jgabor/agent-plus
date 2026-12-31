@@ -1,5 +1,7 @@
 //! The symlinks in an agent's persisted state, as a run starts, which its
-//! `PERMISSIONS` rules follow, from SPEC.md's `PERMISSIONS` section.
+//! `PERMISSIONS` rules follow, from SPEC.md's `PERMISSIONS` section. The way
+//! to the working directory of the session that `--resume` looks for follows
+//! them too, and those in the image, from SPEC.md's `PERSIST across harnesses`.
 //!
 //! Only the records of a share of kept state say that a path is a symlink,
 //! because its tree holds a file there. A home from `PERSIST home` is an
@@ -122,6 +124,42 @@ impl Symlinks {
             .map(|link| bytes_path(link).to_owned())
             .collect()
     }
+}
+
+/// The target of the symlink that `layers`, an image's from the bottom up,
+/// show at the guest path `path`, if one is there. It reads only the
+/// directories on the way, and no layer below the one that decides.
+pub fn image_symlink<R: Read + Seek>(
+    layers: impl DoubleEndedIterator<Item = io::Result<R>>,
+    path: &Path,
+) -> io::Result<Option<PathBuf>> {
+    for layer in layers.rev() {
+        let mut layer = layer?;
+        // The nearest entry to `path` that this layer has, at it or above.
+        for at in path.ancestors() {
+            let (mut directory, mut link) = (false, None);
+            let there = erofs::walk(&mut layer, at.as_os_str().as_bytes(), &mut |_, entry| {
+                match entry {
+                    erofs::Entry::Dir { .. } => directory = true,
+                    erofs::Entry::Symlink { target } => link = Some(target_path(target)),
+                    erofs::Entry::File { .. } => {}
+                }
+                Ok(false)
+            })?;
+            if !there {
+                continue;
+            }
+            if at == path {
+                return Ok(link);
+            }
+            if !directory {
+                // It hides what a layer below has beneath it.
+                return Ok(None);
+            }
+            break;
+        }
+    }
+    Ok(None)
 }
 
 fn target_path(target: Vec<u8>) -> PathBuf {
@@ -247,6 +285,42 @@ mod tests {
         assert_eq!(home.at(Path::new("moved")), Some("now".into()));
         assert_eq!(home.at(Path::new("deleted")), None);
         assert_eq!(home.at(Path::new("")), None);
+    }
+
+    #[test]
+    fn an_image_shows_a_symlink_that_no_layer_above_hides() {
+        let mut layers = [
+            image(&[
+                ("kept/a", Some("below")),
+                ("replaced", Some("below")),
+                ("filed", Some("below")),
+                ("entered", Some("below")),
+                ("closed/a", Some("below")),
+            ]),
+            image(&[("closed", None), ("replaced", Some("above"))]),
+            image(&[
+                ("filed", None),
+                ("entered/file", None),
+                ("closed/file", None),
+                ("kept/file", None),
+            ]),
+        ]
+        .map(Result::unwrap);
+        for (path, target) in [
+            ("kept/a", Some("below")),
+            ("replaced", Some("above")),
+            ("filed", None),
+            ("entered", None),
+            ("closed/a", None),
+            ("missing", None),
+            ("kept", None),
+        ] {
+            let path = Path::new("/home/agent").join(path);
+            let found = image_symlink(layers.iter_mut().map(Ok), &path).unwrap();
+            assert_eq!(found, target.map(PathBuf::from), "{}", path.display());
+        }
+        let root = image_symlink(layers.iter_mut().map(Ok), Path::new("/")).unwrap();
+        assert_eq!(root, None);
     }
 
     // A power loss can take what the agent wrote from the tree, and leave the

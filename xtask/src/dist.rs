@@ -45,6 +45,8 @@ struct Host {
     musl: &'static str,
     /// The line in `install.sh` that holds this host's digest.
     digest: &'static str,
+    /// The `target` and the `digest` of the release's other host.
+    other: (&'static str, &'static str),
 }
 
 fn current_host() -> Result<Host, Problem> {
@@ -59,6 +61,7 @@ fn current_host() -> Result<Host, Problem> {
             notice_targets: &[MACOS, guest::TARGET],
             musl: guest::TARGET,
             digest: "macos",
+            other: (LINUX, "linux"),
         }
     } else {
         Host {
@@ -66,14 +69,17 @@ fn current_host() -> Result<Host, Problem> {
             notice_targets: &[LINUX],
             musl: LINUX,
             digest: "linux",
+            other: (MACOS, "macos"),
         }
     })
 }
 
 /// Builds the archive and its installer, and prints the archive's digest and
-/// where it is. Fails when `tag` isn't a tag of `ap`'s version, or a crate in
-/// `ap` has no license text.
-pub fn run(tag: Option<&str>) -> Result<Verdict, Problem> {
+/// where it is. The installer has the other host's digest too when `sums` is
+/// the `.sha256` file that this wrote there. Fails when `tag` isn't a tag of
+/// `ap`'s version, `sums` is of anything else, or a crate in `ap` has no
+/// license text.
+pub fn run(tag: Option<&str>, sums: Option<&Path>) -> Result<Verdict, Problem> {
     let host = current_host()?;
     let root = workspace::root()?;
     let crates = crates_in(&root, "ap", &[], host.notice_targets)?;
@@ -86,6 +92,21 @@ pub fn run(tag: Option<&str>) -> Result<Verdict, Problem> {
         eprintln!("dist: the tag is {tag}, but the version in crates/ap/Cargo.toml is {version}");
         return Ok(Verdict::Fail);
     }
+    let (target, line) = host.other;
+    let theirs = match sums {
+        None => String::new(),
+        Some(sums) => {
+            let name = format!("{}.tar.gz", archive_name(version, target));
+            let Some(digest) = digest_of(&name, &read(sums)?) else {
+                eprintln!(
+                    "dist: {} doesn't hold the SHA-256 of {name}",
+                    sums.display()
+                );
+                return Ok(Verdict::Fail);
+            };
+            digest
+        }
+    };
     // GitHub has a release's files under its tag.
     let tag = tag.map_or_else(|| format!("v{version}"), str::to_string);
     let installer = read(&root.join(INSTALLER))?;
@@ -101,7 +122,7 @@ pub fn run(tag: Option<&str>) -> Result<Verdict, Problem> {
     let archive = pack(
         &root,
         &target.join("dist"),
-        &format!("ap-{version}-{}", host.target),
+        &archive_name(version, host.target),
         &ap,
         &license,
         &notices.text(
@@ -115,7 +136,12 @@ pub fn run(tag: Option<&str>) -> Result<Verdict, Problem> {
     // As `sha256sum --check` reads it, beside the archive.
     let sum = archive.with_file_name(format!("{name}.sha256"));
     write(&sum, &format!("{digest}  {name}\n"))?;
-    let values = [("tag", &*tag), ("version", version), (host.digest, &digest)];
+    let values = [
+        ("tag", &*tag),
+        ("version", version),
+        (host.digest, &digest),
+        (line, &theirs),
+    ];
     write(
         &archive.with_file_name(INSTALLER),
         &fill(installer, &values)?,
@@ -145,6 +171,18 @@ pub fn run_notices(source: &Path, package: &str, features: &[&str]) -> Result<Ve
     );
     print!("{}", notices.text(&about, &crates));
     Ok(Verdict::Pass)
+}
+
+/// The archive's name before `.tar.gz`, which is its one directory's too.
+fn archive_name(version: &str, target: &str) -> String {
+    format!("ap-{version}-{target}")
+}
+
+/// The digest in `sums`, if that is the `.sha256` file of the archive `name`.
+fn digest_of(name: &str, sums: &str) -> Option<String> {
+    let digest = sums.strip_suffix(&format!("  {name}\n"))?;
+    let is_hex = |b| matches!(b, b'0'..=b'9' | b'a'..=b'f');
+    (digest.len() == 64 && digest.bytes().all(is_hex)).then(|| digest.to_string())
 }
 
 /// Whether `tag` is the tag of `version`, or of a candidate for it, such as

@@ -12,6 +12,11 @@ mod common;
 
 /// The notice in the protocol that `noted` ships, as text.
 const DRAWN: &str = "    Copyright 2021 A & B <ab@example.com>\n\n    Keep it.\n";
+/// The archive of the release's other host, which another machine builds.
+#[cfg(target_os = "macos")]
+const OTHER: &str = "ap-0.2.0-x86_64-unknown-linux-musl.tar.gz";
+#[cfg(not(target_os = "macos"))]
+const OTHER: &str = "ap-0.2.0-aarch64-apple-darwin.tar.gz";
 
 /// Refused, saying `message`, before anything was built.
 #[track_caller]
@@ -22,14 +27,17 @@ fn assert_refused(checkout: &Checkout, output: &Output, message: &str) {
     assert!(!checkout.0.join("target").exists());
 }
 
-/// The repository's `install.sh`, with what makes it the one of `tag`.
-fn installer(tag: &str, digest: &str) -> String {
+/// The repository's `install.sh`, with what makes it the one of `tag`: the
+/// digest of this host's archive, and the `other` host's, if it was given.
+fn installer(tag: &str, digest: &str, other: &str) -> String {
     let empty = "\ntag=\nversion=\nlinux=\nmacos=\n";
     assert_eq!(INSTALLER.matches(empty).count(), 1);
-    #[cfg(target_os = "macos")]
-    let filled = format!("\ntag={tag}\nversion=0.2.0\nlinux=\nmacos={digest}\n");
-    #[cfg(not(target_os = "macos"))]
-    let filled = format!("\ntag={tag}\nversion=0.2.0\nlinux={digest}\nmacos=\n");
+    let (linux, macos) = if cfg!(target_os = "macos") {
+        (other, digest)
+    } else {
+        (digest, other)
+    };
+    let filled = format!("\ntag={tag}\nversion=0.2.0\nlinux={linux}\nmacos={macos}\n");
     INSTALLER.replace(empty, &filled)
 }
 
@@ -139,15 +147,19 @@ fn two_checkouts_of_a_commit_give_one_archive_that_holds_ap_and_its_licenses() {
         .output()
         .unwrap();
     assert!(checked.status.success(), "{}", stderr(&checked));
-    assert_eq!(one.installer(), installer("v0.2.0", digest));
+    assert_eq!(one.installer(), installer("v0.2.0", digest, ""));
 
-    // Another path, a stricter umask, and later files.
+    // Another path, a stricter umask, later files, and the other archive.
     let two = one.again("deeper/copy");
+    let other = "0123456789abcdef".repeat(4);
+    let sums = one.0.with_file_name("other.sha256");
+    fs::write(&sums, format!("{other}  {OTHER}\n")).unwrap();
     let output = two
         .command("sh")
         .env("TAR_OPTIONS", "--exclude=NOTICES")
-        .args(["-c", "umask 077 && exec \"$0\" dist v0.2.0-rc.1"])
+        .args(["-c", "umask 077 && exec \"$0\" dist v0.2.0-rc.1 \"$1\""])
         .arg(env!("CARGO_BIN_EXE_xtask"))
+        .arg(&sums)
         .output()
         .unwrap();
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
@@ -155,7 +167,7 @@ fn two_checkouts_of_a_commit_give_one_archive_that_holds_ap_and_its_licenses() {
         fs::read(&archive).unwrap() == fs::read(two.wrote(&format!("{NAME}.tar.gz"))).unwrap(),
         "the archives differ"
     );
-    assert_eq!(two.installer(), installer("v0.2.0-rc.1", digest));
+    assert_eq!(two.installer(), installer("v0.2.0-rc.1", digest, &other));
 
     #[cfg(target_os = "linux")]
     {
@@ -287,6 +299,25 @@ fn a_tag_of_another_version_is_refused() {
         &output,
         "the tag is v0.2.1, but the version in crates/ap/Cargo.toml is 0.2.0",
     );
+}
+
+#[test]
+fn a_digest_of_anything_but_the_other_hosts_archive_is_refused() {
+    let checkout = Checkout::new("other", &[]);
+    let sums = checkout.0.with_file_name("other.sha256");
+    let digest = "0123456789abcdef".repeat(4);
+    for text in [
+        format!("{digest}  {NAME}.tar.gz\n"),
+        format!("{digest}  {}\n", OTHER.replace("0.2.0", "0.2.1")),
+        format!("{}  {OTHER}\n", &digest[1..]),
+        format!("{}  {OTHER}\n", digest.replace('0', "$")),
+        String::new(),
+    ] {
+        fs::write(&sums, &text).unwrap();
+        let output = checkout.dist(&["v0.2.0", sums.to_str().unwrap()]);
+        let message = format!("doesn't hold the SHA-256 of {OTHER}");
+        assert_refused(&checkout, &output, &message);
+    }
 }
 
 #[cfg(target_os = "macos")]

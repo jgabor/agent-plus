@@ -1,0 +1,90 @@
+# Makes a release from a tag that the owner pushes. Each host's archive is
+# built on a fresh runner, with no cache, so nothing from another run is in it.
+#
+# The two build jobs run the repository's code, each with a token that can only
+# read. The last job holds the token that makes the release, and runs no code
+# from the repository. It runs only when both builds passed, and `dist` fails
+# when the tag isn't one of the version in `crates/ap/Cargo.toml`.
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions: {}
+
+jobs:
+  linux:
+    name: Build the Linux archive
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Run cargo xtask dist
+        run: cargo xtask dist "$GITHUB_REF_NAME"
+      # Without its `install.sh`, which lacks the macOS digest.
+      - name: Upload the archive
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linux
+          path: target/dist/ap-*
+          if-no-files-found: error
+
+  # Runs after the Linux job, whose digest goes into the one `install.sh`.
+  macos:
+    name: Build the macOS archive and the installer
+    needs: linux
+    runs-on: macos-26
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Download the Linux archive
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: linux
+          path: ${{ runner.temp }}/linux
+      - name: Run cargo xtask dist
+        run: cargo xtask dist "$GITHUB_REF_NAME" "$RUNNER_TEMP"/linux/*.sha256
+      - name: Upload the archive and the installer
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: macos
+          path: target/dist/*
+          if-no-files-found: error
+
+  release:
+    name: Make the release
+    needs: [linux, macos]
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Download the archives and the installer
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: release
+          merge-multiple: true
+      # A candidate is a prerelease, so `releases/latest` never leads to it.
+      # Any other tag gets a draft, which the owner publishes.
+      - name: Run gh release create
+        env:
+          GH_REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          case $GITHUB_REF_NAME in
+            *-*) kind=--prerelease ;;
+            *) kind=--draft ;;
+          esac
+          gh release create "$GITHUB_REF_NAME" --verify-tag "$kind" \
+            --title "$GITHUB_REF_NAME" --notes "" release/*

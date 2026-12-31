@@ -21,7 +21,8 @@
 //! character past ASCII, which Contour can read as one of these codes.
 //! It removes DECDMAC, because a macro can hold any of these in hexadecimal, and
 //! DECUDK, because xterm, Contour, and Tera Term type the text that it gives a
-//! function key when the user presses that key, even after the run.
+//! function key when the user presses that key, even after the run. It removes
+//! every `DCS $ p`, because Contour switches to the profile that it names.
 //! It removes a `CSI ? h` that sets mode 38, because xterm and mintty then draw
 //! text as a Tektronix terminal does, which could hide a question too.
 //! It removes every CSI that ends in `i`, because mlterm and xterm save the
@@ -471,17 +472,21 @@ impl Filter {
                 // kitty reads a DCS that starts with `@` as a command, and
                 // older versions skipped any controls before it.
                 let kitty = byte == b'@';
-                let decrqss = byte == b'q' && intermediates(&self.held) == b"$";
+                let intermediates = intermediates(&self.held);
+                let decrqss = byte == b'q' && intermediates == b"$";
+                // Contour switches to the profile that this one names.
+                let switches_profile = byte == b'p' && intermediates == b"$";
                 // tmux's control mode, and iTerm2's helper for SSH.
                 let control = byte == b'p'
-                    && intermediates(&self.held).is_empty()
+                    && intermediates.is_empty()
                     && (parameters(&self.held).iter())
                         .any(|parameter| matches!(&parameter[..], b"1000" | b"2000"));
                 // DECDMAC. The macro can hold any sequence in hexadecimal.
-                let defines_macro = byte == b'z' && intermediates(&self.held) == b"!";
+                let defines_macro = byte == b'z' && intermediates == b"!";
                 // DECUDK. Contour reads one with two intermediates or more too.
                 let programs_keys = byte == b'|';
-                if kitty || decrqss || control || defines_macro || programs_keys {
+                if kitty || decrqss || switches_profile || control || defines_macro || programs_keys
+                {
                     self.remove(out);
                 } else {
                     self.held.push(byte);

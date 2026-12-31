@@ -1189,9 +1189,9 @@ fn a_plugin_written_for_codex_is_translated_for_claude_code() {
     assert!(!found.contains_key("hooks"), "{found:?}");
 }
 
-// spec(PLUGIN across harnesses): For Claude Code, the `tools` of a subagent from an Antigravity plugin get the names that such a hook's matcher gets, and `read_file` is `Glob` and `Grep` too, and `search_web` is `WebFetch` too, as Antigravity's own guide maps them.
+// spec(PLUGIN across harnesses): For Claude Code, the `tools` of a subagent from an Antigravity plugin get the names that the matcher of an Antigravity plugin's hook gets, except for `call_mcp_tool`, and `read_file` is `Glob` and `Grep` too, and `search_web` is `WebFetch` too, as Antigravity's own guide maps them.
 // spec(PLUGIN across harnesses): A tool whose name starts with a capital letter or `mcp__`, as Claude Code's own do, stays as written.
-// spec(PLUGIN across harnesses): `manage_task` is left out with no build warning, because Claude Code's `Bash` needs no other tool to manage its commands.
+// spec(PLUGIN across harnesses): `manage_task` and `call_mcp_tool` are left out with no build warning, because Antigravity gives both to every subagent, whatever its `tools` says.
 // spec(PLUGIN across harnesses): Any other tool, such as `list_dir`, is left out with a build warning that names it and the subagent, because Claude Code doesn't start a subagent when it has none of the tools that its `tools` names.
 // spec(PLUGIN across harnesses): A subagent from an Antigravity plugin that sets `tools` keeps the tools of its plugin's MCP servers under Claude Code, because Antigravity gives every subagent each server's.
 // spec(PLUGIN across harnesses): Its front matter there holds its name, its description, its `model`, its `tools`, and its `disallowedTools`, and nothing else.

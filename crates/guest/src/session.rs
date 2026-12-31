@@ -61,6 +61,7 @@ use acp::{
 use extensions::mcp::Format;
 use extensions::plugin::SCHEMA;
 use extensions::{json, mcp};
+use std::collections::BTreeSet;
 use std::mem;
 use std::path::Path;
 use std::time::Duration;
@@ -74,7 +75,7 @@ pub const SERVERS_WITHIN: Duration = Duration::from_secs(15);
 /// The directory of each server in `config`, the contents of an
 /// `mcp_config.json`, below [`Servers::started`]: every key of its
 /// `mcpServers` object whose parts between `/` are each a file name, so not
-/// empty, `.`, or `..`. None, if `config` isn't JSON with such an object.
+/// empty, `.`, or `..`. None, if Antigravity reads no such object there.
 ///
 /// A server of the plugin in the directory `plugin` has the name that
 /// [`plugin_server`] gives.
@@ -94,17 +95,166 @@ pub fn names_directory(name: &str) -> bool {
 
 /// Each server in `config`, the contents of an `mcp_config.json`, by the
 /// name that [`server_names`] says Antigravity gives it, or none, if
-/// `config` isn't JSON with such an object.
+/// Antigravity reads no such object there.
 pub fn named_servers(config: &[u8], plugin: Option<&str>) -> Vec<(String, Value)> {
-    (members(config, "mcpServers").into_iter())
-        .map(|(name, server)| {
+    servers_in(config, plugin, Format::Antigravity)
+}
+
+/// [`named_servers`] of `config`, a file of `format`. Of two servers of the
+/// same name, Antigravity 1.5.30 reads only the last.
+fn servers_in(config: &[u8], plugin: Option<&str>, format: Format) -> Vec<(String, Value)> {
+    let Some(Value::Object(listed)) =
+        mcp_file(config, format).and_then(|config| config.get("mcpServers").cloned())
+    else {
+        return Vec::new();
+    };
+    let keys: &[&str] = match format {
+        Format::AgentPlugins => &["type", "command", "args", "env", "cwd", "url", "headers"],
+        _ => &[
+            "command",
+            "args",
+            "env",
+            "cwd",
+            "serverUrl",
+            "headers",
+            "disabled",
+        ],
+    };
+    let mut seen = BTreeSet::new();
+    let mut servers: Vec<_> = (listed.into_iter().rev())
+        .filter(|(name, _)| seen.insert(name.clone()))
+        .filter_map(|(name, server)| {
+            let server = match server {
+                Value::Object(members) => Value::Object(merged(members, keys, format)?),
+                other => other,
+            };
             let name = match plugin {
                 Some(plugin) => plugin_server(plugin, &name),
                 None => name,
             };
-            (name, server)
+            Some((name, server))
         })
-        .collect()
+        .collect();
+    servers.reverse();
+    servers
+}
+
+/// `config`, an MCP file of `format`, as Antigravity 1.5.30 reads it, or
+/// `None`, if it reads no server there. It ignores the `$schema` of an
+/// `mcp.json` that isn't an Agent Plugins one, but not one that isn't a string.
+fn mcp_file(config: &[u8], format: Format) -> Option<Value> {
+    let Value::Object(members) = read(config, format)? else {
+        return None;
+    };
+    let keys: &[&str] = match format {
+        Format::AgentPlugins => &["mcpServers", "$schema"],
+        _ => &["mcpServers"],
+    };
+    let config = Value::Object(merged(members, keys, format)?);
+    let reads = match config.get("$schema") {
+        _ if format != Format::AgentPlugins => true,
+        None | Some(Value::Null) => true,
+        Some(Value::String(schema)) => schema == mcp::SCHEMA || !schema.starts_with(AGENT_PLUGINS),
+        Some(_) => false,
+    };
+    reads.then_some(config)
+}
+
+/// The JSON object in `file`, an MCP file of `format` or a plugin's manifest,
+/// as Antigravity 1.5.30 reads it: with comments, trailing commas, and a byte
+/// order mark, but with no byte order mark in an `mcp.json`.
+fn read(file: &[u8], format: Format) -> Option<Value> {
+    let mut text = str::from_utf8(file).ok()?;
+    if format != Format::AgentPlugins {
+        text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    }
+    json::object(&strict(text.as_bytes()), usize::MAX).ok()
+}
+
+/// `text` with a space for each byte of a comment, and for each comma after
+/// the last entry of an object or an array. What Antigravity 1.5.30 refuses
+/// stays as it is, so that a JSON reader refuses it too, such as a `//`
+/// comment that no newline ends.
+fn strict(text: &[u8]) -> Vec<u8> {
+    let mut strict = text.to_vec();
+    // The last byte that is neither space nor in a comment, and a comma that
+    // is that byte and comes after an entry.
+    let (mut last, mut comma) = (b'{', None);
+    let mut at = 0;
+    while let Some(&byte) = text.get(at) {
+        let end: Option<&[u8]> = match text[at..] {
+            [b'/', b'/', ..] => Some(b"\n"),
+            [b'/', b'*', ..] => Some(b"*/"),
+            _ => None,
+        };
+        if let Some(end) = end {
+            let inside = at + 2;
+            let mut parts = text[inside..].windows(end.len());
+            let Some(found) = parts.position(|part| part == end) else {
+                break;
+            };
+            let after = inside + found + end.len();
+            strict[at..after].fill(b' ');
+            at = after;
+            continue;
+        }
+        at += 1;
+        match byte {
+            b' ' | b'\t' | b'\n' | b'\r' => continue,
+            b'"' => {
+                while let Some(&inside) = text.get(at)
+                    && inside != b'"'
+                {
+                    at += if inside == b'\\' { 2 } else { 1 };
+                }
+                at += 1;
+            }
+            b'}' | b']' => {
+                if let Some(comma) = comma {
+                    strict[comma] = b' ';
+                }
+            }
+            _ => {}
+        }
+        comma = (byte == b',' && !matches!(last, b'{' | b'[')).then_some(at - 1);
+        last = byte;
+    }
+    strict
+}
+
+/// `members`, those of an object in a file of `format`, with each of `keys`
+/// that is there in any case once, as Antigravity 1.5.30 reads it: the last
+/// value, or the members of all, if they are objects. `None`, if two values
+/// have different types, because it then reads nothing from the object.
+fn merged(
+    members: Vec<(String, Value)>,
+    keys: &[&str],
+    format: Format,
+) -> Option<Vec<(String, Value)>> {
+    let mut merged: Vec<(String, Value)> = Vec::new();
+    for (key, value) in members {
+        let Some(known) = keys.iter().find(|known| key.eq_ignore_ascii_case(known)) else {
+            merged.push((key, value));
+            continue;
+        };
+        let Some((_, earlier)) = merged.iter_mut().find(|(key, _)| key == known) else {
+            merged.push(((*known).to_owned(), value));
+            continue;
+        };
+        match (earlier, value) {
+            (Value::Object(earlier), Value::Object(value)) => earlier.extend(value),
+            (Value::String(_), Value::Null) if format == Format::AgentPlugins => {}
+            (earlier, value)
+                if *earlier == Value::Null
+                    || value == Value::Null
+                    || mem::discriminant(earlier) == mem::discriminant(&value) =>
+            {
+                *earlier = value;
+            }
+            _ => return None,
+        }
+    }
+    Some(merged)
 }
 
 /// The name that Antigravity 1.5.30 gives the MCP server `name` of the
@@ -137,14 +287,11 @@ pub fn project_plugin_servers(
         }
         other => other,
     };
-    let mut servers = named_servers(config, Some(plugin));
+    let mut servers = servers_in(config, Some(plugin), format);
     if format == Format::AgentPlugins {
-        servers = match reads_mcp_json(config) {
-            true => (servers.into_iter())
-                .filter_map(|(name, server)| Some((name, from_mcp_json(&server, directory)?)))
-                .collect(),
-            false => Vec::new(),
-        };
+        servers = (servers.into_iter())
+            .filter_map(|(name, server)| Some((name, from_mcp_json(&server, directory)?)))
+            .collect();
     }
     for (_, server) in &mut servers {
         let Value::Object(members) = server else {
@@ -187,18 +334,6 @@ pub fn project_plugin_servers(
         members.push(("env".to_owned(), env));
     }
     servers
-}
-
-/// Whether Antigravity 1.5.30 reads `config`, the `mcp.json` of an Agent
-/// Plugins 1.0.0 plugin. It ignores a `$schema` that isn't an Agent Plugins
-/// one, but not one that isn't a string.
-fn reads_mcp_json(config: &[u8]) -> bool {
-    let config = json::object(config, usize::MAX).ok();
-    match config.as_ref().and_then(|config| config.get("$schema")) {
-        None | Some(Value::Null) => true,
-        Some(Value::String(schema)) => schema == mcp::SCHEMA || !schema.starts_with(AGENT_PLUGINS),
-        Some(_) => false,
-    }
 }
 
 /// `server`, from the `mcp.json` of the plugin at `directory`, as an
@@ -276,7 +411,7 @@ pub struct ProjectPlugin {
 /// 1.0.0. Unlike `extensions::plugin::read`, it ignores any other `$schema`,
 /// and which of the three the manifest is.
 pub fn project_plugin(manifest: &[u8], folder: &str) -> Option<ProjectPlugin> {
-    let manifest = json::object(manifest, usize::MAX).ok()?;
+    let manifest = read(manifest, Format::Antigravity)?;
     let schema = manifest.get("$schema").and_then(Value::as_str);
     let servers = match schema.is_some_and(|schema| schema.starts_with(AGENT_PLUGINS)) {
         true => Format::AgentPlugins,
@@ -318,9 +453,10 @@ pub fn server_offered(server: &Value) -> bool {
 }
 
 /// `config`, the contents of an `mcp_config.json`, with `servers` after its
-/// own. None, if it isn't a JSON object, or its `mcpServers` isn't one.
+/// own. None, if Antigravity reads no object there, or its `mcpServers` isn't
+/// one.
 pub fn with_servers(config: &[u8], servers: Vec<(String, Value)>) -> Option<Vec<u8>> {
-    let Ok(Value::Object(mut members)) = json::object(config, usize::MAX) else {
+    let Some(Value::Object(mut members)) = mcp_file(config, Format::Antigravity) else {
         return None;
     };
     match members.iter_mut().find(|(key, _)| key == "mcpServers") {
@@ -337,20 +473,12 @@ pub fn with_servers(config: &[u8], servers: Vec<(String, Value)>) -> Option<Vec<
 /// Antigravity itself, before it starts any server, for a plugin whose
 /// manifest says it is disabled.
 pub fn plugins_off(config: &[u8]) -> Vec<String> {
-    (members(config, "plugins").into_iter())
-        .filter(|(_, plugin)| plugin.get("enabled") == Some(&Value::Bool(false)))
-        .map(|(name, _)| name)
-        .collect()
-}
-
-/// The members of the object at `key` in `config`, or none, if `config`
-/// isn't JSON with such an object.
-fn members(config: &[u8], key: &str) -> Vec<(String, Value)> {
     let config = json::object(config, usize::MAX).ok();
-    match config.and_then(|config| config.get(key).cloned()) {
-        Some(Value::Object(members)) => members,
-        _ => Vec::new(),
-    }
+    let plugins = config.as_ref().and_then(|config| config.get("plugins"));
+    (plugins.and_then(Value::as_object).into_iter().flatten())
+        .filter(|(_, plugin)| plugin.get("enabled") == Some(&Value::Bool(false)))
+        .map(|(name, _)| name.clone())
+        .collect()
 }
 
 /// What each side of a session sends a driver, and what that sends.

@@ -2878,9 +2878,10 @@ fn cost_handles_claude_non_strict_command_yaml_and_multi_plugin_marketplace_over
     let scratch = Scratch::new("cost-review-edge-cases");
 
     // Claude Code command with YAML list `allowed-tools`, unquoted colon in
-    // `description`, `:\t` tab separator, and a block scalar containing a
-    // non-ASCII Unicode whitespace blank line (`\u{3000}`) still counts its
-    // description cleanly without panicking.
+    // `description`, and `:\t` tab separator still counts its description. In
+    // `notes`, a line of two `\u{3000}`, which YAML doesn't take as spaces, ends
+    // the block scalar, and the front matter doesn't parse. Claude Code 2.1.323
+    // then loads no description from it, so only the command's name counts.
     let cmd_body = "Deploy cleanly.\n";
     let cmd_colon =
         format!("---\nallowed-tools: [Read, Bash]\ndescription: Deploy: prod\n---\n{cmd_body}");
@@ -2943,7 +2944,7 @@ fn cost_handles_claude_non_strict_command_yaml_and_multi_plugin_marketplace_over
         .collect();
     let deploy_start = lint::tokens(b"tools:deploy: Deploy: prod").to_string();
     let health_start = lint::tokens(b"tools:health: Check: health").to_string();
-    let notes_start = lint::tokens(b"tools:notes: Line one.\n\nLine two.").to_string();
+    let notes_start = lint::tokens(b"tools:notes").to_string();
     let cmd_use = lint::tokens(cmd_body.as_bytes()).to_string();
     let run_start = lint::tokens(b"alpha:run: Run.").to_string();
     let run_use = lint::tokens(b"Run.\n").to_string();

@@ -1592,113 +1592,14 @@ fn push_errors(target: &mut Vec<Finding>, found: &[Error]) {
     }));
 }
 
-/// Extracts `description` from Claude-compatible YAML front matter in `trimmed`
-/// (which starts after any BOM), handling non-strict YAML such as list-valued
-/// `allowed-tools`, unquoted colons in `description`, and `:\t` separators.
-fn command_description(trimmed: &[u8]) -> Option<String> {
-    if let Some(desc) = extensions::skill::description(trimmed) {
-        let desc = desc.trim();
-        return (!desc.is_empty()).then(|| desc.to_owned());
-    }
-    let body = extensions::skill::body(trimmed);
-    if body == 0 {
-        return None;
-    }
-    let front = std::str::from_utf8(&trimmed[..body]).ok()?;
-    let lines: Vec<&str> = front.lines().collect();
-    if lines.len() < 2 {
-        return None;
-    }
-    let inner = &lines[1..lines.len() - 1];
-    let mut found = None;
-    let mut i = 0;
-    while i < inner.len() {
-        let line = inner[i];
-        i += 1;
-        let Some(rest) = line.strip_prefix("description:") else {
-            continue;
-        };
-        if !rest.is_empty() && !rest.starts_with([' ', '\t']) {
-            continue;
-        }
-        let val = rest.trim();
-        let parsed = if matches!(val, "|" | "|-" | "|+" | ">" | ">-" | ">+") {
-            let folded = val.starts_with('>');
-            let mut block = Vec::new();
-            while i < inner.len() {
-                let next = inner[i];
-                if next.starts_with([' ', '\t']) || next.trim().is_empty() {
-                    block.push(next);
-                    i += 1;
-                } else {
-                    break;
-                }
-            }
-            let min_indent = block
-                .iter()
-                .filter(|line| !line.trim().is_empty())
-                .map(|line| {
-                    line.bytes()
-                        .take_while(|b| matches!(b, b' ' | b'\t'))
-                        .count()
-                })
-                .min()
-                .unwrap_or(0);
-            let lines: Vec<&str> = block
-                .iter()
-                .map(|line| {
-                    if line.trim().is_empty() {
-                        ""
-                    } else {
-                        &line[min_indent..]
-                    }
-                })
-                .collect();
-            let joined = if folded {
-                lines.join(" ")
-            } else {
-                lines.join("\n")
-            };
-            let trimmed = joined.trim();
-            (!trimmed.is_empty()).then(|| trimmed.to_owned())
-        } else if val.is_empty()
-            || matches!(val, "~" | "null" | "Null" | "NULL")
-            || val.starts_with(['[', '{'])
-        {
-            None
-        } else if val.starts_with('"') && val.ends_with('"') && val.len() >= 2 {
-            match extensions::json::parse(val) {
-                Some(extensions::json::Value::String(s)) => {
-                    let s = s.trim();
-                    (!s.is_empty()).then(|| s.to_owned())
-                }
-                _ => {
-                    let s = val[1..val.len() - 1].trim();
-                    (!s.is_empty()).then(|| s.to_owned())
-                }
-            }
-        } else if val.starts_with('\'') && val.ends_with('\'') && val.len() >= 2 {
-            let unescaped = val[1..val.len() - 1].replace("''", "'");
-            let s = unescaped.trim();
-            (!s.is_empty()).then(|| s.to_owned())
-        } else {
-            Some(val.to_owned())
-        };
-        found = parsed;
-    }
-    found
-}
-
 /// Parses `(description, body_bytes)` from a command's Markdown bytes, keeping
 /// `manifest_desc` when set.
 fn parse_command_markdown(raw: &[u8], manifest_desc: Option<&str>) -> (Option<String>, usize) {
-    let trimmed = raw.strip_prefix("\u{feff}".as_bytes()).unwrap_or(raw);
-    let body = extensions::skill::body(trimmed);
     let desc = manifest_desc
         .map(str::to_owned)
-        .or_else(|| command_description(trimmed))
-        .filter(|d| !d.is_empty());
-    (desc, trimmed.len().saturating_sub(body))
+        .or_else(|| extensions::skill::description(raw).map(|text| text.trim().to_owned()))
+        .filter(|desc| !desc.is_empty());
+    (desc, raw.len() - extensions::skill::body(raw))
 }
 
 /// Computes `(description, body)` for a plugin command, whose file is in

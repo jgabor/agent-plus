@@ -3,9 +3,11 @@
 //! source is captured the same way, by SPEC.md's `### SKILL`, `### MCP`, and
 //! `### PLUGIN`.
 //!
-//! Every file is read once, into memory, so the key and the image come from
-//! the same bytes. A directory is walked through the handles it opens, one
-//! name at a time, and a symlink inside it is never followed.
+//! The key and the image come from the same bytes. Files stay in memory while
+//! they fit in [`MAX_HELD`] in all. Any other file is a [`HostFile`],
+//! which is read once for the key, and again when its bytes are needed, and
+//! has to be the same then. A directory is walked through the handles it
+//! opens, one name at a time, and a symlink inside it is never followed.
 //!
 //! A `PLUGIN` or an `MCP` with a remote source is read the same way from the
 //! commit's tree, which [`crate::source`] reads. A file of it that nothing
@@ -14,12 +16,12 @@
 //! another repository, which an entry of a marketplace names.
 
 use std::borrow::Cow;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{CStr, CString, OsStr};
 use std::fmt;
 use std::fs::File;
-use std::io::{self, Cursor, Read};
+use std::io::{self, Cursor, Read, Write};
 use std::mem::MaybeUninit;
 use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
@@ -41,6 +43,18 @@ const PARENT: u16 = 0o755;
 /// The permission bits a layer keeps. A setuid or setgid bit would give the
 /// file's owner or group to whoever runs it, and a sticky bit isn't asked for.
 const PERMISSIONS: u16 = 0o777;
+
+/// The most bytes of files on the host that a layer holds in memory from
+/// when they are read until it is written.
+const MAX_HELD: u64 = 16 << 20;
+
+/// The most bytes in all of the files on the host that have to be in memory
+/// whole: each `.gitignore`, and each file that `ap` may change for the
+/// harness.
+const MAX_WHOLE: u64 = 16 << 20;
+
+/// The most bytes of one file that an EROFS image holds.
+const MAX_FILE: u64 = u32::MAX as u64;
 
 /// The guest user `agent`, who owns what a layer puts in its home.
 pub const AGENT: erofs::Owner = erofs::Owner {
@@ -130,9 +144,105 @@ pub(crate) enum Entry {
 #[derive(Clone)]
 pub(crate) enum Data {
     Read(Vec<u8>),
+    /// A file that is too large for the layer to hold beside its others.
+    Host(Rc<HostFile>),
     /// The blob that has the bytes, in a repository that a `PLUGIN` or an
     /// `MCP` reads.
     Blob(Rc<Fetched>, git::Id),
+}
+
+impl Data {
+    /// How many bytes a file on the host has.
+    fn size(&self) -> u64 {
+        match self {
+            Data::Read(bytes) => bytes.len() as u64,
+            Data::Host(file) => file.size,
+            Data::Blob(..) => unreachable!("only a commit's tree has blobs"),
+        }
+    }
+}
+
+/// A regular file on the host whose bytes aren't in memory.
+pub(crate) struct HostFile {
+    root: Rc<Root>,
+    /// Its path below `root`.
+    path: Vec<u8>,
+    size: u64,
+    sha256: [u8; 32],
+}
+
+/// An open directory that a [`Walk`] started from, with its canonical path,
+/// which is for messages.
+struct Root {
+    dir: File,
+    path: PathBuf,
+}
+
+impl HostFile {
+    fn open(&self) -> io::Result<File> {
+        open_below(&self.root.dir, &self.path)
+    }
+
+    /// `error`, from reading it, after its path.
+    fn error(&self, error: io::Error) -> io::Error {
+        let path = self.root.path.join(OsStr::from_bytes(&self.path));
+        io::Error::new(error.kind(), format!("{}: {error}", path.display()))
+    }
+
+    /// Its first bytes, up to `max` of them. It is read to its end, because
+    /// it is an error if it isn't what the key covers.
+    fn front(&self, max: usize) -> io::Result<Vec<u8>> {
+        let mut front = Vec::new();
+        let sha256 = digest(self.open()?, self.size, |bytes| {
+            let len = bytes.len().min(max - front.len());
+            front.extend_from_slice(&bytes[..len]);
+        })?;
+        match sha256 == self.sha256 {
+            true => Ok(front),
+            false => Err(changed()),
+        }
+    }
+}
+
+/// Reads a [`HostFile`] into the image. The file is opened at the first read,
+/// so that a layer doesn't have all of its files open at once. The read at
+/// its end fails if it isn't what the key covers.
+struct Again {
+    host: Rc<HostFile>,
+    open: Option<(File, Sha256Context)>,
+    left: u64,
+}
+
+impl Again {
+    fn new(host: Rc<HostFile>) -> Again {
+        let left = host.size;
+        Again {
+            host,
+            open: None,
+            left,
+        }
+    }
+
+    fn next(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let (file, hash) = match &mut self.open {
+            Some(open) => open,
+            None => (self.open).insert((self.host.open()?, Sha256Context::new())),
+        };
+        let read = file.read(buf)?;
+        hash.update(&buf[..read]);
+        self.left = (self.left.checked_sub(read as u64)).ok_or_else(changed)?;
+        let is_end = read == 0 && !buf.is_empty();
+        if is_end && (self.left > 0 || hash.clone().finish() != self.host.sha256) {
+            return Err(changed());
+        }
+        Ok(read)
+    }
+}
+
+impl Read for Again {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.next(buf).map_err(|error| self.host.error(error))
+    }
 }
 
 /// A plugin that [`Layer::plugins_limited`] or [`Layer::remote_plugins`]
@@ -311,11 +421,15 @@ impl Layer {
             };
             if crate::adapter::names_skills(harness)
                 && let Entry::Dir(_, skill) = &mut entry
-                && let Some(Entry::File(_, Data::Read(text))) = skill.get_mut(&b"SKILL.md"[..])
-                && let Some(named) =
-                    crate::adapter::name_skill(&format!("{skills}/{}", one.name), text)
+                && let Some(Entry::File(_, text)) = skill.get_mut(&b"SKILL.md"[..])
             {
-                *text = named;
+                let origin = Origin::Host(&walk);
+                origin.changes(text, &extensions::skill::skill_md(&one.directory))?;
+                let text = origin.load(text)?;
+                let folder = format!("{skills}/{}", one.name);
+                if let Some(named) = crate::adapter::name_skill(&folder, text) {
+                    *text = named;
+                }
             }
             placed.insert(one.name.as_bytes().to_vec(), entry);
         }
@@ -624,15 +738,16 @@ impl Layer {
         }
     }
 
-    /// The layer as an uncompressed EROFS image. One that reads a repository
-    /// fails when it would take more than [`source::Blobs`] says, with an error
-    /// that names the source.
-    pub fn image(mut self) -> io::Result<Vec<u8>> {
-        let mut out = Vec::new();
+    /// Writes the layer to `out` as an uncompressed EROFS image. One that reads
+    /// a repository fails when it would take more than [`source::Blobs`] says,
+    /// with an error that names the source. One with a [`HostFile`] that
+    /// changed since it was read fails too, and names the file. What was
+    /// written by then must be thrown away.
+    pub fn write(mut self, out: &mut dyn Write) -> io::Result<()> {
         let content = self.content;
         let owner = |path: &[u8]| entry_owner(&content, path);
         let root = dir(PARENT, self.root, self.blobs.as_mut())?;
-        erofs::write_owned(root, &owner, &mut out).map_err(|error| {
+        erofs::write_owned(root, &owner, out).map_err(|error| {
             let error = match error {
                 erofs::Error::Io(error) => error,
                 error => io::Error::new(io::ErrorKind::InvalidData, error.to_string()),
@@ -641,8 +756,7 @@ impl Layer {
                 Some(blobs) => blobs.named(error),
                 None => error,
             }
-        })?;
-        Ok(out)
+        })
     }
 }
 
@@ -1051,9 +1165,10 @@ fn place_plugin(
                 crate::adapter::names_skills(harness) && matches!(entry, Entry::Dir(..));
             // Where a skill's folder leaves the plugin, for a path from it.
             let left = places.filter(|_| path.starts_with('/'));
-            let (front, text, left) = match entry {
+            let (front, file, text, left) = match entry {
                 Entry::File(_, text) => (
                     rendering.fronts.iter().find(|(to, ..)| to == path),
+                    from.clone(),
                     text,
                     None,
                 ),
@@ -1062,7 +1177,9 @@ fn place_plugin(
                         relink(origin, skill, places, from, from)?;
                     }
                     match skill.get_mut(&b"SKILL.md"[..]) {
-                        Some(Entry::File(_, text)) => (None, text, left),
+                        Some(Entry::File(_, text)) => {
+                            (None, extensions::skill::skill_md(from), text, left)
+                        }
                         _ => continue,
                     }
                 }
@@ -1071,6 +1188,7 @@ fn place_plugin(
             if front.is_none() && places.is_none() {
                 continue;
             }
+            origin.changes(text, &inside(&file))?;
             let text = origin.load(text)?;
             if let Some((_, front, rest)) = front {
                 text.splice(..*rest, front.bytes());
@@ -1218,13 +1336,30 @@ impl Origin<'_> {
         }
     }
 
+    /// Fails when `data`, the file at `path` in a tree on the host, is past
+    /// what `ap` may load of one to change it. [`Tree::whole`] bounds a
+    /// commit's.
+    fn changes(self, data: &Data, path: &str) -> io::Result<()> {
+        let Origin::Host(walk) = self else {
+            return Ok(());
+        };
+        walk.take_whole(data.size())
+            .map_err(|error| walk.error(path.as_bytes(), error))
+    }
+
     /// What `data` holds, read whole, to change it.
     fn load(self, data: &mut Data) -> io::Result<&mut Vec<u8>> {
-        if let (Origin::Commit(tree), Data::Blob(_, id)) = (self, &*data) {
-            *data = Data::Read(tree.whole(id)?);
+        match (self, &*data) {
+            (Origin::Commit(tree), Data::Blob(_, id)) => *data = Data::Read(tree.whole(id)?),
+            (_, Data::Host(file)) => {
+                let read = file.front(usize::MAX);
+                *data = Data::Read(read.map_err(|error| file.error(error))?);
+            }
+            _ => {}
         }
         match data {
             Data::Read(bytes) => Ok(bytes),
+            Data::Host(_) => unreachable!("it was read above"),
             Data::Blob(..) => unreachable!("only a commit's tree has blobs"),
         }
     }
@@ -1236,6 +1371,9 @@ impl Origin<'_> {
                 let len = bytes.len().min(extensions::skill::MAX_FRONT_MATTER + 1);
                 Ok(bytes[..len].to_vec())
             }
+            (_, Data::Host(file)) => file
+                .front(extensions::skill::MAX_FRONT_MATTER + 1)
+                .map_err(|error| file.error(error)),
             (Origin::Commit(tree), Data::Blob(_, id)) => tree.front(id),
             (Origin::Host(_), Data::Blob(..)) => unreachable!("only a commit's tree has blobs"),
         }
@@ -1269,8 +1407,9 @@ impl Origin<'_> {
 
 /// Reads files from a source tree: from the bytes already in `files`, or on
 /// demand from where the tree came from, once each, when `files` doesn't have
-/// them. A walk with a limit leaves each file empty, so with one, a file is
-/// read through the opened root directory, up to `limit + 1` bytes.
+/// them, and then no more than a reader looks at. A walk with a limit leaves
+/// each file empty, so with one, a file is read through the opened root
+/// directory, up to `limit + 1` bytes.
 struct Reader<'a> {
     files: &'a BTreeMap<String, Option<&'a Data>>,
     origin: Origin<'a>,
@@ -1305,11 +1444,13 @@ impl<'a> Reader<'a> {
                 let read = match (self.origin, listed) {
                     (Origin::Commit(tree), Data::Blob(_, id)) => tree.component(id)?,
                     (Origin::Commit(_), Data::Read(data)) => whole(data.clone()),
+                    (_, Data::Host(file)) => {
+                        (file.front(source::MAX_COMPONENT + 1)?, file.size as usize)
+                    }
                     (Origin::Host(walk), _) => {
-                        let root = (walk.root_dir.as_ref())
-                            .expect("a directory walk with a limit keeps its root handle");
                         let limit = limit.expect("a walk without a limit reads all");
-                        whole(read_at(root, path, limit)?)
+                        let file = open_below(&walk.root().dir, path.as_bytes())?;
+                        whole(read_bounded(file, limit)?)
                     }
                 };
                 cache.entry(path.to_string()).or_insert(read)
@@ -1522,6 +1663,14 @@ fn dir(
                 take(bytes.len())?;
                 source::file(mode, bytes)
             }
+            Entry::File(mode, Data::Host(file)) => {
+                take(file.size as usize)?;
+                erofs::Node::File(erofs::File {
+                    mode,
+                    size: file.size,
+                    content: Box::new(Again::new(file)),
+                })
+            }
             Entry::File(mode, Data::Blob(fetched, id)) => {
                 source::file(mode, blob(&mut blobs, &fetched, &id)?)
             }
@@ -1531,6 +1680,7 @@ fn dir(
                         take(target.len())?;
                         target
                     }
+                    Data::Host(_) => unreachable!("a symlink isn't a regular file"),
                     Data::Blob(fetched, id) => blob(&mut blobs, &fetched, &id)?.to_vec(),
                 };
                 erofs::Node::Symlink(erofs::Symlink {
@@ -1900,7 +2050,7 @@ fn manifest(
             }
             Entry::File(mode, data) => {
                 hash.update(match data {
-                    Data::Read(_) => b"f",
+                    Data::Read(_) | Data::Host(_) => b"f",
                     Data::Blob(..) => b"F",
                 });
                 hash.update(&mode.to_le_bytes());
@@ -1910,6 +2060,7 @@ fn manifest(
                         file.update(bytes);
                         hash.update(&file.finish());
                     }
+                    Data::Host(file) => hash.update(&file.sha256),
                     Data::Blob(_, id) => hash.update(&id.0),
                 }
             }
@@ -1917,6 +2068,7 @@ fn manifest(
                 hash.update(b"l");
                 field(hash, target);
             }
+            Entry::Symlink(Data::Host(_)) => unreachable!("a symlink isn't a regular file"),
             Entry::Symlink(Data::Blob(_, id)) => {
                 hash.update(b"L");
                 hash.update(&id.0);
@@ -1944,10 +2096,13 @@ struct Walk<'a> {
     /// `ADD`).
     limit: Option<usize>,
     check_files: bool,
-    /// The opened root directory when `top` walked a directory under a limit,
-    /// so [`Reader`] can open only the files it needs without re-resolving
-    /// `host`.
-    root_dir: Option<File>,
+    /// What `top` opened, so that a file can be opened again without
+    /// resolving `host` again: the `<src>`, or its directory when it is a file.
+    root: Option<Rc<Root>>,
+    /// How much more of the files the layer may hold, of [`MAX_HELD`].
+    hold: u64,
+    /// How much more of the files may be read whole, of [`MAX_WHOLE`].
+    whole: Cell<u64>,
     ignore: Option<Gitignore>,
     /// Each `.gitignore` read, by the directory that holds it, so the key
     /// covers one that ignores itself.
@@ -1961,7 +2116,9 @@ impl Walk<'_> {
             host,
             limit,
             check_files,
-            root_dir: None,
+            root: None,
+            hold: MAX_HELD,
+            whole: Cell::new(MAX_WHOLE),
             ignore: None,
             ignores: Vec::new(),
             warnings: Vec::new(),
@@ -1976,16 +2133,11 @@ impl Walk<'_> {
         let stat = stat_at(&parent, &name).map_err(|error| self.error(b"", error))?;
         match stat.st_mode & libc::S_IFMT {
             libc::S_IFREG => {
-                let read = || {
-                    let file = open_file(&parent, &name)?;
-                    let stat = same(&file, &stat)?;
-                    let data = match self.limit {
-                        None => read_all(file, &stat)?,
-                        Some(_) => Vec::new(),
-                    };
-                    Ok(Entry::File(permissions(&stat), Data::Read(data)))
-                };
-                read().map(Some).map_err(|error| self.error(b"", error))
+                let above = self.host.path().parent().unwrap_or(Path::new("/"));
+                let root = self.start(parent, above);
+                self.file(&root.dir, &name, &stat, name.to_bytes())
+                    .map(Some)
+                    .map_err(|error| self.error(b"", error))
             }
             libc::S_IFDIR => {
                 let dir = open_at(&parent, &name, libc::O_DIRECTORY)
@@ -1995,11 +2147,9 @@ impl Walk<'_> {
                 // reads the `.gitignore` files.
                 self.ignore = Some(Gitignore::default());
                 let in_git = name.to_bytes() == b".git";
-                let entry = self.dir(&dir, permissions(&stat), &mut Vec::new(), in_git)?;
-                if self.limit.is_some() {
-                    self.root_dir = Some(dir);
-                }
-                Ok(Some(entry))
+                let root = self.start(dir, self.host.path());
+                self.dir(&root.dir, permissions(&stat), &mut Vec::new(), in_git)
+                    .map(Some)
             }
             libc::S_IFLNK => Err(self.error(
                 b"",
@@ -2010,6 +2160,66 @@ impl Walk<'_> {
                 Ok(None)
             }
         }
+    }
+
+    /// Keeps `dir`, whose path is `path`, as what the files are below.
+    fn start(&mut self, dir: File, path: &Path) -> Rc<Root> {
+        let path = path.to_path_buf();
+        self.root.insert(Rc::new(Root { dir, path })).clone()
+    }
+
+    fn root(&self) -> &Rc<Root> {
+        self.root.as_ref().expect("a walk reads its top first")
+    }
+
+    /// Takes the `size` of a file that has to be in memory whole from what
+    /// [`MAX_WHOLE`] leaves.
+    fn take_whole(&self, size: u64) -> io::Result<()> {
+        let left = self.whole.get().checked_sub(size).ok_or_else(|| {
+            io::Error::other(format!(
+                "with it, the `.gitignore` files and the files that `ap` may change are over {} \
+                 MiB in all, the most that a build reads",
+                MAX_WHOLE >> 20
+            ))
+        })?;
+        self.whole.set(left);
+        Ok(())
+    }
+
+    /// The regular file `name` in `dir`, which `stat` describes, and whose
+    /// path below the root is `path`.
+    fn file(
+        &mut self,
+        dir: &File,
+        name: &CStr,
+        stat: &libc::stat,
+        path: &[u8],
+    ) -> io::Result<Entry> {
+        if self.limit.is_some() && !self.check_files {
+            return Ok(Entry::File(permissions(stat), Data::Read(Vec::new())));
+        }
+        let file = open_file(dir, name)?;
+        let stat = same(&file, stat)?;
+        let size = stat.st_size as u64;
+        if size > MAX_FILE {
+            return Err(io::Error::other(
+                "it is 4 GiB or larger, and a layer holds no file that large",
+            ));
+        }
+        let data = if self.limit.is_some() {
+            Data::Read(Vec::new())
+        } else if size <= self.hold {
+            self.hold -= size;
+            Data::Read(read_all(file, &stat)?)
+        } else {
+            Data::Host(Rc::new(HostFile {
+                root: self.root().clone(),
+                path: path.to_vec(),
+                size,
+                sha256: digest(file, size, |_| ())?,
+            }))
+        };
+        Ok(Entry::File(permissions(&stat), data))
     }
 
     /// The entries of the directory open as `dir`, which is `rel` below the
@@ -2057,21 +2267,10 @@ impl Walk<'_> {
                 let (stat, child) = child.map_err(|error| self.error(rel, error))?;
                 self.dir(&child, permissions(&stat), rel, in_git).map(Some)
             }
-            libc::S_IFREG => {
-                let read = || {
-                    if self.limit.is_some() && !self.check_files {
-                        return Ok(Entry::File(permissions(&stat), Data::Read(Vec::new())));
-                    }
-                    let child = open_file(dir, name)?;
-                    let stat = same(&child, &stat)?;
-                    let data = match self.limit {
-                        None => read_all(child, &stat)?,
-                        Some(_) => Vec::new(),
-                    };
-                    Ok(Entry::File(permissions(&stat), Data::Read(data)))
-                };
-                read().map(Some).map_err(|error| self.error(rel, error))
-            }
+            libc::S_IFREG => self
+                .file(dir, name, &stat, rel)
+                .map(Some)
+                .map_err(|error| self.error(rel, error)),
             libc::S_IFLNK => read_link(dir, name, &stat)
                 .map(|target| Some(Entry::Symlink(Data::Read(target))))
                 .map_err(|error| self.error(rel, error)),
@@ -2097,16 +2296,13 @@ impl Walk<'_> {
             }
             let file = open_file(dir, name)?;
             let stat = same(&file, &stat)?;
-            match self.limit {
-                None => read_all(file, &stat).map(Some),
-                Some(max) => {
-                    let data = read_bounded(file, max)?;
-                    if data.len() > max {
-                        return Err(past_size_error(over_limit(&self.show(&path), max)));
-                    }
-                    Ok(Some(data))
-                }
+            if let Some(max) = self.limit
+                && stat.st_size as u64 > max as u64
+            {
+                return Err(past_size_error(over_limit(&self.show(&path), max)));
             }
+            self.take_whole(stat.st_size as u64)?;
+            read_all(file, &stat).map(Some)
         };
         let content = read().map_err(|error| match past_size(&error) {
             Some(_) => error,
@@ -2206,20 +2402,48 @@ fn fstat(file: &File) -> io::Result<libc::stat> {
 fn same(file: &File, before: &libc::stat) -> io::Result<libc::stat> {
     let stat = fstat(file)?;
     if (stat.st_dev, stat.st_ino) != (before.st_dev, before.st_ino) {
-        return Err(io::Error::other("it changed while it was read"));
+        return Err(changed());
     }
     Ok(stat)
 }
 
 /// The whole content of a regular file, which must not change size while
 /// it is read.
-fn read_all(mut file: File, stat: &libc::stat) -> io::Result<Vec<u8>> {
-    let mut data = Vec::new();
-    file.read_to_end(&mut data)?;
+fn read_all(file: File, stat: &libc::stat) -> io::Result<Vec<u8>> {
+    // A file in `/proc` can say that it is empty, and never end.
+    let data = read_bounded(file, stat.st_size as usize)?;
     if data.len() as u64 != stat.st_size as u64 {
-        return Err(io::Error::other("it changed while it was read"));
+        return Err(changed());
     }
     Ok(data)
+}
+
+/// The SHA-256 of a regular file of `size` bytes, which must not change size
+/// while it is read. Each part of it goes to `each`, in order.
+fn digest(file: File, size: u64, mut each: impl FnMut(&[u8])) -> io::Result<[u8; 32]> {
+    let mut hash = Sha256Context::new();
+    let mut file = file.take(size + 1);
+    let mut part = vec![0; 64 << 10];
+    loop {
+        match file.read(&mut part) {
+            Ok(0) => break,
+            Ok(len) => {
+                hash.update(&part[..len]);
+                each(&part[..len]);
+            }
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(error),
+        }
+    }
+    // It could have read one byte more than there should be.
+    if file.limit() != 1 {
+        return Err(changed());
+    }
+    Ok(hash.finish())
+}
+
+fn changed() -> io::Error {
+    io::Error::other("it changed while it was read")
 }
 
 /// Reads at most `max + 1` bytes from `file`.
@@ -2229,10 +2453,10 @@ fn read_bounded(file: File, max: usize) -> io::Result<Vec<u8>> {
     Ok(data)
 }
 
-/// Opens and reads `rel`, relative to `root`, without following any symlink,
-/// up to `max + 1` bytes.
-fn read_at(root: &File, rel: &str, max: usize) -> io::Result<Vec<u8>> {
-    let mut parts = rel.split('/').peekable();
+/// Opens the regular file `rel`, relative to `root`, without following any
+/// symlink.
+fn open_below(root: &File, rel: &[u8]) -> io::Result<File> {
+    let mut parts = rel.split(|&byte| byte == b'/').peekable();
     let mut current: Option<File> = None;
     while let Some(part) = parts.next() {
         let dir = current.as_ref().unwrap_or(root);
@@ -2246,8 +2470,8 @@ fn read_at(root: &File, rel: &str, max: usize) -> io::Result<Vec<u8>> {
                 libc::S_IFLNK => return Err(io::Error::other("it is a symlink")),
                 libc::S_IFREG => {
                     let file = open_file(dir, &name)?;
-                    let _ = same(&file, &stat)?;
-                    return read_bounded(file, max);
+                    same(&file, &stat)?;
+                    return Ok(file);
                 }
                 _ => return Err(io::Error::other("it isn't a regular file")),
             }
@@ -2273,7 +2497,7 @@ fn read_link(dir: &File, name: &CStr, stat: &libc::stat) -> io::Result<Vec<u8>> 
         return Err(io::Error::last_os_error());
     }
     if len as usize != stat.st_size as usize {
-        return Err(io::Error::other("it changed while it was read"));
+        return Err(changed());
     }
     target.truncate(len as usize);
     Ok(target)

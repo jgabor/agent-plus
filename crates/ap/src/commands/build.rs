@@ -1325,7 +1325,10 @@ fn make_layers(
         // The layer's own error, or else what writing it into the store
         // gave, which ends the build at once.
         let written = match content {
-            Content::Add(add) => add.image().map(write),
+            Content::Add(add) => match errors.is_empty() {
+                true => stream(layers, level, |out| add.write(out)).map(|made| made.map(Some)),
+                false => add.write(&mut io::sink()).map(|()| Ok(None)),
+            },
             Content::Skills(skills) => skills.image().map(write),
             Content::Image(image) => Ok(write(image)),
             Content::Harness(locked, path) => {
@@ -3757,11 +3760,32 @@ pub fn harness_path(harness: Harness) -> String {
     ap::adapter::binary_path(harness)
 }
 
+/// Writes a layer into `layers` at `level` as `write` makes it. The store's
+/// error comes back inside the error that `write` has of its own.
+fn stream(
+    layers: &::store::Layers,
+    level: i8,
+    write: impl FnOnce(&mut dyn Write) -> io::Result<()>,
+) -> io::Result<io::Result<::store::WrittenLayer>> {
+    let mut writer = match layers.writer(level) {
+        Ok(writer) => writer,
+        Err(error) => return Ok(Err(error)),
+    };
+    let mut out = Noting {
+        out: &mut writer,
+        failed: None,
+    };
+    let written = write(&mut out);
+    if let Some(error) = out.failed {
+        return Ok(Err(error));
+    }
+    written.map(|()| writer.finish())
+}
+
 /// Writes the harness layer into `layers` at `level` as an uncompressed EROFS
-/// image, as it is made: each executable file [`ap::adapter::install`] names,
-/// from the download cache `cache`. Each file is hashed as it is read, and a
-/// digest that isn't the locked one is an error. The store's error comes back
-/// inside the layer's.
+/// image, as [`stream`] does: each executable file [`ap::adapter::install`]
+/// names, from the download cache `cache`. Each file is hashed as it is read,
+/// and a digest that isn't the locked one is an error.
 fn harness(
     locked: &Locked,
     cache: &Path,
@@ -3797,31 +3821,19 @@ fn harness(
         };
         insert(&mut root, &item.path, executable(size, content));
     }
-    let mut writer = match layers.writer(level) {
-        Ok(writer) => writer,
-        Err(error) => return Ok(Err(error)),
-    };
-    let mut out = Noting {
-        out: &mut writer,
-        failed: false,
-    };
-    match erofs::write(root, &mut out) {
-        Ok(()) => {}
-        Err(erofs::Error::Io(error)) if out.failed => return Ok(Err(error)),
-        Err(erofs::Error::Io(error)) => {
-            return Err(io::Error::new(error.kind(), format!("{shown}: {error}")));
+    stream(layers, level, |out| {
+        erofs::write(root, out).map_err(|error| {
+            let kind = match &error {
+                erofs::Error::Io(error) => error.kind(),
+                _ => io::ErrorKind::InvalidData,
+            };
+            io::Error::new(kind, format!("{shown}: {error}"))
+        })?;
+        for (sha256, path, hash) in streamed {
+            check_digest(sha256, &path, &hash)?;
         }
-        Err(error) => {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                format!("{shown}: {error}"),
-            ));
-        }
-    }
-    for (sha256, path, hash) in streamed {
-        check_digest(sha256, &path, &hash)?;
-    }
-    Ok(writer.finish())
+        Ok(())
+    })
 }
 
 /// An executable file of `size` bytes, which `content` reads.
@@ -3956,20 +3968,36 @@ impl Read for Hashing {
     }
 }
 
-/// A writer that notes whether a write to `out` failed, so that an error of
+/// A writer that keeps the error of a write to `out`, so that an error of
 /// the store isn't taken for one of what is written to it.
 struct Noting<'a> {
     out: &'a mut dyn Write,
-    failed: bool,
+    failed: Option<io::Error>,
+}
+
+impl Noting<'_> {
+    /// Keeps the error of `result`, and gives one of its kind in its place.
+    fn note<T>(&mut self, result: io::Result<T>) -> io::Result<T> {
+        result.map_err(|error| {
+            let kind = error.kind();
+            // What writes to this tries an interrupted write again.
+            if kind != io::ErrorKind::Interrupted {
+                self.failed = Some(error);
+            }
+            kind.into()
+        })
+    }
 }
 
 impl Write for Noting<'_> {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        self.out.write(buf).inspect_err(|_| self.failed = true)
+        let written = self.out.write(buf);
+        self.note(written)
     }
 
     fn flush(&mut self) -> io::Result<()> {
-        self.out.flush().inspect_err(|_| self.failed = true)
+        let flushed = self.out.flush();
+        self.note(flushed)
     }
 }
 

@@ -913,16 +913,6 @@ fn lint_starts_nothing_connects_nowhere_reads_no_secret_and_writes_nothing() {
     );
 }
 
-/// Writes `prefix` to `path`, then extends it to `len` bytes as a sparse file.
-#[cfg(target_os = "linux")]
-fn sparse(path: &std::path::Path, prefix: &[u8], len: u64) {
-    use std::io::Write;
-    fs::create_dir_all(path.parent().unwrap()).unwrap();
-    let mut file = fs::File::create(path).unwrap();
-    file.write_all(prefix).unwrap();
-    file.set_len(len).unwrap();
-}
-
 // spec(ap lint): | Any other file | A `not checked` warning |
 #[test]
 fn other_files_past_the_size_get_a_not_checked_warning() {
@@ -1032,16 +1022,17 @@ PLUGIN ./tools
 #[test]
 fn lint_stops_at_the_fixed_size_for_local_and_cached_sources() {
     let mem = 256 << 20;
-    let huge = 2 << 30;
+    // No layer holds a file this large, and `ap lint` makes no layer.
+    let huge = 4 << 30;
     let run = |scratch: &Scratch| {
         let mut command = scratch.command(&scratch.agent(), &["lint"]);
         common::repo::limit_memory(&mut command, mem);
         command.output().unwrap()
     };
 
-    // A 2 GiB sparse Agentfile stops at 1 MiB.
+    // A 4 GiB sparse Agentfile stops at 1 MiB.
     let scratch = Scratch::new("sparse-agentfile");
-    sparse(&scratch.agent().join("Agentfile"), b"AGENT claude\n", huge);
+    common::sparse(&scratch.agent().join("Agentfile"), b"AGENT claude\n", huge);
     assert_eq!(
         printed(&run(&scratch), 0),
         [
@@ -1049,7 +1040,7 @@ fn lint_stops_at_the_fixed_size_for_local_and_cached_sources() {
         ]
     );
 
-    // Local sources with 2 GiB sparse files (SYSTEM, PROMPT, SKILL.md,
+    // Local sources with 4 GiB sparse files (SYSTEM, PROMPT, SKILL.md,
     // .gitignore, .mcp.json, plugin.json, non-checked assets, and ADD) all
     // stay well within 256 MiB.
     let scratch = Scratch::new("sparse-local");
@@ -1086,25 +1077,25 @@ PLUGIN ./plugin-ok
         ),
     ]);
     let agent = scratch.agent();
-    sparse(&agent.join("Agentfile.lock"), b"# lock\n", huge);
-    sparse(&agent.join("big.md"), b"Be brief.\n", huge);
-    sparse(&agent.join("prompt.md"), b"Go.\n", huge);
-    sparse(&agent.join("added/huge.bin"), b"", huge);
-    sparse(
+    common::sparse(&agent.join("Agentfile.lock"), b"# lock\n", huge);
+    common::sparse(&agent.join("big.md"), b"Be brief.\n", huge);
+    common::sparse(&agent.join("prompt.md"), b"Go.\n", huge);
+    common::sparse(&agent.join("added/huge.bin"), b"", huge - 1);
+    common::sparse(
         &agent.join("skills/big/SKILL.md"),
         skill_md("big", "Big skill.\n").as_bytes(),
         huge,
     );
-    sparse(&agent.join("skills/good/assets/huge.bin"), b"", huge);
-    sparse(&agent.join("ignored/.gitignore"), b"*.tmp\n", huge);
-    sparse(&agent.join("mcp-big/.mcp.json"), b"{", huge);
-    sparse(&agent.join("mcp-ok/server.bin"), b"", huge);
-    sparse(
+    common::sparse(&agent.join("skills/good/assets/huge.bin"), b"", huge);
+    common::sparse(&agent.join("ignored/.gitignore"), b"*.tmp\n", huge);
+    common::sparse(&agent.join("mcp-big/.mcp.json"), b"{", huge);
+    common::sparse(&agent.join("mcp-ok/server.bin"), b"", huge);
+    common::sparse(
         &agent.join("plugin-big/.claude-plugin/plugin.json"),
         b"{",
         huge,
     );
-    sparse(&agent.join("plugin-ok/assets/huge.bin"), b"", huge);
+    common::sparse(&agent.join("plugin-ok/assets/huge.bin"), b"", huge);
 
     assert_eq!(
         printed(&run(&scratch), 0),
@@ -1131,14 +1122,14 @@ PLUGIN ./plugin-ok
     );
 
     // Sources in the download cache: a 300 MiB SKILL.md blob (far larger than
-    // the 256 MiB memory limit, yet below `source::MAX_OBJECT`), and a 2 GiB
+    // the 256 MiB memory limit, yet below `source::MAX_OBJECT`), and a 4 GiB
     // sparse pack index.
     let scratch = Scratch::new("sparse-cache");
     let big_url = "https://github.com/skillful/big";
     let work_big = scratch.root.join("work/big");
     fs::create_dir_all(&work_big).unwrap();
     common::repo::run(&work_big, &["init", "-q"]);
-    sparse(
+    common::sparse(
         &work_big.join("big/SKILL.md"),
         skill_md("big", "Big remote skill.\n").as_bytes(),
         300 << 20,

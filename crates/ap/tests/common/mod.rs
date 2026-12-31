@@ -424,6 +424,14 @@ pub fn stderr(output: &Output) -> String {
     String::from_utf8_lossy(&output.stderr).into_owned()
 }
 
+/// Writes `prefix` to `path`, then extends it to `len` bytes as a sparse file.
+pub fn sparse(path: &Path, prefix: &[u8], len: u64) {
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let mut file = fs::File::create(path).unwrap();
+    file.write_all(prefix).unwrap();
+    file.set_len(len).unwrap();
+}
+
 /// Creates a FIFO at `path`.
 pub fn mkfifo(path: &Path) {
     let name = CString::new(path.as_os_str().as_bytes()).unwrap();

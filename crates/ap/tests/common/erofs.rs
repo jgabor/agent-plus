@@ -3,6 +3,7 @@
 //! documentation.
 
 use std::collections::BTreeMap;
+use std::io;
 
 /// What the image holds at one path.
 #[derive(Debug, PartialEq, Eq)]
@@ -10,6 +11,19 @@ pub enum Entry {
     Dir(u16),
     File(u16, Vec<u8>),
     Symlink(Vec<u8>),
+}
+
+/// Writes a layer into memory.
+pub trait Image {
+    fn image(self) -> io::Result<Vec<u8>>;
+}
+
+impl Image for ap::add::Layer {
+    fn image(self) -> io::Result<Vec<u8>> {
+        let mut image = Vec::new();
+        self.write(&mut image)?;
+        Ok(image)
+    }
 }
 
 /// Every path in the image, the root as `/`, and the user and group id

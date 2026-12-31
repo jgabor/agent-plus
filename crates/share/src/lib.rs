@@ -331,8 +331,9 @@ pub fn job_control(how: i32) {
 /// lock on that file outlives its last answer. A server of `rw` shares
 /// refuses it. Before a share's mode, and before `file`, `rules` and the
 /// number of another inherited descriptor name the file that lists the
-/// share's `PERMISSIONS` rules, as [`Rule::list`] does. It serves requests from its standard input, a
-/// socket, until the VMM hangs up, and returns the status to exit with.
+/// share's `PERMISSIONS` rules, as [`Rule::list`] does. It serves requests
+/// from its standard input, a socket, until the VMM hangs up, and returns
+/// the status to exit with.
 pub fn main(args: &[OsString]) -> u8 {
     match run(args) {
         Ok(()) => 0,

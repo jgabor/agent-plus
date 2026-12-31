@@ -6160,25 +6160,28 @@ fn a_directory_of_yours_past_the_longest_path_doesn_t_stop_the_apply() {
     assert_eq!(repo::run(repository.share(), &tree), "README\nmain.rs");
 }
 
-/// From #3570: the agent changed `mine` 300 directories deep, and made a
-/// directory beside it. You changed `mine` too, so it stays pending. The rest
-/// lands, and leaves the pending changes, with a limit of 256 open files that
-/// `ap` can't raise.
-// spec(SHARE): After `ap apply`, the only changes still pending are files it couldn't apply, because they changed on your side too or a write failed, and `ap discard` removes them.
-#[test]
-fn a_file_stays_pending_deeper_than_the_limit_on_open_files() {
-    let scratch = Scratch::new("deep");
-    let deep = vec!["d"; 300].join("/");
+/// The agent changed `mine` in the directory `deep`, and wrote the file `new`
+/// beneath it. You changed `mine` too, so it stays pending. `ap apply` prints
+/// `skipped` after it, and leaves nothing else in the pending changes, with a
+/// limit of 256 open files that `ap` can't raise.
+fn only_mine_stays_pending(
+    scratch: &Scratch,
+    (run, pending): &(String, PathBuf),
+    deep: &str,
+    new: &str,
+    skipped: &str,
+) {
     let mine = format!("{deep}/mine");
     let yours = scratch.share.join(&mine);
     fs::create_dir_all(yours.parent().unwrap()).unwrap();
-    let (run, pending) = scratch.run("notes", 1);
-    change(&scratch.share, &pending, &mine, 0o644, b"the agent's\n");
-    dir(&pending, &format!("{deep}/made"), 0o755);
-    let new = format!("{deep}/made/new");
-    write(&pending, &new, 0o644, b"new\n");
+    change(&scratch.share, pending, &mine, 0o644, b"the agent's\n");
+    let beside = pending.join("tree").join(deep);
+    common::write_deep(&beside, new, b"new\n");
+    let made = new.split('/').next().unwrap();
+    record(pending, &format!("DIR \"{deep}/{made}\" 755"));
+    record(pending, &format!("FILE \"{deep}/{new}\" 644"));
     fs::write(&yours, "yours\n").unwrap();
-    let mut apply = scratch.command(&["apply", &run]);
+    let mut apply = scratch.command(&["apply", run]);
     repo::limit_files(&mut apply, 256);
 
     let output = apply.output().unwrap();
@@ -6189,10 +6192,45 @@ fn a_file_stays_pending_deeper_than_the_limit_on_open_files() {
     );
     assert_eq!(output.status.code(), Some(1));
     let why = "it changed on your side after the agent first changed it";
-    assert_eq!(stdout(&output), format!("skipped {mine}: {why}\n"));
+    assert_eq!(stdout(&output), format!("skipped {mine}: {why}\n{skipped}"));
     assert_eq!(scratch.read(&mine), "yours\n");
-    assert_eq!(scratch.read(&new), "new\n");
-    let left = fs::read_dir(pending.join("tree").join(&deep)).unwrap();
+    let left = fs::read_dir(beside).unwrap();
     let left: Vec<_> = left.map(|entry| entry.unwrap().file_name()).collect();
     assert_eq!(left, ["mine"]);
+}
+
+/// From #3570: `mine` is 300 directories deep, and the directory beside it
+/// lands.
+// spec(SHARE): After `ap apply`, the only changes still pending are files it couldn't apply, because they changed on your side too or a write failed, and `ap discard` removes them.
+#[test]
+fn a_file_stays_pending_deeper_than_the_limit_on_open_files() {
+    let scratch = Scratch::new("deep");
+    let run = scratch.run("notes", 1);
+    let deep = vec!["d"; 300].join("/");
+    only_mine_stays_pending(&scratch, &run, &deep, "made/new", "");
+    assert_eq!(scratch.read(&format!("{deep}/made/new")), "new\n");
+}
+
+/// From #4112: `mine` is in the longest directory where a file can stay
+/// pending, which leaves room for one name of 255 bytes. A directory with
+/// such a name is beside it, with 300 more beneath it. The file in the last
+/// one is at a path too long for your host.
+// spec(SHARE): After `ap apply`, the only changes still pending are files it couldn't apply, because they changed on your side too or a write failed, and `ap discard` removes them.
+#[test]
+fn a_file_stays_pending_beside_deep_directories_where_one_more_name_fits() {
+    let scratch = Scratch::new("long");
+    let run = scratch.run("notes", 1);
+    // A path has room for the tree's, with its `/`, then `deep`, `/`, the
+    // name, and a NUL. `ap` counts another `/` after the tree's.
+    let tree = run.1.join("tree").as_os_str().len() + 1;
+    let len = libc::PATH_MAX as usize - tree - 1 - 1 - 255 - 1;
+    let deep: String = (1..=len)
+        .map(|at| match at % 200 == 0 && at < len {
+            true => '/',
+            false => 'd',
+        })
+        .collect();
+    let new = format!("{}/{}/new", "n".repeat(255), vec!["d"; 300].join("/"));
+    let skipped = format!("skipped {deep}/{new}: its path is too long\n");
+    only_mine_stays_pending(&scratch, &run, &deep, &new, &skipped);
 }

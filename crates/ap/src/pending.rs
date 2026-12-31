@@ -2639,7 +2639,7 @@ fn prune_tree(tree: &Path, path: &[u8], keep: &BTreeSet<Vec<u8>>) -> io::Result<
             let holds = keep.range(branch::below(&child)).next().is_some();
             match holds && prune_tree(tree, &child, keep)? {
                 true => left = true,
-                false => store::remove_tree(at)?,
+                false => store::remove_tree_in(tree, &at)?,
             }
         } else if keep.contains(&child) {
             left = true;

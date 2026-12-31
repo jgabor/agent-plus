@@ -56,7 +56,7 @@
 
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, Write};
-use std::ops::Deref;
+use std::ops::{Deref, RangeFrom};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
@@ -738,6 +738,20 @@ fn port(text: &str) -> Option<u16> {
 /// [`io::ErrorKind`] isn't stable.
 const TOO_MANY_OPEN_FILES: i32 = 24;
 
+/// How long a path one call takes, with its NUL.
+const PATH_MAX: usize = if cfg!(target_os = "macos") {
+    1024
+} else {
+    4096
+};
+
+/// The longest that [`unused`] adds to a path.
+const UNUSED: usize = "/.flat-4294967295-18446744073709551615".len();
+
+/// The longest that [`flatten`] adds to a path: a name from [`unused`], and
+/// one of 255 bytes in it.
+const FLAT: usize = UNUSED + "/".len() + 255;
+
 /// Removes `dir` and everything beneath it, as [`fs::remove_dir_all`]
 /// does, following no symlink. That can't empty a directory you can't write
 /// to, and a run's copy of your `.git` keeps your modes. It also holds a
@@ -748,18 +762,54 @@ const TOO_MANY_OPEN_FILES: i32 = 24;
 /// these stops it, this makes the directories writable, puts them side by
 /// side, and tries again.
 pub fn remove_tree(dir: impl AsRef<Path>) -> io::Result<()> {
+    remove_tree_in(dir.as_ref(), dir.as_ref())
+}
+
+/// Removes `dir`, which is in `tree`, as [`remove_tree`] does, even where its
+/// path is nearly too long for one call. It can move `dir` to a directory
+/// above it in `tree` first, and leaves it there if it is killed.
+pub fn remove_tree_in(tree: &Path, dir: &Path) -> io::Result<()> {
     use io::ErrorKind::{DirectoryNotEmpty, PermissionDenied};
-    let dir = dir.as_ref();
     match fs::remove_dir_all(dir) {
         Err(error)
             if matches!(error.kind(), DirectoryNotEmpty | PermissionDenied)
                 || error.raw_os_error() == Some(TOO_MANY_OPEN_FILES) =>
         {
+            let moved = make_room(tree, dir);
+            let dir = moved.as_deref().unwrap_or(dir);
             flatten(dir)?;
             fs::remove_dir_all(dir)
         }
         removed => removed,
     }
+}
+
+/// Moves `dir`, whose path is too long for what [`flatten`] adds, to the
+/// nearest directory above it in `tree` whose path isn't, and returns where
+/// it is then, or `None` if it didn't move.
+fn make_room(tree: &Path, dir: &Path) -> Option<PathBuf> {
+    let fits = |path: &Path, more| path.as_os_str().len() + more < PATH_MAX;
+    if fits(dir, FLAT) {
+        return None;
+    }
+    let above = (dir.ancestors().skip(1))
+        .take_while(|above| above.starts_with(tree))
+        .find(|above| fits(above, UNUSED + FLAT))?;
+    // You can't move a directory that you can't write to.
+    if !make_writable(dir).ok()? {
+        return None;
+    }
+    let to = unused(above, &mut (0..));
+    fs::rename(dir, &to).ok()?;
+    Some(to)
+}
+
+/// A path in `dir` where nothing is, with the first of `names` that is free.
+fn unused(dir: &Path, names: &mut RangeFrom<u64>) -> PathBuf {
+    names
+        .map(|number| dir.join(format!(".flat-{}-{number}", std::process::id())))
+        .find(|to| fs::symlink_metadata(to).is_err())
+        .unwrap_or_default()
 }
 
 /// Moves each directory beneath `dir` into `dir` itself, under a name of its
@@ -772,14 +822,11 @@ fn flatten(dir: &Path) -> io::Result<()> {
     if !make_writable(dir)? {
         return Ok(());
     }
-    let mut left = directories(dir)?;
-    let mut names = 0_u64..;
+    let mut left = vec![dir.to_owned()];
+    let mut names = 0..;
     while let Some(parent) = left.pop() {
         for directory in directories(&parent)? {
-            let to = (names.by_ref())
-                .map(|number| dir.join(format!(".flat-{}-{number}", std::process::id())))
-                .find(|to| fs::symlink_metadata(to).is_err())
-                .unwrap_or_default();
+            let to = unused(dir, &mut names);
             match fs::rename(directory, &to) {
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {}
                 moved => {
@@ -882,6 +929,43 @@ mod tests {
             .filter_map(|dir| fs::read(dir.join("file")).ok());
         assert_eq!(files.collect::<Vec<_>>(), [b"deep"]);
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The directory's own path is the longest that has room where it is, one
+    /// byte longer, or the longest that one call takes. The names beneath it
+    /// have 255 bytes, and you can't write to one.
+    #[test]
+    fn remove_tree_in_finds_room_for_the_longest_names() {
+        // macOS reaches its temporary directory through a symlink, whose
+        // target would make the longest path too long.
+        let temp = std::env::temp_dir().canonicalize().unwrap();
+        let root = temp.join(format!("ap-room-{}", std::process::id()));
+        let _ = remove_tree(&root);
+        for len in [PATH_MAX - 1 - FLAT, PATH_MAX - FLAT, PATH_MAX - 1] {
+            let mut above = root.join("tree");
+            while above.as_os_str().len() + "/d/ddd".len() < len {
+                above.push("d");
+            }
+            let dir = above.join("d".repeat(len - above.as_os_str().len() - 1));
+            assert_eq!(dir.as_os_str().len(), len);
+            fs::create_dir_all(&above).unwrap();
+            let names = ["a", "b", "c"].map(|name| name.repeat(255));
+            let made = root.join("made");
+            fs::create_dir_all(made.join(names.join("/"))).unwrap();
+            let read_only = made.join(&names[0]).join(&names[1]);
+            fs::set_permissions(read_only, fs::Permissions::from_mode(0o500)).unwrap();
+            fs::rename(made, &dir).unwrap();
+
+            // It never leaves its tree.
+            assert_eq!(make_room(&dir, &dir), None);
+            remove_tree_in(&root.join("tree"), &dir).unwrap();
+
+            // Nothing else is left, in any directory above it.
+            for above in dir.ancestors().skip(1).take_while(|above| *above != root) {
+                fs::remove_dir(above).unwrap();
+            }
+        }
+        fs::remove_dir(&root).unwrap();
     }
 
     #[test]

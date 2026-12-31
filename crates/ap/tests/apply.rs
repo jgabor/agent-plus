@@ -41,7 +41,7 @@ impl Scratch {
             .join("apply")
             .join(name);
         writable(&root);
-        let _ = fs::remove_dir_all(&root);
+        let _ = store::remove_tree(&root);
         let home = root.join("home");
         let share = root.join(share);
         fs::create_dir_all(&home).unwrap();
@@ -6158,4 +6158,41 @@ fn a_directory_of_yours_past_the_longest_path_doesn_t_stop_the_apply() {
     });
     let tree = ["ls-tree", "-r", "--name-only", &repository.branch()];
     assert_eq!(repo::run(repository.share(), &tree), "README\nmain.rs");
+}
+
+/// From #3570: the agent changed `mine` 300 directories deep, and made a
+/// directory beside it. You changed `mine` too, so it stays pending. The rest
+/// lands, and leaves the pending changes, with a limit of 256 open files that
+/// `ap` can't raise.
+// spec(SHARE): After `ap apply`, the only changes still pending are files it couldn't apply, because they changed on your side too or a write failed, and `ap discard` removes them.
+#[test]
+fn a_file_stays_pending_deeper_than_the_limit_on_open_files() {
+    let scratch = Scratch::new("deep");
+    let deep = vec!["d"; 300].join("/");
+    let mine = format!("{deep}/mine");
+    let yours = scratch.share.join(&mine);
+    fs::create_dir_all(yours.parent().unwrap()).unwrap();
+    let (run, pending) = scratch.run("notes", 1);
+    change(&scratch.share, &pending, &mine, 0o644, b"the agent's\n");
+    dir(&pending, &format!("{deep}/made"), 0o755);
+    let new = format!("{deep}/made/new");
+    write(&pending, &new, 0o644, b"new\n");
+    fs::write(&yours, "yours\n").unwrap();
+    let mut apply = scratch.command(&["apply", &run]);
+    repo::limit_files(&mut apply, 256);
+
+    let output = apply.output().unwrap();
+
+    assert_eq!(
+        stderr(&output),
+        format!("ap: 1 file stays pending in run {run}, which `ap diff {run}` shows\n")
+    );
+    assert_eq!(output.status.code(), Some(1));
+    let why = "it changed on your side after the agent first changed it";
+    assert_eq!(stdout(&output), format!("skipped {mine}: {why}\n"));
+    assert_eq!(scratch.read(&mine), "yours\n");
+    assert_eq!(scratch.read(&new), "new\n");
+    let left = fs::read_dir(pending.join("tree").join(&deep)).unwrap();
+    let left: Vec<_> = left.map(|entry| entry.unwrap().file_name()).collect();
+    assert_eq!(left, ["mine"]);
 }

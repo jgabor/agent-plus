@@ -967,6 +967,39 @@ fn a_path_forgotten_while_no_server_serves_is_gone_for_the_next_one() {
     assert_eq!(fs::read(&records).unwrap(), text);
 }
 
+/// Not a check of its own: the next test runs it, with a limit of 256 open
+/// files.
+#[test]
+#[ignore = "another test runs this one"]
+fn forget_nested() {
+    let dir = std::env::var_os(CHANGED).expect(CHANGED);
+    share::records::forget(Path::new(&dir), &[b"login"]).unwrap();
+}
+
+// From #3570: an agent can nest directories at the path of a login file
+// deeper than the limit on open files, and each run forgets that path.
+#[test]
+fn forget_removes_directories_nested_deeper_than_the_limit_on_open_files() {
+    let dir = state("forget-nested");
+    let nested = vec!["d"; 300].join("/");
+    fs::create_dir_all(dir.join("tree/login").join(nested)).unwrap();
+    fs::write(dir.join("records"), "DIR \"login\" 755\n").unwrap();
+
+    let output = Command::new("sh")
+        .args(["-c", "ulimit -n 256 && exec \"$0\" \"$@\""])
+        .arg(std::env::current_exe().unwrap())
+        .args(["--exact", "--ignored", "--nocapture", "forget_nested"])
+        .env(CHANGED, &*dir)
+        .output()
+        .unwrap();
+
+    let said = [output.stdout, output.stderr].concat();
+    let said = String::from_utf8_lossy(&said);
+    assert!(output.status.success(), "{said}");
+    assert!(said.contains("1 passed"), "{said}");
+    assert!(!dir.join("tree/login").exists());
+}
+
 // `forget` drops the records of a move that a stopped server never made,
 // so the `DELETE` it adds after them doesn't make them count.
 #[test]
@@ -1037,7 +1070,7 @@ fn records_added_while_no_server_serves_all_count_or_none_do() {
     }
 }
 
-/// The directory of the state that a test which [`traced`] runs changes.
+/// The directory of the state that a test which another runs changes.
 const CHANGED: &str = "STATE_TEST_CHANGED";
 
 /// Runs the ignored test `name` under `strace`, for the state in `dir`, with

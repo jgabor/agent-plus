@@ -2623,16 +2623,19 @@ fn line(out: &mut Vec<u8>, what: &str, path: &[u8], why: &str) {
 
 /// Removes every file in the tree at or beneath `path` but those in `keep`,
 /// and every directory left empty, and returns whether anything is left. A
-/// directory that holds none of those goes whole, however deep it is.
+/// directory that holds none of those goes whole, however deep it is. It
+/// closes a directory before it goes into one beneath it, because those above
+/// a file in `keep` can be more than the limit on open files.
 fn prune_tree(tree: &Path, path: &[u8], keep: &BTreeSet<Vec<u8>>) -> io::Result<bool> {
     let mut left = false;
-    for entry in fs::read_dir(tree.join(bytes_path(path)))? {
-        let entry = entry?;
-        let name = entry.file_name();
+    let entries: Vec<_> = fs::read_dir(tree.join(bytes_path(path)))?
+        .map(|entry| entry.and_then(|entry| Ok((entry.file_name(), entry.file_type()?))))
+        .collect::<io::Result<_>>()?;
+    for (name, kind) in entries {
         let mut child = path.to_vec();
         join(&mut child, name.as_bytes());
         let at = tree.join(bytes_path(&child));
-        if entry.file_type()?.is_dir() {
+        if kind.is_dir() {
             let holds = keep.range(branch::below(&child)).next().is_some();
             match holds && prune_tree(tree, &child, keep)? {
                 true => left = true,

@@ -1129,6 +1129,7 @@ fn a_project_plugin_s_server_starts_as_antigravity_starts_it() {
         "data": {"command": "x", "cwd": "${PLUGIN_DATA}"},
         "web": {"serverUrl": "https://a.example/${PLUGIN_ROOT}"}, "": {"command": "x"},
         "null": {"command": "x", "cwd": null, "env": null},
+        "was": {"command": "x", "command": null, "serverUrl": "https://a.example"},
         "odd": {"command": "x", "args": "a", "cwd": 5, "env": "A=1"}}}"#;
     let servers = plugin_servers(config, Format::Antigravity);
     let expected = [
@@ -1140,6 +1141,7 @@ fn a_project_plugin_s_server_starts_as_antigravity_starts_it() {
         ("my_kit_web", r#"{"serverUrl":"https://a.example/${PLUGIN_ROOT}"}"#),
         ("my_kit_", r#"{"command":"x","cwd":"/p/k","env":{"PLUGIN_ROOT":"/p/k"}}"#),
         ("my_kit_null", r#"{"command":"x","cwd":"/p/k","env":{"PLUGIN_ROOT":"/p/k"}}"#),
+        ("my_kit_was", r#"{"serverUrl":"https://a.example"}"#),
         // Antigravity doesn't start `odd`.
     ]
     .map(|(name, server)| (name.to_owned(), server.to_owned()));
@@ -1310,7 +1312,12 @@ fn a_file_with_comments_reads_as_antigravity_reads_it() {
             "{manifest}"
         );
     }
-    // The project's servers go beside those of such a file.
+    // The project's servers go beside those of such a file, and into one whose
+    // own a `null` clears.
+    let cleared = br#"{"mcpServers": {"notes": {}}, "mcpServers": null}"#;
+    let jot = vec![("jot".to_owned(), Value::Object(Vec::new()))];
+    let with = session::with_servers(cleared, jot).unwrap();
+    assert_eq!(session::server_names(&with, None), ["jot"]);
     let config = b"{\"MCPSERVERS\": {\"notes\": {},}, // a\n}";
     let with =
         session::with_servers(config, vec![("jot".to_owned(), Value::Object(Vec::new()))]).unwrap();
@@ -1444,7 +1451,7 @@ fn a_repeated_key_and_one_in_another_case_count_as_antigravity_counts_them() {
     }
 }
 
-// spec(MCP under Antigravity): In an Antigravity session, `ap` lists no server of an `mcp_config.json` with a value of the wrong type in a key that Antigravity reads, such as a `command` that is a number, because Antigravity doesn't start it.
+// spec(MCP under Antigravity): In an Antigravity session, `ap` lists no server of an `mcp_config.json` whose `command`, `args`, `env`, `cwd`, `url`, `serverUrl`, `headers`, `disabled`, `enabledTools`, `disabledTools`, or `timeoutSeconds` has a value of the wrong type, because Antigravity doesn't start it.
 #[test]
 fn a_server_with_a_value_of_the_wrong_type_is_not_listed() {
     // Whether Antigravity 1.5.30 started a server with each of these beside its
@@ -1466,6 +1473,10 @@ fn a_server_with_a_value_of_the_wrong_type_is_not_listed() {
         (r#""disabledTools": 5"#, false),
         (r#""disabledTools": [5]"#, false),
         (r#""disabledTools": [null]"#, true),
+        (r#""timeoutSeconds": "5""#, false),
+        (r#""timeoutSeconds": 1.5"#, false),
+        (r#""timeoutSeconds": 9223372036854775808"#, false),
+        (r#""timeoutSeconds": -5"#, true),
         // It reads none of these.
         (r#""type": {}"#, true),
         (r#""httpUrl": {}"#, true),

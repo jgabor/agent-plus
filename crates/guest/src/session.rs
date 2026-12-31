@@ -118,6 +118,7 @@ fn servers_in(config: &[u8], plugin: Option<&str>, format: Format) -> Vec<(Strin
             "disabled",
             "enabledTools",
             "disabledTools",
+            "timeoutSeconds",
         ],
     };
     (listed.and_then(Value::as_object).into_iter().flatten())
@@ -213,8 +214,9 @@ fn strict(text: &[u8]) -> Vec<u8> {
 /// `members`, those of an object in a file of `format`, with each of `keys`
 /// that is there in any case once, as Antigravity 1.5.30 reads it: the last
 /// value, or the members of all, if they are objects. Of two members of such an
-/// object with the same name, it reads the last. `None`, if any value of `keys`
-/// has the wrong type, because it then reads nothing from the object.
+/// object with the same name, it reads the last, and a `null` is no value.
+/// `None`, if any value of `keys` has the wrong type, because it then reads
+/// nothing from the object.
 fn merged(
     members: Vec<(String, Value)>,
     keys: &[&str],
@@ -238,7 +240,7 @@ fn merged(
         }
     }
     let known = keys.iter().zip(values).filter_map(|(key, value)| {
-        let mut value = value?;
+        let mut value = value.filter(|value| *value != Value::Null)?;
         if let Value::Object(members) = &mut value {
             let mut seen = BTreeSet::new();
             members.reverse();
@@ -262,6 +264,7 @@ fn has_type_of(key: &str, value: &Value) -> bool {
         ("env" | "headers", Value::Object(members)) => {
             members.iter().all(|(_, value)| is_text(value))
         }
+        ("timeoutSeconds", Value::Number(number)) => number.parse::<i64>().is_ok(),
         ("type" | "command" | "cwd" | "url" | "serverUrl" | "$schema", value) => is_text(value),
         _ => false,
     }
@@ -283,7 +286,7 @@ pub fn plugin_server(plugin: &str, name: &str) -> String {
 /// plugin's directory, and sets `PLUGIN_ROOT` to it.
 /// In `args`, `env`, and `cwd`, it expands `${PLUGIN_ROOT}`, and
 /// `${PLUGIN_DATA}` to nothing, because only a plugin of the user's has a
-/// data directory. It expands nothing else, and a `null` is no value.
+/// data directory. It expands nothing else.
 pub fn project_plugin_servers(
     config: &[u8],
     format: Format,
@@ -313,7 +316,6 @@ pub fn project_plugin_servers(
         let mut env = Value::Object(Vec::new());
         for (key, value) in mem::take(members) {
             match (key.as_str(), value) {
-                ("cwd" | "env", Value::Null) => {}
                 ("cwd", value) => {
                     cwd = match expand(value) {
                         Value::String(below) => {
@@ -348,7 +350,7 @@ pub fn project_plugin_servers(
 /// `server`, from the `mcp.json` of the plugin at `directory`, as an
 /// `mcp_config.json` has it, or `None`, if Antigravity 1.5.30 doesn't start
 /// it. Antigravity reads only the keys here, so a `disabled` counts for
-/// nothing. A `null` is no value.
+/// nothing.
 fn from_mcp_json(server: &Value, directory: &str) -> Option<Value> {
     let text = |key| (server.get(key).and_then(Value::as_str)).filter(|text| !text.is_empty());
     let (key, value, others): (_, _, &[&str]) = match text("type")? {
@@ -365,8 +367,8 @@ fn from_mcp_json(server: &Value, directory: &str) -> Option<Value> {
     };
     let mut members = vec![(key.to_owned(), Value::String(value))];
     for &key in others {
-        let value = server.get(key).filter(|value| **value != Value::Null);
-        members.extend(value.map(|value| (key.to_owned(), value.clone())));
+        let value = server.get(key).cloned();
+        members.extend(value.map(|value| (key.to_owned(), value)));
     }
     Some(Value::Object(members))
 }
@@ -437,13 +439,9 @@ pub fn url_order(path: &[u8]) -> Vec<(u8, u8)> {
 
 /// Whether Antigravity 1.5.30 offers the model the tools of `server`, a value
 /// that [`named_servers`] gives. It starts one whose `disabled` is true, as
-/// `agy mcp disable` sets it, but offers none of its tools. A `null` is no
-/// value.
+/// `agy mcp disable` sets it, but offers none of its tools.
 pub fn server_offered(server: &Value) -> bool {
-    matches!(
-        server.get("disabled"),
-        None | Some(Value::Null | Value::Bool(false))
-    )
+    server.get("disabled") != Some(&Value::Bool(true))
 }
 
 /// `config`, the contents of an `mcp_config.json`, with `servers` after its
@@ -455,8 +453,7 @@ pub fn with_servers(config: &[u8], servers: Vec<(String, Value)>) -> Option<Vec<
     };
     match members.iter_mut().find(|(key, _)| key == "mcpServers") {
         Some((_, Value::Object(own))) => own.extend(servers),
-        Some(_) => return None,
-        None => members.push(("mcpServers".to_owned(), Value::Object(servers))),
+        _ => members.push(("mcpServers".to_owned(), Value::Object(servers))),
     }
     Some(json::text(&Value::Object(members), json::Layout::Indented).into_bytes())
 }

@@ -5906,9 +5906,10 @@ The only channel for `antigravity` is `latest`.
   `Command`, and of a server or a key given twice, the last counts. Where both
   values of the key are objects, such as two of `mcpServers` or `env`, the
   members of both count.
-- In an Antigravity session, `ap` lists no server of an `mcp_config.json` with a
-  value of the wrong type in a key that Antigravity reads, such as a `command`
-  that is a number, because Antigravity doesn't start it.
+- In an Antigravity session, `ap` lists no server of an `mcp_config.json` whose
+  `command`, `args`, `env`, `cwd`, `url`, `serverUrl`, `headers`, `disabled`,
+  `enabledTools`, `disabledTools`, or `timeoutSeconds` has a value of the wrong
+  type, because Antigravity doesn't start it.
 - In an Antigravity session, `ap` reads no more than 64 KiB of each of the
   project's files, and lists none of the project's servers if they would make
   `mcp_config.json` larger than that, so the first prompt may not see them.

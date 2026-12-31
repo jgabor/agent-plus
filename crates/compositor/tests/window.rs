@@ -274,8 +274,7 @@ impl Opened {
     /// yet, and asks for a grab when `grabs`. Returns once the compositor
     /// has handled its first commit.
     fn positioned(&mut self, parent: &XdgSurface, placed: &XdgPositioner, grabs: bool) -> Popup {
-        let surface = self.wl_compositor.create_surface(&self.handle, ());
-        let xdg_surface = (self.wm_base).get_xdg_surface(&surface, &self.handle, ());
+        let (surface, xdg_surface) = self.unassigned();
         let popup = xdg_surface.get_popup(Some(parent), placed, &self.handle, ());
         if grabs {
             popup.grab(&self.seat, self.client.pressed);
@@ -287,6 +286,19 @@ impl Opened {
             xdg_surface,
             popup,
         }
+    }
+
+    /// Makes a surface that is no window or popup yet.
+    fn unassigned(&self) -> (WlSurface, XdgSurface) {
+        let surface = self.wl_compositor.create_surface(&self.handle, ());
+        let xdg_surface = (self.wm_base).get_xdg_surface(&surface, &self.handle, ());
+        (surface, xdg_surface)
+    }
+
+    /// Makes `popup` a popup of `parent`, and waits for nothing.
+    fn popup_of(&self, popup: &XdgSurface, parent: &XdgSurface) {
+        let placed = positioner(self, 10, 10, 50, 40);
+        popup.get_popup(Some(parent), &placed, &self.handle, ());
     }
 
     /// Shows `buffer` in `popup`, which the compositor just configured.
@@ -387,6 +399,8 @@ fn asking(
     request: ToCompositor,
 ) -> JoinHandle<(Result<Carried, String>, Duration)> {
     let (mut init, theirs) = UnixStream::pair().unwrap();
+    // A guard against a hang, far past the longest wait for an answer.
+    init.set_read_timeout(Some(HANG)).unwrap();
     compositor.answer_init(theirs);
     thread::spawn(move || {
         let start = Instant::now();
@@ -1992,6 +2006,56 @@ fn the_compositor_serves_on_when_its_first_pool_goes_away_and_no_thread_can_star
     second.show(&compositor.directory.link.join("second"), 4, 4, 0);
     assert_eq!(titles(&compositor), ["second"]);
     setrlimit(Resource::Nproc, limit).unwrap();
+    compositor.stop();
+}
+
+/// Smithay follows a popup's parents to its window, however far they lead.
+#[test]
+fn the_compositor_serves_on_when_a_popup_is_its_own_parent() {
+    let compositor = Compositor::start("compositor-own-parent");
+    let directory = &compositor.directory.link;
+    let mut window = Opened::new(&compositor, "window", None);
+    window.show(&directory.join("window"), 100, 80, 0);
+
+    // The first popup is its own parent. The next two are each other's. The
+    // last is a menu that opens again as the popup of its own submenu.
+    type Tangle = fn(&mut Opened, &Path) -> WlSurface;
+    let tangles: [(&str, Tangle); 3] = [
+        ("own", |app, _| {
+            let (surface, xdg_surface) = app.unassigned();
+            app.popup_of(&xdg_surface, &xdg_surface);
+            surface
+        }),
+        ("each other's", |app, _| {
+            let (surface, first) = app.unassigned();
+            let (_, second) = app.unassigned();
+            app.popup_of(&second, &first);
+            app.popup_of(&first, &second);
+            surface
+        }),
+        ("submenu's", |app, pool| {
+            let menu = app.menu(&app.xdg_surface.clone(), (10, 10), pool);
+            let submenu = app.menu(&menu.xdg_surface, (10, 10), pool);
+            app.popup_of(&menu.xdg_surface, &submenu.xdg_surface);
+            menu.surface
+        }),
+    ];
+    for (name, tangle) in tangles {
+        let mut app = Opened::new(&compositor, "app", None);
+        app.show(&directory.join(name), 100, 80, 0);
+        let surface = tangle(&mut app, &directory.join("menu"));
+        app.queue.flush().unwrap();
+        let open = windows(&compositor);
+        let open: Vec<_> = open.iter().map(|window| &window.title).collect();
+        assert_eq!(open, ["window", "app"], "{name}");
+        // Such a popup has no parent, so its app can't show it, and loses
+        // its connection, as Wayland has it.
+        surface.commit();
+        let lost = app.queue.roundtrip(&mut app.client);
+        assert!(lost.is_err(), "{name}");
+        assert_eq!(titles(&compositor), ["window"], "{name}");
+    }
+    window.redraw(100, 80);
     compositor.stop();
 }
 

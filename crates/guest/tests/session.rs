@@ -1260,7 +1260,10 @@ fn a_file_with_comments_reads_as_antigravity_reads_it() {
             r#"{"mcpServers": {@}, "a": [1,], "b": [/**/], "c": 1/**/}"#,
             true,
         ),
-        (r#"{"mcpServers": {@}, "a": "\"// , ]"}"#, true),
+        (
+            r#"{"a": "\"/*", "mcpServers": {@}, "b": "// , ] */"}"#,
+            true,
+        ),
         ("{\"mcpServers\": {@}}// a", false),
         ("{\"mcpServers\": {@}}// a\r", false),
         ("{// a\r\"mcpServers\": {@}}", false),

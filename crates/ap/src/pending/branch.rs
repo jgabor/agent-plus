@@ -874,7 +874,7 @@ impl Share<'_> {
         let records = self.read()?;
         self.remove_temps().map_err(refused)?;
         let host = Host::new(root)?;
-        let ignore = Gitignore::load(root, records.touched())?;
+        let ignore = records.gitignore(root)?;
         // After a power loss, the next `ap apply` makes the branch from the
         // agent's files again, so they are on disk before the branch is.
         self.sync_copies(&records, &ignore)?;

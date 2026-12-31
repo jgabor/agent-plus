@@ -1516,6 +1516,61 @@ fn git_ignored_files_are_counted_and_not_applied() {
     assert!(!scratch.store().join("pending").join(&run).exists());
 }
 
+/// From #3251: another user can leave a `.gitignore` that you can't read.
+/// Nothing says which files it names, so a run that removed its directory
+/// lands nothing and stays pending, and a run that didn't touch it lands.
+// spec(SHARE): If you can't read a `.gitignore` file that is in no ignored directory, `ap diff` and `ap apply` fail and name it, and that share's changes stay pending, when the agent changed anything in its directory, at any depth and outside the share's own `.git`, or removed or replaced that directory or one above it.
+// spec(SHARE): Otherwise, both go on without it, and neither mentions it.
+#[test]
+fn a_gitignore_you_can_t_read_stops_only_an_apply_of_what_is_beneath_it() {
+    let scratch = Scratch::new("unreadable-gitignore");
+    let share = &scratch.share;
+    fs::create_dir(share.join("cache")).unwrap();
+    for (path, data) in [
+        ("cache/.gitignore", "*\n"),
+        ("cache/notes.txt", "notes\n"),
+        ("main.rs", "one\n"),
+    ] {
+        fs::write(share.join(path), data).unwrap();
+    }
+    fs::set_permissions(
+        share.join("cache/.gitignore"),
+        fs::Permissions::from_mode(0o000),
+    )
+    .unwrap();
+    let (run, pending) = scratch.run("notes", 1);
+    change(share, &pending, "main.rs", 0o644, b"two\n");
+
+    let output = scratch.ap(&["apply", &run]);
+
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!((stdout(&output), stderr(&output)), Default::default());
+    assert_eq!(scratch.read("main.rs"), "two\n");
+    assert!(!pending.exists());
+
+    let (run, pending) = scratch.run("notes", 2);
+    change(share, &pending, "main.rs", 0o644, b"three\n");
+    // The agent empties a directory before it removes it.
+    for path in ["cache/.gitignore", "cache/notes.txt", "cache"] {
+        delete(share, &pending, path);
+    }
+
+    let output = scratch.ap(&["apply", &run]);
+
+    assert_eq!(output.status.code(), Some(1), "{}", stdout(&output));
+    assert_eq!(stdout(&output), "");
+    assert_eq!(
+        stderr(&output),
+        format!(
+            "ap: run {run}: {}: can't read cache/.gitignore, which may name files the agent changed: Permission denied (os error 13)\n",
+            share.display()
+        )
+    );
+    assert_eq!(scratch.read("main.rs"), "two\n");
+    assert_eq!(scratch.names("cache"), [".gitignore", "notes.txt"]);
+    assert!(scratch.runs().has_pending(&run).unwrap());
+}
+
 /// A file and a symlink the agent wrote in place of your directories that
 /// hold a git-ignored file, at any depth, are skipped, and each directory
 /// stays with its git-ignored files, as if the agent had deleted it. A file
@@ -5120,6 +5175,45 @@ fn a_directory_you_can_t_search_lands_as_committed() {
         repo::history(repository.share(), &repository.branch()),
         repo::history(&repository.guest, "HEAD")
     );
+}
+
+/// The agent removed `cache` while it was empty, and you put a `.gitignore`
+/// there since that you can't read. It may name the file of your `HEAD` that
+/// the import would delete, so no branch lands.
+// spec(SHARE): If you can't read a `.gitignore` file that is in no ignored directory, `ap diff` and `ap apply` fail and name it, and that share's changes stay pending, when the agent changed anything in its directory, at any depth and outside the share's own `.git`, or removed or replaced that directory or one above it.
+#[test]
+fn a_gitignore_you_can_t_read_beneath_a_removed_directory_stops_the_import() {
+    let before = |share: &Path| {
+        repo::commit(share, "cache/ignored.txt", "ignored\n", "ignored");
+        fs::remove_file(share.join("cache/ignored.txt")).unwrap();
+    };
+    let setup = Setup {
+        before: Some(&before),
+        ..Setup::default()
+    };
+    let repository = Repository::with("unreadable-gitignore-import", true, setup);
+    let share = repository.share();
+    delete(share, &repository.pending, "cache");
+    let file = share.join("cache/.gitignore");
+    fs::write(&file, "*\n").unwrap();
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o000)).unwrap();
+    let refs = repo::run(share, &["for-each-ref"]);
+    let records = repository.records();
+
+    let output = repository.apply();
+
+    assert_eq!(output.status.code(), Some(1), "{}", stdout(&output));
+    assert_eq!(stdout(&output), "");
+    assert_eq!(
+        stderr(&output),
+        format!(
+            "ap: run {}: {}: can't read cache/.gitignore, which may name files the agent changed: Permission denied (os error 13)\n",
+            repository.run,
+            share.display()
+        )
+    );
+    assert_eq!(repo::run(share, &["for-each-ref"]), refs);
+    assert_eq!(repository.records(), records);
 }
 
 /// A directory the agent deleted, which held only git-ignored files in its

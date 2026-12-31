@@ -1242,7 +1242,7 @@ is a failure, and 2 is bad usage or an environment error.
 | `cargo xtask gaps` | Names the first milestone on the roadmap with a step that doesn't pass. Then lists failing steps in journey order, each with its milestone, then missed budgets, then unproven promises in SPEC order |
 | `cargo xtask journey [<step>]` | Runs the journey against a release build. Given a step, it runs only that step and the steps it needs, and exits 1 unless that step passes |
 | `cargo xtask bench` | Takes the measuring slot, and compares with the base |
-| `cargo xtask dist [<tag>]` | Builds the [release archive](#release-archive) and its installer, and prints the archive's SHA-256 and its path. Exits 1 when a crate in `ap` has no license text, or when the tag isn't one of `ap`'s version |
+| `cargo xtask dist [<tag> [<sha256 file>]]` | Builds the [release archive](#release-archive) and its installer, which has the other host's digest too when it gets that host's `.sha256` file. Prints the archive's SHA-256 and its path. Exits 1 when a crate in `ap` has no license text, when the tag isn't one of `ap`'s version, or when the file isn't the other archive's |
 | `cargo xtask notices [<directory> <package> [<cargo argument>...]]` | Prints the [`NOTICES`](#release-archive) of the compositor that this machine's architecture has, for its OS layer, or of a package of the workspace in another directory, built with those arguments, such as `--features`. Exits 1 when a crate in it has no license text |
 | `cargo xtask next [--exclude <issue>...]` | Prints claimable issues as JSON, without the excluded ones. Falls back to REST when GraphQL quota is exhausted |
 | `cargo xtask workers [<count> --until <time>]` | Prints the number of [worker slots](#isolation-and-limits) in force on this machine as JSON, and until when, or null for the usual number. Given a count and a time to come, such as `2026-11-09T14:00Z`, it sets the number until then first |
@@ -1383,15 +1383,35 @@ Another toolchain, another system linker, another `gzip`, or another
 The [`install.sh`](install.sh) in the repository installs nothing, because its
 `tag`, `version`, and digests are empty. `dist` writes them into the
 release's copy: the tag it was given, or `v` and the version without one, and
-the digest of the archive it built (`linux=` on Linux, `macos=` on macOS),
-leaving the other host's digest empty. The copy downloads the archive from the
-GitHub release with that tag. When the digest is right, it puts `ap` in
+the digest of the archive it built (`linux=` on Linux, `macos=` on macOS). The
+other host's digest stays empty, unless `dist` also gets the `.sha256` file that
+it wrote on that host. The copy downloads the archive from the GitHub release
+with that tag. When the digest is right, it puts `ap` in
 `~/.local/bin`, over one that is there. It edits no startup file of your shell.
 When that directory isn't on your `PATH`, it prints the line to add. On any
 failure, it exits with an error, and leaves the `ap` that was there. It runs in
 any POSIX `sh`, and needs only `curl` and `tar` beyond what both hosts have. To
 install from another server, such as a local one in a test, change the one URL
 in the script.
+
+`release.yml` in `.github/workflows/` makes a release from a tag that starts
+with `v`, which only the owner pushes. It has three jobs, one after another:
+
+1. On `ubuntu-26.04`, `cargo xtask dist <tag>` builds the Linux archive.
+2. On `macos-26`, which is arm64, `dist` builds the macOS archive. It gets the
+   Linux `.sha256` file too, so its `install.sh` is the one for both hosts. A
+   hosted Mac can build and sign `ap`, but it can't boot a guest.
+3. The last job makes a release that holds both archives, their `.sha256` files,
+   and that `install.sh`. A candidate's tag gets a prerelease, which
+   `releases/latest` never leads to. The version's own tag gets a draft with no
+   notes, which the owner publishes.
+
+A job that fails stops the ones after it, so a tag of another version makes no
+release. The first two jobs have a token that can only read, and use no cache.
+Only the last job's token can write, and that job runs no code from the
+repository. Each action is pinned to a commit. No test reads the workflow, so a
+change to it is tried on a temporary branch, with that branch as the trigger, a
+tag written into it, and a last job whose token can only read.
 
 A guest artifact and an exported agent hold code that the archive doesn't.
 Each copy has to carry this for what it holds. A program that links other code
@@ -2501,10 +2521,11 @@ other step, and OpenCode's tests take about as long as the rest of `t2`:
 
 Together they run each step of the gate once, and each test of `t2` once.
 
-Every job in `.github/workflows/` runs on `ubuntu-26.04`, which it names, and
-not on `ubuntu-latest`, which GitHub moves to a new release without notice. So
-a check there changes only when a PR here changes it. Moving to a newer image
-is a PR of its own.
+Every job in `.github/workflows/` runs on `ubuntu-26.04`, but for the one that
+[builds on macOS](#release-archive). Each names its image, and not
+`ubuntu-latest`, which GitHub moves to a new release without notice. So a check
+there changes only when a PR here changes it. Moving to a newer image is a PR of
+its own.
 
 - Each job that runs the gate has a token that can only read. None posts an
   `xtask/gate` status, and none merges or labels anything.

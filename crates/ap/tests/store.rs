@@ -4,7 +4,7 @@ mod common;
 
 use std::ffi::OsStr;
 use std::fs;
-use std::io::{self, Write};
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::thread;
@@ -200,6 +200,37 @@ fn one_redirect_is_followed_with_its_query() {
         *server.paths.lock().unwrap(),
         ["/release", "/asset?sig=abc"]
     );
+}
+
+// GitHub's API answers 403 to a request with no `User-Agent`.
+#[test]
+fn each_download_request_names_ap_and_its_version() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let origin = format!(
+        "https://localhost:{}",
+        listener.local_addr().unwrap().port()
+    );
+    let replies = [redirect(&format!("{origin}/asset")), ok(BODY)];
+    let server = thread::spawn(move || {
+        replies.map(|reply| {
+            let (stream, _) = listener.accept().unwrap();
+            let connection = ServerConnection::new(tls_config()).unwrap();
+            let mut tls = BufReader::new(StreamOwned::new(connection, stream));
+            let head: Vec<String> = (tls.by_ref().lines())
+                .map(Result::unwrap)
+                .take_while(|line| !line.is_empty())
+                .collect();
+            tls.get_mut().write_all(&reply).unwrap();
+            head
+        })
+    });
+
+    let text = fetch::text(&trusting_client(), &format!("{origin}/release"), 100).unwrap();
+    assert_eq!(text.as_bytes(), BODY);
+    let named = format!("User-Agent: ap/{}", env!("CARGO_PKG_VERSION"));
+    for head in server.join().unwrap() {
+        assert!(head.contains(&named), "{head:?}");
+    }
 }
 
 /// Asserts that fetching `path` fails, leaves the store empty, and says `why`.

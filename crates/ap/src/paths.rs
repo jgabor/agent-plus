@@ -9,7 +9,6 @@ use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Component, Path, PathBuf};
-use std::rc::Rc;
 
 /// Opens a directory only to walk through it.
 #[cfg(target_os = "linux")]
@@ -330,8 +329,9 @@ pub fn symlink_beneath(dir: &File, path: &Path) -> Option<PathBuf> {
     Some(PathBuf::from(OsString::from_vec(target)))
 }
 
-/// How many levels of a share [`symlinks_beneath`] keeps a directory open for,
-/// far below the usual limits on open files, 256 on macOS and 1024 on Linux.
+/// How many directories [`symlinks_beneath`] keeps open above the one it looks
+/// at, far below the usual limits on open files, 256 on macOS and 1024 on
+/// Linux.
 const HELD: usize = 64;
 
 /// Each symlink beneath the directory at `path`, the names beneath `dir`, a
@@ -342,37 +342,58 @@ const HELD: usize = 64;
 /// refuses. A directory that this process can't list is an error that names
 /// it, unless this process can't go through it either.
 ///
-/// An agent can nest directories deeper than the limit on open files, so past
-/// the first [`HELD`] levels it reaches each from `dir` again.
+/// An agent can nest directories deeper than the limit on open files, so this
+/// closes those more than [`HELD`] above the one it looks at, and reaches each
+/// from `dir` again when it comes back to it.
 pub fn symlinks_beneath(
     dir: &File,
     path: &Path,
     looks_at: impl Fn(&Path, bool) -> bool,
 ) -> Result<Vec<PathBuf>, (PathBuf, io::Error)> {
+    let start = match path.as_os_str().is_empty() {
+        true => dir.try_clone().map(|dir| (dir, c".".to_owned())),
+        false => parent_beneath(dir, path),
+    };
+    let (parent, name) = match start {
+        Ok(start) => start,
+        Err(error) if unreachable(&error) => return Ok(Vec::new()),
+        Err(error) => return Err((path.to_owned(), error)),
+    };
     let mut found = Vec::new();
-    // Each with the open directory that holds it, and its name there, except
-    // where that is too deep to keep open.
-    let mut left = vec![(None, path.to_owned())];
-    while let Some((held, at)) = left.pop() {
-        let start = match held {
-            Some(start) => Ok(start),
-            None if at.as_os_str().is_empty() => {
-                (dir.try_clone()).map(|dir| (Rc::new(dir), c".".to_owned()))
-            }
-            None => parent_beneath(dir, &at).map(|(parent, name)| (Rc::new(parent), name)),
+    // Each directory on the way down, unless it is closed, with its path, and
+    // the names in it that are left to look at.
+    let above = path.parent().unwrap_or(path).to_owned();
+    let mut left = vec![(Some(parent), above, vec![name])];
+    while let Some((held, above, names)) = left.last_mut() {
+        let Some(name) = names.pop() else {
+            left.pop();
+            continue;
         };
-        let (parent, name) = match start {
-            Ok(start) => start,
-            Err(error) if unreachable(&error) => continue,
-            Err(error) => return Err((at, error)),
+        let at = match name.as_c_str() == c"." {
+            true => above.clone(),
+            false => above.join(OsStr::from_bytes(name.to_bytes())),
         };
-        let entries = match open_to_list(&parent, &name) {
+        let parent = match held {
+            Some(parent) => parent,
+            None => match parent_beneath(dir, &at) {
+                Ok((parent, _)) => held.insert(parent),
+                Err(error) if unreachable(&error) => {
+                    left.pop();
+                    continue;
+                }
+                Err(error) => return Err((at, error)),
+            },
+        };
+        let entries = match open_to_list(parent, &name) {
             Ok(None) => continue,
-            Ok(Some(dir)) => crate::add::entries(&dir).map(|entries| (Rc::new(dir), entries)),
+            Ok(Some(dir)) => crate::add::entries(&dir).map(|entries| (dir, entries)),
             Err(error) => Err(error),
         };
         let (dir, entries) = entries.map_err(|error| (at.clone(), error))?;
-        let hold = at.components().count() < HELD;
+        if names.is_empty() {
+            left.pop();
+        }
+        let mut beneath = Vec::new();
         for (name, kind) in entries {
             let entry = Path::new(OsStr::from_bytes(name.to_bytes()));
             let symlink = match kind {
@@ -384,10 +405,14 @@ pub fn symlinks_beneath(
             let at = at.join(entry);
             match looks_at(&at, !symlink) {
                 true if symlink => found.push(at),
-                true => left.push((hold.then(|| (Rc::clone(&dir), name)), at)),
+                true => beneath.push(name),
                 false => {}
             }
         }
+        if let Some(far) = left.len().checked_sub(HELD) {
+            left[far].0 = None;
+        }
+        left.push((Some(dir), at, beneath));
     }
     Ok(found)
 }

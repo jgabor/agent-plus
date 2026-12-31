@@ -378,7 +378,7 @@ const NESTED: &str = "PATHS_TEST_NESTED";
 fn list_nested_symlinks() {
     let share = std::env::var_os(NESTED).expect(NESTED);
     let share = fs::File::open(share).unwrap();
-    for path in ["", "m", "m/m"] {
+    for path in ["", "m", "m/m", &["m"; 280].join("/")] {
         let mut above = PathBuf::from(path);
         let mut links = Vec::new();
         for _ in above.components().count()..300 {

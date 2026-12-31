@@ -55,6 +55,9 @@ impl<T> Dir<T> {
     }
 }
 
+/// What is left to visit in a directory.
+type Names<'a, T> = btree_map::Iter<'a, Rc<[u8]>, Named<T>>;
+
 /// What a name has: a value, something beneath it, or both.
 struct Named<T> {
     /// The number of the directory that it is, or `NONE`.
@@ -238,7 +241,7 @@ impl<T> Paths<T> {
         // How long the path of each directory on the way is, and what is left
         // to visit in it. The guest decides how many there are, so this calls
         // nothing for each.
-        let mut left: Vec<(usize, btree_map::Iter<Rc<[u8]>, Named<T>>)> = Vec::new();
+        let mut left: Vec<(usize, Names<T>)> = Vec::new();
         std::iter::from_fn(move || {
             loop {
                 let named = match (found.take(), left.last_mut()) {

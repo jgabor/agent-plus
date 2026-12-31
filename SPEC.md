@@ -111,7 +111,9 @@ quoted string, so the quotes are kept.
 unquoted `./`, `../`, `/`, or `~/` is the path of a host file whose content is
 the text. A missing file is an error, never silently treated as text. A path to
 anything but a regular file, such as a directory or a device, is an error
-too. <!-- waived: advice -->Quote the whole value to use it as text.
+too. `ap build` and `ap update` refuse a `PROMPT` file over 4 MiB, and `SYSTEM`
+files over 4 MiB in all, where one that two lines name counts
+twice. <!-- waived: advice -->Quote the whole value to use it as text.
 
 ```
 SYSTEM ./prompts/system.md
@@ -526,10 +528,11 @@ directory) and writes an image into the local store.
   for that tier. A build refuses a lockfile that records an OS image older than
   the oldest one `ap` builds with, and says to run `ap update`. `ap build` and
   `ap update` refuse an `Agentfile.lock` that is, or links to, something other
-  than a regular file. Unless it is killed, a build or an update that fails
-  keeps the OS image that the lockfile recorded. When something else, such as a
-  `git pull`, changes the lockfile after a build or an update wrote it, the
-  build or update leaves that change in place if it fails. A build or an update
+  than a regular file. They also refuse an Agentfile or an `Agentfile.lock` over
+  4 MiB. Unless it is killed, a build or an update that fails keeps the OS image
+  that the lockfile recorded. When something else, such as a `git pull`, changes
+  the lockfile after a build or an update wrote it, the build or update leaves
+  that change in place if it fails. A build or an update
   that has something to record fails, and leaves the lockfile as it is, when the
   harness, the OS image, or the sources in it changed since the command read it,
   unless they are now what the command would write. Builds reuse locked

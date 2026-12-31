@@ -190,7 +190,7 @@ fn attach(args: &Args) -> Result<u8, String> {
     };
     if signals {
         let drawn = drawn.clone();
-        take_signals(None, move || {
+        take_signals(Vec::new(), move || {
             // Your terminal may take no output, and then neither the relay's
             // write, which holds `drawn`, nor this one ends.
             let drawn = drawn.clone();

@@ -135,7 +135,6 @@ use std::fs::{DirBuilder, File};
 use std::io::{self, IsTerminal, Read, Write};
 use std::mem::MaybeUninit;
 use std::net::{Shutdown, TcpListener};
-use std::ops::RangeInclusive;
 use std::os::fd::{AsFd, AsRawFd, OwnedFd};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
@@ -1020,7 +1019,16 @@ fn run_agent(
     }
     let asking = interactive.then(|| {
         let forwarding = Arc::clone(&execs);
-        Arc::new(Asking::new(shown, shown_errors.clone(), Some(forwarding)))
+        Arc::new(Asking::new(
+            shown,
+            shown_errors.clone(),
+            Some(forwarding),
+            || {
+                // In this order, a size that is new since counts as one.
+                let resizes = RESIZES.load(Ordering::SeqCst);
+                (terminal_size(), resizes)
+            },
+        ))
     });
     let transcript_file = runs
         .create_transcript(&run.name)
@@ -1071,17 +1079,25 @@ fn run_agent(
         .transpose()
         .map_err(fail("can't start the run"))?
         .unzip();
-    let raw = match interactive {
-        true => {
+    let raw = match (&asking, &held_back) {
+        (Some(asking), Some(held_back)) => {
             // Raw mode comes first, so a signal taken from here on finds the
             // modes to put back, and nothing changes them after.
             let raw = RawMode::start().map_err(fail("can't set up your terminal"))?;
-            pass_keys(keys, false, asking.clone(), None);
-            let resizing = Arc::clone(&execs);
-            take_signals(Some(Box::new(move |size| resizing.resize(size))), || {});
+            pass_keys(keys, false, Some(Arc::clone(asking)), None);
+            let (asking, resizing) = (Arc::clone(asking), Arc::clone(&execs));
+            let held_back = Holding(Arc::clone(&held_back.lines));
+            let redraw = move |_| {
+                if let Some(warning) = asking.redraw() {
+                    held_back.hold(format!("ap: {warning}\n").as_bytes());
+                }
+                Ok(())
+            };
+            let resize = move |size| resizing.resize(size);
+            take_signals(vec![Box::new(redraw), Box::new(resize)], || {});
             Some(raw)
         }
-        false => None,
+        _ => None,
     };
     // A called run's client answers its calls. A first run answers its
     // chain's, and asks you its questions.
@@ -1248,7 +1264,7 @@ fn asker(asking: Option<&Arc<Asking>>, client: Option<&Arc<AskingClient>>) -> As
     match (asking, client) {
         (Some(asking), _) => {
             let asking = Arc::clone(asking);
-            Box::new(move |question| asking.ask_called(question, terminal_size()))
+            Box::new(move |question| asking.ask_called(question))
         }
         (None, Some(client)) => {
             let client = Arc::clone(client);
@@ -1546,6 +1562,10 @@ fn fail(context: &str) -> impl Fn(io::Error) -> Error + '_ {
 /// them back if a signal ends `ap`.
 static SAVED_MODES: OnceLock<libc::termios> = OnceLock::new();
 
+/// How many times your terminal has changed size, which counts one that is
+/// back at the size it had.
+static RESIZES: AtomicUsize = AtomicUsize::new(0);
+
 /// The signals that end `ap run`, which an interactive run takes itself so
 /// that it can put your terminal back first. `SIGKILL` can't be taken.
 const ENDING: [libc::c_int; 4] = [libc::SIGHUP, libc::SIGINT, libc::SIGQUIT, libc::SIGTERM];
@@ -1722,7 +1742,7 @@ struct Keys {
     start: usize,
     /// Whether any of it came since the last question opened.
     since_asked: bool,
-    /// Whether it started before the last question opened.
+    /// Whether it started before the last question was drawn.
     before_asked: bool,
     /// Whether the sequence started with an 8-bit control.
     eight_bit: bool,
@@ -2076,19 +2096,19 @@ impl SentKey {
     }
 }
 
+/// What takes your terminal's new size, until it fails.
+type Resize = Box<dyn Fn(Size) -> io::Result<()> + Send>;
+
 /// Takes the signals of [`taken_signals`], which are blocked already, so
 /// this thread is the one that gets them. A signal that ends `ap run` runs
 /// `ending`, which must return even while your terminal takes no output, and
 /// puts your terminal's modes back first, then ends it as it would have. Your
-/// terminal's new size goes to `resize`, if there is one, from a thread of
-/// its own, because sending it can wait behind your keys, and this thread
-/// must stay free to take the next signal.
-pub(super) fn take_signals(
-    resize: Option<Box<dyn Fn(Size) -> io::Result<()> + Send>>,
-    ending: impl Fn() + Send + 'static,
-) {
-    let (resizes, resized) = mpsc::channel();
-    if let Some(resize) = resize {
+/// terminal's new size goes to each of `resizes`, from a thread of its own,
+/// because sending it can wait behind your keys, and neither the others nor
+/// this thread, which must stay free to take the next signal, may wait too.
+pub(super) fn take_signals(resizes: Vec<Resize>, ending: impl Fn() + Send + 'static) {
+    let follow = |resize: Resize| {
+        let (sender, resized) = mpsc::channel();
         thread::spawn(move || {
             while resized.recv().is_ok() {
                 // Only the latest size matters.
@@ -2098,7 +2118,9 @@ pub(super) fn take_signals(
                 }
             }
         });
-    }
+        sender
+    };
+    let resizes: Vec<_> = resizes.into_iter().map(follow).collect();
     thread::spawn(move || {
         let set = taken_signals();
         loop {
@@ -2111,7 +2133,10 @@ pub(super) fn take_signals(
                 ending();
                 end_by(signal);
             }
-            let _ = resizes.send(());
+            RESIZES.fetch_add(1, Ordering::SeqCst);
+            for resize in &resizes {
+                let _ = resize.send(());
+            }
         }
     });
 }
@@ -2212,7 +2237,7 @@ fn relay<W: Write>(
             Some(FromRun::Stderr(bytes)) => (true, stderr_filter.push(&bytes)),
             Some(FromRun::Open(url)) => {
                 if let Some(asking) = asking {
-                    asking.ask(&url, terminal_size());
+                    asking.ask(&url);
                 } else if let Some(client) = turns.client() {
                     client.ask(&url);
                 }
@@ -2307,13 +2332,20 @@ impl HeldBack {
     }
 }
 
-/// Adds each line that [`runs::Said`] shows, in one write, to the lines.
+/// Adds each line that [`runs::Said`] shows, in one write, to the lines, and
+/// each that is held back without its pipe, which has to end with the run.
 struct Holding(Arc<Mutex<LastLines>>);
+
+impl Holding {
+    fn hold(&self, line: &[u8]) {
+        let mut lines = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        lines.add(line);
+    }
+}
 
 impl Write for Holding {
     fn write(&mut self, line: &[u8]) -> io::Result<usize> {
-        let mut lines = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        lines.add(line);
+        self.hold(line);
         Ok(line.len())
     }
 
@@ -2383,8 +2415,20 @@ struct Asked<O, E> {
     forwarding: Option<Arc<runs::Execs>>,
     stdout: O,
     stderr: E,
-    /// The rows the open question is on.
-    rows: RangeInclusive<u16>,
+    /// Reads your terminal's size, and how many times it changed, as
+    /// [`RESIZES`] counts. [`Asking::redraw`] follows each change.
+    terminal: Box<dyn Fn() -> (Size, usize) + Send>,
+    /// What the open question says.
+    question: String,
+    /// What `ap` warns of when it denies the open question because your
+    /// terminal has no room for all of it, or `None` if the question is about
+    /// a URL, which shows only what fits on one line.
+    too_long: Option<String>,
+    /// What `terminal` read as the open question was drawn.
+    drawn_for: (Size, usize),
+    /// How many of the bottom rows of that size it is on, or 0 if none was
+    /// drawn.
+    rows: u16,
     /// Output held back, in the order it came, and whether each is for
     /// standard error.
     held: Vec<(bool, Vec<u8>)>,
@@ -2394,14 +2438,23 @@ struct Asked<O, E> {
 }
 
 impl<O: Write, E: Write> Asking<O, E> {
-    fn new(stdout: O, stderr: E, forwarding: Option<Arc<runs::Execs>>) -> Self {
+    fn new(
+        stdout: O,
+        stderr: E,
+        forwarding: Option<Arc<runs::Execs>>,
+        terminal: impl Fn() -> (Size, usize) + Send + 'static,
+    ) -> Self {
         Asking(Mutex::new(Asked {
             opening: Opening::default(),
             keys: Keys::default(),
             forwarding,
             stdout,
             stderr,
-            rows: 0..=0,
+            terminal: Box::new(terminal),
+            question: String::new(),
+            too_long: None,
+            drawn_for: (DEFAULT_SIZE, 0),
+            rows: 0,
             held: Vec::new(),
             held_bytes: 0,
             ended: false,
@@ -2444,50 +2497,59 @@ impl<O: Write, E: Write> Asking<O, E> {
         }
     }
 
-    /// Asks you about `url` on the bottom row of a terminal of `size`, with
-    /// as much of it as fits there, unless [`Opening`] refuses it or drops
-    /// it, or nothing reads your keys.
-    fn ask(&self, url: &[u8], size: Size) {
+    /// Asks you about `url`, unless [`Opening`] refuses it or drops it, or
+    /// nothing reads your keys.
+    fn ask(&self, url: &[u8]) {
         let mut asked = self.open();
         if asked.ended {
             return;
         }
         if let Some(shown) = asked.opening.ask(url) {
-            let question = format!("{} [y/N] {shown}", approval::OPEN);
-            asked.show_question(&wrapped(&question, size.columns)[..1], size.rows);
+            asked.draw_new(format!("{} [y/N] {shown}", approval::OPEN), None);
         }
     }
 
-    /// Asks you a called run's question on the bottom rows of a terminal of
-    /// `size`, unless one is open, or nothing reads your keys, which drops
-    /// it, so it says no. One that has more lines than the terminal is closed
-    /// as a no, because a yes would approve what you can't see. Then it
-    /// returns a warning that says how to approve it.
-    fn ask_called(&self, question: calls::Question, size: Size) -> Option<String> {
+    /// Asks you a called run's question, unless one is open, or nothing reads
+    /// your keys, which drops it, so it says no. Returns what
+    /// [`Asked::draw`] does.
+    fn ask_called(&self, question: calls::Question) -> Option<String> {
         let mut asked = self.open();
         if asked.ended {
             return None;
         }
         let too_long = approval::too_long(&question.agent, &question.run);
         let (asks, what) = asked.opening.ask_called(question)?;
-        let lines = wrapped(&format!("{asks} [y/N] {what}"), size.columns);
-        if lines.len() > size.rows.into() {
-            asked.opening.close(false);
-            return Some(too_long);
+        asked.draw_new(format!("{asks} [y/N] {what}"), Some(too_long))
+    }
+
+    /// Draws the open question, if there is one, again once your terminal has
+    /// changed size, which can move what it shows, or cut it off, even when
+    /// the size is the same again by now. Returns what [`Asked::draw`] does.
+    fn redraw(&self) -> Option<String> {
+        let mut asked = self.open();
+        if !asked.opening.is_open() {
+            return None;
         }
-        asked.show_question(&lines, size.rows);
-        None
+        asked.draw()
     }
 
     /// Takes the next `bytes` from your terminal, and returns whether a
     /// question was open. The first key in them answers it, and the rest is
-    /// dropped.
+    /// dropped. Between a new size of your terminal and [`Self::redraw`], any
+    /// key is a no, because you may not have seen all of the question.
     fn answer(&self, bytes: &[u8]) -> bool {
         let mut asked = self.lock();
         let key = asked.keys.read(bytes).key;
         let open = asked.opening.is_open();
-        if let Some(key) = key {
-            Self::close(asked, key);
+        if let Some(key) = key
+            && open
+        {
+            let shown = asked.drawn_for == (asked.terminal)();
+            if !shown {
+                // The answer then clears it from where it is now.
+                asked.draw();
+            }
+            Self::close(asked, if shown { key } else { ESC });
         }
         open
     }
@@ -2530,23 +2592,60 @@ impl<O: Write, E: Write> Asking<O, E> {
 }
 
 impl<O: Write, E: Write> Asked<O, E> {
-    /// Shows the question that was just opened, whose `lines` a terminal of
-    /// `rows` rows has room for, on its bottom rows.
-    fn show_question(&mut self, lines: &[String], rows: u16) {
-        self.rows = rows - (lines.len() - 1) as u16..=rows;
+    /// Draws the question that was just opened, which says `question`. Returns
+    /// what [`Self::draw`] does.
+    fn draw_new(&mut self, question: String, too_long: Option<String>) -> Option<String> {
+        self.question = question;
+        self.too_long = too_long;
         self.keys.since_asked = false;
+        self.draw()
+    }
+
+    /// Draws the open question on the bottom rows of your terminal, for the
+    /// size it has now, with as much of a URL as fits on one. A called run's
+    /// that has more lines than the terminal is closed as a no, because a yes
+    /// would approve what you can't see. Then it returns a warning that says
+    /// how to approve it.
+    fn draw(&mut self) -> Option<String> {
+        let mut drawn = self.cleared();
+        self.drawn_for = (self.terminal)();
+        let (size, _) = self.drawn_for;
+        let mut lines = wrapped(&self.question, size.columns);
+        if self.too_long.is_none() {
+            lines.truncate(1);
+        }
+        if lines.len() > size.rows.into() {
+            // What was drawn of it for another size can be on any row now.
+            if self.rows > 0 {
+                self.rows = size.rows;
+            }
+            self.close(0);
+            return self.too_long.take();
+        }
+        self.rows = lines.len() as u16;
         self.keys.before_asked = true;
-        let drawn: String = (self.rows.clone().zip(lines))
-            .map(|(row, line)| line_on(row, line))
-            .collect();
+        drawn.extend((self.on_rows().zip(&lines)).map(|(row, line)| line_on(row, line)));
         self.write(false, drawn.as_bytes());
+        None
+    }
+
+    /// The rows that the open question is on, from the top.
+    fn on_rows(&self) -> impl Iterator<Item = u16> + use<O, E> {
+        let bottom = self.drawn_for.0.rows;
+        (0..self.rows).rev().map(move |above| bottom - above)
+    }
+
+    /// What clears those rows.
+    fn cleared(&self) -> String {
+        self.on_rows().map(|row| line_on(row, "")).collect()
     }
 
     /// Closes the open question with `key` as the answer: clears its lines,
     /// and shows what it held back. Returns the URL to open on yes.
     fn close(&mut self, key: u8) -> Option<String> {
         let url = self.opening.answer(key);
-        let cleared: String = self.rows.clone().map(|row| line_on(row, "")).collect();
+        let cleared = self.cleared();
+        self.rows = 0;
         self.write(false, cleared.as_bytes());
         for (stderr, bytes) in std::mem::take(&mut self.held) {
             self.write(stderr, &bytes);
@@ -5498,7 +5597,7 @@ mod tests {
     #[test]
     fn the_question_is_on_the_bottom_row_and_output_waits_for_the_answer() {
         let (stdout, stderr) = (Sent::default(), Sent::default());
-        let asking = Asking::new(stdout.clone(), stderr.clone(), None);
+        let asking = Asking::new(stdout.clone(), stderr.clone(), None, || (SIZE, 0));
         // With no question open, output shows, and keys pass on.
         asking.show(false, b"before");
         asking.show(true, b"warned");
@@ -5507,7 +5606,7 @@ mod tests {
         assert_eq!(stderr.take(), "warned");
 
         let url = "https://example.com/a'b";
-        asking.ask(url.as_bytes(), SIZE);
+        asking.ask(url.as_bytes());
         let question = format!(
             "ap: open in your browser? [y/N] {}",
             agentfile::print_argument(url)
@@ -5517,7 +5616,7 @@ mod tests {
         asking.show(true, b"also held");
         asking.show(false, b"in order");
         // A second request draws nothing.
-        asking.ask(b"https://second.example", SIZE);
+        asking.ask(b"https://second.example");
         assert_eq!(stdout.take(), "");
         assert_eq!(stderr.take(), "");
 
@@ -5535,12 +5634,12 @@ mod tests {
     /// the guest has passed the filter and reached it.
     fn before_the_question_after(output: &[u8]) -> String {
         let (stdout, stderr) = (Sent::default(), Sent::default());
-        let asking = Asking::new(stdout.clone(), stderr, None);
+        let asking = Asking::new(stdout.clone(), stderr, None, || (SIZE, 0));
         asking.show(false, &Filter::default().push(output));
         assert_eq!(stdout.take().as_bytes(), output);
 
         let url = "https://example.com/";
-        asking.ask(url.as_bytes(), SIZE);
+        asking.ask(url.as_bytes());
         let line = stdout.take();
         let question = format!("ap: open in your browser? [y/N] {url}");
         let (before, _) = line.split_once(&question).unwrap();
@@ -5565,14 +5664,14 @@ mod tests {
     #[test]
     fn the_question_is_in_the_primary_font_and_the_guest_s_isn_t_put_back() {
         let (stdout, stderr) = (Sent::default(), Sent::default());
-        let asking = Asking::new(stdout.clone(), stderr, None);
+        let asking = Asking::new(stdout.clone(), stderr, None, || (SIZE, 0));
         // The guest selects the second alternate font, in which the Linux
         // console sets the high bit of each letter.
         let output = Filter::default().push(b"\x1b[12m");
         asking.show(false, &output);
         assert_eq!(stdout.take(), "\x1b[12m");
 
-        asking.ask(b"https://example.com", SIZE);
+        asking.ask(b"https://example.com");
         let line = stdout.take();
         let (before, after) = line.split_once("ap: ").unwrap();
         assert_eq!(fonts(before), ["10"], "{before:?}");
@@ -5611,11 +5710,11 @@ mod tests {
     #[test]
     fn the_rest_of_a_string_the_question_ended_shows_after_it() {
         let (stdout, stderr) = (Sent::default(), Sent::default());
-        let asking = Asking::new(stdout.clone(), stderr, None);
+        let asking = Asking::new(stdout.clone(), stderr, None, || (SIZE, 0));
         let mut filter = Filter::default();
         asking.show(false, &filter.push(b"\x1b]0;ti"));
         assert_eq!(stdout.take(), "\x1b]0;ti");
-        asking.ask(b"https://example.com", SIZE);
+        asking.ask(b"https://example.com");
         assert!(stdout.take().starts_with("\x1b\\"));
         asking.show(false, &filter.push(b"tle\x07"));
         assert!(asking.answer(b"n"));
@@ -5625,15 +5724,13 @@ mod tests {
     #[test]
     fn a_question_wider_than_the_terminal_stops_before_its_last_column() {
         let (stdout, stderr) = (Sent::default(), Sent::default());
-        let asking = Asking::new(stdout.clone(), stderr, None);
+        let size = Size {
+            rows: 5,
+            columns: 40,
+        };
+        let asking = Asking::new(stdout.clone(), stderr, None, move || (size, 0));
         let url = format!("https://example.com/{}", "a".repeat(200));
-        asking.ask(
-            url.as_bytes(),
-            Size {
-                rows: 5,
-                columns: 40,
-            },
-        );
+        asking.ask(url.as_bytes());
         let question = format!("ap: open in your browser? [y/N] {url}");
         assert_eq!(stdout.take(), on_row(5, &question[..39]));
         // The answer clears the row it was asked on.
@@ -5644,9 +5741,9 @@ mod tests {
     #[test]
     fn a_refused_url_asks_nothing_and_holds_nothing() {
         let (stdout, stderr) = (Sent::default(), Sent::default());
-        let asking = Asking::new(stdout.clone(), stderr, None);
-        asking.ask(b"http://example.com", SIZE);
-        asking.ask(b"-https://example.com", SIZE);
+        let asking = Asking::new(stdout.clone(), stderr, None, || (SIZE, 0));
+        asking.ask(b"http://example.com");
+        asking.ask(b"-https://example.com");
         asking.show(false, b"shown");
         assert_eq!(stdout.take(), "shown");
         assert!(!asking.answer(b"y"));
@@ -5656,8 +5753,8 @@ mod tests {
     #[test]
     fn output_past_what_is_held_closes_the_question_as_a_no() {
         let (stdout, stderr) = (Sent::default(), Sent::default());
-        let asking = Asking::new(stdout.clone(), stderr.clone(), None);
-        asking.ask(b"https://example.com", SIZE);
+        let asking = Asking::new(stdout.clone(), stderr.clone(), None, || (SIZE, 0));
+        asking.ask(b"https://example.com");
         stdout.take();
         let half = vec![b'a'; HELD / 2];
         asking.show(false, &half);
@@ -5675,13 +5772,13 @@ mod tests {
     #[test]
     fn once_your_keys_end_a_question_closes_and_nothing_more_is_asked() {
         let (stdout, stderr) = (Sent::default(), Sent::default());
-        let asking = Asking::new(stdout.clone(), stderr, None);
-        asking.ask(b"https://example.com", SIZE);
+        let asking = Asking::new(stdout.clone(), stderr, None, || (SIZE, 0));
+        asking.ask(b"https://example.com");
         asking.show(false, b"held");
         stdout.take();
         asking.end();
         assert_eq!(stdout.take(), on_the_bottom_row("") + "held");
-        asking.ask(b"https://example.com", SIZE);
+        asking.ask(b"https://example.com");
         asking.show(false, b"shown");
         assert_eq!(stdout.take(), "shown");
         assert!(!asking.answer(b"y"));
@@ -5690,8 +5787,8 @@ mod tests {
     #[test]
     fn output_held_back_takes_a_piece_for_each_change_of_stream() {
         let (stdout, stderr) = (Sent::default(), Sent::default());
-        let asking = Asking::new(stdout.clone(), stderr.clone(), None);
-        asking.ask(b"https://example.com", SIZE);
+        let asking = Asking::new(stdout.clone(), stderr.clone(), None, || (SIZE, 0));
+        asking.ask(b"https://example.com");
         for _ in 0..1000 {
             asking.show(false, b"");
             asking.show(false, b"o");
@@ -5790,9 +5887,9 @@ mod tests {
     #[test]
     fn a_called_run_s_question_is_on_the_bottom_row_and_your_key_answers_it() {
         let (stdout, stderr) = (Sent::default(), Sent::default());
-        let asking = Asking::new(stdout.clone(), stderr, None);
+        let asking = Asking::new(stdout.clone(), stderr, None, || (SIZE, 0));
         let (first, second, third) = (Arc::default(), Arc::default(), Arc::default());
-        asking.ask_called(called_question(&first), SIZE);
+        asking.ask_called(called_question(&first));
         let question = r"ap: approve for agent helper, run helper-1? [y/N] Run `ls`\u{a}";
         assert_eq!(stdout.take(), on_the_bottom_row(question));
         asking.show(false, b"held");
@@ -5800,9 +5897,9 @@ mod tests {
 
         // Another question, and a URL, while it is open: the question is
         // denied, and the URL dropped, and neither draws anything.
-        asking.ask_called(called_question(&second), SIZE);
+        asking.ask_called(called_question(&second));
         assert_eq!(second.answered().as_deref(), Some("reject_once"));
-        asking.ask(b"https://example.com", SIZE);
+        asking.ask(b"https://example.com");
         assert_eq!(stdout.take(), "");
         assert_eq!(first.answered(), None);
 
@@ -5814,12 +5911,12 @@ mod tests {
         // A question whose run ends holds nothing back: the next output
         // clears it, and the next question is asked.
         let gone = Arc::new(CalledRun::default());
-        asking.ask_called(called_question(&gone), SIZE);
+        asking.ask_called(called_question(&gone));
         assert_eq!(stdout.take(), on_the_bottom_row(question));
         drop(gone);
         asking.show(false, b"after");
         assert_eq!(stdout.take(), on_the_bottom_row("") + "after");
-        asking.ask_called(called_question(&third), SIZE);
+        asking.ask_called(called_question(&third));
         assert_eq!(stdout.take(), on_the_bottom_row(question));
         assert!(asking.answer(b"Y"));
         assert_eq!(third.answered().as_deref(), Some("allow_once"));
@@ -5827,9 +5924,9 @@ mod tests {
 
         // So does the next question, with nothing shown before it.
         let (gone, fourth) = (Arc::new(CalledRun::default()), Arc::default());
-        asking.ask_called(called_question(&gone), SIZE);
+        asking.ask_called(called_question(&gone));
         drop(gone);
-        asking.ask_called(called_question(&fourth), SIZE);
+        asking.ask_called(called_question(&fourth));
         let shown = on_the_bottom_row(question) + &on_the_bottom_row("");
         assert_eq!(stdout.take(), shown + &on_the_bottom_row(question));
         assert!(asking.answer(b"n"));
@@ -5840,7 +5937,7 @@ mod tests {
         // nothing.
         asking.end();
         let late = Arc::default();
-        asking.ask_called(called_question(&late), SIZE);
+        asking.ask_called(called_question(&late));
         assert_eq!(late.answered().as_deref(), Some("reject_once"));
         assert_eq!(stdout.take(), "");
     }
@@ -5850,7 +5947,8 @@ mod tests {
     #[test]
     fn a_called_run_s_question_shows_whole_or_is_denied() {
         let stdout = Sent::default();
-        let asking = Asking::new(stdout.clone(), Sent::default(), None);
+        let asking_on =
+            |size| Asking::new(stdout.clone(), Sent::default(), None, move || (size, 0));
         // The Agentfile's path fills a line of its own, before the grant.
         let agentfile = format!("/home/me/{}/Agentfile", "a".repeat(80));
         let title = format!(
@@ -5871,8 +5969,8 @@ mod tests {
 
         // On 24 rows, and on 3, which it fills.
         for size in [SIZE, Size { rows: 3, ..SIZE }] {
-            let run = Arc::default();
-            let denied = asking.ask_called(called_question_about(&run, &title), size);
+            let (asking, run) = (asking_on(size), Arc::default());
+            let denied = asking.ask_called(called_question_about(&run, &title));
             assert_eq!(denied, None);
             assert_eq!(stdout.take(), drawn(size.rows, lines));
             assert_eq!(run.answered(), None);
@@ -5883,9 +5981,8 @@ mod tests {
         }
 
         // On 2 rows it is denied, and draws nothing, so no key says yes to it.
-        let run = Arc::default();
-        let small = Size { rows: 2, ..SIZE };
-        let denied = asking.ask_called(called_question_about(&run, &title), small);
+        let (asking, run) = (asking_on(Size { rows: 2, ..SIZE }), Arc::default());
+        let denied = asking.ask_called(called_question_about(&run, &title));
         assert_eq!(
             denied.as_deref(),
             Some(
@@ -5895,6 +5992,119 @@ mod tests {
         assert_eq!(run.answered().as_deref(), Some("reject_once"));
         assert_eq!(stdout.take(), "");
         assert!(!asking.answer(b"y"));
+    }
+
+    /// What a question is asked on: a terminal that gets what it is sent, and
+    /// whose size a test sets.
+    fn resizable() -> (Asking<Sent, Sent>, Sent, impl Fn(u16, u16)) {
+        let (stdout, now) = (Sent::default(), Arc::new(Mutex::new((SIZE, 0))));
+        let read = Arc::clone(&now);
+        let asking = Asking::new(stdout.clone(), Sent::default(), None, move || {
+            *read.lock().unwrap()
+        });
+        let resize = move |rows, columns| {
+            let mut now = now.lock().unwrap();
+            *now = (Size { rows, columns }, now.1 + 1);
+        };
+        (asking, stdout, resize)
+    }
+
+    // spec(Agents calling agents): When your terminal changes size while a question is open, the question is drawn again for the new size, or denied if it no longer fits, and a key that comes before that denies it.
+    #[test]
+    fn a_called_run_s_question_follows_your_terminal_s_size_or_is_denied() {
+        let (asking, stdout, resize) = resizable();
+        let title = "SHARE /home/me/private";
+        let question = format!("ap: approve for agent helper, run helper-1? [y/N] {title}");
+        let ask = || {
+            resize(24, 80);
+            let run = Arc::default();
+            asking.ask_called(called_question_about(&run, title));
+            assert_eq!(stdout.take(), on_the_bottom_row(&question));
+            run
+        };
+
+        // A narrower terminal has all of it on 2 lines, and a wider one on 1
+        // again. Each time, the lines it was on clear first. A yes then
+        // approves it.
+        let run = ask();
+        asking.show(false, b"held");
+        resize(24, 40);
+        assert_eq!(asking.redraw(), None);
+        let narrow = on_row(23, &question[..39]) + &on_row(24, &question[39..]);
+        assert_eq!(stdout.take(), on_the_bottom_row("") + &narrow);
+        resize(24, 80);
+        assert_eq!(asking.redraw(), None);
+        let cleared = on_row(23, "") + &on_row(24, "");
+        assert_eq!(stdout.take(), cleared + &on_the_bottom_row(&question));
+        assert_eq!(run.answered(), None);
+        assert!(asking.answer(b"y"));
+        assert_eq!(run.answered().as_deref(), Some("allow_once"));
+        assert_eq!(stdout.take(), on_the_bottom_row("") + "held");
+
+        // One with 2 short lines has no room for it, so it is denied, and
+        // both clear, because either can hold what is left of it.
+        let run = ask();
+        asking.show(false, b"held");
+        resize(2, 20);
+        let denied = asking.redraw();
+        let how = "or start the agent yourself with `ap run helper`";
+        assert!(denied.is_some_and(|denied| denied.ends_with(how)));
+        assert_eq!(run.answered().as_deref(), Some("reject_once"));
+        assert_eq!(stdout.take(), on_row(1, "") + &on_row(2, "") + "held");
+        assert!(!asking.answer(b"y"));
+
+        // A yes that comes before it is drawn again could be for only what
+        // the smaller terminal showed of it, so it denies it, even when the
+        // terminal is back at the size it had, and none of it stays.
+        for sizes in [&[(24, 40)][..], &[(1, 40), (24, 80)]] {
+            let run = ask();
+            for &(rows, columns) in sizes {
+                resize(rows, columns);
+            }
+            assert!(asking.answer(b"y"));
+            assert_eq!(run.answered().as_deref(), Some("reject_once"));
+            let cleared: String = match sizes.len() {
+                1 => on_row(23, "") + &on_row(24, ""),
+                _ => on_the_bottom_row(""),
+            };
+            assert!(stdout.take().ends_with(&cleared));
+        }
+
+        // With no question open, nothing is drawn.
+        assert_eq!(asking.redraw(), None);
+        assert_eq!(stdout.take(), "");
+    }
+
+    // spec(Agents calling agents): When your terminal changes size while a question is open, the question is drawn again for the new size, or denied if it no longer fits, and a key that comes before that denies it.
+    #[test]
+    fn a_key_that_your_terminal_s_new_size_splits_says_no() {
+        // Alt with `y`, and `y` in the kitty keyboard protocol.
+        for (start, rest) in [(&b"\x1b"[..], &b"y"[..]), (b"\x1b[121", b";1:1u")] {
+            let (asking, _, resize) = resizable();
+            let run = Arc::default();
+            asking.ask_called(called_question(&run));
+            assert!(asking.answer(start));
+            resize(24, 100);
+            assert_eq!(asking.redraw(), None);
+            assert!(asking.answer(rest));
+            assert_eq!(run.answered().as_deref(), Some("reject_once"), "{start:?}");
+        }
+    }
+
+    // spec(Run): The question shows the URL escaped as approval prompts are (see [Grants](#grants)), on one line at the bottom of your terminal, and no is the default.
+    #[test]
+    fn a_url_s_question_stays_on_the_bottom_line_when_your_terminal_changes_size() {
+        let (asking, stdout, resize) = resizable();
+        asking.ask(b"https://example.com/");
+        let question = "ap: open in your browser? [y/N] https://example.com/";
+        assert_eq!(stdout.take(), on_the_bottom_row(question));
+        // A narrower terminal shows less of it, still on one line.
+        resize(24, 40);
+        assert_eq!(asking.redraw(), None);
+        let narrow = on_the_bottom_row(&question[..39]);
+        assert_eq!(stdout.take(), on_the_bottom_row("") + &narrow);
+        assert!(asking.answer(b"n"));
+        assert_eq!(stdout.take(), on_the_bottom_row(""));
     }
 
     #[test]
@@ -5909,18 +6119,18 @@ mod tests {
     #[test]
     fn a_url_s_question_while_a_called_run_s_is_open_is_dropped_and_n_says_no() {
         let (stdout, stderr) = (Sent::default(), Sent::default());
-        let asking = Asking::new(stdout.clone(), stderr, None);
+        let asking = Asking::new(stdout.clone(), stderr, None, || (SIZE, 0));
         let run = Arc::default();
-        asking.ask(b"https://example.com", SIZE);
+        asking.ask(b"https://example.com");
         stdout.take();
         // A called run's question while a URL's is open is denied.
-        asking.ask_called(called_question(&run), SIZE);
+        asking.ask_called(called_question(&run));
         assert_eq!(run.answered().as_deref(), Some("reject_once"));
         assert_eq!(stdout.take(), "");
         assert!(asking.answer(b"n"));
 
         let run = Arc::default();
-        asking.ask_called(called_question(&run), SIZE);
+        asking.ask_called(called_question(&run));
         assert!(asking.answer(b"n"));
         assert_eq!(run.answered().as_deref(), Some("reject_once"));
     }
@@ -6056,12 +6266,12 @@ mod tests {
             let waiting = reply.repeat(4);
             // From the end, where a read of the first one starts at its `y`.
             for start in (0..reply.len()).rev() {
-                let asking = Asking::new(Sent::default(), Sent::default(), None);
+                let asking = Asking::new(Sent::default(), Sent::default(), None, || (SIZE, 0));
                 let run = Arc::default();
                 // The harness gets the start of a reply, and then the
                 // question opens.
                 assert!(!asking.answer(&waiting[..start]));
-                asking.ask_called(called_question(&run), SIZE);
+                asking.ask_called(called_question(&run));
                 for read in waiting[start..].chunks(reply.len()) {
                     assert!(asking.answer(read));
                     assert_eq!(run.answered(), None, "{start} of {reply:?}: {read:?}");
@@ -6076,9 +6286,9 @@ mod tests {
     #[test]
     fn a_focus_or_mouse_report_leaves_the_question_open_for_your_key() {
         for (key, option) in [(b'y', "allow_once"), (b'n', "reject_once")] {
-            let asking = Asking::new(Sent::default(), Sent::default(), None);
+            let asking = Asking::new(Sent::default(), Sent::default(), None, || (SIZE, 0));
             let run = Arc::default();
-            asking.ask_called(called_question(&run), SIZE);
+            asking.ask_called(called_question(&run));
             for report in [&b"\x1b[O"[..], b"\x1b[I", b"\x1b[<35;12;7M"] {
                 assert!(asking.answer(report));
                 assert_eq!(run.answered(), None, "{report:?}");
@@ -6093,13 +6303,13 @@ mod tests {
     // spec(Run): What you type in the form of one, such as F3 with a modifier on some terminals, counts as one.
     #[test]
     fn what_you_type_in_the_form_of_a_reply_answers_nothing() {
-        let asking = Asking::new(Sent::default(), Sent::default(), None);
+        let asking = Asking::new(Sent::default(), Sent::default(), None, || (SIZE, 0));
         let run = Arc::default();
         // Esc, and then vim's keys to paste and go to the end of the line.
         for typed in [&b"\x1b"[..], b"P", b"$"] {
             assert!(!asking.answer(typed));
         }
-        asking.ask_called(called_question(&run), SIZE);
+        asking.ask_called(called_question(&run));
         assert!(asking.answer(b"y"));
         assert_eq!(run.answered(), None);
         // F3 with Shift, on xterm. It ends what came before it.
@@ -6114,12 +6324,12 @@ mod tests {
     #[test]
     fn each_key_answers_whatever_you_typed_before_the_question() {
         let answered = |before: &[&[u8]], typed: &[u8]| {
-            let asking = Asking::new(Sent::default(), Sent::default(), None);
+            let asking = Asking::new(Sent::default(), Sent::default(), None, || (SIZE, 0));
             let run = Arc::default();
             for read in before {
                 assert!(!asking.answer(read));
             }
-            asking.ask_called(called_question(&run), SIZE);
+            asking.ask_called(called_question(&run));
             assert!(asking.answer(typed));
             run.answered()
         };
@@ -6183,12 +6393,12 @@ mod tests {
                 );
             }
             // Alt with `y`, which the connection split.
-            let asking = Asking::new(Sent::default(), Sent::default(), None);
+            let asking = Asking::new(Sent::default(), Sent::default(), None, || (SIZE, 0));
             let run = Arc::default();
             for read in before {
                 assert!(!asking.answer(read));
             }
-            asking.ask_called(called_question(&run), SIZE);
+            asking.ask_called(called_question(&run));
             assert!(asking.answer(b"\x1b"));
             assert!(asking.answer(b"y"));
             assert_eq!(run.answered().as_deref(), Some("reject_once"), "{before:?}");
@@ -6199,9 +6409,9 @@ mod tests {
     #[test]
     fn y_says_yes_in_each_form_that_a_terminal_sends() {
         let answered = |reads: &[&[u8]]| {
-            let asking = Asking::new(Sent::default(), Sent::default(), None);
+            let asking = Asking::new(Sent::default(), Sent::default(), None, || (SIZE, 0));
             let run = Arc::default();
-            asking.ask_called(called_question(&run), SIZE);
+            asking.ask_called(called_question(&run));
             for read in reads {
                 assert!(asking.answer(read));
             }
@@ -6287,11 +6497,11 @@ mod tests {
         ];
         for typed in still_open {
             for at in 0..typed.len() {
-                let asking = Asking::new(Sent::default(), Sent::default(), None);
+                let asking = Asking::new(Sent::default(), Sent::default(), None, || (SIZE, 0));
                 let run = Arc::default();
                 // The question opens at each place in it.
                 assert!(!asking.answer(&typed[..at]));
-                asking.ask_called(called_question(&run), SIZE);
+                asking.ask_called(called_question(&run));
                 assert!(asking.answer(&typed[at..]));
                 assert_eq!(run.answered(), None, "{typed:?} {at}");
                 assert!(asking.answer(b"\x1b[121;2:1u"));
@@ -6301,10 +6511,10 @@ mod tests {
         // A `y` that you pressed before the question opened isn't a yes to it.
         let pressed = b"\x1b[121;1:1u";
         for at in 1..pressed.len() {
-            let asking = Asking::new(Sent::default(), Sent::default(), None);
+            let asking = Asking::new(Sent::default(), Sent::default(), None, || (SIZE, 0));
             let run = Arc::default();
             assert!(!asking.answer(&pressed[..at]));
-            asking.ask_called(called_question(&run), SIZE);
+            asking.ask_called(called_question(&run));
             assert!(asking.answer(&pressed[at..]));
             assert_eq!(run.answered().as_deref(), Some("reject_once"), "{at}");
         }

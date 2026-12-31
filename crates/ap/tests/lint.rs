@@ -1040,7 +1040,7 @@ fn lint_stops_at_the_fixed_size_for_local_and_cached_sources() {
         ]
     );
 
-    // Local sources with 2 GiB sparse files (SYSTEM, PROMPT, SKILL.md,
+    // Local sources with 4 GiB sparse files (SYSTEM, PROMPT, SKILL.md,
     // .gitignore, .mcp.json, plugin.json, non-checked assets, and ADD) all
     // stay well within 256 MiB.
     let scratch = Scratch::new("sparse-local");
@@ -1122,7 +1122,7 @@ PLUGIN ./plugin-ok
     );
 
     // Sources in the download cache: a 300 MiB SKILL.md blob (far larger than
-    // the 256 MiB memory limit, yet below `source::MAX_OBJECT`), and a 2 GiB
+    // the 256 MiB memory limit, yet below `source::MAX_OBJECT`), and a 4 GiB
     // sparse pack index.
     let scratch = Scratch::new("sparse-cache");
     let big_url = "https://github.com/skillful/big";

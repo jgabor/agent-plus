@@ -421,7 +421,9 @@ fn codex_s_values_by_name_win_as_codex_has_them_win() {
 #[test]
 fn a_variable_that_the_guest_can_t_have_is_missing_from_its_server() {
     let text = r#"{"mcpServers": {
-  "a": {"command": "a", "env_vars": ["MY-TOKEN", {"name": "FAR", "source": "remote"}, "NEAR"]},
+  "a": {"command": "a", "env": {"SET": "s"},
+        "env_vars": ["MY-TOKEN", {"name": "FAR", "source": "remote"}, "NEAR", "MY-TOKEN",
+                     {"name": "SET", "source": "remote"}]},
   "b": {"url": "https://b.example", "bearer_token_env_var": "",
         "http_headers": {"X-Key": "static"}, "env_http_headers": {"X-Key": "1KEY"}}
 }}"#;
@@ -437,7 +439,7 @@ fn a_variable_that_the_guest_can_t_have_is_missing_from_its_server() {
     );
     assert_eq!(
         read[0].transport,
-        stdio("a", &[], &[("NEAR", "${NEAR}")], None)
+        stdio("a", &[], &[("NEAR", "${NEAR}"), ("SET", "s")], None)
     );
     assert_eq!(
         read[1].by_name.missing,
@@ -463,6 +465,10 @@ fn codex_refuses_a_value_by_name_of_another_kind() {
         ),
         (
             r#"{"command": "c", "env_vars": [{"name": "A", "source": "far"}]}"#,
+            "env_vars",
+        ),
+        (
+            r#"{"command": "c", "env_vars": [{"name": "A", "from": "remote"}]}"#,
             "env_vars",
         ),
         (

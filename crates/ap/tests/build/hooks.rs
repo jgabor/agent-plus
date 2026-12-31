@@ -83,7 +83,7 @@ fn a_plugin_with_a_hook_codex_fires_gets_codex_s_compatibility_manifest() {
     assert_eq!(file, "[plugins.\"tools@ap\"]\nenabled = true\n");
 }
 
-// spec(PLUGIN under Codex): A plugin rendered for Codex gets a root `plugin.json` in the Agent Plugins 1.0 format, unless the plugin has a hook on an event Codex fires.
+// spec(PLUGIN under Codex): A plugin rendered for Codex gets a root `plugin.json` in the Agent Plugins 1.0 format, unless the plugin has a hook on an event Codex fires, or an MCP server that names a variable by a key, as [PLUGIN across harnesses](#plugin-across-harnesses) says.
 // spec(PLUGIN): A component with no equivalent in that harness, such as a command or a subagent for Codex, or a hook on an event the harness never fires, produces a build warning that names it.
 // spec(Build): Anything it cannot translate is a build warning.
 #[test]

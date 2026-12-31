@@ -157,7 +157,7 @@ pub(super) fn file_text(found: &BTreeMap<String, common::erofs::Entry>, path: &s
 // spec(PLUGIN): Without names, `<source>` must be a plugin.
 // spec(PLUGIN): `ap` renders a plugin's skills, commands, subagents, hooks, and MCP servers for the harness version in the lockfile, as a plugin in the harness's own format.
 // spec(PLUGIN under Claude Code): A plugin rendered for Claude Code gets `.claude-plugin/plugin.json`.
-// spec(PLUGIN under Codex): A plugin rendered for Codex gets a root `plugin.json` in the Agent Plugins 1.0 format, unless the plugin has a hook on an event Codex fires.
+// spec(PLUGIN under Codex): A plugin rendered for Codex gets a root `plugin.json` in the Agent Plugins 1.0 format, unless the plugin has a hook on an event Codex fires, or an MCP server that names a variable by a key, as [PLUGIN across harnesses](#plugin-across-harnesses) says.
 #[test]
 fn a_local_plugin_in_the_harness_s_own_format_is_installed_as_it_is() {
     let scratch = Scratch::new("plugin-own");
@@ -1553,7 +1553,8 @@ fn a_codex_plugin_with_a_hook_gets_its_directories_in_its_servers() {
 
 // spec(PLUGIN across harnesses): In a plugin read from `.codex-plugin/plugin.json`, an MCP server's `bearer_token_env_var`, `env_http_headers`, and `env_vars` name variables, and under every harness, the server gets their values from the guest environment.
 // spec(PLUGIN across harnesses): A variable that `ap` can't give a server, because its name isn't a letter or `_` and then letters, digits, and `_`, or because its `source` is `remote`, produces a build warning that names the server, the key, and the variable, and the server runs without it.
-// spec(PLUGIN under Codex): A plugin with an MCP server that gets a variable by one of the keys in [PLUGIN across harnesses](#plugin-across-harnesses) gets `.codex-plugin/plugin.json` too, because a root `plugin.json`'s `mcp.json` has none of them.
+// spec(PLUGIN across harnesses): As in Codex, `env` wins over `env_vars`, and `env_http_headers` and `bearer_token_env_var` win over `http_headers`.
+// spec(PLUGIN under Codex): One with such a server gets it too, because the `mcp.json` beside a root `plugin.json` has no such keys.
 #[test]
 fn a_codex_plugin_s_servers_keep_what_they_name_by_variable() {
     let scratch = Scratch::new("plugin-by-name");
@@ -1569,7 +1570,8 @@ fn a_codex_plugin_s_servers_keep_what_they_name_by_variable() {
         let servers = format!(
             r#"{{"mcpServers": {{
                 "docs": {{"url": "https://example.com/mcp", "bearer_token_env_var": "DOCS_TOKEN",
-                    "http_headers": {{"X-Tenant": "t"}}, "env_http_headers": {{"X-Key": "KEY"}}}},
+                    "http_headers": {{"X-Tenant": "t", "x-key": "old", "authorization": "old"}},
+                    "env_http_headers": {{"X-Key": "KEY"}}}},
                 "local": {{"command": "node", "env": {{"MODE": "fast"}}, "env_vars": {local}}}
             }}}}"#
         );
@@ -1583,70 +1585,83 @@ fn a_codex_plugin_s_servers_keep_what_they_name_by_variable() {
         assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
         stderr(&output)
     };
-    let installed = |at: &str, file: &str| {
-        let found = plugin_files(&scratch, "notes", "PLUGIN ./tools", at);
-        extensions::json::parse(&file_text(&found, file)).unwrap()
-    };
-    let same = |found: &extensions::json::Value, server: &str, key: &str, expected: &str| {
-        let found = (found.get(server)).and_then(|server| server.get(key));
+    // What the harness's file has for a server's key.
+    let has = |agent: &str, server: &str, key: &str, expected: &str| {
+        let text = match agent {
+            "opencode:2.5.1" => configured(&scratch, "notes", OPENCODE_MCP).unwrap(),
+            _ => {
+                let (at, file) = match agent {
+                    "claude" => (claude_at(1, "tools"), ".mcp.json"),
+                    "codex:0.171.0" => (format!("{CODEX_PLUGINS}/tools/local"), ".mcp.json"),
+                    _ => (format!("{ANTIGRAVITY_PLUGINS}/tools"), "mcp_config.json"),
+                };
+                file_text(
+                    &plugin_files(&scratch, "notes", "PLUGIN ./tools", &at),
+                    file,
+                )
+            }
+        };
+        let file = extensions::json::parse(&text).unwrap();
+        let servers = match file.get("mcp") {
+            Some(mcp) => mcp.get("servers"),
+            None => file.get("mcpServers"),
+        };
+        let found = servers.unwrap().get(server).unwrap().get(key);
         let expected = extensions::json::parse(expected).unwrap();
-        assert_eq!(found, Some(&expected), "{server}: {key}");
+        assert_eq!(found, Some(&expected), "{agent}: {server}: {key}");
     };
-    // Claude Code, Antigravity's adapter, and OpenCode's read a `${VAR}` from
-    // the guest environment.
-    let headers =
-        r#"{"Authorization": "Bearer ${DOCS_TOKEN}", "X-Key": "${KEY}", "X-Tenant": "t"}"#;
-    let env = r#"{"KEY": "${KEY}", "MODE": "fast"}"#;
-    let codex = format!("{CODEX_PLUGINS}/tools/local");
+    // The name of a stdio server's environment in each harness's file.
+    let harnesses = [
+        ("claude", "env"),
+        ("antigravity:1.5.30", "env"),
+        ("opencode:2.5.1", "environment"),
+        ("codex:0.171.0", "env"),
+    ];
 
-    servers(r#"["KEY"]"#);
-    build("claude", &["--strict"]);
-    let found = installed(&claude_at(1, "tools"), ".mcp.json");
-    let found = found.get("mcpServers").unwrap();
-    same(found, "docs", "headers", headers);
-    same(found, "local", "env", env);
+    // Claude Code, and the adapters of Antigravity and OpenCode, read a `${VAR}`
+    // from the guest environment. Codex reads the plugin's directory from none.
+    servers(r#"["KEY", "MODE", "PLUGIN_ROOT", "CLAUDE_PLUGIN_ROOT"]"#);
+    for (agent, env) in &harnesses[..3] {
+        build(agent, &["--strict"]);
+        has(
+            agent,
+            "docs",
+            "headers",
+            r#"{"Authorization": "Bearer ${DOCS_TOKEN}", "X-Key": "${KEY}", "X-Tenant": "t"}"#,
+        );
+        has(
+            agent,
+            "local",
+            env,
+            r#"{"CLAUDE_PLUGIN_ROOT": "${CLAUDE_PLUGIN_ROOT}", "KEY": "${KEY}", "MODE": "fast",
+                "PLUGIN_ROOT": "${PLUGIN_ROOT}"}"#,
+        );
+    }
 
-    build("antigravity:1.5.30", &["--strict"]);
-    let found = installed(&format!("{ANTIGRAVITY_PLUGINS}/tools"), "mcp_config.json");
-    let found = found.get("mcpServers").unwrap();
-    same(found, "docs", "headers", headers);
-    same(found, "local", "env", env);
-
-    build("opencode:2.5.1", &["--strict"]);
-    let found = configured(&scratch, "notes", OPENCODE_MCP).unwrap();
-    let found = extensions::json::parse(&found).unwrap();
-    let found = (found.get("mcp")).and_then(|mcp| mcp.get("servers"));
-    same(found.unwrap(), "docs", "headers", headers);
-    same(found.unwrap(), "local", "environment", env);
-
-    // Codex expands no `${VAR}`, and reads these keys only here.
-    build("codex:0.171.0", &["--strict"]);
-    let found = plugin_files(&scratch, "notes", "PLUGIN ./tools", &codex);
+    // Codex expands no `${VAR}`, and has these keys only in this file.
+    let codex = "codex:0.171.0";
+    build(codex, &["--strict"]);
+    let at = format!("{CODEX_PLUGINS}/tools/local");
+    let found = plugin_files(&scratch, "notes", "PLUGIN ./tools", &at);
     assert!(!found.contains_key("plugin.json"), "{found:?}");
     assert!(found.contains_key(".codex-plugin/plugin.json"), "{found:?}");
-    let found = installed(&codex, ".mcp.json");
-    let found = found.get("mcpServers").unwrap();
-    same(found, "docs", "bearer_token_env_var", r#""DOCS_TOKEN""#);
-    same(found, "docs", "env_http_headers", r#"{"X-Key": "KEY"}"#);
-    same(found, "docs", "http_headers", r#"{"X-Tenant": "t"}"#);
-    same(found, "local", "env_vars", r#"["KEY"]"#);
-    same(found, "local", "env", r#"{"MODE": "fast"}"#);
+    has(codex, "docs", "bearer_token_env_var", r#""DOCS_TOKEN""#);
+    has(codex, "docs", "env_http_headers", r#"{"X-Key": "KEY"}"#);
+    has(codex, "docs", "http_headers", r#"{"X-Tenant": "t"}"#);
+    let named = r#"["CLAUDE_PLUGIN_ROOT", "KEY", "PLUGIN_ROOT"]"#;
+    has(codex, "local", "env_vars", named);
+    has(codex, "local", "env", r#"{"MODE": "fast"}"#);
 
     // A text that Codex wouldn't expand stays one, with its warning.
     servers(r#"["KEY"], "args": ["${KEY}"]"#);
     assert_eq!(
-        build("codex:0.171.0", &[]),
+        build(codex, &[]),
         "Agentfile:6: warning: Codex expands no `${KEY}` in a plugin's MCP server, so the plugin \
          `tools`'s MCP server `local` gets it as it is\n"
     );
 
-    servers(r#"["MY-KEY", {"name": "KEY", "source": "remote"}]"#);
-    for agent in [
-        "claude",
-        "codex:0.171.0",
-        "antigravity:1.5.30",
-        "opencode:2.5.1",
-    ] {
+    servers(r#"["MY-KEY", {"name": "KEY", "source": "remote"}, "MY-KEY"]"#);
+    for (agent, env) in harnesses {
         let warnings: String = (["MY-KEY", "KEY"].iter())
             .map(|variable| {
                 format!(
@@ -1657,6 +1672,7 @@ fn a_codex_plugin_s_servers_keep_what_they_name_by_variable() {
             })
             .collect();
         assert_eq!(build(agent, &[]), warnings, "{agent}");
+        has(agent, "local", env, r#"{"MODE": "fast"}"#);
     }
 }
 

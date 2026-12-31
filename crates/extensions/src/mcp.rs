@@ -90,8 +90,8 @@ pub struct ByName {
     /// ${VAR}` for a token, which reads the same variable.
     pub given: BTreeSet<String>,
     /// Each key with a variable that `${VAR}` can't name, or that Codex would
-    /// read on another machine, and that variable. The transport has none of
-    /// them.
+    /// read on another machine, and that variable, once each. The transport has
+    /// none of them.
     pub missing: Vec<(&'static str, String)>,
 }
 
@@ -102,8 +102,15 @@ impl ByName {
         if agentfile::is_variable_name(name) {
             return Some(format!("{text}${{{name}}}"));
         }
-        self.missing.push((key, name.to_string()));
+        self.miss(key, name);
         None
+    }
+
+    fn miss(&mut self, key: &'static str, name: &str) {
+        let missing = (key, name.to_string());
+        if !self.missing.contains(&missing) {
+            self.missing.push(missing);
+        }
     }
 }
 
@@ -634,24 +641,27 @@ fn codex_variables(
     for variable in variables.as_array().ok_or_else(wrong)? {
         let (name, source) = match variable {
             Value::String(name) => (name.as_str(), &Value::Null),
-            _ => {
+            Value::Object(members)
+                if (members.iter()).all(|(key, _)| key == "name" || key == "source") =>
+            {
                 let name = variable.get("name").and_then(Value::as_str);
                 let source = variable.get("source").unwrap_or(&Value::Null);
                 (name.ok_or_else(wrong)?, source)
             }
-        };
-        match source {
-            Value::Null => {}
-            Value::String(source) if source == "local" => {}
-            Value::String(source) if source == "remote" => {
-                by_name.missing.push((KEY, name.to_string()));
-                continue;
-            }
             _ => return Err(wrong()),
+        };
+        let remote = match source {
+            Value::Null => false,
+            Value::String(source) if source == "local" => false,
+            Value::String(source) if source == "remote" => true,
+            _ => return Err(wrong()),
+        };
+        if env.contains_key(name) {
+            continue;
         }
-        if !env.contains_key(name)
-            && let Some(value) = by_name.value(KEY, name, "")
-        {
+        if remote {
+            by_name.miss(KEY, name);
+        } else if let Some(value) = by_name.value(KEY, name, "") {
             env.insert(name.to_string(), value);
             by_name.given.insert(name.to_string());
         }

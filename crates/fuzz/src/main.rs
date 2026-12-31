@@ -4408,14 +4408,18 @@ fn same_servers(
         if let Transport::Stdio { cwd, .. } = &mut server.transport {
             *cwd = None;
         }
+        let same = claude_s.next();
+        if let Transport::Stdio { env, .. } = &mut server.transport {
+            // One that `env` sets isn't given by name, so Claude Code has none.
+            for name in &given {
+                assert_eq!(env.remove(name), Some(format!("${{{name}}}")));
+            }
+            continue;
+        }
         // A header by name takes the place of a static one, in any case.
-        for server in std::iter::once(server).chain(claude_s.next()) {
-            match &mut server.transport {
-                Transport::Stdio { env, .. } => env.retain(|key, _| !given.contains(key)),
-                Transport::Http { headers, .. }
-                | Transport::Sse { headers, .. }
-                | Transport::WebSocket { headers, .. } => headers
-                    .retain(|key, _| !given.iter().any(|given| given.eq_ignore_ascii_case(key))),
+        for server in std::iter::once(server).chain(same) {
+            if let Transport::Http { headers, .. } = &mut server.transport {
+                headers.retain(|key, _| !given.iter().any(|name| name.eq_ignore_ascii_case(key)));
             }
         }
     }

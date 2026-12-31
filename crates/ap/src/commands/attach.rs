@@ -14,9 +14,10 @@
 //! terminal keeps the size of `ap run`'s. `Ctrl-]` leaves: `ap attach` hangs
 //! up, as closing its terminal would, and exits 0. However it ends, it
 //! turns off what the harness turned on in your terminal, and puts back how it
-//! draws, and any color the harness changed, because the harness goes on and won't. When a signal ends it, that
-//! is left out if your terminal takes no output for [`PUT_BACK_WAIT`]. For a
-//! headless run, and a session, `ap attach` reads none of your input.
+//! draws, and any color the harness changed, because the harness goes on and
+//! won't. When a signal ends it, that is left out if your terminal takes no
+//! output for [`PUT_BACK_WAIT`]. For a headless run, and a session, `ap
+//! attach` reads none of your input.
 //!
 //! With `--gui`, `ap attach` fails as `ap run --gui` does on a session with
 //! no Wayland socket, before it connects. Otherwise it asks `ap run` for the
@@ -91,8 +92,9 @@ const ORIGIN_OFF: &[u8] = b"\x1b[?6l\x1b[999H";
 
 /// Puts back the default colors and text style, ASCII as both character sets
 /// (G0 and G1) with G0 in use, autowrap, and the cursor's shape, and turns
-/// reverse screen (5) and insert mode (4) off. It comes after what restores a cursor, which restores some of these too, and after
-/// [`KEYBOARD_OFF`], whose end an old terminal may read as underlining.
+/// reverse screen (5) and insert mode (4) off. It comes after what restores a
+/// cursor, which restores some of these too, and after [`KEYBOARD_OFF`], whose
+/// end an old terminal may read as underlining.
 const DRAWING_OFF: &[u8] = b"\x1b[m\x1b(B\x1b)B\x0f\x1b[?5l\x1b[4l\x1b[?7h\x1b[0 q";
 
 /// How long a signal that ends `ap attach` waits for your terminal to take
@@ -134,7 +136,8 @@ impl Changed {
 
 impl Perform for Changed {
     fn csi_dispatch(&mut self, params: &Params, intermediates: &[u8], _ignore: bool, last: char) {
-        let first = params.iter().next().map_or(0, |param| param[0]);
+        // A parameter that isn't there is 0, as an empty one is.
+        let param = |index| params.iter().nth(index).map_or(0, |param| param[0]);
         match (intermediates, last) {
             (b"?", 'h' | 'l') => {
                 for mode in params {
@@ -144,10 +147,15 @@ impl Perform for Changed {
             (_, 'u') if self.alternate.is_none() => {}
             (b">", 'u') => self.alternate_flags = self.alternate_flags.saturating_add(1),
             (b"<", 'u') => {
-                self.alternate_flags = self.alternate_flags.saturating_sub(first.max(1));
+                self.alternate_flags = self.alternate_flags.saturating_sub(param(0).max(1));
             }
-            // Sets the flags in use, which can be the screen's own.
-            (b"=", 'u') => self.alternate_flags = self.alternate_flags.max(1),
+            // Changes the flags in use, which are the screen's own when it holds
+            // no others: sets exactly these, adds them (2), or takes them off (3).
+            (b"=", 'u') => match (param(0), param(1)) {
+                (0, 0 | 1) if self.alternate_flags == 1 => self.alternate_flags = 0,
+                (0, _) | (_, 3) => {}
+                _ => self.alternate_flags = self.alternate_flags.max(1),
+            },
             _ => {}
         }
     }

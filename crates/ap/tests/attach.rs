@@ -196,7 +196,7 @@ fn ap_attach_hangs_up_and_exits_with_141_once_the_reader_of_its_output_goes_away
 /// run. `t1` checks it against a harness in a VM.
 // spec(ap attach): This leaves its cursor in place, except that it can move to the last row if the harness turned on origin mode.
 // spec(ap attach): When `ap attach` to an interactive run ends, your terminal also leaves insert mode and reverse screen, and turns off a kitty keyboard protocol that the harness left on for an alternate screen it is no longer on.
-// spec(ap attach): If the harness changed the palette, or the default text, background, or cursor color, your terminal goes back to the ones in its own settings.
+// spec(ap attach): If the harness changed the palette, or the default text, background, or cursor color, each one it changed goes back to the one in your terminal's own settings, and the others stay as they are.
 #[cfg(target_os = "linux")]
 #[test]
 fn ap_attach_puts_a_terminal_back_and_adds_nothing_to_a_pipe() {
@@ -217,6 +217,7 @@ fn ap_attach_puts_a_terminal_back_and_adds_nothing_to_a_pipe() {
     let left_flags = "\x1b[?1049h\x1b[>1u\x1b[>5u\x1b[<u\x1b[?1049l\x1b[3;3Htext";
     let set_flags = "\x1b[?1047h\x1b[=5u\x1b[?1047l\x1b[3;3Htext";
     let no_flags = "\x1b[>1u\x1b[?1049h\x1b[>5u\x1b[<u\x1b[?1049l\x1b[3;3Htext";
+    let unset_flags = "\x1b[?1049h\x1b[=5u\x1b[=0u\x1b[=31;3u\x1b[?1049l\x1b[3;3Htext";
     let flags_off = "\x1b[?2026h\x1b[?1049h\x1b[<9999u\x1b[?1049l\x1b[?2026l";
     // A second color is for the next code, and `?` asks for one.
     let colors = "\x1b]4;1;?;2;red\x1b\\\x1b]10;red;?;blue\x07\x1b[3;3Htext";
@@ -242,6 +243,7 @@ fn ap_attach_puts_a_terminal_back_and_adds_nothing_to_a_pipe() {
         (left_flags, flags_off, "", "", (2, 6)),
         (set_flags, flags_off, "", "", (2, 6)),
         (no_flags, "", "", "", (2, 6)),
+        (unset_flags, "", "", "", (2, 6)),
         (
             colors,
             "",

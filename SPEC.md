@@ -1343,7 +1343,8 @@ session's log from then on, as `ap logs` prints it, and sends no input.
   insert mode and reverse screen, and turns off a kitty keyboard protocol that
   the harness left on for an alternate screen it is no longer on. If the
   harness changed the palette, or the default text, background, or cursor
-  color, your terminal goes back to the ones in its own settings.
+  color, each one it changed goes back to the one in your terminal's own
+  settings, and the others stay as they are.
 - If a signal ends `ap attach` and its terminal takes no output for a second,
   what the harness turned on there stays on.
 - The harness's terminal keeps the size of `ap run`'s terminal, whatever

@@ -1663,6 +1663,10 @@ fn tool_matcher(matcher: &str, harness: Harness) -> (Option<String>, Vec<(&'stat
                     };
                     name.ok_or(tool)
                 })
+                .chain(
+                    part.every_mcp_tool(Harness::Antigravity)
+                        .then_some(Ok(MCP_TOOLS)),
+                )
                 .collect(),
         };
         if found.is_empty() {
@@ -1714,7 +1718,7 @@ fn widened_matcher(matcher: &str, harness: Harness) -> (String, Vec<&str>) {
     let mut names: Vec<&str> = Vec::new();
     let mut unknown = Vec::new();
     for part in &written {
-        let mut known = part.name.contains("mcp__") || part.every_mcp_tool();
+        let mut known = part.name.contains("mcp__") || part.every_mcp_tool(from);
         for (tool, claude, codex) in claude_tools() {
             let codex = codex.into_iter().flat_map(|names| names.split('|'));
             let in_claude = match to_codex {
@@ -1781,7 +1785,7 @@ fn antigravity_tools(part: &Match) -> Vec<&'static str> {
                 .map(|(tool, ..)| *tool)
                 .filter(|tool| part.name == *tool),
         )
-        .chain((ANTIGRAVITY_MCP_TOOLS.into_iter()).filter(|_| part.every_mcp_tool()))
+        .chain((ANTIGRAVITY_MCP_TOOLS.into_iter()).filter(|_| part.every_mcp_tool(Harness::Claude)))
         .collect()
 }
 
@@ -1828,12 +1832,17 @@ struct Match<'a> {
 }
 
 impl Match<'_> {
-    /// Whether it matches every MCP server's tool in Claude Code and Codex.
-    fn every_mcp_tool(&self) -> bool {
+    /// Whether it matches every name that starts as `harness` starts those of
+    /// MCP servers' tools.
+    fn every_mcp_tool(&self, harness: Harness) -> bool {
+        let prefix = match harness {
+            Harness::Antigravity => "mcp_",
+            _ => "mcp__",
+        };
         !self.end
             && match self.start {
-                true => "mcp__".starts_with(self.name),
-                false => "mcp__".contains(self.name),
+                true => prefix.starts_with(self.name),
+                false => prefix.contains(self.name),
             }
     }
 

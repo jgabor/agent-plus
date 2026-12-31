@@ -135,7 +135,7 @@ use std::fs::{DirBuilder, File};
 use std::io::{self, IsTerminal, Read, Write};
 use std::mem::MaybeUninit;
 use std::net::{Shutdown, TcpListener};
-use std::os::fd::{AsFd, AsRawFd, OwnedFd};
+use std::os::fd::{AsFd, AsRawFd, OwnedFd, RawFd};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::os::unix::net::UnixStream;
@@ -1037,7 +1037,7 @@ fn run_agent(
             || {
                 // In this order, a size that is new since counts as one.
                 let resizes = RESIZES.load(Ordering::SeqCst);
-                (terminal_size(), resizes)
+                (terminal_size(libc::STDIN_FILENO), resizes)
             },
         ))
     });
@@ -2124,7 +2124,7 @@ pub(super) fn take_signals(resizes: Vec<Resize>, ending: impl Fn() + Send + 'sta
             while resized.recv().is_ok() {
                 // Only the latest size matters.
                 while resized.try_recv().is_ok() {}
-                if resize(terminal_size()).is_err() {
+                if resize(terminal_size(libc::STDIN_FILENO)).is_err() {
                     return;
                 }
             }
@@ -2185,12 +2185,12 @@ pub(super) fn taken_signals() -> libc::sigset_t {
     }
 }
 
-/// The size of your terminal, or [`DEFAULT_SIZE`] if it reports none.
-pub(super) fn terminal_size() -> Size {
+/// The size of your `terminal`, or [`DEFAULT_SIZE`] if it reports none.
+pub(super) fn terminal_size(terminal: RawFd) -> Size {
     let mut window = MaybeUninit::<libc::winsize>::zeroed();
     // SAFETY: `TIOCGWINSZ` writes one `struct winsize` through this pointer,
     // which is valid for the whole call.
-    let read = unsafe { libc::ioctl(libc::STDIN_FILENO, libc::TIOCGWINSZ, window.as_mut_ptr()) };
+    let read = unsafe { libc::ioctl(terminal, libc::TIOCGWINSZ, window.as_mut_ptr()) };
     // SAFETY: the struct started zeroed, which is a valid `winsize`.
     let window = unsafe { window.assume_init() };
     if read != 0 || window.ws_row == 0 || window.ws_col == 0 {
@@ -3442,7 +3442,7 @@ fn start_image(
             unsafe {
                 libc::pthread_sigmask(libc::SIG_BLOCK, &taken_signals(), std::ptr::null_mut())
             };
-            Some(terminal_size())
+            Some(terminal_size(libc::STDIN_FILENO))
         }
         false => None,
     };

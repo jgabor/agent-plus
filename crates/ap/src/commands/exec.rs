@@ -92,7 +92,7 @@ fn exec(args: &Args) -> Result<u8, String> {
         // signal that ends `ap exec`.
         // SAFETY: the set is valid, and a null old set is allowed.
         unsafe { libc::pthread_sigmask(libc::SIG_BLOCK, &taken_signals(), std::ptr::null_mut()) };
-        terminal_size()
+        terminal_size(libc::STDIN_FILENO)
     });
     let exec = Exec {
         argv: args.argv.clone(),

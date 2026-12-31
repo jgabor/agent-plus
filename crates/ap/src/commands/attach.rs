@@ -14,10 +14,10 @@
 //! terminal keeps the size of `ap run`'s. `Ctrl-]` leaves: `ap attach` hangs
 //! up, as closing its terminal would, and exits 0. However it ends, it
 //! turns off what the harness turned on in your terminal, and puts back how it
-//! draws, and any color the harness changed, because the harness goes on and
-//! won't. When a signal ends it, that is left out if your terminal takes no
-//! output for [`PUT_BACK_WAIT`]. For a headless run, and a session, `ap
-//! attach` reads none of your input.
+//! draws, and any color, tab stop, or alternate scroll the harness changed,
+//! because the harness goes on and won't. When a signal ends it, that is left
+//! out if your terminal takes no output for [`PUT_BACK_WAIT`]. For a headless
+//! run, and a session, `ap attach` reads none of your input.
 //!
 //! With `--gui`, `ap attach` fails as `ap run --gui` does on a session with
 //! no Wayland socket, before it connects. Otherwise it asks `ap run` for the
@@ -49,7 +49,9 @@ use ap::runs::{self, End, FromRun};
 use vte::{Params, Perform};
 
 use super::exec::pass_on;
-use super::run::{Gui, RawMode, close_window, open_window, pass_keys, take_signals, taken_signals};
+use super::run::{
+    Gui, RawMode, close_window, open_window, pass_keys, take_signals, taken_signals, terminal_size,
+};
 
 /// Set once you have typed the key that leaves.
 static LEFT: AtomicBool = AtomicBool::new(false);
@@ -70,21 +72,22 @@ const KEYBOARD_OFF: &[u8] = b"\x1b[<9999u\x1b[>4m";
 /// first, because tmux would keep it.
 const LEAVE_ALTERNATE: &[u8] = b"\x1b[?6l\x1b[?1049l";
 
-/// Takes the keyboard flags off the alternate screen from the normal one. The
-/// terminal shows nothing of that screen, because this is one synchronized
-/// update (2026). Mode 1049 is the one that every terminal knows, and it puts
-/// the cursor back.
-const ALTERNATE_KEYBOARD_OFF: &[u8] = b"\x1b[?2026h\x1b[?1049h\x1b[<9999u\x1b[?1049l\x1b[?2026l";
+/// Goes to the alternate screen from the normal one, takes the keyboard flags
+/// off it, and comes back at [`ALTERNATE_LEFT`]. The terminal shows nothing of
+/// that screen, because this is one synchronized update (2026). Mode 1049 is
+/// the one that every terminal knows, and it puts the cursor back.
+const ALTERNATE_KEYBOARD_OFF: &[u8] = b"\x1b[?2026h\x1b[?1049h\x1b[<9999u";
+const ALTERNATE_LEFT: &[u8] = b"\x1b[?1049l\x1b[?2026l";
 
 /// Turns off the modes that a harness may have turned on: the application
 /// cursor keys (1) and keypad, mouse reports (9, 1000, 1002, and 1003) and
 /// how they are written (1005, 1006, 1015, and 1016), focus reports (1004),
-/// and bracketed paste (2004). It shows the cursor too. Each is named,
-/// because some terminals keep each mouse mode apart. It also leaves an
-/// alternate screen entered with mode 1047, and leaves the cursor where it is.
-/// That one changes nothing on the normal screen.
+/// bracketed paste (2004), and reports of a color scheme (2031). It shows the
+/// cursor too. Each is named, because some terminals keep each mouse mode
+/// apart. It also leaves an alternate screen entered with mode 1047, and leaves
+/// the cursor where it is. That one changes nothing on the normal screen.
 const MODES_OFF: &[u8] =
-    b"\x1b[?1;9;1000;1002;1003;1004;1005;1006;1015;1016;1047;2004l\x1b>\x1b[?25h";
+    b"\x1b[?1;9;1000;1002;1003;1004;1005;1006;1015;1016;1047;2004;2031l\x1b>\x1b[?25h";
 
 /// Turns origin mode off, and moves the cursor to the last row, because
 /// turning it off moves the cursor to the top, over what the harness drew.
@@ -96,6 +99,17 @@ const ORIGIN_OFF: &[u8] = b"\x1b[?6l\x1b[999H";
 /// cursor, which restores some of these too, and after [`KEYBOARD_OFF`], whose
 /// end an old terminal may read as underlining.
 const DRAWING_OFF: &[u8] = b"\x1b[m\x1b(B\x1b)B\x0f\x1b[?5l\x1b[4l\x1b[?7h\x1b[0 q";
+
+/// Saves alternate scroll (1007), before the harness can change it, because
+/// terminals differ in whether it is on at first.
+const SAVE_SCROLL: &[u8] = b"\x1b[?1007s";
+
+/// Turns alternate scroll on, as most terminals have it at first.
+const SCROLL_ON: &[u8] = b"\x1b[?1007h";
+
+/// Puts back what [`SAVE_SCROLL`] saved. A terminal that can't save a mode,
+/// such as Alacritty, ignores both.
+const RESTORE_SCROLL: &[u8] = b"\x1b[?1007r";
 
 /// How long a signal that ends `ap attach` waits for your terminal to take
 /// what puts it back, so that one that is only slow gets it too.
@@ -121,6 +135,15 @@ struct Changed {
     /// the text (10), what is behind it (11), and the cursor (12). The others
     /// may be ones that you set, as a shell's theme does, so they stay.
     colors: BTreeSet<u16>,
+    /// Whether the harness has changed alternate scroll.
+    scroll: bool,
+    /// Whether what [`SAVE_SCROLL`] saved may be gone, because the harness has
+    /// saved its own since, or because VTE drops it at a full reset.
+    scroll_lost: bool,
+    /// Whether the harness has set or cleared a tab stop.
+    tabs: bool,
+    /// Whether it has while on the alternate screen, which has its own in kitty.
+    alternate_tabs: bool,
 }
 
 impl Changed {
@@ -129,8 +152,14 @@ impl Changed {
             (47 | 1047 | 1049, true) => self.alternate = self.alternate.or(Some(mode)),
             (47 | 1047 | 1049, false) => self.alternate = None,
             (6, true) => self.origin = true,
+            (1007, _) => self.scroll = true,
             _ => {}
         }
+    }
+
+    fn change_tabs(&mut self) {
+        self.tabs = true;
+        self.alternate_tabs |= self.alternate.is_some();
     }
 }
 
@@ -144,6 +173,14 @@ impl Perform for Changed {
                     self.set_mode(mode[0], last == 'h');
                 }
             }
+            (b"?", 's') if params.iter().any(|mode| mode == [1007]) => {
+                self.scroll_lost = self.scroll;
+            }
+            (b"?", 'r') if params.iter().any(|mode| mode == [1007]) => {
+                self.scroll = self.scroll_lost;
+            }
+            // Clears tab stops, or changes them as its parameter says.
+            (b"", 'g') | (b"" | b"?", 'W') => self.change_tabs(),
             (_, 'u') if self.alternate.is_none() => {}
             (b">", 'u') => self.alternate_flags = self.alternate_flags.saturating_add(1),
             (b"<", 'u') => {
@@ -161,12 +198,18 @@ impl Perform for Changed {
     }
 
     fn esc_dispatch(&mut self, intermediates: &[u8], _ignore: bool, last: u8) {
-        // A full reset, which not every terminal resets its colors for.
-        if matches!((intermediates, last), ([], b'c')) {
-            *self = Changed {
-                colors: mem::take(&mut self.colors),
-                ..Changed::default()
-            };
+        match (intermediates, last) {
+            // A full reset, which not every terminal resets its colors for.
+            ([], b'c') => {
+                *self = Changed {
+                    colors: mem::take(&mut self.colors),
+                    scroll_lost: true,
+                    ..Changed::default()
+                };
+            }
+            // Sets a tab stop.
+            ([], b'H') => self.change_tabs(),
+            _ => {}
         }
     }
 
@@ -297,6 +340,11 @@ fn attach(args: &Args) -> Result<u8, String> {
             let _ = wait.recv_timeout(PUT_BACK_WAIT);
         });
     }
+    if shown.is_some() {
+        // If this fails, so does what the relay writes next, and that says so.
+        let mut stdout = output::stdout();
+        let _ = stdout.write_all(SAVE_SCROLL).and_then(|()| stdout.flush());
+    }
     if interactive {
         pass_keys(Arc::clone(&writer), false, None, Some(&LEFT));
     }
@@ -357,9 +405,23 @@ fn read_screen(_stream: &UnixStream) -> (io::Result<Option<FromRun>>, Option<io:
     (Err(ap::not_on_macos()), None)
 }
 
+/// Puts a tab stop every 8 columns of your terminal, and no other. Only some
+/// terminals have a sequence for that (`CSI ? 5 W`), so this sets each too. On
+/// the others, a window that grows later can have none past its size now. The
+/// cursor stays in place.
+fn reset_tabs() -> Vec<u8> {
+    let columns = terminal_size(libc::STDOUT_FILENO).columns;
+    let mut reset = b"\x1b7\x1b[3g\x1b[?5W".to_vec();
+    for column in (9..=columns).step_by(8) {
+        reset.extend(format!("\x1b[{column}G\x1bH").into_bytes());
+    }
+    reset.extend(b"\x1b8");
+    reset
+}
+
 /// Leaves the alternate screen, if the harness is on it, turns off the modes
 /// it may have turned on, and puts back how your terminal draws, and the
-/// colors that the harness set, once. Write errors are ignored, because a
+/// colors, tab stops, and alternate scroll that the harness changed, once. Write errors are ignored, because a
 /// terminal that went away has nothing to put back, and neither has output
 /// that isn't a terminal, which has no `shown`.
 fn put_back(shown: Option<&Shown>) {
@@ -371,14 +433,33 @@ fn put_back(shown: Option<&Shown>) {
     let mut back = [END_STRING, KEYBOARD_OFF].concat();
     // This ends a color that the harness hasn't, which sets it.
     parser.advance(&mut changed, &back);
-    if matches!(changed.alternate, Some(47 | 1049)) {
-        back.extend(LEAVE_ALTERNATE);
-    } else if changed.alternate_flags > 0 {
+    let tabs = if changed.tabs {
+        reset_tabs()
+    } else {
+        Vec::new()
+    };
+    if changed.alternate.is_some() {
+        back.extend(&tabs);
+        if changed.alternate != Some(1047) {
+            back.extend(LEAVE_ALTERNATE);
+        }
+    } else if changed.alternate_flags > 0 || changed.alternate_tabs {
         back.extend(ALTERNATE_KEYBOARD_OFF);
+        if changed.alternate_tabs {
+            back.extend(&tabs);
+        }
+        back.extend(ALTERNATE_LEFT);
     }
     back.extend([MODES_OFF, KEYBOARD_OFF, output::REGION_OFF.as_bytes()].concat());
     if changed.origin {
         back.extend(ORIGIN_OFF);
+    }
+    back.extend(&tabs);
+    if changed.scroll {
+        back.extend(SCROLL_ON);
+        if !changed.scroll_lost {
+            back.extend(RESTORE_SCROLL);
+        }
     }
     for code in changed.colors {
         // What resets a color has the code that sets it, and 100 more.

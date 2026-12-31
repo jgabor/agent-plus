@@ -609,31 +609,14 @@ impl Claude {
 
     /// What a `result` sends: a `usage_update` when cost or context window is
     /// reported, the answer to the prompt whose turn it ends (carrying
-    /// `ap/usage` when tokens were reported), and the next prompt. Nothing,
-    /// when it ends a turn of Claude Code's own that no prompt joined.
+    /// `ap/usage` when tokens were reported), and the next prompt. Only the
+    /// first, when it ends a turn of Claude Code's own that no prompt joined.
     fn finished(&mut self, result: &Value) -> Vec<Out> {
         self.blocks.clear_calls();
         let signed_out = mem::take(&mut self.signed_out);
-        let reports = self.reports;
-        let Some(turn) = self.turn.take_if(|turn| turn.started || !reports) else {
-            return Vec::new();
-        };
         let failed = matches!(result.get("is_error"), Some(Value::Bool(true)));
-        let stopped = match string(result, "stop_reason") {
-            _ if turn.cancelled => Ok(StopReason::Cancelled),
-            Some("max_tokens") => Ok(StopReason::MaxTokens),
-            Some("refusal") => Ok(StopReason::Refusal),
-            _ if failed => Err(failure(result, signed_out)),
-            _ => Ok(StopReason::EndTurn),
-        };
         let window = context_window(result, self.model.as_deref());
         self.context_size = window.unwrap_or(self.context_size);
-        // An answer cut short is in no count of the `result`, so what is left
-        // is only a part of the turn's.
-        let cut_short = string(result, "terminal_reason") == Some("aborted_streaming");
-        let usage = (result.get("usage"))
-            .filter(|_| !cut_short)
-            .and_then(turn_usage);
         let mut sent = Vec::new();
         let cost = result
             .get("total_cost_usd")
@@ -651,6 +634,23 @@ impl Claude {
                 cost,
             })));
         }
+        let reports = self.reports;
+        let Some(turn) = self.turn.take_if(|turn| turn.started || !reports) else {
+            return sent;
+        };
+        let stopped = match string(result, "stop_reason") {
+            _ if turn.cancelled => Ok(StopReason::Cancelled),
+            Some("max_tokens") => Ok(StopReason::MaxTokens),
+            Some("refusal") => Ok(StopReason::Refusal),
+            _ if failed => Err(failure(result, signed_out)),
+            _ => Ok(StopReason::EndTurn),
+        };
+        // An answer cut short is in no count of the `result`, so what is left
+        // is only a part of the turn's.
+        let cut_short = string(result, "terminal_reason") == Some("aborted_streaming");
+        let usage = (result.get("usage"))
+            .filter(|_| !cut_short)
+            .and_then(turn_usage);
         sent.extend(answer_with_usage(turn.id, stopped, usage));
         sent.extend(self.next_turn());
         sent

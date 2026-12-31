@@ -33,6 +33,13 @@ fn private(name: &str, passphrase: Option<&str>) -> Result<PrivateKey, BadKey> {
     )
 }
 
+/// The file of a key, with the one `good` in it changed to `bad`.
+fn damaged(name: &str, good: &str, bad: &str) -> String {
+    let file = fs::read_to_string(data(&format!("keys/{name}"))).unwrap();
+    assert_eq!(file.matches(good).count(), 1, "{name}");
+    file.replace(good, bad)
+}
+
 fn reference(name: &str) -> Vec<u8> {
     fs::read(data(&format!("reference/{name}"))).unwrap()
 }
@@ -162,24 +169,26 @@ fn a_damaged_public_key_is_not_called_a_kind_that_does_not_work() {
     }
 }
 
-/// Each but the first differs from a good key in a single bit, which shortens
-/// its modulus to the zero byte that starts it. `age` 0.13.0 panics on a number
-/// of only zero bytes.
+/// Each but the first two differs from a good key in a single bit, which
+/// shortens its modulus to the zero byte that starts it. `age` 0.13.0 panics on
+/// a number of only zero bytes, and takes the second key's `ssh-rsax` for
+/// `ssh-rsa`.
 #[test]
 fn a_key_with_a_malformed_number_is_not_a_key() {
-    let damaged = |name: &str, good: &str, bad: &str| {
-        let file = fs::read_to_string(data(&format!("keys/{name}"))).unwrap();
-        assert_eq!(file.matches(good).count(), 1, "{name}");
-        file.replace(good, bad)
-    };
     for line in [
         "ssh-rsa AAAAB3NzaC1yc2EAAAABAAAAAAEB",
+        "ssh-rsa AAAACHNzaC1yc2F4AAAAAQAAAAAA",
         &damaged("rsa.pub", "QABAAABAQD", "QABAAAAAQD"),
     ] {
         assert_eq!(PublicKey::parse(line).err(), Some(BadKey::NotAKey));
     }
     let file = damaged("rsa", "nNhAAABAQD", "nNhAAAAAQD");
-    for file in [&file, &file.replace('\n', "\r\n")] {
+    for file in [
+        &file,
+        &file.replace('\n', "\r\n"),
+        // The public half, which isn't encrypted.
+        &damaged("rsa_locked", "QABAAABAQD", "QABAAAAAQD"),
+    ] {
         let error = PrivateKey::parse(file, None).err();
         assert_eq!(error, Some(BadKey::NotAKey));
     }
@@ -188,10 +197,8 @@ fn a_key_with_a_malformed_number_is_not_a_key() {
 /// The same damage as in the test above, where only the passphrase shows it.
 #[test]
 fn an_encrypted_key_with_a_malformed_number_is_not_a_key() {
-    let file = fs::read_to_string(data("keys/rsa_locked")).unwrap();
-    let (good, bad) = ("3HcnVT6qzx", "3HcnVT+qzx");
-    assert_eq!(file.matches(good).count(), 1);
-    let error = PrivateKey::parse(&file.replace(good, bad), Some(PASSPHRASE)).err();
+    let file = damaged("rsa_locked", "3HcnVT6qzx", "3HcnVT+qzx");
+    let error = PrivateKey::parse(&file, Some(PASSPHRASE)).err();
     assert_eq!(error, Some(BadKey::NotAKey));
 }
 
@@ -200,14 +207,12 @@ fn an_encrypted_key_with_a_malformed_number_is_not_a_key() {
 // spec(SEAL): No error shows a private key's secret bytes.
 #[test]
 fn the_error_for_a_damaged_private_key_shows_no_part_of_it() {
-    for (name, length, damaged) in [
+    for (name, length, bad) in [
         ("ed25519", "\nKQAAAAtz", "\nKQAAAEtz"),
         ("rsa", "+QAAAAdz", "+QAAAgdz"),
         ("rsa", "+QAAAAdz", "+QAAAABz"),
     ] {
-        let file = fs::read_to_string(data(&format!("keys/{name}"))).unwrap();
-        assert_eq!(file.matches(length).count(), 1, "{name}");
-        let error = PrivateKey::parse(&file.replace(length, damaged), None).err();
+        let error = PrivateKey::parse(&damaged(name, length, bad), None).err();
         assert_eq!(error, Some(BadKey::NotAKey), "{name}");
     }
 }

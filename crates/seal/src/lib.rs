@@ -76,24 +76,24 @@ impl PrivateKey {
     }
 }
 
-/// Whether `ssh-rsa` in the base64 that `text` starts with has a number of only
-/// zero bytes, which age 0.13.0 panics on. SSH writes zero as no bytes at all.
+/// Whether an `ssh-rsa` key in the base64 that `text` starts with has a number
+/// of only zero bytes, which age 0.13.0 panics on. SSH writes zero as no bytes
+/// at all.
 fn has_zero_bytes(text: &str) -> bool {
-    const KIND: &[u8] = b"\0\0\0\x07ssh-rsa";
     let is_base64 = |c: char| c.is_ascii_alphanumeric() || c == '+' || c == '/';
     let end = text.find(|c| !is_base64(c)).unwrap_or(text.len());
     // What doesn't decode here doesn't in age, which says so.
     let Ok(key) = STANDARD_NO_PAD.decode(&text[..end]) else {
         return false;
     };
-    // An OpenSSH private key holds the public one too, so the kind twice.
+    // An OpenSSH private key holds the public one too, so the kind twice. age
+    // ignores what follows `ssh-rsa` in the kind.
     (0..key.len())
-        .filter_map(|at| key[at..].strip_prefix(KIND))
-        .any(|mut rest| {
+        .filter_map(|at| ssh_string(&key[at..]))
+        .filter(|(kind, _)| kind.starts_with(b"ssh-rsa"))
+        .any(|(_, mut rest)| {
             let next = || {
-                let (length, after) = rest.split_first_chunk()?;
-                let length = u32::from_be_bytes(*length) as usize;
-                let (number, after) = after.split_at_checked(length)?;
+                let (number, after) = ssh_string(rest)?;
                 rest = after;
                 Some(number)
             };
@@ -102,6 +102,13 @@ fn has_zero_bytes(text: &str) -> bool {
                 .take(6)
                 .any(|number| !number.is_empty() && number.iter().all(|byte| *byte == 0))
         })
+}
+
+/// Splits off the string that `bytes` starts with, whose length SSH writes in
+/// front of it.
+fn ssh_string(bytes: &[u8]) -> Option<(&[u8], &[u8])> {
+    let (length, rest) = bytes.split_first_chunk()?;
+    rest.split_at_checked(u32::from_be_bytes(*length) as usize)
 }
 
 /// Why a key can't seal or open a value.

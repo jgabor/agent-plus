@@ -1189,6 +1189,126 @@ fn a_plugin_written_for_codex_is_translated_for_claude_code() {
     assert!(!found.contains_key("hooks"), "{found:?}");
 }
 
+// spec(PLUGIN across harnesses): For Claude Code, the `tools` of a subagent from an Antigravity plugin get the names that the matcher of an Antigravity plugin's hook gets, except for `call_mcp_tool`, and `read_file` is `Glob` and `Grep` too, and `search_web` is `WebFetch` too, as Antigravity's own guide maps them.
+// spec(PLUGIN across harnesses): A tool whose name starts with a capital letter or `mcp__`, as Claude Code's own do, stays as written.
+// spec(PLUGIN across harnesses): `manage_task` and `call_mcp_tool` are left out with no build warning, because Antigravity gives both to every subagent, whatever its `tools` says.
+// spec(PLUGIN across harnesses): Any other tool, such as `list_dir`, is left out with a build warning that names it and the subagent, because Claude Code doesn't start a subagent when it has none of the tools that its `tools` names.
+// spec(PLUGIN across harnesses): A subagent from an Antigravity plugin that sets `tools` keeps the tools of its plugin's MCP servers under Claude Code, because Antigravity gives every subagent each server's.
+// spec(PLUGIN across harnesses): Its front matter there holds its name, its description, its `model`, its `tools`, and its `disallowedTools`, and nothing else.
+#[test]
+fn an_antigravity_plugin_s_subagents_get_claude_code_s_tools() {
+    let scratch = Scratch::new("plugin-subagents-to-claude");
+    let line = "PLUGIN ./tools";
+    let dir = scratch.project("notes", &format!("AGENT claude\nOS minimal\n{line}\n"));
+    antigravity_plugin(&dir.join("tools"), "tools");
+    let agents = dir.join("tools/agents");
+    // What each subagent's `tools` holds, what Claude Code gets before the
+    // plugin's MCP server, and each tool that it has none for.
+    let cases: [(&str, &[&str], &[&str]); 7] = [
+        ("[run_command, view_file]", &["Bash", "Read"], &[]),
+        (
+            "[read_file, edit_file, write_file, run_command, manage_task, search_web]",
+            &[
+                "Read",
+                "Glob",
+                "Grep",
+                "Edit",
+                "Write",
+                "Bash",
+                "WebSearch",
+                "WebFetch",
+            ],
+            &[],
+        ),
+        (
+            "\n  - find_by_name\n  - grep_search\n  - write_to_file\n  - replace_file_content\n  \
+             - multi_replace_file_content\n  - notebook_edit\n  - read_url_content\n  \
+             - invoke_subagent\n  - call_mcp_tool",
+            &[
+                "Glob",
+                "Grep",
+                "Write",
+                "Edit",
+                "NotebookEdit",
+                "WebFetch",
+                "Agent",
+            ],
+            &[],
+        ),
+        // It can start no command, so it doesn't get `Bash`.
+        ("[view_file, manage_task]", &["Read"], &[]),
+        (
+            "[view_file, list_dir, generate_image]",
+            &["Read"],
+            &["list_dir", "generate_image"],
+        ),
+        ("[list_dir]", &[], &["list_dir"]),
+        (
+            "Read, Bash(git:*), Agent(a, b), mcp__plugin_tools_notes__get",
+            &[
+                "Read",
+                "Bash(git:*)",
+                "Agent(a, b)",
+                "mcp__plugin_tools_notes__get",
+            ],
+            &[],
+        ),
+    ];
+    let prompt = "\nReview.\n";
+    for (at, (tools, ..)) in cases.iter().enumerate() {
+        let front = format!(
+            "---\nname: case-{at}\ndescription: \"Reviews: all.\"\nmodel: inherit\nsubagent: \
+             true\ntools: {tools}\ndisallowedTools: Skill\n---\n{prompt}"
+        );
+        fs::write(agents.join(format!("{at}.md")), front).unwrap();
+    }
+    // One with no `description` and no `model`.
+    let bare = format!("---\nname: bare\ntools: [view_file]\n---\n{prompt}");
+    fs::write(agents.join("bare.md"), bare).unwrap();
+
+    let output = scratch.ap(&dir, &["build"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let expected: String = (cases.iter().enumerate())
+        .flat_map(|(at, (.., unknown))| unknown.iter().map(move |tool| (at, tool)))
+        .map(|(at, tool)| {
+            format!(
+                "Agentfile:3: warning: `ap` knows no Claude Code tool for `{tool}`, so it leaves \
+                 it out of the plugin `tools`'s subagent `case-{at}`\n"
+            )
+        })
+        .collect();
+    assert_eq!(stderr(&output), expected);
+
+    let found = plugin_files(&scratch, "notes", line, &claude_at(1, "tools"));
+    let list = |tools: &[&str]| {
+        let tools = tools.iter().chain(&["mcp__plugin_tools_notes"]);
+        let tools: Vec<String> = tools.map(|tool| format!("\"{tool}\"")).collect();
+        tools.join(", ")
+    };
+    for (at, (_, tools, _)) in cases.iter().enumerate() {
+        assert_eq!(
+            file_text(&found, &format!("agents/{at}.md")),
+            format!(
+                "---\nname: \"case-{at}\"\ndescription: \"Reviews: all.\"\nmodel: \
+                 \"inherit\"\ntools: [{}]\ndisallowedTools: [\"Skill\"]\n---\n{prompt}",
+                list(tools)
+            )
+        );
+    }
+    assert_eq!(
+        file_text(&found, "agents/bare.md"),
+        format!(
+            "---\nname: \"bare\"\ntools: [{}]\n---\n{prompt}",
+            list(&["Read"])
+        )
+    );
+    // One with no `tools` has every tool, and its file stays as written.
+    assert_eq!(
+        file_text(&found, "agents/review.md"),
+        "---\nname: reviewer\ndescription: Reviews the code.\n---\n\nReview.\n"
+    );
+}
+
 // spec(PLUGIN across harnesses): In a plugin's MCP servers, `${CLAUDE_PLUGIN_ROOT}` and `${CLAUDE_PLUGIN_DATA}` become `${PLUGIN_ROOT}` and `${PLUGIN_DATA}` for Codex, and the other way around for Claude Code.
 // spec(PLUGIN across harnesses): A stdio server's command that names a file in the plugin starts with `${CLAUDE_PLUGIN_ROOT}/` for Claude Code, and with `./` for Codex.
 // spec(PLUGIN under Codex): Codex starts a plugin's stdio server only by a bare command or a path in the plugin.

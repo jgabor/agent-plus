@@ -1007,7 +1007,8 @@ pub fn translate(harness: Harness, plugin: &Plugin) -> Result<Rendering, String>
         let front = match harness {
             Harness::Antigravity => Some(antigravity_front(agent, name)),
             Harness::OpenCode => Some(opencode_agent(agent, plugin)),
-            Harness::Claude | Harness::Codex => None,
+            Harness::Claude => claude_front(agent, plugin),
+            Harness::Codex => None,
         };
         if let Some((front, warnings)) = front {
             (rendering.fronts).push((to.clone(), front, agent.body));
@@ -1429,6 +1430,69 @@ fn opencode_actions(tool: &str, plugin: &str) -> Vec<opencode::Action> {
 fn opencode_server_action(server: &str, tool: &str) -> opencode::Action {
     let tool: Vec<String> = tool.split('*').map(super::mcp_sanitize_utf16).collect();
     format!("{}_{}", super::mcp_sanitize_utf16(server), tool.join("*")).into()
+}
+
+/// The front matter of `agent`, from `plugin`, as Claude Code 2.1.323 reads it,
+/// and a warning for each of its `tools` that `ap` knows none for there, or
+/// `None` when the file can stay as written: `agent` sets no `tools`, or
+/// `plugin` isn't written for Antigravity. A `tools` limits MCP servers' tools
+/// too, and Antigravity gives every subagent each server's, so it gets those of
+/// its plugin's.
+fn claude_front(agent: &Agent, plugin: &Plugin) -> Option<(String, Vec<String>)> {
+    let written = (agent.tools.as_ref()).filter(|_| plugin.format == Format::Antigravity)?;
+    let mut tools: Vec<String> = Vec::new();
+    let mut warnings = Vec::new();
+    for tool in written {
+        match claude_names(tool) {
+            Some(names) => tools.extend(names.into_iter().map(str::to_string)),
+            None => warnings.push(format!(
+                "`ap` knows no Claude Code tool for `{tool}`, so it leaves it out of the plugin \
+                 `{}`'s subagent `{}`",
+                plugin.name, agent.name
+            )),
+        }
+    }
+    tools.extend((plugin.servers.iter()).map(|server| {
+        let server = claude::mcp_server_name(Some(&plugin.name), &server.name);
+        format!("mcp__{server}")
+    }));
+    let list = |tools: &[String]| {
+        let tools: Vec<String> = tools.iter().map(|tool| json(tool)).collect();
+        format!("[{}]", tools.join(", "))
+    };
+    let denied = Some(&agent.disallowed_tools).filter(|tools| !tools.is_empty());
+    let fields = [
+        ("name", Some(json(&agent.own_name))),
+        ("description", agent.description.as_deref().map(json)),
+        ("model", agent.model.as_deref().map(json)),
+        ("tools", Some(list(&once_each(tools)))),
+        ("disallowedTools", denied.map(|tools| list(tools))),
+    ];
+    let fields: String = (fields.into_iter())
+        .filter_map(|(key, value)| Some(format!("{key}: {}\n", value?)))
+        .collect();
+    Some((format!("---\n{fields}---\n"), warnings))
+}
+
+/// What a subagent's `tools` names `tool` by in Claude Code 2.1.323, where
+/// `tool` is as one written for Antigravity names it, or `None` when `ap` knows
+/// no name there. A name in Claude Code's own form stays. Antigravity 1.5.30
+/// gives every subagent `manage_task`, which can't start a command, and each MCP
+/// server's tools, so those two add nothing.
+fn claude_names(tool: &str) -> Option<Vec<&str>> {
+    if matches!(tool, "manage_task" | ANTIGRAVITY_MCP_TOOL) {
+        return Some(Vec::new());
+    }
+    if tool.starts_with("mcp__") || tool.starts_with(|c: char| c.is_ascii_uppercase()) {
+        return Some(vec![tool]);
+    }
+    let (_, own, _) = (ANTIGRAVITY_OWN_TOOLS.into_iter()).find(|(name, ..)| *name == tool)?;
+    let mut names: Vec<&str> = own.into_iter().collect();
+    // Claude Code has no `MultiEdit` any more.
+    let guide = (ANTIGRAVITY_TOOLS.iter())
+        .filter(|(name, tools)| tools.contains(&tool) && *name != "MultiEdit");
+    names.extend(guide.map(|(name, _)| *name));
+    (!names.is_empty()).then_some(names)
 }
 
 /// The front matter of `agent`, from the plugin named `plugin`, as

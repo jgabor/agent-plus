@@ -4593,6 +4593,21 @@ Each component of a `PLUGIN` goes where this table says:
   Antigravity. Codex runs such a hook after a command that fails, but not after
   any other tool that fails, such as a subagent that doesn't start, so one kept
   on any tool but `run_command` gets a build warning that says so.
+- For Claude Code, the `tools` of a subagent from an Antigravity plugin get the
+  names that the matcher of an Antigravity plugin's hook gets, except for
+  `call_mcp_tool`, and `read_file` is `Glob` and `Grep` too, and `search_web` is
+  `WebFetch` too, as Antigravity's own guide maps them. A tool whose name starts
+  with a capital letter or `mcp__`, as Claude Code's own do, stays as written.
+  `manage_task` and `call_mcp_tool` are left out with no build warning, because
+  Antigravity gives both to every subagent, whatever its `tools` says. Any other
+  tool, such as `list_dir`, is left out with a build warning that names it and
+  the subagent, because Claude Code doesn't start a subagent when it has none of
+  the tools that its `tools` names.
+- A subagent from an Antigravity plugin that sets `tools` keeps the tools of its
+  plugin's MCP servers under Claude Code, because Antigravity gives every
+  subagent each server's. Its front matter there holds its name, its
+  description, its `model`, its `tools`, and its `disallowedTools`, and nothing
+  else.
 - The matcher of a `PreToolUse`, `PermissionRequest`, or `PostToolUse` hook
   from a Claude Code plugin keeps what it has for Codex, and gets Codex's names
   for the tools that it matches in Claude Code, unless it matches them already.

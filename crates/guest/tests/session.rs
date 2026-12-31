@@ -6,7 +6,7 @@ use acp::{
     Content, Error, Id, Message, Notification, Request, SessionUpdate, ToolCallUpdate, ToolStatus,
     VERSION,
 };
-use extensions::json;
+use extensions::json::{self, Value};
 use extensions::mcp::Format;
 use guest::protocol::{ConfigKey, ConfigSetting, PassThroughConfig, Servers};
 use guest::session::{self, Drive, Out, PassThrough};
@@ -1129,6 +1129,7 @@ fn a_project_plugin_s_server_starts_as_antigravity_starts_it() {
         "data": {"command": "x", "cwd": "${PLUGIN_DATA}"},
         "web": {"serverUrl": "https://a.example/${PLUGIN_ROOT}"}, "": {"command": "x"},
         "null": {"command": "x", "cwd": null, "env": null},
+        "was": {"command": "x", "command": null, "serverUrl": "https://a.example"},
         "odd": {"command": "x", "args": "a", "cwd": 5, "env": "A=1"}}}"#;
     let servers = plugin_servers(config, Format::Antigravity);
     let expected = [
@@ -1140,8 +1141,8 @@ fn a_project_plugin_s_server_starts_as_antigravity_starts_it() {
         ("my_kit_web", r#"{"serverUrl":"https://a.example/${PLUGIN_ROOT}"}"#),
         ("my_kit_", r#"{"command":"x","cwd":"/p/k","env":{"PLUGIN_ROOT":"/p/k"}}"#),
         ("my_kit_null", r#"{"command":"x","cwd":"/p/k","env":{"PLUGIN_ROOT":"/p/k"}}"#),
-        // Antigravity starts no server with one of these.
-        ("my_kit_odd", r#"{"command":"x","args":"a","cwd":5,"env":"A=1"}"#),
+        ("my_kit_was", r#"{"serverUrl":"https://a.example"}"#),
+        // Antigravity doesn't start `odd`.
     ]
     .map(|(name, server)| (name.to_owned(), server.to_owned()));
     assert_eq!(servers, expected);
@@ -1240,6 +1241,265 @@ fn an_agent_plugins_server_starts_as_antigravity_starts_it() {
     }
 }
 
+// spec(MCP under Antigravity): In an Antigravity session, `ap` reads the servers of an MCP file with `//` or `/* */` comments, with a comma after the last entry of an object or an array, or with a byte order mark, and reads such a manifest of a project's plugin, because Antigravity does.
+// spec(MCP under Antigravity): It lists none from a file that ends in a `//` comment with no newline, or from an `mcp.json` with a byte order mark, because Antigravity starts none of those.
+#[test]
+fn a_file_with_comments_reads_as_antigravity_reads_it() {
+    // Whether Antigravity 1.5.30 started the server of each file, with `@`
+    // for the server.
+    for (config, starts) in [
+        ("// a\n{\"mcpServers\": {@}}", true),
+        ("{// a\r\n\"mcpServers\": {@}}", true),
+        (
+            "/**/{/* \" */\"mcpServers\"/*/ */:/*\n*/{/***/@/* // */}/**/}/* a */",
+            true,
+        ),
+        ("{// */ \"\n\"mcpServers\": {@}}// a\n", true),
+        (r#"{"mcpServers": {@,}}"#, true),
+        ("{\"mcpServers\": {@, // a\n /* b */ }\n,}", true),
+        (
+            r#"{"mcpServers": {@}, "a": [1,], "b": [/**/], "c": 1/**/}"#,
+            true,
+        ),
+        (
+            r#"{"a": "\"/*", "mcpServers": {@}, "b": "// , ] */"}"#,
+            true,
+        ),
+        ("{\"mcpServers\": {@}}// a", false),
+        ("{\"mcpServers\": {@}}// a\r", false),
+        ("{// a\r\"mcpServers\": {@}}", false),
+        (r#"{"mcpServers": {@}}/* a"#, false),
+        (r#"/* a /* b */ */{"mcpServers": {@}}"#, false),
+        (r#"{"mcpServers": {@}}/"#, false),
+        ("# a\n{\"mcpServers\": {@}}", false),
+        (r#"{"mcpServers": {@,,}}"#, false),
+        (r#"{"mcpServers": {@,/**/,}}"#, false),
+        (r#"{,"mcpServers": {@}}"#, false),
+        (r#"{"mcpServers": {@}},"#, false),
+        (r#"{"mcpServers": {@}, "a": {,}}"#, false),
+        (r#"{"mcpServers": {@}, "a": [/**/,]}"#, false),
+        (r#"{"mcpServers": {@}, "a": tr/**/ue}"#, false),
+        ("// a\n", false),
+    ] {
+        let config = config.replace('@', r#""jot": {"type": "stdio", "command": "x",}"#);
+        let names: &[&str] = if starts { &["jot"] } else { &[] };
+        assert_eq!(
+            session::server_names(config.as_bytes(), None),
+            names,
+            "{config}"
+        );
+        for format in [Format::Antigravity, Format::AgentPlugins] {
+            let servers = plugin_servers(config.as_bytes(), format);
+            assert_eq!(!servers.is_empty(), starts, "{format:?}: {config}");
+        }
+    }
+    assert_eq!(
+        session::server_names(b"/*\xff*/{\"mcpServers\": {\"jot\": {}}}", None),
+        [""; 0]
+    );
+    let marked = "\u{feff}{\"mcpServers\": {\"jot\": {\"type\": \"stdio\", \"command\": \"x\"}}}";
+    assert_eq!(session::server_names(marked.as_bytes(), None), ["jot"]);
+    assert_eq!(plugin_servers(marked.as_bytes(), Format::AgentPlugins), []);
+    for (manifest, loads) in [
+        ("// a\n{\"name\": \"kit\",/* b */}", true),
+        ("\u{feff}{\"name\": \"kit\"}", true),
+        ("{\"name\": \"kit\"}// a", false),
+    ] {
+        let plugin = session::project_plugin(manifest.as_bytes(), "folder");
+        assert_eq!(
+            plugin.is_some_and(|plugin| plugin.name == "kit"),
+            loads,
+            "{manifest}"
+        );
+    }
+    // The project's servers go beside those of such a file, and into one whose
+    // own a `null` clears.
+    let cleared = br#"{"mcpServers": {"notes": {}}, "mcpServers": null}"#;
+    let jot = vec![("jot".to_owned(), Value::Object(Vec::new()))];
+    let with = session::with_servers(cleared, jot).unwrap();
+    assert_eq!(session::server_names(&with, None), ["jot"]);
+    let config = b"{\"MCPSERVERS\": {\"notes\": {},}, // a\n}";
+    let with =
+        session::with_servers(config, vec![("jot".to_owned(), Value::Object(Vec::new()))]).unwrap();
+    assert_eq!(session::server_names(&with, None), ["notes", "jot"]);
+}
+
+// spec(MCP under Antigravity): In an Antigravity session, a key of an MCP file counts in any case, such as `Command`, and of a server or a key given twice, the last counts.
+// spec(MCP under Antigravity): Where both values of the key are objects, such as two of `mcpServers` or `env`, the members of both count.
+#[test]
+fn a_repeated_key_and_one_in_another_case_count_as_antigravity_counts_them() {
+    // What Antigravity 1.5.30 started for each server of a plugin in the
+    // project's `.agents/plugins`, from its `mcp_config.json` and its
+    // `mcp.json`, by its command, directory, and environment.
+    const NONE: Option<(&str, &str, &str)> = None;
+    for (server, antigravity, agent_plugins) in [
+        (
+            r#""TYPE": "stdio", "COMMAND": "x", "Cwd": "/a", "ENV": {"A": "1"}"#,
+            Some(("x", "/a", r#""A":"1","#)),
+            Some(("x", "/a", r#""A":"1","#)),
+        ),
+        (
+            r#""type": "stdio", "Command": "no", "command": "no", "COMMAND": "x""#,
+            Some(("x", "/p/k", "")),
+            Some(("x", "/p/k", "")),
+        ),
+        (
+            r#""type": "stdio", "command": "x", "env": {"A": "1"}, "Env": {"B": "2"}"#,
+            Some(("x", "/p/k", r#""A":"1","B":"2","#)),
+            Some(("x", "/p/k", r#""A":"1","B":"2","#)),
+        ),
+        (
+            r#""type": "stdio", "command": "x", "env": {"A": "1"}, "env": null, "cwd": null, "cwd": "/a""#,
+            Some(("x", "/a", "")),
+            Some(("x", "/a", "")),
+        ),
+        // A `null` leaves a string as it was in an `mcp.json` only.
+        (
+            r#""type": "stdio", "command": "x", "cwd": "/a", "cwd": null"#,
+            Some(("x", "/p/k", "")),
+            Some(("x", "/a", "")),
+        ),
+        (
+            r#""type": "stdio", "command": 5, "command": "x""#,
+            NONE,
+            NONE,
+        ),
+        // Of a variable given twice, the last counts.
+        (
+            r#""type": "stdio", "command": "x", "env": {"A": "0", "A": "1"}, "Env": {"A": "2"}"#,
+            Some(("x", "/p/k", r#""A":"2","#)),
+            Some(("x", "/p/k", r#""A":"2","#)),
+        ),
+        // A value of the wrong type counts, whatever comes after it.
+        (
+            r#""type": "stdio", "command": "x", "cwd": 5, "cwd": null"#,
+            NONE,
+            NONE,
+        ),
+        (
+            r#""type": "stdio", "command": "x", "args": [5], "args": ["a"]"#,
+            NONE,
+            NONE,
+        ),
+        (
+            r#""type": "stdio", "command": "x", "env": {"A": 5, "A": "1"}"#,
+            NONE,
+            NONE,
+        ),
+        // Each file has keys of its own.
+        (
+            r#""type": 5, "type": "stdio", "command": "x""#,
+            Some(("x", "/p/k", "")),
+            NONE,
+        ),
+        (
+            r#""type": "stdio", "command": "x", "disabled": 5, "disabled": false"#,
+            NONE,
+            Some(("x", "/p/k", "")),
+        ),
+    ] {
+        let config = format!(r#"{{"mcpServers": {{"jot": {{{server}}}}}}}"#);
+        for (format, started) in [
+            (Format::Antigravity, antigravity),
+            (Format::AgentPlugins, agent_plugins),
+        ] {
+            let servers = session::project_plugin_servers(config.as_bytes(), format, "kit", "/p/k");
+            let found = servers.first().map(|(_, server)| {
+                let text = |key| server.get(key).and_then(Value::as_str).unwrap().to_owned();
+                let env = json::text(server.get("env").unwrap(), json::Layout::Compact);
+                (text("command"), text("cwd"), env)
+            });
+            let started = started.map(|(command, cwd, env)| {
+                let env = format!(r#"{{{env}"PLUGIN_ROOT":"/p/k"}}"#);
+                (command.to_owned(), cwd.to_owned(), env)
+            });
+            assert_eq!(found, started, "{format:?}: {server}");
+        }
+    }
+    // The servers whose tools it offered from each `mcp_config.json`, with a
+    // command in each.
+    for (config, offered) in [
+        (
+            r#"{"mcpServers": {"a": {}}, "MCPservers": {"b": {}}}"#,
+            &["a", "b"][..],
+        ),
+        (r#"{"mcpServers": {"a": {}}, "mcpServers": null}"#, &[]),
+        (r#"{"mcpServers": null, "mcpServers": {"a": {}}}"#, &["a"]),
+        (r#"{"mcpServers": {"a": {}}, "mcpServers": 5}"#, &[]),
+        (r#"{"mcpServers": {"a": {}, "A": {}}}"#, &["a", "A"]),
+        (r#"{"mcpServers": {"a": {}, "a": {"disabled": true}}}"#, &[]),
+        (
+            r#"{"mcpServers": {"a": {"disabled": true}}, "mcpServers": {"a": {}}}"#,
+            &["a"],
+        ),
+        (r#"{"mcpServers": {"a": {"Disabled": true}}}"#, &[]),
+        (
+            r#"{"mcpServers": {"a": {"disabled": true, "disabled": null}}}"#,
+            &["a"],
+        ),
+        (
+            r#"{"mcpServers": {"a": {"disabled": false, "DISABLED": true}}}"#,
+            &[],
+        ),
+    ] {
+        let servers = session::named_servers(config.as_bytes(), None);
+        let found: Vec<&str> = (servers.iter())
+            .filter(|(_, server)| session::server_offered(server))
+            .map(|(name, _)| name.as_str())
+            .collect();
+        assert_eq!(found, offered, "{config}");
+    }
+}
+
+// spec(MCP under Antigravity): In an Antigravity session, `ap` lists no server of an `mcp_config.json` whose `command`, `args`, `env`, `cwd`, `url`, `serverUrl`, `headers`, `disabled`, `enabledTools`, `disabledTools`, or `timeoutSeconds` has a value of the wrong type, because Antigravity doesn't start it.
+#[test]
+fn a_server_with_a_value_of_the_wrong_type_is_not_listed() {
+    // Whether Antigravity 1.5.30 started a server with each of these beside its
+    // command.
+    for (member, starts) in [
+        (r#""COMMAND": 5"#, false),
+        (r#""args": {}"#, false),
+        (r#""args": [null]"#, true),
+        (r#""cwd": {}"#, false),
+        (r#""env": 5"#, false),
+        (r#""env": {"A": 5}"#, false),
+        (r#""env": {"A": null}"#, true),
+        (r#""url": {}"#, false),
+        (r#""serverUrl": {}"#, false),
+        (r#""headers": 5"#, false),
+        (r#""headers": {"A": 5}"#, false),
+        (r#""disabled": {}"#, false),
+        (r#""enabledTools": 5"#, false),
+        (r#""disabledTools": 5"#, false),
+        (r#""disabledTools": [5]"#, false),
+        (r#""disabledTools": [null]"#, true),
+        (r#""timeoutSeconds": "5""#, false),
+        (r#""timeoutSeconds": 1.5"#, false),
+        (r#""timeoutSeconds": 9223372036854775808"#, false),
+        (r#""timeoutSeconds": -5"#, true),
+        // It reads none of these.
+        (r#""type": {}"#, true),
+        (r#""httpUrl": {}"#, true),
+        (r#""timeout": {}"#, true),
+    ] {
+        let config = format!(
+            r#"{{"mcpServers": {{"odd": {{"command": "x", {member}}}, "null": null, "jot": {{}}}}}}"#
+        );
+        let names: &[&str] = if starts { &["odd", "jot"] } else { &["jot"] };
+        assert_eq!(
+            session::server_names(config.as_bytes(), None),
+            names,
+            "{member}"
+        );
+    }
+    // A repeated address counts as any key does.
+    let config =
+        br#"{"mcpServers": {"jot": {"url": "https://a.example", "URL": "https://b.example"}}}"#;
+    let servers = session::named_servers(config, None);
+    let url = servers[0].1.get("url").and_then(Value::as_str);
+    assert_eq!(url, Some("https://b.example"));
+}
+
 // spec(MCP under Antigravity): It lists none from one whose `$schema` is neither a string nor `null`, or is any Agent Plugins schema but that of an `mcp.json` in 1.0.0.
 #[test]
 fn antigravity_reads_an_mcp_json_of_the_plugin_s_agent_plugins_version() {
@@ -1249,6 +1509,7 @@ fn antigravity_reads_an_mcp_json_of_the_plugin_s_agent_plugins_version() {
         (String::new(), true),
         (r#""$schema": null,"#.to_owned(), true),
         (r#""$schema": 5,"#.to_owned(), false),
+        (r#""$schema": 5, "$schema": null,"#.to_owned(), false),
         (string(""), true),
         (string(SCHEMA), true),
         (string("https://example.com/mcp.json"), true),

@@ -200,12 +200,13 @@ fn push_component_rows(
 }
 
 /// `skills` by line, without each one whose shown name an earlier one has,
-/// which `ap build` reports.
+/// which `ap build` reports. One past the size that a rule reads is kept, and
+/// takes no name from another.
 fn distinct_skills(skills: &[build::SkillText]) -> Vec<&build::SkillText> {
     let mut skills: Vec<&build::SkillText> = skills.iter().collect();
     skills.sort_by_key(|skill| skill.line);
     let mut named = HashSet::new();
-    skills.retain(|skill| named.insert(skill.name.as_str()));
+    skills.retain(|skill| skill.text.len() > lint::MAX_FILE || named.insert(&skill.name));
     skills
 }
 

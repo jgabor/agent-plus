@@ -1011,7 +1011,6 @@ fn place_plugin(
         plugin.skills.retain(within);
     } else {
         let rendering = crate::adapter::plugin::translate(harness, &plugin).map_err(fail)?;
-        let skills = rendering.copied.clone();
         let mut copied = Vec::new();
         let mut copies = placed;
         for (from, to) in rendering.copied {
@@ -1090,6 +1089,37 @@ fn place_plugin(
                 });
             }
         }
+        if rendering.nested {
+            // The harness lists each `SKILL.md` inside a copied skill as a
+            // skill, found where it is in the plugin as written. Each copy is
+            // listed alone, because two can go to one folder when a `SKILL.md`
+            // is past the limit.
+            (plugin.skills).retain(|one| copied.iter().any(|(from, ..)| *from == one.directory));
+            plugin_texts = texts(&plugin.skills, as_written);
+            plugin.skills.retain(within);
+            for (from, to, entry) in &copied {
+                let Entry::Dir(_, skill) = entry else {
+                    continue;
+                };
+                origin.lists(skill, to.len())?;
+                let mut rendered = BTreeMap::new();
+                list_files(skill, &mut to.clone().into_bytes(), &mut rendered);
+                let original = |path: &str| match (from.as_str(), &path[to.len() + 1..]) {
+                    ("", rest) => inside(rest),
+                    (from, rest) => inside(&format!("{from}/{rest}")),
+                };
+                let written = |path: &str| at(&original(path));
+                let open = |path: &str| reader.open(&original(path), true);
+                let past = |path: &str| reader.past_size(&original(path));
+                let mut nested =
+                    nested_skills(&plugin.name, &rendered, to, &shown, written, open, &past)?;
+                plugin_texts.extend(texts(&nested, |path| reader.bytes(&original(path), true)));
+                nested.retain(|one| !past(&extensions::skill::skill_md(&one.directory)));
+                plugin.skills.extend(nested);
+            }
+        } else {
+            plugin.skills.retain(within);
+        }
         let mut place = |path: &str, entry| match path.strip_prefix('/') {
             Some(path) => put(&mut plugins.outside, path, entry),
             None => put(&mut tree, path, entry),
@@ -1104,41 +1134,6 @@ fn place_plugin(
             plugin.servers = servers;
         }
         plugins.warnings.extend(rendering.warnings);
-        if rendering.nested {
-            // The harness lists each `SKILL.md` inside a copied
-            // skill as a skill, found where it is in the plugin as
-            // written.
-            origin.lists(&tree, 0)?;
-            let mut rendered = BTreeMap::new();
-            list_files(&tree, &mut Vec::new(), &mut rendered);
-            plugin
-                .skills
-                .retain(|one| skills.iter().any(|(from, _)| *from == one.directory));
-            plugin_texts = texts(&plugin.skills, as_written);
-            plugin.skills.retain(within);
-            for (from, to) in &skills {
-                let original = |path: &str| match path.strip_prefix(to.as_str()) {
-                    Some(rest) if from.is_empty() => inside(&rest[1..]),
-                    Some(rest) => inside(&format!("{from}{rest}")),
-                    None => inside(path),
-                };
-                let written = |path: &str| at(&original(path));
-                let read_nested = |path: &str| match rendered.get(path) {
-                    Some(Some(_)) => reader.bytes(&original(path), true),
-                    Some(None) => Err(io::Error::other("it is a symlink")),
-                    None => Err(io::ErrorKind::NotFound.into()),
-                };
-                let open = |path: &str| read_nested(path).map(Cursor::new);
-                let past = |path: &str| reader.past_size(&original(path));
-                let mut nested =
-                    nested_skills(&plugin.name, &rendered, to, &shown, written, open, &past)?;
-                plugin_texts.extend(texts(&nested, read_nested));
-                nested.retain(|one| !past(&extensions::skill::skill_md(&one.directory)));
-                plugin.skills.extend(nested);
-            }
-        } else {
-            plugin.skills.retain(within);
-        }
     }
     let number = plugins.read.len() + 1;
     let place = crate::adapter::plugin_dir(harness, number, &plugin.name);

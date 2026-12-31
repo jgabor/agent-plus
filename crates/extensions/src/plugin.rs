@@ -484,7 +484,8 @@ pub fn read<'a, R: io::Read>(
 
 /// As [`read`], or as [`Merged::read`] with `merged`, except that `unchecked`
 /// says whether the `SKILL.md` at a path is too long for the caller to check.
-/// A skill with such a file is read as [`skill::find_for`] says.
+/// A skill with such a file is read as [`skill::find_for`] says, and another
+/// component can have its name.
 pub fn read_limited<'a, R: io::Read>(
     merged: Option<&Merged>,
     directory: &str,
@@ -538,7 +539,7 @@ fn read_from<R: io::Read, O: FnMut(&str) -> io::Result<R>>(
         (..) => source.claude_code(None)?,
     };
     let (name, version) = name;
-    (source.parts).finish(name, version, found.unwrap_or(ClaudeCode))
+    (source.parts).finish(name, version, found.unwrap_or(ClaudeCode), source.unchecked)
 }
 
 /// Which of a plugin's manifests to read.
@@ -1532,16 +1533,17 @@ impl Parts {
     /// The plugin, unless two of its components have one name. A skill and
     /// a command share names, because Claude Code runs both as
     /// `/<plugin>:<name>`. A subagent and an MCP server each have names of
-    /// their own.
+    /// their own. A skill whose `SKILL.md` is `unchecked` takes no name.
     fn finish(
         self,
         name: String,
         version: Option<String>,
         format: Format,
+        unchecked: &dyn Fn(&str) -> bool,
     ) -> Result<Plugin, Error> {
-        let skills = self.skills.iter().map(|skill| {
-            let file = join(&skill.directory, "SKILL.md");
-            (0, skill.name.as_str(), Kind::Skill, file)
+        let skills = self.skills.iter().filter_map(|skill| {
+            let file = skill::skill_md(&skill.directory);
+            (!unchecked(&file)).then_some((0, skill.name.as_str(), Kind::Skill, file))
         });
         let commands = (self.commands.iter())
             .map(|(command, file)| (0, command.name.as_str(), Kind::Command, file.clone()));

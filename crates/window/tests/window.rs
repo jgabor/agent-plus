@@ -111,7 +111,7 @@ mod mac {
         assert_eq!(unsafe { libc::atexit(ended) }, 0);
         thread::spawn(|| {
             thread::park_timeout(Duration::from_secs(60));
-            eprintln!("a check didn't end within a minute");
+            eprintln!("the checks didn't end within a minute");
             std::process::exit(1);
         });
     }

@@ -77,7 +77,8 @@ thread_local! {
     static QUIT: OnceCell<Retained<Quit>> = const { OnceCell::new() };
 }
 
-/// A window, on the main thread. Dropping it closes it.
+/// A window, on the main thread. Dropping it closes it. AppKit lets go of the
+/// screen's memory only if the caller has an autorelease pool around it all.
 pub struct Window {
     window: Retained<NSWindow>,
     view: Retained<View>,
@@ -309,7 +310,8 @@ define_class!(
     // SAFETY: the signature is the protocol's.
     unsafe impl NSApplicationDelegate for Quit {
         /// AppKit would end the process, and everything else that it does.
-        /// Quit closes the windows, and leaves the rest to the caller.
+        /// Quit closes the windows, and leaves the rest to the caller. A
+        /// logout asks the same way, so an open window stops the first one.
         #[unsafe(method(applicationShouldTerminate:))]
         fn should_terminate(&self, _app: &NSApplication) -> NSApplicationTerminateReply {
             let open: Vec<_> = OPEN.with_borrow(|open| open.values().cloned().collect());

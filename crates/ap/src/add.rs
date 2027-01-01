@@ -1195,10 +1195,13 @@ fn place_plugin(
             }
             if let Some(places) = places {
                 places.name_in(text);
-                if names_skill
-                    && let Some(named) = crate::adapter::name_skill(&places.path(path), text)
-                {
-                    *text = named;
+                if names_skill {
+                    // A path from the skill's folder can name the plugin's other
+                    // files, which aren't beside a copy that leaves the plugin.
+                    let folder = places.path(if left.is_some() { from } else { path });
+                    if let Some(named) = crate::adapter::name_skill(&folder, text) {
+                        *text = named;
+                    }
                 }
             }
             if let Some(places) = left {

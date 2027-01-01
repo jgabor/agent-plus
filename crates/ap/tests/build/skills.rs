@@ -140,8 +140,9 @@ fn the_adapter_writes_skills_to_the_harness_skills_directory() {
 
 // spec(SKILL under Antigravity): Under `AGENT antigravity`, `${CLAUDE_SKILL_DIR}` in the `SKILL.md` of a skill from `SKILL` becomes the path of the skill's folder in the guest, `/home/agent/.gemini/config/skills/<skill>`, because Claude Code replaces it and Antigravity gives the model the text as written.
 // spec(SKILL under Antigravity): It stays as written in the skill's other files.
+// spec(SKILL under OpenCode): Under `AGENT opencode`, `${CLAUDE_SKILL_DIR}` in the `SKILL.md` of a skill from `SKILL` becomes the path of the skill's folder in the guest, `/home/agent/.config/opencode/skills/<skill>`, because OpenCode gives the model the text as written, and stays as written in the skill's other files.
 #[test]
-fn a_skill_names_its_own_folder_by_path_under_antigravity() {
+fn a_skill_names_its_own_folder_by_path() {
     let scratch = Scratch::new("skill-own-folder");
     let variable = "${CLAUDE_SKILL_DIR}";
     let text = |folder: &str| {
@@ -160,6 +161,7 @@ fn a_skill_names_its_own_folder_by_path_under_antigravity() {
         common::repo::run(work, &["add", "."]);
     });
     let antigravity = "/home/agent/.gemini/config/skills";
+    let opencode = "/home/agent/.config/opencode/skills";
     // Claude Code replaces the variable itself.
     for (harness, skills, folder) in [
         (
@@ -167,6 +169,7 @@ fn a_skill_names_its_own_folder_by_path_under_antigravity() {
             antigravity,
             &*format!("{antigravity}/lint"),
         ),
+        ("opencode:2.5.1", opencode, &*format!("{opencode}/lint")),
         ("claude:2.1.323", CLAUDE_SKILLS, variable),
     ] {
         for source in ["./lint", &remote.url] {

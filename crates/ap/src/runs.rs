@@ -3451,9 +3451,9 @@ mod tests {
         an_attach_like(&xterm, &format!("{saved}\x1b8"), "yz");
     }
 
-    /// No attach can take it from the other screen, because tmux clears the
-    /// alternate one whenever it switches to it.
-    // spec(ap attach): While the cursor is above the scroll region in origin mode, and only the other screen has saved one there, the screen in use takes the cursor itself as its saved one.
+    /// `State::saved_cursor` says why the attach doesn't restore such a cursor
+    /// from the other screen.
+    // spec(ap attach): But if the cursor is above the scroll region in origin mode by then, and only the other screen has saved one there, its terminal saves the cursor itself on the screen in use.
     #[cfg(target_os = "linux")]
     #[test]
     fn an_attach_saves_a_cursor_that_only_the_other_screen_saved_above_the_region() {

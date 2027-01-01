@@ -15,7 +15,6 @@ use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
-use std::thread;
 
 use store::{Agents, Approvals, Runs};
 use terminal::terminal;
@@ -87,26 +86,18 @@ impl Scratch {
             .stderr(slave);
         master.write_all(typed.as_bytes()).unwrap();
         let mut child = command.spawn().unwrap();
-        // The child holds the only copies of the terminal's other end now, so
-        // reading ends when it exits.
+        // The child holds the only copies of the terminal's other end now.
         drop(command);
-        let reader = thread::spawn(move || {
-            let mut screen = Vec::new();
-            let mut buffer = [0; 4096];
-            loop {
-                match master.read(&mut buffer) {
-                    Ok(0) => break,
-                    Ok(n) => screen.extend_from_slice(&buffer[..n]),
-                    // Linux reports the other end closing as an error.
-                    Err(_) => break,
-                }
-            }
-            String::from_utf8_lossy(&screen).replace("\r\n", "\n")
-        });
         let status = child.wait().unwrap();
+        // Linux reports the other end closing as an error, and a read that
+        // began before the last output can return that error first. So reading
+        // begins when the child has exited, and the terminal has room for all
+        // that it writes.
+        let mut screen = Vec::new();
+        let _ = master.read_to_end(&mut screen);
         Run {
             code: status.code(),
-            screen: reader.join().unwrap(),
+            screen: String::from_utf8_lossy(&screen).replace("\r\n", "\n"),
         }
     }
 

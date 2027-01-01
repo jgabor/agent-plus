@@ -2838,9 +2838,14 @@ fn plant(vmm: Vmm, bytes: &[u8]) {
             let _ = fs::write(String::from_utf8_lossy(path).as_ref(), "");
         }
         Vmm::PlantedStartsChild => {
-            let _ = Command::new("true").status();
+            let _ = start_child();
         }
     }
+}
+
+/// Starts a child that exits at once.
+fn start_child() -> std::io::Result<ExitStatus> {
+    Command::new("true").status()
 }
 
 /// A screen for the VMM to share, and the host's end of the stream that
@@ -3188,6 +3193,8 @@ fn the_floor_fails_when_a_device_creates_what_the_guest_names() {
 
 #[test]
 fn the_floor_fails_when_a_device_starts_a_child_that_exits_at_once() {
+    // The same child starts in a process that nothing forbids it.
+    assert!(start_child().unwrap().success());
     let error = check("planted-child", Vmm::PlantedStartsChild).unwrap_err();
     assert!(error.contains("fork or exec"), "{error}");
 }

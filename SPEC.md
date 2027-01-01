@@ -504,7 +504,8 @@ directory) and writes an image into the local store.
   something there, and prints nothing about it. Only you can read a store that
   `ap` makes, because its directory has mode `0700`. `ap` makes each missing
   directory above it with that mode too, and a directory that is already there
-  keeps its mode.
+  keeps its mode. `ap` makes the download cache's directory in the same way, so
+  only you can read a cache that `ap` makes.
 - **Lockfile.** `ap build` writes `Agentfile.lock` next to the Agentfile. It
   records the resolved harness version and digest, the OS image digest, the
   commit for every source, and the digest of every file `ap`

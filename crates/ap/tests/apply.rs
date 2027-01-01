@@ -13,8 +13,10 @@ use common::repo;
 
 #[cfg(target_os = "linux")]
 use std::collections::BTreeSet;
+use std::ffi::OsStr;
 use std::fs;
 use std::io::Write;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -256,12 +258,17 @@ fn writable(path: &Path) {
     }
 }
 
-/// Puts the agent's copy of `path` in the tree, and records it.
-fn write(pending: &Path, path: &str, mode: u32, data: &[u8]) {
-    let file = pending.join("tree").join(path);
+/// Puts the agent's copy of `path`, which needn't be UTF-8, in the tree, and
+/// records it.
+fn write(pending: &Path, path: impl AsRef<[u8]>, mode: u32, data: &[u8]) {
+    let path = path.as_ref();
+    let file = pending.join("tree").join(OsStr::from_bytes(path));
     fs::create_dir_all(file.parent().unwrap()).unwrap();
     fs::write(&file, data).unwrap();
-    record(pending, &format!("FILE \"{path}\" {mode:o}"));
+    let mut quoted = Vec::new();
+    share::records::quote(&mut quoted, path);
+    let quoted = String::from_utf8(quoted).unwrap();
+    record(pending, &format!("FILE{quoted} {mode:o}"));
 }
 
 /// Records that the agent changed your file at `path`, as the share server
@@ -275,21 +282,6 @@ fn change(share: &Path, pending: &Path, path: &str, mode: u32, data: &[u8]) {
 fn delete(share: &Path, pending: &Path, path: &str) {
     record(pending, &base(share, path));
     record(pending, &format!("DELETE \"{path}\""));
-}
-
-/// Records a file the agent made at `path`, which needn't be UTF-8, and puts
-/// it in the tree.
-#[cfg(target_os = "linux")]
-fn raw_file(pending: &Path, path: &[u8]) {
-    use std::os::unix::ffi::OsStrExt;
-
-    let file = pending.join("tree").join(std::ffi::OsStr::from_bytes(path));
-    fs::create_dir_all(file.parent().unwrap()).unwrap();
-    fs::write(&file, "the agent's\n").unwrap();
-    let mut quoted = Vec::new();
-    share::records::quote(&mut quoted, path);
-    let quoted = String::from_utf8(quoted).unwrap();
-    record(pending, &format!("FILE{quoted} 644"));
 }
 
 /// Records a directory the agent made, and puts it in the tree.
@@ -1043,8 +1035,6 @@ fn nothing_is_applied_under_git() {
 #[test]
 fn a_new_name_that_vfat_could_open_as_git_s_is_not_applied_there() {
     use std::collections::BTreeMap;
-    use std::ffi::OsStr;
-    use std::os::unix::ffi::OsStrExt;
 
     // Mounting vfat takes root, so this thread takes every filesystem for it.
     for vfat in [true, false] {
@@ -1099,7 +1089,7 @@ fn a_new_name_that_vfat_could_open_as_git_s_is_not_applied_there() {
             expected.insert(replaced, skipped(replaced, bare));
         }
         for (path, why) in files {
-            raw_file(&pending, path);
+            write(&pending, path, 0o644, b"the agent's\n");
             if let Some(why) = why.filter(|_| vfat) {
                 expected.insert(path, skipped(path, why));
             }
@@ -1148,7 +1138,7 @@ fn a_name_that_vfat_could_open_as_git_s_stays_pending_where_you_can_t_look() {
             b"shut/x/objects/a",
             b"shut/x/refs/a",
         ] {
-            raw_file(&pending, path);
+            write(&pending, path, 0o644, b"the agent's\n");
         }
         share::serve_as_vfat(vfat);
         let apply = |mode| {

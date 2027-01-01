@@ -697,6 +697,16 @@ mod mac {
             send(FLAGS, key, 0, false);
             assert_eq!(heard.take(), [Key(code, 1), Key(code, 0)], "{key:#x}");
         }
+        // Another modifier, which you hold, has its bit, and one without it
+        // doesn't say which of two goes up.
+        send(FLAGS, 0x37, command | 0x8, false);
+        send(FLAGS, 0x38, command | 0x8 | shift, false);
+        send(FLAGS, 0x3c, command | 0x8 | shift, false);
+        send(FLAGS, 0x38, command | 0x8 | shift, false);
+        send(FLAGS, 0x3c, command | 0x8, false);
+        send(FLAGS, 0x37, 0, false);
+        let sent = [(125, 1), (42, 1), (54, 1), (42, 0), (54, 0), (125, 0)];
+        assert_eq!(heard.take(), sent.map(|(code, value)| Key(code, value)));
         // The left one goes up while the right one holds the flag.
         send(FLAGS, 0x38, shift | 0x2, false);
         send(FLAGS, 0x3c, shift | 0x6, false);
@@ -782,12 +792,17 @@ mod mac {
             for (at, held) in held.into_iter().enumerate() {
                 let text = event.charactersByApplyingModifiers(held).unwrap();
                 let text = text.to_string();
+                let keysym = keysyms.get(at).copied().unwrap_or("NoSymbol");
                 let mut characters = text.chars().filter(|c| !c.is_control());
                 let expected = match (characters.next(), characters.next()) {
+                    // These have a keysym of their own, which the compositor's
+                    // tests check.
+                    (Some('Α'..='Ω' | 'α'..='ω' | 'А'..='я'), None) if keysym.starts_with("0x") => {
+                        keysym.to_owned()
+                    }
                     (Some(character), None) => format!("U{:04X}", u32::from(character)),
                     _ => "NoSymbol".to_owned(),
                 };
-                let keysym = keysyms.get(at).copied().unwrap_or("NoSymbol");
                 // A dead key's event has no characters of its own.
                 if ["`", "´", "^", "~", "¨"].contains(&&*text) {
                     let pressed = CGEvent::new_keyboard_event(None, key, true);

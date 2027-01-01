@@ -2,6 +2,7 @@
 //! the keyboard layout as an XKB keymap. It uses only the standard library, so
 //! that the compositor's tests can take this file as it is.
 
+use std::cmp::Reverse;
 use std::collections::BTreeMap;
 use std::fmt::Write;
 
@@ -65,7 +66,7 @@ pub const CHARACTERS: [(u16, u16); 51] = [
 /// of each. A Mac's Clear is where other keyboards have Num Lock, and its Help
 /// is where they have Insert. Option is Alt on the left and AltGr on the
 /// right, as xkeyboard-config's layouts for a Mac have it.
-pub const NAMED: [(u16, u16, &str); 66] = [
+pub const NAMED: [(u16, u16, &str); 65] = [
     (0x35, 1, "Escape"),
     (0x33, 14, "BackSpace"),
     (0x30, 15, "Tab"),
@@ -131,7 +132,6 @@ pub const NAMED: [(u16, u16, &str); 66] = [
     (0x4f, 188, "F18"),
     (0x50, 189, "F19"),
     (0x5a, 190, "F20"),
-    (0x4a, 113, "XF86AudioMute"),
 ];
 
 /// The keypad's decimal separator, which is a comma in some layouts.
@@ -143,7 +143,7 @@ const ABSENT: [(u16, &str); 3] = [(70, "Scroll_Lock"), (99, "Print"), (119, "Pau
 
 /// XKB's dead key for each accent, by the accent's combining character, as
 /// X11's `Compose` file for UTF-8 has them.
-const ACCENTS: [(char, &str); 27] = [
+const ACCENTS: [(char, &str); 28] = [
     ('\u{300}', "dead_grave"),
     ('\u{301}', "dead_acute"),
     ('\u{302}', "dead_circumflex"),
@@ -172,8 +172,21 @@ const ACCENTS: [(char, &str); 27] = [
     (STROKE, "dead_stroke"),
     // A Greek circumflex, which looks like a tilde.
     ('\u{342}', "dead_tilde"),
+    ('\u{345}', "dead_iota"),
 ];
 const STROKE: char = '\u{338}';
+
+/// The letters whose keysyms are older than Unicode's, each run with its first
+/// one. X11's `Compose` file adds accents only to these. Latin has some too,
+/// but those have an accent already. A space is a keysym that is no letter.
+const OLDER: [(u32, &str); 3] = [
+    (
+        0x6c0,
+        "юабцдефгхийклмнопярстужвьызшэщчъЮАБЦДЕФГХИЙКЛМНОПЯРСТУЖВЬЫЗШЭЩЧЪ",
+    ),
+    (0x7c1, "ΑΒΓΔΕΖΗΘΙΚΛΜΝΞΟΠΡΣ ΤΥΦΧΨΩ"),
+    (0x7e1, "αβγδεζηθικλμνξοπρσςτυφχψω"),
+];
 
 /// The evdev code of the key with the virtual key code `key`. A few keys, such
 /// as Fn, have none that the guest's keyboard has.
@@ -205,7 +218,8 @@ impl Typed {
     /// each other key types alone and after it. Those have each accent as a
     /// character of its own, as Unicode's canonical decomposition does. What
     /// the key types before a space can be the sign of another accent, so the
-    /// accent is the one that most letters get.
+    /// accent is the one that most letters get, and the first in Unicode of two
+    /// that as many do.
     pub fn dead(before_space: &str, letters: impl IntoIterator<Item = (String, String)>) -> Self {
         let mut counts = BTreeMap::new();
         for (alone, after) in letters {
@@ -219,7 +233,7 @@ impl Typed {
                 _ if matches!(&*after, "đ" | "ħ" | "ł" | "ø" | "ŧ") => STROKE,
                 _ => continue,
             };
-            *counts.entry(accent).or_insert(0) += 1;
+            *counts.entry(Reverse(accent)).or_insert(0) += 1;
         }
         let most = counts.into_iter().max_by_key(|(_, count)| *count);
         // Some dead keys type the space too.
@@ -229,9 +243,7 @@ impl Typed {
         };
         Self {
             text: text.to_owned(),
-            accent: most
-                .filter(|(_, count)| *count > 1)
-                .map(|(accent, _)| accent),
+            accent: most.map(|(Reverse(accent), _)| accent),
         }
     }
 
@@ -241,11 +253,19 @@ impl Typed {
             return (*name).to_owned();
         }
         let mut characters = self.text.chars();
-        match (characters.next(), characters.next()) {
-            (Some(character), None) if !character.is_control() => {
-                format!("U{:04X}", u32::from(character))
-            }
-            _ => "NoSymbol".to_owned(),
+        let (Some(character), None) = (characters.next(), characters.next()) else {
+            return "NoSymbol".to_owned();
+        };
+        if character.is_control() {
+            return "NoSymbol".to_owned();
+        }
+        let older = OLDER.iter().find_map(|(first, letters)| {
+            let at = letters.chars().position(|letter| letter == character)?;
+            (character != ' ').then(|| first + at as u32)
+        });
+        match older {
+            Some(keysym) => format!("{keysym:#x}"),
+            None => format!("U{:04X}", u32::from(character)),
         }
     }
 }

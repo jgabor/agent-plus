@@ -826,6 +826,7 @@ fn a_mac_s_keys_are_where_linux_has_them() {
 }
 
 // spec(Run): A dead key stays dead if XKB has a dead key for the accent that it adds to letters, and any other types what it types before a space.
+// spec(Run): If it adds more than one accent, it is the one that most letters get.
 // spec(Run): A key that types more than one character at once types nothing.
 #[test]
 fn a_mac_s_key_that_xkb_has_no_keysym_for_types_what_it_can() {
@@ -843,7 +844,7 @@ fn a_mac_s_key_that_xkb_has_no_keysym_for_types_what_it_can() {
         mac::Typed::dead(text, letters.chain(others))
     };
     let layout = |key, shift, option| match (key, shift, option) {
-        // The keys of A, S, D, and F. The one of G types nothing.
+        // The keys of A, S, D, F, and H. The one of G types nothing.
         (0x00, false, false) => typed("лж"),
         (0x00, true, false) => typed("😀"),
         (0x00, false, true) => typed("\u{10}"),
@@ -852,15 +853,19 @@ fn a_mac_s_key_that_xkb_has_no_keysym_for_types_what_it_can() {
         (0x01, false, false) => dead("`", ["a\u{304}", "`l", "o\u{304}", "`="]),
         (0x01, true, false) => dead("- ", ["a\u{304}", "ł", "ø", "-="]),
         (0x01, false, true) => dead(" ", ["", "", "", ""]),
-        // Accents that one letter or none has, or that XKB has no name for.
-        (0x02, false, false) => dead("", ["a", "l", "o", "="]),
-        (0x02, true, false) => dead("~", ["a", "l", "o\u{303}", "=\u{303}"]),
+        // An accent that no letter has, one that only one has, as `]` of the
+        // Canadian French layout for a PC, two that as many have, and one that
+        // XKB has no name for.
+        (0x02, false, false) => dead("", ["a", "l", "o", "=\u{303}"]),
+        (0x02, true, false) => dead("¸", ["¸a", "¸l", "o\u{327}", "¸="]),
+        (0x02, true, true) => dead("˚", ["a\u{30a}", "l", "ø", "="]),
         (0x02, false, true) => dead("ʔ ", ["a\u{f39}", "l\u{f39}", "o", "="]),
         // Accents that no layout in `MACS` has, which X11's `Compose` names.
         (0x03, false, false) => dead("᾽", ["a\u{313}", "l", "o\u{313}", "="]),
         (0x03, true, false) => dead("῾", ["a\u{314}", "l", "o\u{314}", "="]),
         (0x03, false, true) => dead("῀", ["a\u{342}", "l", "o\u{342}", "="]),
         (0x03, true, true) => dead("˳", ["a\u{325}", "l", "o\u{325}", "="]),
+        (0x04, false, false) => dead("ι", ["a\u{345}", "l", "o\u{345}", "="]),
         (0x41, ..) => typed(","),
         _ => typed(""),
     };
@@ -878,18 +883,45 @@ fn a_mac_s_key_that_xkb_has_no_keysym_for_types_what_it_can() {
         (0x01, &shift, "dead_stroke"),
         (0x01, &option, "space"),
         (0x02, &[], "NoSymbol"),
-        (0x02, &shift, "asciitilde"),
+        (0x02, &shift, "dead_cedilla"),
+        (0x02, &[MAC_SHIFT, MAC_RIGHT_OPTION], "dead_abovering"),
         (0x02, &option, "U0294"),
         (0x03, &[], "dead_psili"),
         (0x03, &shift, "dead_dasia"),
         (0x03, &option, "dead_perispomeni"),
         (0x03, &[MAC_SHIFT, MAC_RIGHT_OPTION], "dead_belowring"),
+        (0x04, &[], "dead_iota"),
         (0x05, &[], "NoSymbol"),
         (0x41, &[], "KP_Separator"),
     ] {
         let expected = xkb::keysym_from_name(keysym, xkb::KEYSYM_NO_FLAGS);
         let given = on_a_mac(&keymap, held, key);
         assert_eq!(given, expected, "{key:#x} with {held:x?}");
+    }
+}
+
+// X11's `Compose` names these letters by the keysyms that are older than
+// Unicode's, as libxkbcommon does, so a dead key composes with no other.
+#[test]
+fn a_mac_s_greek_and_cyrillic_letters_compose() {
+    let letters: Vec<_> = ('Α'..='Ω').chain('α'..='ω').chain('А'..='я').collect();
+    for letters in letters.chunks(mac::CHARACTERS.len()) {
+        let letter = |key| {
+            let at = mac::CHARACTERS.iter().position(|(known, _)| *known == key);
+            letters.get(at?).copied()
+        };
+        let layout = |key, _, _| mac::Typed {
+            text: letter(key).map(String::from).unwrap_or_default(),
+            accent: None,
+        };
+        let keymap = common::compiled(&mac::keymap(Some(&layout)).0);
+        for (key, _) in mac::CHARACTERS {
+            // Unicode has no capital of the final sigma.
+            if let Some(letter) = letter(key).filter(|letter| *letter != '\u{3a2}') {
+                let expected = xkb::utf32_to_keysym(u32::from(letter));
+                assert_eq!(on_a_mac(&keymap, &[], key), expected, "{letter}");
+            }
+        }
     }
 }
 

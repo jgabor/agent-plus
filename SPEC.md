@@ -856,13 +856,13 @@ directory) and writes an image into the local store.
   Lock, and Help is Insert. While you hold Command, the desktop hears each key
   but a modifier released at once, because macOS doesn't say when you release
   it. A dead key stays dead if XKB has a dead key for the accent that it adds to
-  letters, and any other types what it types before a space. A key that types
-  more than one character at once types nothing. If macOS doesn't say what the
-  keys of your layout type, `ap` says so, and the desktop uses its default
-  layout. `ap` draws no title bar of its own, so where your desktop draws none,
-  the window has none. Closing the window leaves the run running, and the run's
-  end closes the window. Nothing is copied between your clipboard and the
-  guest's.
+  letters, and any other types what it types before a space. If it adds more
+  than one accent, it is the one that most letters get. A key that types more
+  than one character at once types nothing. If macOS doesn't say what the keys
+  of your layout type, `ap` says so, and the desktop uses its default layout.
+  `ap` draws no title bar of its own, so where your desktop draws none, the
+  window has none. Closing the window leaves the run running, and the run's end
+  closes the window. Nothing is copied between your clipboard and the guest's.
 - **Recording.** With `OS desktop`, `ap run --record=<path> <agent>` records the
   agent's desktop to `<path>` as AV1 video in a WebM container. `ap` reads the
   guest's framebuffer and encodes the video on your host, outside the guest.

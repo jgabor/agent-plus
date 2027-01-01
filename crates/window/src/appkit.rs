@@ -729,11 +729,14 @@ impl View {
             self.key(code, true);
             self.key(code, false);
         } else if let Some((_, bit, flag)) = MODIFIERS.iter().find(|(known, ..)| *known == key) {
+            let mut sides = MODIFIERS.iter().filter(|(.., other)| other == flag);
+            if !flags.contains(*flag) {
+                let sides: Vec<_> = sides.map(|(key, ..)| position(*key)).collect();
+                self.let_go_of_keys(|code| sides.contains(&Some(code)));
+                return;
+            }
             // An event that a program made may have AppKit's flag alone.
-            let pressed = match MODIFIERS.iter().any(|(_, bit, _)| flags.0 & bit != 0) {
-                true => flags.0 & bit != 0,
-                false => flags.contains(*flag),
-            };
+            let pressed = flags.0 & bit != 0 || sides.all(|(_, bit, _)| flags.0 & bit == 0);
             if pressed && flags.contains(NSEventModifierFlags::Command) {
                 // As in `press`, for the keys that you held before Command.
                 self.let_go_of_keys(released_by_command);

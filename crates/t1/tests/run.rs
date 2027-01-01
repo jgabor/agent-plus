@@ -22,7 +22,7 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use extensions::json;
-use guest::linux::{Watch, open_terminal, program_has_ended, resize, take_terminal};
+use guest::linux::{Watch, hung_up, open_terminal, program_has_ended, resize, take_terminal};
 use guest::protocol::Size;
 use t1::client::runs_of;
 use t1::remote::Remote;
@@ -4241,10 +4241,19 @@ fn ap_exec_runs_a_command_beside_the_harness_as_the_harness_does() {
             .unwrap(),
     );
     let mut first = String::new();
-    BufReader::new(waiting.0.stdout.take().unwrap())
-        .read_line(&mut first)
-        .unwrap();
+    let mut reader = BufReader::new(waiting.0.stdout.take().unwrap());
+    reader.read_line(&mut first).unwrap();
     assert_eq!(first, "first\n");
+    // A child that another test forks holds a copy of the read end until it
+    // execs, and the second write would succeed while there is one. Only a
+    // write end of the pipe tells when the last copy has gone.
+    let pipe = format!("/proc/self/fd/{}", reader.get_ref().as_raw_fd());
+    let writer = File::options().write(true).open(pipe).unwrap();
+    drop(reader);
+    wait_until(
+        || hung_up(writer.as_fd()).unwrap(),
+        "something still holds the read end",
+    );
     // The input stays open, so its end isn't what ends the command.
     let mut input = waiting.0.stdin.take().unwrap();
     input.write_all(b"go on\n").unwrap();

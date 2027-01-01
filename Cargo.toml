@@ -37,8 +37,11 @@ i18n-embed = { path = "crates/seal/stand-ins/i18n-embed" }
 i18n-embed-fl = { path = "crates/seal/stand-ins/i18n-embed-fl" }
 rust-embed = { path = "crates/seal/stand-ins/rust-embed" }
 
+# One codegen unit makes `ap` about 9% smaller. The guest's memory holds
+# `ap` as its init, so each MiB less here is about 2 MiB less in `idle_mib`.
 [profile.release]
 strip = true
+codegen-units = 1
 
 [profile.dev]
 debug = false

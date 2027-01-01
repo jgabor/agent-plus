@@ -1776,23 +1776,30 @@ fn fetched<'a>(
 /// and of the persisted state, as a run places it, by SPEC.md's PERMISSIONS.
 /// A build can't know a run's `--share`, so a relative rule resolves against
 /// the working directory the Agentfile gives, which depends on the guest paths
-/// of its `repos` too.
+/// of its `repos` too. Each of `failed` is the guest path of a share whose
+/// host path has an error, so it may be a directory or a file, and a rule gets
+/// an error only if it has the same one either way.
 fn check_rules(
     instructions: &[Instruction],
     files: &Files,
     shares: &[(String, bool, ShareMode, PathBuf)],
     repos: &[&str],
+    failed: &[&str],
 ) -> Result<Vec<Error>, Vec<Error>> {
     if files.permissions.is_empty() {
         return Ok(Vec::new());
     }
-    let persisted = persisted_paths(instructions, files);
-    let directory = super::run::working_directory(
-        files.workdir.as_ref(),
-        (shares.iter())
-            .map(|(path, directory, _, _)| (path.as_str(), *directory))
-            .chain(repos.iter().map(|repo| (*repo, true))),
-    );
+    // A directory covers all that a file does, and more.
+    let mut covered = persisted_paths(instructions, files);
+    covered.extend(failed);
+    let directory_with = |failed: Option<&str>| {
+        super::run::working_directory(
+            files.workdir.as_ref(),
+            (shares.iter())
+                .map(|(path, directory, _, _)| (path.as_str(), *directory))
+                .chain(repos.iter().copied().chain(failed).map(|path| (path, true))),
+        )
+    };
     let share_targets: Vec<ShareTarget> = shares
         .iter()
         .map(|(path, directory, mode, host)| ShareTarget {
@@ -1802,7 +1809,21 @@ fn check_rules(
             host,
         })
         .collect();
-    super::run::check_permissions(&files.permissions, &directory, &share_targets, &persisted)
+    let check = |directory: &str| {
+        super::run::check_permissions(&files.permissions, directory, &share_targets, &covered)
+    };
+    let directory = directory_with(None);
+    let mut checked = check(&directory);
+    // A share that failed moves the working directory if it is a directory,
+    // unless `WORKDIR` or two other directories settle it.
+    let moved = (failed.iter())
+        .map(|path| directory_with(Some(path)))
+        .find(|moved| *moved != directory);
+    if let (Err(errors), Some(moved)) = (&mut checked, moved) {
+        let moved = check(&moved).err().unwrap_or_default();
+        errors.retain(|error| moved.contains(error));
+    }
+    checked
 }
 
 /// The guest path of each persisted state that `instructions`, which hold
@@ -2823,6 +2844,8 @@ fn plan(
     // Each share's guest path, whether it is a directory, its mode, and its
     // canonical host path.
     let mut shares = Vec::new();
+    // The guest path of each share whose host path has an error.
+    let mut failed = Vec::new();
     // Whether a share wasn't read, so that where the `PERMISSIONS` rules
     // land isn't known. Its `not checked` warning stands for them.
     let mut unread = false;
@@ -2831,27 +2854,16 @@ fn plan(
             unread = true;
             continue;
         };
-        let host = match host {
-            Ok(host) => host,
+        let placed = guest.iter().find(|path| path.line == share.line);
+        match host.and_then(|host| Ok((host.is_dir()?, host))) {
+            Ok((directory, host)) => shares.extend(placed.map(|guest| {
+                let host = host.path().to_path_buf();
+                (guest.path.clone(), directory, share.mode, host)
+            })),
             Err(error) => {
                 errors.push(fail(share.line, error.to_string()));
-                continue;
+                failed.extend(placed.map(|guest| guest.path.as_str()));
             }
-        };
-        let directory = match host.is_dir() {
-            Ok(directory) => directory,
-            Err(error) => {
-                errors.push(fail(share.line, error.to_string()));
-                continue;
-            }
-        };
-        if let Some(guest) = guest.iter().find(|path| path.line == share.line) {
-            shares.push((
-                guest.path.clone(),
-                directory,
-                share.mode,
-                host.path().to_path_buf(),
-            ));
         }
     }
     if !unread {
@@ -2859,7 +2871,7 @@ fn plan(
             .filter(|path| (sources.repo.iter()).any(|repo| repo.line == path.line))
             .map(|path| path.path.as_str())
             .collect();
-        match check_rules(instructions, &files, &shares, &repos) {
+        match check_rules(instructions, &files, &shares, &repos, &failed) {
             Ok(rule_warnings) => warnings.extend(rule_warnings),
             // `Lines::read` has those that don't depend on the host.
             Err(rule_errors) => {

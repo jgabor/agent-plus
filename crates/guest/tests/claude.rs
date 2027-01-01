@@ -211,9 +211,9 @@ fn a_question_of_claude_codes_that_is_too_long_or_too_deep_is_denied_and_its_tur
 }
 
 // spec(ap acp across harnesses): The same goes for such a line that nests more than 64 arrays and objects deep.
-// spec(ap acp across harnesses): A call that Claude Code starts in such a line isn't reported until it ends.
+// spec(ap acp across harnesses): `ap` sends no `tool_call` for a call that Claude Code starts in such a line, only how it ended.
 #[test]
-fn a_call_of_claude_codes_whose_line_nests_too_deep_is_reported_when_it_ends() {
+fn a_call_of_claude_codes_still_ends_when_a_line_of_it_nests_too_deep() {
     let sent = golden("deep");
     assert_eq!(
         calls(&sent),
@@ -237,8 +237,8 @@ fn a_prompt_gets_its_answer_when_claude_codes_line_that_ends_the_turn_is_too_lon
         let (mut driver, _) = Claude::new();
         let mut turn = |end: String| {
             driver.host_message(
-            br#"{"jsonrpc":"2.0","id":1,"method":"session/prompt","params":{"sessionId":"s","prompt":[{"type":"text","text":"hi"}]}}"#,
-        );
+                br#"{"jsonrpc":"2.0","id":1,"method":"session/prompt","params":{"sessionId":"s","prompt":[{"type":"text","text":"hi"}]}}"#,
+            );
             let sent = host_messages(driver.harness_output((end + "\n").as_bytes()));
             let size = updates(&sent).into_iter().find_map(|update| match update {
                 SessionUpdate::UsageUpdate(usage) => Some(usage.size),

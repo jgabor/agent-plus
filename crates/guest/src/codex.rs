@@ -378,8 +378,8 @@ impl Codex {
         request(self.sent, "turn/interrupt", params)
     }
 
-    /// What one line of Codex's sends: nothing for a line that names a member
-    /// twice, as ACP's reader takes no such message.
+    /// What one line of Codex's sends: nothing for a line that
+    /// [`Lines::read`] takes for no message.
     fn line(&mut self, line: &[u8]) -> Vec<Out> {
         let message = match self.lines.read(line) {
             Ok(Some(message)) => message,

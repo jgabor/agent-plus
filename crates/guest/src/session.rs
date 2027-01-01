@@ -1420,8 +1420,9 @@ impl Lines {
     }
 
     /// The message in `line`, which isn't too long for one, or `Err` with its
-    /// outline if it nests too deep to read. It is `None` if `line` isn't a JSON
-    /// object, or names a member twice, as ACP's reader takes no such message.
+    /// outline if it nests too deep to read. Any other line is `None` if it
+    /// isn't a JSON object, or names a member twice, as ACP's reader takes no
+    /// such message.
     pub(crate) fn read(&self, line: &[u8]) -> Result<Option<Value>, Vec<u8>> {
         if let Ok(message) = json::object(line, MAX_MESSAGE) {
             return Ok(message.repeated().is_none().then_some(message));

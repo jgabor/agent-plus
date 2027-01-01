@@ -4575,8 +4575,8 @@ What else a turn in `ap acp` reports differs by harness:
   stays. The same goes for such a line that nests more than 64 arrays and
   objects deep.
 - Where the line in which Codex starts a tool call nests that deep, the call
-  has no content and no input. A call that Claude Code starts in such a line
-  isn't reported until it ends.
+  has no content and no input. `ap` sends no `tool_call` for a call that
+  Claude Code starts in such a line, only how it ended.
 - When a client answers a harness's question with `reject_once`, the
   harness refuses that one tool call, and the turn goes on, except with
   Antigravity or OpenCode, whose turn ends there.

@@ -535,8 +535,8 @@ impl Claude {
         sent
     }
 
-    /// What one line of Claude Code's sends. A line that names a member
-    /// twice sends nothing, as ACP's reader takes no such message.
+    /// What one line of Claude Code's sends: nothing for a line that
+    /// [`Lines::read`] takes for no message.
     fn line(&mut self, line: &[u8]) -> Vec<Out> {
         let message = match self.lines.read(line) {
             Ok(Some(message)) => message,

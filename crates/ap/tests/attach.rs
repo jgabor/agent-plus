@@ -197,6 +197,9 @@ fn ap_attach_hangs_up_and_exits_with_141_once_the_reader_of_its_output_goes_away
 // spec(ap attach): This leaves its cursor in place, except that it can move to the last row if the harness turned on origin mode.
 // spec(ap attach): When `ap attach` to an interactive run ends, your terminal also leaves insert mode and reverse screen, and turns off a kitty keyboard protocol that the harness left on for an alternate screen it is no longer on.
 // spec(ap attach): If the harness changed the palette, or the default text, background, or cursor color, each one it changed goes back to the one in your terminal's own settings, and the others stay as they are.
+// spec(ap attach): When `ap attach` to an interactive run ends, your terminal also turns off reports of a color scheme.
+// spec(ap attach): If the harness changed alternate scroll, it goes back to what it was, or on if your terminal may have lost that.
+// spec(ap attach): If the harness set or cleared a tab stop, your terminal has one every 8 columns again.
 #[cfg(target_os = "linux")]
 #[test]
 fn ap_attach_puts_a_terminal_back_and_adds_nothing_to_a_pipe() {
@@ -231,7 +234,38 @@ fn ap_attach_puts_a_terminal_back_and_adds_nothing_to_a_pipe() {
     // An emoji that doesn't fit in the last column, then a wide character
     // where it was.
     let emoji = "\x1b[24;80H\u{2764}\u{fe0f}\x1b[23;79H中\x1b[3;3Htext";
-    // What it adds for the alternate screen, origin mode, and colors, and where
+    // This terminal saves alternate scroll before the harness can change it.
+    let scroll = "\x1b[?1007h\x1b[3;3Htext";
+    let scroll_back = "\x1b[?1007h\x1b[?1007r";
+    // The harness puts it back itself, which Alacritty ignores, and VTE does
+    // only once for each time it is saved. Or it saves its own over yours.
+    let scroll_restored = "\x1b[?1007s\x1b[?1007l\x1b[?1007r\x1b[3;3Htext";
+    let scroll_saved = "\x1b[?1007s\x1b[?1007h\x1b[?1007r";
+    let scroll_again = "\x1b[?1007s\x1b[?1007l\x1b[?1007r\x1b[?1007s\x1b[?1007l\x1b[3;3Htext";
+    let scroll_dropped = "\x1b[?1007s\x1b[?1007l\x1b[?1007r\x1b[?1007l\x1b[3;3Htext";
+    let scroll_twice = "\x1b[?1007l\x1b[?1007r\x1b[?1007r\x1b[3;3Htext";
+    let scroll_kept = "\x1b[?1007r\x1b[3;3Htext";
+    let scroll_lost = "\x1b[?1007l\x1b[?1007s\x1b[?1007h\x1b[3;3Htext";
+    // A full reset puts it back, and some terminals forget what they saved.
+    let scroll_reset = "\x1b[?1007l\x1bc\x1b[3;3Htext";
+    let reset_restored = "\x1bc\x1b[?1007r\x1b[3;3Htext";
+    let reset_scroll = "\x1bc\x1b[?1007l\x1b[3;3Htext";
+    let set_tab = "\x1b[3;3H\x1bHtext";
+    let cleared_tabs = "\x1b[3g\x1b[3;3Htext";
+    let current_tab = "\x1b[W\x1b[3;3Htext";
+    let default_tabs = "\x1b[?5W\x1b[3;3Htext";
+    let tab_reset = "\x1b[3g\x1bc\x1b[3;3Htext";
+    let alternate_tab = format!("\x1b[?1049h{set_tab}");
+    // kitty keeps the tab stops of the alternate screen for the next program.
+    let left_tab = format!("\x1b[?1049h\x1bH\x1b[?1049l{set_tab}");
+    let stops: String = (9..80)
+        .step_by(8)
+        .map(|column| format!("\x1b[{column}G\x1bH"))
+        .collect();
+    let tabs = format!("\x1b7\x1b[3g\x1b[?5W{stops}\x1b8");
+    let leave_tabs = format!("{tabs}\x1b[?6l\x1b[?1049l");
+    let tabs_off = format!("\x1b[?2026h\x1b[?1049h\x1b[<9999u{tabs}\x1b[?1049l\x1b[?2026l");
+    // What it adds for the alternate screen, origin mode, and the rest, and where
     // the cursor is then: where the harness left it on the normal screen,
     // unless the harness turned on origin mode and is on that screen.
     let leave = "\x1b[?6l\x1b[?1049l";
@@ -259,10 +293,27 @@ fn ap_attach_puts_a_terminal_back_and_adds_nothing_to_a_pipe() {
         (asked, "", "", "", (2, 6)),
         (half_a_color, "", "", "\x1b]111\x1b\\", (2, 6)),
         (reset, "", "", "\x1b]111\x1b\\", (2, 6)),
+        (scroll, "", "", scroll_back, (2, 6)),
+        (scroll_restored, "", "", scroll_saved, (2, 6)),
+        (scroll_again, "", "", scroll_back, (2, 6)),
+        (scroll_dropped, "", "", "\x1b[?1007h", (2, 6)),
+        (scroll_twice, "", "", "\x1b[?1007h", (2, 6)),
+        (scroll_kept, "", "", "", (2, 6)),
+        (scroll_lost, "", "", "\x1b[?1007h", (2, 6)),
+        (scroll_reset, "", "", "", (2, 6)),
+        (reset_restored, "", "", "\x1b[?1007h", (2, 6)),
+        (reset_scroll, "", "", "\x1b[?1007h", (2, 6)),
+        (set_tab, "", "", &tabs, (2, 6)),
+        (cleared_tabs, "", "", &tabs, (2, 6)),
+        (current_tab, "", "", &tabs, (2, 6)),
+        (default_tabs, "", "", &tabs, (2, 6)),
+        (tab_reset, "", "", "", (2, 6)),
+        (&alternate_tab, &leave_tabs, "", &tabs, (0, 0)),
+        (&left_tab, &tabs_off, "", &tabs, (2, 6)),
     ] {
         let back = format!(
             "\x1b\\\x1b[<9999u\x1b[>4m{leaves}\
-             \x1b[?1;9;1000;1002;1003;1004;1005;1006;1015;1016;1047;2004l\x1b>\x1b[?25h\
+             \x1b[?1;9;1000;1002;1003;1004;1005;1006;1015;1016;1047;2004;2031l\x1b>\x1b[?25h\
              \x1b[<9999u\x1b[>4m\x1b7\x1b[?6l\x1b[?69l\x1b[r\x1b8{homes}{resets}\
              \x1b[m\x1b(B\x1b)B\x0f\x1b[?5l\x1b[4l\x1b[?7h\x1b[0 q"
         );
@@ -272,7 +323,14 @@ fn ap_attach_puts_a_terminal_back_and_adds_nothing_to_a_pipe() {
         let mut model = vt100::Parser::default();
         model.process(modeled.as_bytes());
         assert_eq!(model.screen().cursor_position(), cursor, "{drawn:?}");
-        for (in_terminal, added) in [(true, back.as_str()), (false, "")] {
+        // `vt100` has no tab stops to set.
+        let tabbed = |shown: &str| {
+            let mut model = avt::Terminal::new(80, 24).unwrap();
+            model.feed(format!("{shown}\x1b[2J\x1b[H\ta\tb\tc\td\te\tf\tg\th\ti"));
+            model.screen().text()
+        };
+        assert_eq!(tabbed(&modeled), tabbed(""), "{drawn:?}");
+        for (in_terminal, saved, added) in [(true, "\x1b[?1007s", back.as_str()), (false, "", "")] {
             let (name, _record, listener) = scratch.run();
             let shown = FromRun::Stdout(drawn.as_bytes().to_vec());
             let run = thread::spawn(move || {
@@ -299,7 +357,7 @@ fn ap_attach_puts_a_terminal_back_and_adds_nothing_to_a_pipe() {
             let mut written = output.stdout;
             let _ = controller.read_to_end(&mut written);
             let written = String::from_utf8(written).unwrap();
-            assert_eq!(written, format!("{drawn}{added}"));
+            assert_eq!(written, format!("{saved}{drawn}{added}"));
         }
     }
 }

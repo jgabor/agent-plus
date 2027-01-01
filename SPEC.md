@@ -1349,6 +1349,10 @@ session's log from then on, as `ap logs` prints it, and sends no input.
   harness changed the palette, or the default text, background, or cursor
   color, each one it changed goes back to the one in your terminal's own
   settings, and the others stay as they are.
+- When `ap attach` to an interactive run ends, your terminal also turns off
+  reports of a color scheme. If the harness changed alternate scroll, it goes
+  back to what it was, or on if your terminal may have lost that. If the harness
+  set or cleared a tab stop, your terminal has one every 8 columns again.
 - If a signal ends `ap attach` and its terminal takes no output for a second,
   what the harness turned on there stays on.
 - The harness's terminal keeps the size of `ap run`'s terminal, whatever

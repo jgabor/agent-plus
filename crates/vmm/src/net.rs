@@ -20,7 +20,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use crate::memory::GuestMemory;
-use crate::sys::{self, SO_RCVTIMEO, SO_SNDTIMEO};
+use crate::sys::{SO_RCVTIMEO, SO_SNDTIMEO};
 pub use crate::sys::{set_option, set_timeout};
 use crate::virtio::{Chain, Transport};
 
@@ -210,7 +210,7 @@ pub fn other_end_closed(_socket: RawFd) -> bool {
 /// then reads once more, for what came before the close.
 #[cfg(target_os = "macos")]
 pub fn other_end_closed(socket: RawFd) -> bool {
-    !sys::connected(socket)
+    !crate::sys::connected(socket)
 }
 
 /// Whether a socket call only ran out of time, or was interrupted.

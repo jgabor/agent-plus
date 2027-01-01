@@ -23,7 +23,7 @@ const STATUS: i32 = 3;
 
 /// An Agentfile for the fake harness, with `lines` after its first ones.
 fn agentfile(lines: &str) -> String {
-    format!("AGENT codex:0.0.0\nOS minimal\nENV FAKE_HARNESS_STATUS {STATUS}\nNETWORK -\n{lines}")
+    format!("AGENT codex:0.137.0\nOS minimal\nENV FAKE_HARNESS_STATUS {STATUS}\nNETWORK -\n{lines}")
 }
 
 fn text(bytes: &[u8]) -> String {

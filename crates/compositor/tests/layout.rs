@@ -826,7 +826,7 @@ fn a_mac_s_keys_are_where_linux_has_them() {
 }
 
 // spec(Run): A dead key stays dead if XKB has a dead key for the accent that it adds to letters, and any other types what it types before a space.
-// spec(Run): If it adds more than one accent, it is the one that most letters get.
+// spec(Run): If it adds more than one accent, it is the one that most letters get, or the first in Unicode of those that as many get.
 // spec(Run): A key that types more than one character at once types nothing.
 #[test]
 fn a_mac_s_key_that_xkb_has_no_keysym_for_types_what_it_can() {

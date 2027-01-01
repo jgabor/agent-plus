@@ -177,14 +177,15 @@ const ACCENTS: [(char, &str); 28] = [
 const STROKE: char = '\u{338}';
 
 /// The letters whose keysyms are older than Unicode's, each run with its first
-/// one. X11's `Compose` file adds accents only to these. Latin has some too,
-/// but those have an accent already. A space is a keysym that is no letter.
-const OLDER: [(u32, &str); 3] = [
+/// one. X11's `Compose` file adds accents to them by these. Latin has some
+/// too, but those have an accent already.
+const OLDER: [(u32, &str); 4] = [
     (
         0x6c0,
         "юабцдефгхийклмнопярстужвьызшэщчъЮАБЦДЕФГХИЙКЛМНОПЯРСТУЖВЬЫЗШЭЩЧЪ",
     ),
-    (0x7c1, "ΑΒΓΔΕΖΗΘΙΚΛΜΝΞΟΠΡΣ ΤΥΦΧΨΩ"),
+    (0x7c1, "ΑΒΓΔΕΖΗΘΙΚΛΜΝΞΟΠΡΣ"),
+    (0x7d4, "ΤΥΦΧΨΩ"),
     (0x7e1, "αβγδεζηθικλμνξοπρσςτυφχψω"),
 ];
 
@@ -261,7 +262,7 @@ impl Typed {
         }
         let older = OLDER.iter().find_map(|(first, letters)| {
             let at = letters.chars().position(|letter| letter == character)?;
-            (character != ' ').then(|| first + at as u32)
+            Some(first + at as u32)
         });
         match older {
             Some(keysym) => format!("{keysym:#x}"),

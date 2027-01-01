@@ -542,6 +542,24 @@ fn unrun(harness: Harness, event: &str, handler: &Value) -> Option<(String, Stri
     ))
 }
 
+/// Why Claude Code doesn't run `handler`, of a hook on `event` in a plugin read
+/// in `format`, and what that is about: it has `args` that [`take_args`] leaves
+/// there, which Codex and Antigravity ignore.
+fn unread_args(format: Format, event: &str, handler: &Value) -> Option<(String, String)> {
+    let args = handler.get("args").filter(|_| {
+        format == Format::ClaudeCode
+            && handler.get("type").and_then(Value::as_str) == Some("command")
+    })?;
+    let args = extensions::json::text(args, Layout::Compact);
+    Some((
+        format!(
+            "{} can't parse a hook's `args`",
+            super::name(Harness::Claude)
+        ),
+        format!("`{event}` hooks with the `args` `{args}`"),
+    ))
+}
+
 /// The first field that keeps Codex from parsing `handler`, whose value it
 /// doesn't take, or which it needs and `handler` lacks. A `type` with text is
 /// one of [`CODEX_HANDLERS`].
@@ -848,14 +866,23 @@ pub fn translate(harness: Harness, plugin: &Plugin) -> Result<Rendering, String>
                 fields.retain(|(key, _)| key != "timeout");
                 fields.push(("timeout".to_string(), Value::Number(timeout)));
             }
+            let args = match plugin.format {
+                Format::ClaudeCode => take_args(fields),
+                _ => None,
+            };
             for (key, value) in fields {
                 if let ("command", Value::String(command)) = (key.as_str(), value) {
-                    *command = hook_command(command, harness, plugin.format);
+                    *command = match &args {
+                        Some(args) => program_command(command, args, harness),
+                        None => hook_command(command, harness, plugin.format),
+                    };
                 }
             }
         }
         let taken = take_handlers(&mut group, |handler| {
-            unrun(harness, event, handler).map(left_out)
+            unrun(harness, event, handler)
+                .or_else(|| unread_args(plugin.format, event, handler))
+                .map(left_out)
         });
         let some_taken = !taken.is_empty();
         taken.into_iter().for_each(&mut warn);
@@ -1623,15 +1650,62 @@ fn hook_command(command: &str, harness: Harness, format: Format) -> String {
 /// Codex does. Claude Code 2.1.323 does so only for a handler with `args`. `ap`
 /// can't write the values, because the data directory is in `CLAUDE_CONFIG_DIR`.
 fn substituted(command: &str) -> String {
-    let quoted = command.replace('\'', r"'\''");
-    let named = (AGENT_PLUGINS_VARIABLES.iter().chain(&CLAUDE_VARIABLES))
-        .fold(quoted.clone(), |text, variable| {
-            text.replace(variable, &format!("'\"{variable}\"'"))
-        });
-    match named == quoted {
-        true => command.to_string(),
-        false => format!("eval '{named}'"),
+    let [root, data] = AGENT_PLUGINS_VARIABLES;
+    let [claude_root, claude_data] = CLAUDE_VARIABLES;
+    let variables = [root, data, claude_root, claude_data];
+    match variables.iter().any(|variable| command.contains(variable)) {
+        true => {
+            let named = quoted(command, variables.map(|variable| (variable, variable)));
+            format!("eval {named}")
+        }
+        false => command.to_string(),
     }
+}
+
+/// `text` in single quotes, for a shell, with each of `variables` in it as what
+/// comes with that one, in double quotes.
+fn quoted<'a>(text: &str, variables: impl IntoIterator<Item = (&'a str, &'a str)>) -> String {
+    let text = (variables.into_iter()).fold(text.replace('\'', r"'\''"), |text, (variable, to)| {
+        text.replace(variable, &format!("'\"{to}\"'"))
+    });
+    format!("'{text}'")
+}
+
+/// The command that runs `program` with `args`, from a hook of a Claude Code
+/// plugin, in the shell of Codex or Antigravity. Claude Code 2.1.323 starts such
+/// a program with no shell, so `exec` keeps a shell from running its own, such
+/// as `echo`. In each argument and in the program, Claude Code puts a path in
+/// place of its two variables, only in braces. Codex does so for Agent Plugins'
+/// too, in the text of the whole command, so those are written in two parts.
+fn program_command(program: &str, args: &[String], harness: Harness) -> String {
+    let [root, data] = CLAUDE_VARIABLES;
+    let (to_root, to_data) = match harness {
+        // As in [`antigravity_command`].
+        Harness::Antigravity => (".", "${PLUGIN_DATA}"),
+        _ => (root, data),
+    };
+    let variables = [
+        ("${PLUGIN_ROOT}", "$\"\"{PLUGIN_ROOT}"),
+        ("${PLUGIN_DATA}", "$\"\"{PLUGIN_DATA}"),
+        (root, to_root),
+        (data, to_data),
+    ];
+    let words = (std::iter::once(program).chain(args.iter().map(String::as_str)))
+        .map(|word| quoted(word, variables));
+    format!("exec {}", words.collect::<Vec<_>>().join(" "))
+}
+
+/// Takes the `args` out of `fields`, a handler from a hook of a Claude Code
+/// plugin, if it is a `command` one and they are a list of strings, as Claude
+/// Code 2.1.323 needs. It doesn't run such a handler with any other `args`.
+fn take_args(fields: &mut Vec<(String, Value)>) -> Option<Vec<String>> {
+    (fields.iter()).find(|(key, it)| key == "type" && it.as_str() == Some("command"))?;
+    let at = fields.iter().position(|(key, _)| key == "args")?;
+    let args = (fields[at].1.as_array()?.iter())
+        .map(|arg| arg.as_str().map(str::to_string))
+        .collect::<Option<_>>()?;
+    fields.remove(at);
+    Some(args)
 }
 
 /// `matcher`, from a hook on a tool of a plugin written for another harness,

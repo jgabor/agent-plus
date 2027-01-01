@@ -554,6 +554,216 @@ fn a_codex_plugin_s_hook_finds_its_plugin_in_single_quotes_under_claude_code() {
     }
 }
 
+// spec(PLUGIN across harnesses): A hook handler from a Claude Code plugin that has `args` runs its program with each argument under Codex and Antigravity too.
+// spec(PLUGIN across harnesses): Both ignore `args`, so `ap` writes one command, which is `exec` with the program and its arguments, quoted for the shell.
+// spec(PLUGIN across harnesses): In it, only `${CLAUDE_PLUGIN_ROOT}` and `${CLAUDE_PLUGIN_DATA}` become the plugin's directories, and any other text, such as `${CLAUDE_PROJECT_DIR}`, reaches the program as written.
+#[test]
+fn a_claude_code_plugin_s_hook_runs_with_its_args_under_codex_and_antigravity() {
+    // Each program and its arguments, and what it prints with the plugin in
+    // `/a plugin`, which is `.` under Antigravity, and its data in `/its data`.
+    let cases: [(&str, &[&str], &str); 7] = [
+        (
+            "printf",
+            &["<%s>", "a b", "it's", "\"$HOME\""],
+            "<a b><it's><\"$HOME\">",
+        ),
+        (
+            "printf",
+            &["<%s>", "`id`$(id)", "a\\nb", "*", "~", "", "a\nb"],
+            "<`id`$(id)><a\\nb><*><~><><a\nb>",
+        ),
+        (
+            "printf",
+            &["%s", "${CLAUDE_PLUGIN_ROOT}/hooks/check.js"],
+            "{root}/hooks/check.js",
+        ),
+        (
+            "printf",
+            &[
+                "<%s>",
+                "--at=${CLAUDE_PLUGIN_ROOT}/it's",
+                "${CLAUDE_PLUGIN_DATA}",
+            ],
+            "<--at={root}/it's></its data>",
+        ),
+        // Codex would put a path in place of the first two. Claude Code does
+        // for the last, whose value neither harness has.
+        (
+            "printf",
+            &[
+                "<%s>",
+                "${PLUGIN_ROOT}",
+                "'${PLUGIN_DATA}'",
+                "$CLAUDE_PLUGIN_ROOT",
+                "${HOME}",
+                "${CLAUDE_PROJECT_DIR}",
+            ],
+            "<${PLUGIN_ROOT}><'${PLUGIN_DATA}'><$CLAUDE_PLUGIN_ROOT><${HOME}>\
+             <${CLAUDE_PROJECT_DIR}>",
+        ),
+        // The program, and not a shell's own `echo`, which can read `\n`.
+        ("echo", &["a\\nb"], "a\\nb\n"),
+        (
+            "${CLAUDE_PLUGIN_ROOT}/a shell",
+            &["-c", "echo ran"],
+            "ran\n",
+        ),
+    ];
+    let handlers: Vec<String> = (cases.iter())
+        .map(|(program, args, _)| {
+            let program = extensions::json::string(program);
+            let args: Vec<String> = args
+                .iter()
+                .map(|arg| extensions::json::string(arg))
+                .collect();
+            let args = args.join(", ");
+            format!("{{\"type\": \"command\", \"command\": {program}, \"args\": [{args}]}}")
+        })
+        .collect();
+    let handlers = handlers.join(", ");
+    for (agent, harness, at, file, name) in [
+        (
+            "codex:0.171.0",
+            "Codex",
+            format!("{CODEX_PLUGINS}/tools/local"),
+            "hooks/hooks.json",
+            "hooks",
+        ),
+        (
+            "antigravity:1.5.30",
+            "Antigravity",
+            format!("{ANTIGRAVITY_PLUGINS}/tools"),
+            "hooks.json",
+            "tools",
+        ),
+    ] {
+        let scratch = Scratch::new(&format!("plugin-hook-args-{}", &agent[..5]));
+        let line = "PLUGIN ./tools";
+        let dir = scratch.project("notes", &format!("AGENT {agent}\nOS minimal\n{line}\n"));
+        let hooks = dir.join("tools/hooks");
+        fs::create_dir_all(&hooks).unwrap();
+        fs::write(
+            hooks.join("hooks.json"),
+            format!("{{\"hooks\": {{\"Stop\": [{{\"hooks\": [{handlers}]}}]}}}}\n"),
+        )
+        .unwrap();
+        let output = scratch.ap(&dir, &["build", "--strict"]);
+        assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+        let found = plugin_files(&scratch, "notes", line, &at);
+        let hooks = extensions::json::parse(&file_text(&found, file)).unwrap();
+        let stop = (hooks.get(name).and_then(|it| it.get("Stop"))).unwrap();
+        let stop = stop.as_array().unwrap();
+        // Codex keeps the group, and Antigravity takes its handlers alone.
+        let written = match harness {
+            "Codex" => stop[0].get("hooks").unwrap().as_array().unwrap(),
+            _ => stop,
+        };
+        assert_eq!(written.len(), cases.len(), "{agent}");
+        let command = |at: usize| written[at].get("command").unwrap().as_str().unwrap();
+        let root = match harness {
+            "Codex" => "${CLAUDE_PLUGIN_ROOT}",
+            _ => ".",
+        };
+        assert_eq!(
+            command(2),
+            format!("exec 'printf' '%s' ''\"{root}\"'/hooks/check.js'")
+        );
+
+        // The plugin's folder, in which Antigravity runs its hooks.
+        let plugin = scratch.home.join("a plugin");
+        fs::create_dir_all(&plugin).unwrap();
+        symlink("/bin/sh", plugin.join("a shell")).unwrap();
+        let plugin = plugin.to_str().unwrap();
+        for (at, (program, args, prints)) in cases.iter().enumerate() {
+            assert!(written[at].get("args").is_none(), "{agent}: {program}");
+            let mut command = command(at).to_string();
+            let mut shell = Command::new("/bin/sh");
+            shell
+                .env("PLUGIN_ROOT", plugin)
+                .env("PLUGIN_DATA", "/its data");
+            let root = if harness == "Codex" {
+                // Codex puts each of the four in the text before a shell
+                // reads it, and sets them too.
+                for (variable, value) in [
+                    ("PLUGIN_ROOT", plugin),
+                    ("PLUGIN_DATA", "/its data"),
+                    ("CLAUDE_PLUGIN_ROOT", plugin),
+                    ("CLAUDE_PLUGIN_DATA", "/its data"),
+                ] {
+                    command = command.replace(&format!("${{{variable}}}"), value);
+                    shell.env(variable, value);
+                }
+                plugin
+            } else {
+                shell.current_dir(plugin);
+                "."
+            };
+            let ran = shell.args(["-c", &command]).output().unwrap();
+            assert!(ran.status.success(), "{agent}: {command}: {}", stderr(&ran));
+            assert_eq!(
+                String::from_utf8_lossy(&ran.stdout),
+                prints.replace("{root}", root),
+                "{agent}: {program} {args:?}"
+            );
+        }
+    }
+}
+
+// spec(PLUGIN across harnesses): A `command` handler whose `args` isn't a list of strings is left out with a build warning that names it, because Claude Code doesn't run it.
+#[test]
+fn a_claude_code_hook_whose_args_are_no_list_of_strings_is_left_out() {
+    let handler =
+        |args: &str| format!("{{\"type\": \"command\", \"command\": \"true\", \"args\": {args}}}");
+    let handlers = ["[\"a\", 1]", "null", "[]", "\"x\""]
+        .map(handler)
+        .join(", ");
+    // Codex runs this type too, which has no `args` in Claude Code.
+    let tool = "{\"type\": \"mcp_tool\", \"server\": \"a\", \"tool\": \"b\", \"args\": \"x\"}";
+    for (agent, more, at, file, kept) in [
+        (
+            "codex:0.171.0",
+            format!(", {tool}"),
+            format!("{CODEX_PLUGINS}/tools/local"),
+            "hooks/hooks.json",
+            format!(
+                "{{\n  \"hooks\": {{\n    \"Stop\": [{{\"hooks\": [{{\"type\": \"command\", \
+                 \"command\": \"exec 'true'\"}}, {tool}]}}]\n  }}\n}}\n"
+            ),
+        ),
+        (
+            "antigravity:1.5.30",
+            String::new(),
+            format!("{ANTIGRAVITY_PLUGINS}/tools"),
+            "hooks.json",
+            "{\n  \"tools\": {\n    \"Stop\": [{\"type\": \"command\", \"command\": \"exec 'true'\", \
+             \"timeout\": 60}]\n  }\n}\n"
+                .to_string(),
+        ),
+    ] {
+        let scratch = Scratch::new(&format!("plugin-hook-no-args-{}", &agent[..5]));
+        let line = "PLUGIN ./tools";
+        let dir = scratch.project("notes", &format!("AGENT {agent}\nOS minimal\n{line}\n"));
+        let hooks = dir.join("tools/hooks");
+        fs::create_dir_all(&hooks).unwrap();
+        fs::write(
+            hooks.join("hooks.json"),
+            format!("{{\"hooks\": {{\"Stop\": [{{\"hooks\": [{handlers}{more}]}}]}}}}\n"),
+        )
+        .unwrap();
+        let output = scratch.ap(&dir, &["build"]);
+        assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+        let warnings = ["[\"a\",1]", "null", "\"x\""].map(|args| {
+            format!(
+                "Agentfile:3: warning: Claude Code can't parse a hook's `args`, so `ap` leaves \
+                 out the plugin `tools`'s `Stop` hooks with the `args` `{args}`\n"
+            )
+        });
+        assert_eq!(stderr(&output), warnings.concat(), "{agent}");
+        let found = plugin_files(&scratch, "notes", line, &at);
+        assert_eq!(file_text(&found, file), kept, "{agent}");
+    }
+}
+
 // spec(PLUGIN across harnesses): A hook handler from an Antigravity plugin whose `timeout` is missing or isn't a number above 0 gets 30 seconds, which is what Antigravity gives one without, and not the 600 of Claude Code and Codex.
 // spec(PLUGIN across harnesses): A fraction of a second is rounded up, and a `timeout` above 2147483647 becomes that, as in a plugin rendered for Antigravity.
 // spec(PLUGIN across harnesses): The matcher of a `PreToolUse` or `PostToolUse` hook from an Antigravity plugin gets the harness's names for the tools that it matches in Antigravity, where it is a regular expression for a whole name.

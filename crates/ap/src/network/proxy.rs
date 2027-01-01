@@ -405,6 +405,10 @@ impl Proxy {
                         stack.receive_holding(&buffer[..len], now, |flow| {
                             self.decide(flow, resolver, now)
                         });
+                        // The guest may reset a connection and open another
+                        // from the same port in the next frame, and the
+                        // stack can't tell the two apart.
+                        self.accept(stack, now);
                     }
                 }
             }

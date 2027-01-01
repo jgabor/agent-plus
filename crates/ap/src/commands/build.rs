@@ -1804,7 +1804,8 @@ fn check_rules(
     if !failed.is_empty() {
         // One that is a directory covers all that it would as a file, and
         // moves the working directory, unless `WORKDIR` or two other
-        // directories settle it.
+        // directories settle it. Two that are directories leave the home,
+        // which is among these already.
         let mut directories = vec![directory];
         directories.extend(failed.iter().map(|path| directory_with(Some(path))));
         directories.dedup();

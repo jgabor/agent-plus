@@ -4747,13 +4747,12 @@ impl<'a> Covered<'a> {
     /// Whether a rule for the guest path `path` covers a mount, by the same
     /// rules as [`covering`].
     fn holds(&self, path: &Path) -> bool {
-        let serves =
-            |above: &Path| (self.0.get(above)).is_some_and(|directory| *directory || above == path);
-        // What is beneath a path comes right after it.
+        // `path` itself and what is beneath it come first from there.
         let mut from = self
             .0
             .range::<Path, _>((Bound::Included(path), Bound::Unbounded));
-        path.ancestors().any(serves) || from.next().is_some_and(|(next, _)| next.starts_with(path))
+        (path.ancestors()).any(|above| self.0.get(above) == Some(&true))
+            || from.next().is_some_and(|(next, _)| next.starts_with(path))
     }
 }
 

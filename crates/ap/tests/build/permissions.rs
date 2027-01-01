@@ -82,7 +82,8 @@ fn a_missing_share_causes_no_error_on_a_rule_it_could_cover() {
             "SHARE ./gone /srv/app/gone\nSHARE ./todo.md /srv/todo.md\n",
             &[("-read:../../todo.md", None), ("-read:../../x", Some("/x"))],
         ),
-        // Here the other one is, unless the missing one is a directory too.
+        // `./work` is the working directory, unless the missing one is a
+        // directory too.
         (
             "SHARE ./work /srv/work\n",
             &[("-read:x", None), ("-read:../x", Some("/srv/x"))],

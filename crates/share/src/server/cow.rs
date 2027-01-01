@@ -70,15 +70,16 @@
 //!   way, so that what the agent didn't sync is in them after a power loss.
 //!
 //! When the share's root holds a `.git` directory, the pending directory
-//! also holds `git`, a copy of everything in it but `objects`, made when the
-//! run starts, and `head`, the commit `HEAD` named then, in hex, or `none`.
-//! The guest sees that copy in place of your `.git`, but for `objects`,
-//! which it reads live. The `objects` of each git directory in it, such as
-//! a submodule's, is left out and read live too. The copy holds each entry
-//! as itself, with your mode, and each directory and regular file with your
-//! times. The agent's changes there are recorded as anywhere else. The first
-//! sync of the records syncs `head`, and `HEAD` and the refs in the copy,
-//! which `ap apply` reads back.
+//! also holds `git`, a copy of everything in it but the objects, made when
+//! the run starts, and `head`, the commit `HEAD` named then, in hex, or
+//! `none`. The guest sees that copy in place of your `.git`, but for the
+//! objects, which it reads live. They are in `objects` and `lfs/objects`, in
+//! `.git` and in each git directory in it, such as a submodule's. The copy
+//! leaves those directories empty. It holds each other entry as itself, with
+//! your mode, and each directory and regular file with your times. The
+//! agent's changes there are recorded as anywhere else. The first sync of the
+//! records syncs `head`, and `HEAD` and the refs in the copy, which `ap
+//! apply` reads back.
 //!
 //! A file share shows one file of yours in the root, by its name. Nothing
 //! else beside it is served, a `.git` directory included, and the file can't
@@ -1198,8 +1199,12 @@ struct Git {
     live: BTreeSet<Vec<u8>>,
 }
 
-/// Where a directory of your `.git` sits, for whether its `objects` is a
-/// directory of objects. A branch can have that name too.
+/// The directories of objects in a git directory: git's own, and the one
+/// where Git LFS keeps its files, each named by the hash of its content too.
+const OBJECTS: [&[u8]; 2] = [b"objects", b"lfs/objects"];
+
+/// Where a directory of your `.git` sits, for whether its [`OBJECTS`] are
+/// directories of objects. A branch can have those names too.
 #[derive(Clone, Copy, PartialEq)]
 enum Within {
     /// It is a git directory: `.git`, or one that a holder holds.
@@ -1280,8 +1285,7 @@ fn capture(root: BorrowedFd, pending: BorrowedFd) -> io::Result<Option<Git>> {
         let copy = sys::open_beneath(pending, GIT, libc::O_PATH | libc::O_DIRECTORY)?;
         let mut copied = Copied {
             seen: Seen::new(),
-            // Your own is live even when it is a symlink, or isn't there.
-            live: BTreeSet::from([b"objects".to_vec()]),
+            live: BTreeSet::new(),
             linked: false,
         };
         copy_tree(git.as_fd(), copy.as_fd(), b"", Within::Git, &mut copied)?;
@@ -1501,6 +1505,13 @@ fn copy_tree(
         Within::Holder if bare(lists) => Within::Git,
         within => within,
     };
+    if within == Within::Git {
+        // Each is live even when it is a symlink, or isn't there, but the
+        // guest reaches one only through directories that it sees.
+        copied
+            .live
+            .extend(OBJECTS.map(|objects| join(path, objects)));
+    }
     for (name, _, _) in listed {
         let inner = join(path, &name);
         let name = c(&name);
@@ -1516,9 +1527,7 @@ fn copy_tree(
                 sys::mkdirat(to, &name, DIR_MODE)?;
                 let made = sys::open_beneath(to, &name, libc::O_PATH | libc::O_DIRECTORY)?;
                 // The guest reads objects live, so they are left out here.
-                if within == Within::Git && name.to_bytes() == b"objects" {
-                    copied.live.insert(inner.clone());
-                } else {
+                if !copied.live.contains(&inner) {
                     let within = within.of(&name);
                     copy_tree(entry.as_fd(), made.as_fd(), &inner, within, copied)?;
                 }

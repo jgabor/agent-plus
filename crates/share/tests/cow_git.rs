@@ -185,6 +185,53 @@ fn a_submodule_s_objects_are_read_live() {
     }
 }
 
+/// From #3287: Git LFS keeps its files in `lfs/objects` of a git directory,
+/// each named by the hash of its content. A branch can have that name too.
+// spec(SHARE): The files that Git LFS keeps in `lfs/objects` of that `.git` directory, or of a submodule's git directory in it, count as objects.
+#[test]
+fn git_lfs_files_are_read_live() {
+    let tree = Tree::new("cow-git-lfs");
+    repository(&tree.root);
+    let submodule = ".git/modules/libs/llvm";
+    git(&tree.root, &["init", "-q", "--bare", submodule]);
+    let write = |path: &str| {
+        let path = tree.root.join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, b"yours").unwrap();
+    };
+    let captured = ["lfs/cache/locks", "refs/heads/lfs/objects/a"];
+    for path in [".git", submodule] {
+        for name in captured.iter().chain(&["lfs/objects/be/f0/before"]) {
+            write(&format!("{path}/{name}"));
+        }
+    }
+
+    let pending = pending(&tree);
+    let mut guest = Guest::cow(&tree.root, &pending);
+    for path in [".git", submodule] {
+        let copy = pending.join(path.strip_prefix('.').unwrap());
+        let copied = fs::read_dir(copy.join("lfs/objects")).unwrap().count();
+        assert_eq!(copied, 0, "{path}");
+        let lfs = guest.walk(&format!("{path}/lfs")).unwrap();
+        assert!(guest.list(lfs).contains("objects"), "{path}");
+        let [before, after] =
+            ["be/f0/before", "af/7e/after"].map(|name| format!("{path}/lfs/objects/{name}"));
+        write(&after);
+        for file in [&before, &after] {
+            assert_eq!(guest.read_file(file), Ok(b"yours".to_vec()), "{file}");
+        }
+        // One you prune goes for the agent too.
+        fs::remove_file(tree.root.join(&before)).unwrap();
+        assert_eq!(guest.read_file(&before), Err(ENOENT), "{before}");
+        // The rest stays as it was.
+        for name in captured {
+            let name = format!("{path}/{name}");
+            fs::write(tree.root.join(&name), b"moved").unwrap();
+            assert_eq!(guest.read_file(&name), Ok(b"yours".to_vec()), "{name}");
+        }
+    }
+}
+
 #[test]
 fn a_repository_with_no_commits_records_that_it_had_none() {
     let tree = Tree::new("cow-git-unborn");

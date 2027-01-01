@@ -190,17 +190,17 @@ instruction to you.
    ### Owner actions
 
    - #<n> <title>: <what stays broken until you do it>.
-   - `to11y` doesn't recognize `<target>`'s profile, so nothing skips it while
-     it is blocked. Check `to11y`'s profile configuration and the profile
-     names in the briefs.
-   - `to11y` fails to read `<target>`'s limits, so nothing skips it while it
-     is blocked. Check its sign-in and profile configuration.
-   - `to11y` rejects the check for `<target>`, so nothing skips it while
-     it is blocked. Check the harness names and `to11y` command the briefs
-     run.
-   - `to11y` can't renew `<target>`'s limits, so only a block it saw before
-     can still skip it, until the target is used again or that block ends.
-     Check its sign-in.
+   - `to11y` doesn't recognize `<target>`'s profile, so no `to11y` result skips
+     it while it is blocked. Check `to11y`'s profile configuration and the
+     profile names in the briefs.
+   - `to11y` fails to read `<target>`'s limits, so no `to11y` result skips it
+     while it is blocked. Check its sign-in and profile configuration.
+   - `to11y` rejects the check for `<target>`, so no `to11y` result skips it
+     while it is blocked. Check the harness names and `to11y` command the
+     briefs run.
+   - `to11y` can't renew `<target>`'s limits, so its result skips the target
+     only for a block it saw before, until the target is used again or that
+     block ends. Check its sign-in.
 
    Closed: #<n> fixed by #<pr>, and #<n> as a duplicate of #<m>.
 

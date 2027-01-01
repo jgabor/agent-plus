@@ -151,16 +151,16 @@ Drafter targets, in order:
    back to the next target.
 
    At a limit, T3 Code can hold a Drafter at `starting` until the limit resets,
-   and it gives no error and doesn't wake you. So check each Drafter once,
-   without polling:
+   and it gives no error and doesn't wake you. So check each Drafter once:
 
    1. Right after `delegate_task`, call `schedule_task` with
       `bindToCurrentThread` set to `true`, `schedule` set to `{"type": "once",
       "runAt": "<the UTC time in 5 minutes, as 2026-11-09T14:00:00Z>"}`, and a
       `prompt` that names the milestone, gives the Drafter's `taskId` and
-      `childThreadId`, and says to do the next step of this list. Then end your
-      turn and wait. Never poll `task_status`, use `sleep`, or call
-      `t3_background_wait` for a delegated task.
+      `childThreadId`, and says to do the next step of this list, in step 4 of
+      `harness/tasks/planner.md`. Then end your turn and wait. Never poll
+      `task_status`, use `sleep`, or call `t3_background_wait` for a delegated
+      task.
    2. When that prompt wakes you, call `t3_thread_read` once on the
       `childThreadId`, with `limit` set to 1. If the run in `recentRuns` has no
       `startedAt`, call `task_cancel` on the `taskId` and fall back to the next

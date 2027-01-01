@@ -392,11 +392,15 @@ fn check_casefold_shares(mount: &Path) {
 
 /// A guest of `root`, with `rules`, each a [`Rule::argument`] and a path
 /// beneath the root.
-fn ruled(mut root: Root, rules: &[(&str, &str)]) -> Guest {
+fn ruled(root: Root, rules: &[(&str, &str)]) -> Guest {
+    Guest::serving(with_rules(root, rules))
+}
+
+fn with_rules(mut root: Root, rules: &[(&str, &str)]) -> Root {
     root.rules = (rules.iter())
         .map(|(argument, path)| Rule::read(argument, CString::new(*path).unwrap()).unwrap())
         .collect();
-    Guest::serving(root)
+    root
 }
 
 fn direct(root: &Path, mode: Mode) -> Root {
@@ -901,6 +905,130 @@ fn a_rule_covers_each_new_name_that_vfat_could_open_as_its_path() {
         let only = guest.walk("only").unwrap();
         assert_eq!(guest.create(only, b"fr ee", 0).map(drop), Err(EACCES));
         guest.create(only, b"free", 0).unwrap();
+    }
+}
+
+/// Lets the user who runs the test go through `directory`, or not.
+fn set_searchable(directory: &Path, searchable: bool) {
+    let mode = if searchable { 0o700 } else { 0 };
+    fs::set_permissions(directory, fs::Permissions::from_mode(mode)).unwrap();
+}
+
+// spec(PERMISSIONS): In a directory whose names don't match byte for byte, access to a file also fails while `ap` can't tell whether a rule names it, such as once your user can't go through that directory.
+#[test]
+fn a_directory_that_can_t_be_searched_refuses_only_what_is_in_it() {
+    let tree = Tree::new("permissions-unsearchable");
+    let [outer, work] = ["outer", "work"].map(|name| tree.root.join(name));
+    let locked = outer.join("locked");
+    fs::create_dir_all(&locked).unwrap();
+    fs::create_dir_all(work.join("locked")).unwrap();
+    for file in ["other", "outer/free", "outer/locked/key", "outer/locked/a"] {
+        fs::write(tree.root.join(file), file).unwrap();
+    }
+    // No file can have so long a name, so this rule keeps none from opening.
+    let long = format!("outer/locked/{}", "n".repeat(300));
+    let rules = [
+        ("-read:5", "outer/locked/key"),
+        ("-read:5", &long),
+        ("+write:5", "work/locked/free"),
+    ];
+    // The server compares names as vfat does in every directory, or only in
+    // those that it can't search when it starts.
+    for (vfat, mode) in [
+        (true, Mode::ReadOnly),
+        (true, Mode::ReadWrite),
+        (false, Mode::ReadOnly),
+        (false, Mode::ReadWrite),
+    ] {
+        let writes = matches!(mode, Mode::ReadWrite);
+        let step = format!("vfat: {vfat}, writes: {writes}");
+        set_searchable(&locked, vfat);
+        set_searchable(&work.join("locked"), vfat);
+        let root = with_rules(direct(&tree.root, mode), &rules);
+        let mut guest = Guest::made(move || {
+            share::serve_as_vfat(vfat);
+            Server::new(vec![root]).unwrap()
+        });
+        set_searchable(&locked, true);
+        let [other, free, key, a] = ["other", "outer/free", "outer/locked/key", "outer/locked/a"]
+            .map(|path| guest.walk(path).unwrap());
+        assert_eq!(guest.open(key, 0), Err(EACCES), "{step}");
+        assert!(guest.open(a, 0).is_ok(), "{step}");
+        for closed in [&outer, &locked] {
+            set_searchable(closed, false);
+            let step = format!("{step}, {}", closed.display());
+            assert_eq!(guest.open(key, 0), Err(EACCES), "{step}");
+            // The server can't tell that `a` isn't another name of `key`.
+            assert_eq!(guest.open(a, 0), Err(EACCES), "{step}");
+            assert!(guest.open(other, 0).is_ok(), "{step}");
+            if closed == &locked {
+                assert!(guest.open(free, 0).is_ok(), "{step}");
+            }
+            set_searchable(closed, true);
+        }
+        assert!(guest.open(a, 0).is_ok(), "{step}");
+        if writes {
+            // No rule denies anything beneath `work`, so it can move,
+            // whichever directory in it can't be searched.
+            for closed in [&work.join("locked"), &work] {
+                set_searchable(closed, false);
+                let step = format!("{step}, {}", closed.display());
+                assert_eq!(guest.rename(1, b"work", 1, b"moved", 0), 0, "{step}");
+                assert_eq!(guest.rename(1, b"moved", 1, b"work", 0), 0, "{step}");
+            }
+            set_searchable(&work, true);
+        }
+        set_searchable(&work.join("locked"), true);
+    }
+}
+
+// spec(PERMISSIONS): In a directory that your user can't go through when the run starts, a `-` rule for a path in ASCII also covers a new name, or a file with more than one hard link, that could open as that path on another filesystem, such as `.ENV` for `.env`.
+// spec(PERMISSIONS): There, a `+` rule covers a new name only as its path spells it.
+#[test]
+fn a_rule_covers_each_case_of_a_new_name_in_a_directory_closed_at_the_start() {
+    for closed in [false, true] {
+        let tree = Tree::new(&format!("permissions-closed-{closed}"));
+        let outer = tree.root.join("outer");
+        for dir in ["in", "only"] {
+            fs::create_dir_all(outer.join(dir)).unwrap();
+        }
+        for file in ["kept", "KEPT", "linked", "only-LINKED"] {
+            fs::write(outer.join(file), file).unwrap();
+        }
+        fs::hard_link(outer.join("linked"), outer.join("other")).unwrap();
+        fs::hard_link(outer.join("only-LINKED"), outer.join("LINKED")).unwrap();
+        set_searchable(&outer, !closed);
+        let rules = [
+            ("-write:4", "outer/.env"),
+            ("-write:4", "outer/kept"),
+            ("-write:4", "outer/secret"),
+            ("-write:5", "outer/in/.env"),
+            ("-write:5", "outer/in/secret"),
+            ("-read:4", "outer/linked"),
+            ("-write:4", "outer/only"),
+            ("+write:5", "outer/only/free"),
+        ];
+        let mut guest = ruled(direct(&tree.root, Mode::ReadWrite), &rules);
+        set_searchable(&outer, true);
+        let refused = if closed { Err(EACCES) } else { Ok(()) };
+        for path in ["outer", "outer/in"] {
+            let directory = guest.walk(path).unwrap();
+            let step = format!("{path}, closed: {closed}");
+            let mut made = |name| guest.create(directory, name, 0).map(drop);
+            assert_eq!(made(b".env"), Err(EACCES), "{step}");
+            assert_eq!(made(b".ENV"), refused, "{step}");
+            assert_eq!(made(b"se cret"), refused, "{step}");
+        }
+        // A `+` rule is for its own spelling alone.
+        let only = guest.walk("outer/only").unwrap();
+        assert_eq!(guest.create(only, b"FREE", 0).map(drop), Err(EACCES));
+        assert_eq!(guest.create(only, b"free", 0).map(drop), Ok(()));
+        // The server can't tell which names a file with hard links has.
+        assert_eq!(guest.read_file("outer/linked"), Err(EACCES));
+        assert_eq!(guest.read_file("outer/LINKED").map(drop), refused);
+        // Two files with one name each are never one.
+        assert_eq!(guest.overwrite("outer/kept", b"new"), Err(EACCES));
+        assert_eq!(guest.overwrite("outer/KEPT", b"new"), Ok(()));
     }
 }
 

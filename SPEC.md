@@ -3933,6 +3933,13 @@ PERMISSIONS -read:.env
 - On vfat, a `-` rule for a path in ASCII also covers a new name that could open
   as that path, such as `se cret`, which opens as `secret` too when vfat is
   mounted with `nonumtail`.
+- In a directory that your user can't go through when the run starts, a `-`
+  rule for a path in ASCII also covers a new name, or a file with more than one
+  hard link, that could open as that path on another filesystem, such as `.ENV`
+  for `.env`. There, a `+` rule covers a new name only as its path spells it.
+- In a directory whose names don't match byte for byte, access to a file also
+  fails while `ap` can't tell whether a rule names it, such as once your user
+  can't go through that directory.
 - A `+` rule only allows again what a broader `-` rule denied. It can't make
   an `ro` share writable, or open the files that `SHARE` keeps read-only.
 - A `+write` rule for a path in an `ro` share, or for one of the files that

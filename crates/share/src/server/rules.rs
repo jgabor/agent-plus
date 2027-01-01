@@ -87,6 +87,12 @@ enum Match {
     Vfat { folds: bool },
 }
 
+/// How names match in a directory that the server can't search when it
+/// starts. The agent could open it later, so a rule that denies its path also
+/// covers each name that could open as it on any filesystem, and one that
+/// allows its path covers no other new name.
+const UNKNOWN: Match = Match::Vfat { folds: false };
+
 /// What a name is in a directory whose names don't match byte for byte. Two
 /// names that are the same `Part` there are one entry's.
 #[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -133,30 +139,37 @@ impl Tree {
 
     /// Finds the directories in which rules name something, from this one,
     /// `dir`, down, whose names don't match byte for byte, and returns whether
-    /// there is any. A file share has `only` one file.
-    fn find_matches(&mut self, dir: BorrowedFd, only: Option<&CStr>) -> Result<bool, i32> {
+    /// there is any. `dir` is the error that opening it gave, if it gave one. A
+    /// file share has `only` one file.
+    fn find_matches(&mut self, dir: Result<BorrowedFd, i32>, only: Option<&CStr>) -> bool {
         if self.beneath.is_empty() {
-            return Ok(false);
+            return false;
         }
-        let folds = is_case_insensitive(dir, only);
-        self.matching = match (on_vfat(dir), folds) {
-            (true, folds) => Match::Vfat { folds },
-            (false, true) => Match::Folded,
-            (false, false) => Match::Exact,
+        // Opening `.` tells whether `dir` can be searched.
+        let dir = dir.and_then(|dir| open_dir(dir, b"").map(|_| dir));
+        self.matching = match dir {
+            Err(_) => UNKNOWN,
+            Ok(dir) => match (on_vfat(dir), is_case_insensitive(dir, only)) {
+                (true, folds) => Match::Vfat { folds },
+                (false, true) => Match::Folded,
+                (false, false) => Match::Exact,
+            },
         };
+        let Ok(dir) = dir else { return true };
         let found = self.matching != Match::Exact;
         if found || only.is_some() {
-            return Ok(found);
+            return found;
         }
         let mut found = false;
         for (name, tree) in &mut self.beneath {
             if !tree.beneath.is_empty()
-                && let Some(dir) = open_dir(dir, name)?
+                && let Some(dir) = open_dir(dir, name).transpose()
             {
-                found |= tree.find_matches(dir.as_fd(), None)?;
+                let dir = dir.as_ref().map(AsFd::as_fd).map_err(|&error| error);
+                found |= tree.find_matches(dir, None);
             }
         }
-        Ok(found)
+        found
     }
 }
 
@@ -164,8 +177,9 @@ impl Tree {
 #[derive(Clone, Copy)]
 struct Covers<'a> {
     tree: &'a Tree,
-    /// Whether it is for a path that this one could only open as, on vfat. So
-    /// its rules can deny this one, and allow nothing more.
+    /// Whether it is for a path that this one could only open as, on vfat or
+    /// in an [`UNKNOWN`] directory. So its rules can deny this one, and allow
+    /// nothing more.
     maybe: bool,
 }
 
@@ -175,8 +189,11 @@ impl Covers<'_> {
     }
 }
 
+/// The directory at a path, `None` if there is none, or the error that opening
+/// it gave. So a request fails with the error only if it needs a name there.
+type Directory = Result<Option<OwnedFd>, i32>;
+
 /// What the rules have at a path.
-#[derive(Default)]
 struct At<'a> {
     /// Its part of the rules' [`Tree`], if it has one. A path in a directory
     /// whose names don't match byte for byte has one for each spelling of it
@@ -186,8 +203,8 @@ struct At<'a> {
     winners: [Winner; 2],
     /// How the names in it match, if it is a directory.
     matching: Match,
-    /// The directory there, if there is one and `matching` isn't `Exact`.
-    dir: Option<OwnedFd>,
+    /// The directory there, unless `matching` is `Exact`.
+    dir: Directory,
 }
 
 impl<'a> At<'a> {
@@ -204,20 +221,22 @@ impl<'a> At<'a> {
     }
 }
 
-/// What `opened` has, or `None` if there is nothing that the server can open.
-/// It fails when the server has too few descriptors or too little memory to
-/// tell, because a path that only seems to be missing could be one that the
-/// rules deny.
+/// What `opened` has, or `None` if its error says that there is no such entry,
+/// or that the filesystem takes no such name. It fails with any other error,
+/// because a path that only seems to be missing could be one that the rules
+/// deny.
 fn found<T>(opened: io::Result<T>) -> Result<Option<T>, i32> {
-    match opened.map_err(|error| error.raw_os_error()) {
+    match opened.map_err(|error| error.raw_os_error().unwrap_or(libc::EIO)) {
         Ok(opened) => Ok(Some(opened)),
-        Err(Some(error @ (libc::EMFILE | libc::ENFILE | libc::ENOMEM))) => Err(error),
-        Err(_) => Ok(None),
+        // A file or a symlink is no directory on the way to an entry.
+        Err(libc::ENOENT | libc::ENOTDIR | libc::ELOOP) => Ok(None),
+        Err(libc::ENAMETOOLONG | libc::EINVAL | libc::EILSEQ) => Ok(None),
+        Err(error) => Err(error),
     }
 }
 
 /// The directory `path` beneath `dir`, or `dir` itself for an empty path.
-fn open_dir(dir: BorrowedFd, path: &[u8]) -> Result<Option<OwnedFd>, i32> {
+fn open_dir(dir: BorrowedFd, path: &[u8]) -> Directory {
     let path = match path {
         b"" => c".".to_owned(),
         path => CString::new(path).map_err(|_| libc::EINVAL)?,
@@ -229,13 +248,9 @@ fn open_dir(dir: BorrowedFd, path: &[u8]) -> Result<Option<OwnedFd>, i32> {
     ))
 }
 
-/// What `name` is in `dir`, a directory that may be missing, whose names match
-/// as `matching` says, and the directory it names, if it names one.
-fn part(
-    matching: Match,
-    dir: Option<&OwnedFd>,
-    name: &[u8],
-) -> Result<(Part, Option<OwnedFd>), i32> {
+/// What `name` is in `dir`, whose names match as `matching` says, and the
+/// directory it names, if it names one.
+fn part(matching: Match, dir: &Directory, name: &[u8]) -> Result<(Part, Option<OwnedFd>), i32> {
     #[cfg(test)]
     super::tests::COMPARED.set(super::tests::COMPARED.get() + 1);
     let named = || {
@@ -245,6 +260,7 @@ fn part(
         };
         (Part::Named(name), None)
     };
+    let dir = dir.as_ref().map_err(|&error| error)?;
     let (Some(dir), Ok(path)) = (dir, CString::new(name)) else {
         return Ok(named());
     };
@@ -275,9 +291,9 @@ pub(super) struct Rules {
     /// path has more than one while the guest holds a node whose file is
     /// gone, or once it leaves out names.
     nodes: Paths<BTreeSet<u64>>,
-    /// The share's root, opened with `O_PATH` only when `tree` has a
-    /// directory whose names don't match byte for byte, so existing paths
-    /// resolve through the host filesystem.
+    /// The share's root, held only when `tree` has a directory whose names
+    /// don't match byte for byte, so existing paths resolve through the host
+    /// filesystem.
     root: Option<OwnedFd>,
     /// The directory that the guest's overlayfs works in, in a share that
     /// holds an overlay's upper layer.
@@ -406,14 +422,9 @@ impl Rules {
             return Ok(None);
         }
         let mut tree = Tree::new(&rules);
-        let found = tree.find_matches(root, only);
-        let root = match found.map_err(io::Error::from_raw_os_error)? {
+        let root = match tree.find_matches(Ok(root), only) {
             false => None,
-            true => Some(sys::open_beneath(
-                root,
-                c".",
-                libc::O_PATH | libc::O_DIRECTORY,
-            )?),
+            true => Some(root.try_clone_to_owned()?),
         };
         let longest = rules
             .iter()
@@ -434,15 +445,15 @@ impl Rules {
     }
 
     /// What the rules have at `path`, right beneath `above`: `trees`, and
-    /// what they have above it. `dir` is the directory there, if there is one
-    /// and the names in `above` don't match byte for byte.
+    /// what they have above it. `dir` is the directory there, unless the names
+    /// in `above` match byte for byte.
     fn step<'a>(
         &self,
         above: &At,
         path: &[u8],
         trees: Vec<Covers<'a>>,
         dir: Option<OwnedFd>,
-    ) -> Result<At<'a>, i32> {
+    ) -> At<'a> {
         let winners = [0, 1].map(|access| {
             let own = trees.iter().map(|covers| covers.winner(access));
             own.fold(above.winners[access], Winner::max)
@@ -452,19 +463,19 @@ impl Rules {
                 let mut matching = trees.iter().map(|covers| covers.tree.matching);
                 let matching = matching.find(|&matching| matching != Match::Exact);
                 let dir = match self.root.as_ref().filter(|_| matching.is_some()) {
-                    Some(root) => open_dir(root.as_fd(), path)?,
-                    None => dir,
+                    Some(root) => open_dir(root.as_fd(), path),
+                    None => Ok(dir),
                 };
                 (matching.unwrap_or_default(), dir)
             }
-            matching => (matching, dir),
+            matching => (matching, Ok(dir)),
         };
-        Ok(At {
+        At {
             trees,
             winners,
             matching,
             dir,
-        })
+        }
     }
 
     /// What the rules have at `path`. In a directory whose names don't match
@@ -475,7 +486,13 @@ impl Rules {
             tree: &self.tree,
             maybe: false,
         };
-        let mut at = self.step(&At::default(), b"", vec![root], None)?;
+        let above = At {
+            trees: Vec::new(),
+            winners: [None; 2],
+            matching: Match::Exact,
+            dir: Ok(None),
+        };
+        let mut at = self.step(&above, b"", vec![root], None);
         let mut end = 0;
         for name in names(path) {
             // No rule is for anything further down.
@@ -492,15 +509,14 @@ impl Rules {
                     (found.collect(), None)
                 }
                 matching => {
-                    let above = at.dir.as_ref();
-                    let (this, dir) = part(matching, above, name)?;
+                    let (this, dir) = part(matching, &at.dir, name)?;
                     let new = match (matching, &this) {
                         (Match::Vfat { .. }, Part::Named(_)) => Some(VfatName::new(name)),
                         _ => None,
                     };
                     let mut trees = Vec::new();
                     for (other, mut covers) in at.names() {
-                        let same = other == name || part(matching, above, other)?.0 == this;
+                        let same = other == name || part(matching, &at.dir, other)?.0 == this;
                         covers.maybe |= !same;
                         if same || new.as_ref().is_some_and(|new| new.opens(other)) {
                             trees.push(covers);
@@ -509,7 +525,7 @@ impl Rules {
                     (trees, dir)
                 }
             };
-            at = self.step(&at, &path[..end], trees, dir)?;
+            at = self.step(&at, &path[..end], trees, dir);
         }
         Ok(at)
     }
@@ -523,14 +539,20 @@ impl Rules {
         if at.matching == Match::Exact {
             return at.names().try_for_each(|(name, covers)| {
                 let path = join(path, name);
-                self.check_in(&self.step(at, &path, vec![covers], None)?, &path)
+                self.check_in(&self.step(at, &path, vec![covers], None), &path)
             });
         }
+        // In a directory that can't be searched, each name is taken for one that
+        // is missing. That hides no denial, because names that are taken apart
+        // can only be refused more often.
+        let part = |name| match part(at.matching, &at.dir, name) {
+            Err(libc::EACCES) => part(at.matching, &Ok(None), name),
+            part => part,
+        };
         // The rules of each name that is one entry's are all for that entry.
-        let above = at.dir.as_ref();
         let mut entries: BTreeMap<Part, (&[u8], Vec<Covers>)> = BTreeMap::new();
         for (name, covers) in at.names() {
-            let entry = entries.entry(part(at.matching, above, name)?.0);
+            let entry = entries.entry(part(name)?.0);
             let (_, trees) = entry.or_insert_with(|| (name, Vec::new()));
             trees.push(covers);
         }
@@ -538,10 +560,10 @@ impl Rules {
             // Opened again, so that the server never holds one for each name.
             let dir = match trees.iter().all(|covers| covers.tree.beneath.is_empty()) {
                 true => None,
-                false => part(at.matching, above, name)?.1,
+                false => part(name)?.1,
             };
             let path = join(path, name);
-            self.check_in(&self.step(at, &path, trees, dir)?, &path)
+            self.check_in(&self.step(at, &path, trees, dir), &path)
         })
     }
 
@@ -883,6 +905,35 @@ mod tests {
                 held <= 64 * 2 * 1024,
                 "{held} bytes, in an overlay: {overlay}"
             );
+        }
+    }
+
+    #[test]
+    fn only_an_error_that_says_so_means_that_an_entry_is_missing() {
+        let opened = |error| found::<()>(Err(io::Error::from_raw_os_error(error)));
+        for error in [
+            libc::ENOENT,
+            libc::ENOTDIR,
+            libc::ELOOP,
+            libc::ENAMETOOLONG,
+            libc::EINVAL,
+            libc::EILSEQ,
+        ] {
+            assert_eq!(opened(error), Ok(None), "{error}");
+        }
+        for error in [
+            libc::EACCES,
+            libc::EPERM,
+            libc::EINTR,
+            libc::EIO,
+            libc::ESTALE,
+            libc::ENOTCONN,
+            libc::ETIMEDOUT,
+            libc::EMFILE,
+            libc::ENFILE,
+            libc::ENOMEM,
+        ] {
+            assert_eq!(opened(error), Err(error), "{error}");
         }
     }
 

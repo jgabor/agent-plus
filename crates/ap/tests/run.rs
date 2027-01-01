@@ -1079,9 +1079,10 @@ fn a_run_that_ends_after_a_reset_leaves_the_new_home_s_sign_in() {
         // end, so it still has all of its own work to do.
         signal(libc::SIGSTOP);
         wait_until("`ap run` to stop", || stopped(id));
-        drop(open_once_read("the run's second layer", &gates[1], || {
+        let second = open_once_read("the run's second layer", &gates[1], || {
             only_cleanup_is_left(id)
-        }));
+        });
+        drop(second.expect("the run ended before its second layer"));
         wait_until("the run's processes to end", || only_cleanup_is_left(id));
         gates.iter().for_each(|gate| fs::remove_file(gate).unwrap());
 

@@ -1352,14 +1352,18 @@ fn walk(from: BorrowedFd, path: &[u8], live: &BTreeSet<Vec<u8>>, out: &mut Seen)
 
 /// Removes the directory `name` in `directory`, and everything in it, which
 /// a capture made or a server that stopped left. It holds no directory open
-/// for each level, because an agent decides how deep what it left goes.
+/// and no whole path for each level, because an agent decides how deep what it
+/// left goes.
 fn remove_tree(directory: BorrowedFd, name: &CStr) -> io::Result<()> {
-    // Each path, and whether what was in it has been removed.
-    let mut left = vec![(name.to_bytes().to_vec(), false)];
-    while let Some((path, emptied)) = left.pop() {
-        let (above, last) = split(&path);
-        let last = c(last);
-        let above = sys::open_beneath(directory, &c(above), libc::O_PATH | libc::O_DIRECTORY)?;
+    // The path of the last one it went into. What is left is in it, or in a
+    // directory above it.
+    let mut path = Vec::new();
+    // The length of the path that each one is in, its name there, and whether
+    // what was in it has been removed.
+    let mut left = vec![(0, name.to_owned(), false)];
+    while let Some((within, last, emptied)) = left.pop() {
+        path.truncate(within);
+        let above = sys::open_beneath(directory, &c(&path), libc::O_PATH | libc::O_DIRECTORY)?;
         // An empty one goes as it is, as `objects` does, whose mode may not
         // let it be read.
         match sys::unlinkat(above.as_fd(), &last, libc::AT_REMOVEDIR) {
@@ -1372,12 +1376,14 @@ fn remove_tree(directory: BorrowedFd, name: &CStr) -> io::Result<()> {
         let made = sys::open_beneath(above.as_fd(), &last, libc::O_RDONLY | libc::O_DIRECTORY)?;
         // The copy can have your mode, which may not let it be changed.
         sys::fchmod(made.as_fd(), DIR_MODE)?;
+        path = join(&path, last.to_bytes());
         // Once everything pushed after it is gone, it is empty.
-        left.push((path.clone(), true));
+        left.push((within, last, true));
         for (entry, _, _) in names(made.as_fd()).map_err(io::Error::from_raw_os_error)? {
-            match sys::unlinkat(made.as_fd(), &c(&entry), 0) {
+            let entry = c(&entry);
+            match sys::unlinkat(made.as_fd(), &entry, 0) {
                 Err(error) if error.raw_os_error() == Some(libc::EISDIR) => {
-                    left.push((join(&path, &entry), false));
+                    left.push((path.len(), entry, false));
                 }
                 removed => removed?,
             }
@@ -3932,6 +3938,40 @@ mod tests {
         assert_eq!(std::fs::read(&records).unwrap(), before);
         assert!(share.entries.contains(&join(&path(b"old"), b"7")));
         assert!(!share.entries.contains(b"new"));
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    /// A tree holds directories with no record once a power loss took the end
+    /// of `records`. Each of these holds the next one, and another with a file
+    /// in it, which can be left at every level while the server goes deeper.
+    #[test]
+    fn removing_a_deep_directory_takes_a_fixed_amount_of_memory_for_each_level() {
+        const LEVELS: usize = 256;
+        let (base, _) = directories("unrecorded");
+        let start = || {
+            let state = std::fs::File::open(&base).unwrap().into();
+            counting_alloc::peak(|| Cow::state(state, None, Owner::of_server()).unwrap()).1
+        };
+        // The first makes the tree.
+        start();
+        let without = start();
+        let tree = base.join("tree");
+        let mut dir: OwnedFd = std::fs::File::open(&tree).unwrap().into();
+        let [deeper, beside] = (*b"de").map(|name| CString::new([name; 255]).unwrap());
+        for _ in 0..LEVELS {
+            let [next, other] = [&deeper, &beside].map(|name| {
+                sys::mkdirat(dir.as_fd(), name, DIR_MODE).unwrap();
+                sys::open_beneath(dir.as_fd(), name, PATH_FLAGS).unwrap()
+            });
+            sys::create_beneath(other.as_fd(), c"file", libc::O_WRONLY, FILE_MODE).unwrap();
+            dir = next;
+        }
+        let removal = start() - without;
+        assert_eq!(std::fs::read_dir(&tree).unwrap().count(), 0);
+        assert!(
+            removal <= LEVELS * (2 << 10),
+            "the removal took {removal} bytes"
+        );
         std::fs::remove_dir_all(&base).unwrap();
     }
 

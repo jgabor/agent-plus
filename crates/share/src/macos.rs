@@ -85,6 +85,16 @@ pub mod server {
         }
     }
 
+    /// macOS has none of the options of Linux's vfat that open a new entry by
+    /// a name of git's that it wasn't given, so no directory counts as vfat.
+    pub fn on_vfat(_directory: BorrowedFd) -> bool {
+        false
+    }
+
+    pub fn vfat_name(_name: &[u8]) -> Option<&'static str> {
+        None
+    }
+
     /// No server makes an entry, so `vfat` changes nothing.
     #[doc(hidden)]
     pub fn serve_as_vfat(_vfat: bool) {}

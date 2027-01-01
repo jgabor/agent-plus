@@ -13,8 +13,10 @@ use common::repo;
 
 #[cfg(target_os = "linux")]
 use std::collections::BTreeSet;
+use std::ffi::OsStr;
 use std::fs;
 use std::io::Write;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -256,12 +258,17 @@ fn writable(path: &Path) {
     }
 }
 
-/// Puts the agent's copy of `path` in the tree, and records it.
-fn write(pending: &Path, path: &str, mode: u32, data: &[u8]) {
-    let file = pending.join("tree").join(path);
+/// Puts the agent's copy of `path`, which needn't be UTF-8, in the tree, and
+/// records it.
+fn write(pending: &Path, path: impl AsRef<[u8]>, mode: u32, data: &[u8]) {
+    let path = path.as_ref();
+    let file = pending.join("tree").join(OsStr::from_bytes(path));
     fs::create_dir_all(file.parent().unwrap()).unwrap();
     fs::write(&file, data).unwrap();
-    record(pending, &format!("FILE \"{path}\" {mode:o}"));
+    let mut quoted = Vec::new();
+    share::records::quote(&mut quoted, path);
+    let quoted = String::from_utf8(quoted).unwrap();
+    record(pending, &format!("FILE{quoted} {mode:o}"));
 }
 
 /// Records that the agent changed your file at `path`, as the share server
@@ -1018,6 +1025,152 @@ fn nothing_is_applied_under_git() {
     assert_eq!(scratch.names("old/lib/.git/refs"), ["heads"]);
     // Left out on purpose, so none of it stays pending.
     assert!(!scratch.store().join("pending").join(&run).exists());
+}
+
+// spec(SHARE): Nothing is ever applied under a path component that matches `.git` case-insensitively, in any repository, including nested ones.
+// spec(SHARE): On vfat, a new name that could open as `.git` counts as it, as in an `rw` share.
+// spec(SHARE): On vfat, each name that the agent wrote at or beneath counts as the one of those entries that it could open as, such as `H EAD`, which opens as `HEAD` too when vfat is mounted with `nonumtail`.
+// spec(SHARE): That holds even where you have an entry of that name, because vfat can shorten the name anew when `ap apply` replaces it.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_new_name_that_vfat_could_open_as_git_s_is_not_applied_there() {
+    use std::collections::BTreeMap;
+
+    // Mounting vfat takes root, so this thread takes every filesystem for it.
+    for vfat in [true, false] {
+        let scratch = Scratch::new(&format!("vfat-{vfat}"));
+        let share = &scratch.share;
+        for dir in ["bare/objects", "bare/refs", "headed", "yours/.g\u{131}t"] {
+            fs::create_dir_all(share.join(dir)).unwrap();
+        }
+        fs::write(share.join("headed/HEAD"), "ref: refs/heads/main\n").unwrap();
+        fs::create_dir(share.join("remade")).unwrap();
+        fs::write(share.join("remade/re fs"), "yours\n").unwrap();
+        let (_, pending) = scratch.run("notes", 1);
+        // The agent puts a directory in place of your file.
+        record(&pending, &base(share, "remade/re fs"));
+        dir(&pending, "remade/re fs", 0o755);
+        let git = "it is under .git";
+        let bare = "it is in a bare repository";
+        // Each new file, and why it is skipped on vfat, if it is.
+        let files = [
+            (&b"bare/H EAD"[..], Some(bare)),
+            (b"bare/config", Some(bare)),
+            (b"headed/commond\xddr", Some(bare)),
+            (b"new/c/HE AD", Some(bare)),
+            (b"new/c/o bjects/a", Some(bare)),
+            (b"new/c/re fs/a", Some(bare)),
+            (b"remade/HEAD", Some(bare)),
+            (b"remade/objects/a", Some(bare)),
+            (b"remade/re fs/a", Some(bare)),
+            // 0xDD is a dotted capital `I` in `iso8859-9`, and an `i` in
+            // lowercase.
+            (b".g\xddt/config", Some(git)),
+            (b"new/a/.G\xddT./config", Some(git)),
+            ("new/b/.g\u{130}t".as_bytes(), Some(git)),
+            (b"new/d/:002egit/config", Some(git)),
+            // One file completes no bare repository, and these names open as
+            // none of git's.
+            (b"new/HE AD", None),
+            (b"new/g it/config", None),
+            (b"new/common dir", None),
+            // Your directory has a name of its own.
+            ("yours/.g\u{131}t/file".as_bytes(), None),
+        ];
+        let skipped = |path: &[u8], why: &str| {
+            let mut line = b"skipped ".to_vec();
+            ap::pending::quote(&mut line, b"", path);
+            line.extend(format!(": {why}\n").bytes());
+            line
+        };
+        let replaced = &b"remade/re fs"[..];
+        let mut expected = BTreeMap::new();
+        if vfat {
+            expected.insert(replaced, skipped(replaced, bare));
+        }
+        for (path, why) in files {
+            write(&pending, path, 0o644, b"the agent's\n");
+            if let Some(why) = why.filter(|_| vfat) {
+                expected.insert(path, skipped(path, why));
+            }
+        }
+        let expected: Vec<u8> = expected.into_values().flatten().collect();
+
+        share::serve_as_vfat(vfat);
+        let applied = ap::pending::Share {
+            root: share,
+            dir: &pending,
+        }
+        .apply()
+        .unwrap();
+
+        assert_eq!(
+            String::from_utf8_lossy(&applied.text),
+            String::from_utf8_lossy(&expected),
+            "vfat: {vfat}"
+        );
+        assert_eq!(applied.pending, 0);
+        assert_eq!(share.join("remade/re fs").is_file(), vfat);
+        for (path, why) in files {
+            let landed = share.join(OsStr::from_bytes(path)).exists();
+            assert_eq!(landed, !vfat || why.is_none(), "{}", path.escape_ascii());
+        }
+    }
+}
+
+/// You can't look in `Shut`, so what the agent made there stays pending. Its
+/// names count as vfat could open them only where `Shut` is on vfat, and then
+/// they complete a bare repository in `shut`, which counts as the same
+/// directory.
+// spec(SHARE): On vfat, a new name that could open as `.git` counts as it, as in an `rw` share.
+// spec(SHARE): `ap diff` and `ap apply` skip each such change, and say why.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_name_that_vfat_could_open_as_git_s_stays_pending_where_you_can_t_look() {
+    for vfat in [true, false] {
+        let scratch = Scratch::new(&format!("vfat-shut-{vfat}"));
+        let shut = scratch.share.join("Shut");
+        fs::create_dir(&shut).unwrap();
+        let (_, pending) = scratch.run("notes", 1);
+        for path in [
+            &b"Shut/.g\xddt/config"[..],
+            b"Shut/x/H EAD",
+            b"shut/x/objects/a",
+            b"shut/x/refs/a",
+        ] {
+            write(&pending, path, 0o644, b"the agent's\n");
+        }
+        share::serve_as_vfat(vfat);
+        let apply = |mode| {
+            fs::set_permissions(&shut, fs::Permissions::from_mode(mode)).unwrap();
+            let applied = ap::pending::Share {
+                root: &scratch.share,
+                dir: &pending,
+            }
+            .apply()
+            .unwrap();
+            fs::set_permissions(&shut, fs::Permissions::from_mode(0o755)).unwrap();
+            (String::from_utf8(applied.text).unwrap(), applied.pending)
+        };
+
+        let within = "it is in a directory that you can't list or search";
+        let mut skipped =
+            format!("skipped \"Shut/.g\\335t/config\": {within}\nskipped Shut/x/H EAD: {within}\n");
+        if vfat {
+            let bare = "it is in a bare repository";
+            skipped +=
+                &format!("skipped shut/x/objects/a: {bare}\nskipped shut/x/refs/a: {bare}\n");
+        }
+        assert_eq!(apply(0o000), (skipped, 2), "vfat: {vfat}");
+        assert_eq!(scratch.exists("shut/x/refs/a"), !vfat);
+
+        let skipped = match vfat {
+            true => "skipped \"Shut/.g\\335t/config\": it is under .git\n",
+            false => "",
+        };
+        assert_eq!(apply(0o755), (skipped.to_owned(), 0), "vfat: {vfat}");
+        assert!(scratch.exists("Shut/x/H EAD"));
+    }
 }
 
 // spec(SHARE): Nothing is applied to your files at or beneath a directory that holds `HEAD`, and either `commondir` or both `objects` and `refs`, because that is how git finds a bare repository.

@@ -1778,8 +1778,8 @@ struct Typed {
     /// Where `Ctrl-]` starts, or 0 if it started before.
     leave: Option<usize>,
     /// Where the repeats and the release of the key that answered the last
-    /// question are. What came of one in an earlier read has gone on, so the
-    /// rest of it isn't here, and follows it.
+    /// question are. One that started in an earlier read isn't here: its
+    /// start has gone on, or was dropped with the read that answered.
     answered: Vec<Range<usize>>,
 }
 
@@ -2028,7 +2028,7 @@ impl Keys {
     /// key, and `byte` is another, or the end of the same one.
     fn key_after(&mut self, byte: u8) {
         let pressed = match self.reading {
-            // An arrow, whose release is `CSI 1;1:3A`.
+            // A key such as an arrow, whose release is `CSI 1;1:3A`.
             Reading::Csi => Pressed::Named(byte, 1),
             _ => Pressed::Unnamed,
         };

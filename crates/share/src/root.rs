@@ -540,6 +540,27 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_list_of_rules_reads_back_and_a_malformed_one_does_not() {
+        for list in [&b""[..], b"-read:0\0\0", b"-write:3\0a\0+read:12\0b/\xff\0"] {
+            let rules = Rule::read_list(list).unwrap();
+            assert_eq!(Rule::list(&rules), list);
+        }
+        for list in [
+            &b"\0"[..],
+            b"-read:3",
+            b"-read:3\0",
+            b"-read:3\0a",
+            b"-read:3\0a\0\0",
+            b"-read:3\0a\0-write:3\0",
+            b"-read:3\0../a\0",
+            b"-open:3\0a\0",
+            b"-read:\xff\0a\0",
+        ] {
+            assert!(Rule::read_list(list).is_none(), "{}", list.escape_ascii());
+        }
+    }
+
+    #[test]
     fn a_directory_folds_name_by_name() {
         for (path, folded) in [
             (&b""[..], &b""[..]),

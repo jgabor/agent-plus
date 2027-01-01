@@ -2014,12 +2014,13 @@ mod tests {
     static COUNTING: counting_alloc::Counting = counting_alloc::Counting;
 
     thread_local! {
-        /// How many paths `beneath` has compared, and how many places a
-        /// walk of a [`super::paths::Paths`] has visited, on this thread.
+        /// How many paths `beneath` has compared, how many places a walk of
+        /// a [`super::paths::Paths`] has visited, and how many names `rules`
+        /// has looked up in case-insensitive directories, on this thread.
         pub(super) static COMPARED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     }
 
-    /// How many paths `run` compares or visits.
+    /// How many paths `run` compares, visits, or looks up.
     pub(super) fn compared(run: impl FnOnce()) -> usize {
         let before = COMPARED.get();
         run();

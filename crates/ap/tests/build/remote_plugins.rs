@@ -1100,6 +1100,71 @@ fn a_remote_plugin_that_names_many_nested_folders_is_read_within_a_bound() {
     }
 }
 
+/// The plugin's twelve hooks files name 192,000 events that no harness fires.
+/// Codex gets a rendering of the plugin, and Claude Code gets what its entry in
+/// a marketplace makes of it, which names the first 16,000 events too. The CPU
+/// limit is far above what a build that looks each event up once takes, and far
+/// below what comparing each event with every one before it does.
+// spec(PLUGIN): A component with no equivalent in that harness, such as a command or a subagent for Codex, or a hook on an event the harness never fires, produces a build warning that names it.
+// spec(PLUGIN): The hooks on an event in the entry replace the plugin's own on that event.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_remote_plugin_whose_hooks_name_many_events_is_read_within_a_bound() {
+    const IN_FILE: usize = 16_000;
+    const FILES: usize = 12;
+    let name = |event: usize| format!("e{event:06}");
+    let hooks = |file: usize| {
+        let events = file * IN_FILE..(file + 1) * IN_FILE;
+        let events: Vec<String> = events
+            .map(|event| format!("\"{}\":[{{}}]", name(event)))
+            .collect();
+        format!("{{{}}}", events.join(","))
+    };
+    let files: Vec<String> = (0..FILES).map(|at| format!("\"./h{at}.json\"")).collect();
+    let manifest = format!("{{\"name\": \"tools\", \"hooks\": [{}]}}", files.join(","));
+    let entry = format!(
+        "{{\"name\": \"tools\", \"source\": \"./\", \"hooks\": {}}}",
+        hooks(0)
+    );
+    // The entry's events come after the plugin's own.
+    let moved = (IN_FILE..FILES * IN_FILE).chain(0..IN_FILE).collect();
+    let plain = (0..FILES * IN_FILE).collect::<Vec<usize>>();
+    for (case, agent, shown, entry, order) in [
+        ("plain", "codex:0.171.0", "Codex", None, plain),
+        ("entry", "claude:2.1.3", "Claude Code", Some(entry), moved),
+    ] {
+        let scratch = Scratch::new(&format!("plugin-events-{case}"));
+        let remote = plugin_remote(&scratch, "plugged/tools", |work| {
+            claude_plugin(work, Some("tools"));
+            fs::write(work.join(".claude-plugin/plugin.json"), &manifest).unwrap();
+            for at in 0..FILES {
+                let text = format!("{{\"hooks\":{}}}", hooks(at));
+                fs::write(work.join(format!("h{at}.json")), text).unwrap();
+            }
+            if let Some(entry) = &entry {
+                listing(work, "claude", std::slice::from_ref(entry));
+            }
+        });
+        let names = if entry.is_some() { " tools" } else { "" };
+        let lines = format!("AGENT {agent}\nOS minimal\nPLUGIN {}{names}\n", remote.url);
+        let dir = scratch.project("notes", &lines);
+
+        let mut command = scratch.command(&dir, &["build"], &[], "");
+        common::repo::limit_cpu(&mut command, 20);
+        let output = command.output().unwrap();
+
+        let message = stderr(&output);
+        let start: String = message.chars().take(2000).collect();
+        assert_eq!(output.status.code(), Some(0), "{case}: {start}");
+        // Each event has one warning, in the order of the events.
+        let never = format!("{shown} never fires `");
+        let warned = (message.lines())
+            .filter_map(|line| Some(line.split_once(&never)?.1.split_once('`')?.0));
+        let order = order.into_iter().map(name);
+        assert!(warned.eq(order), "{case}: {start}");
+    }
+}
+
 /// The plugin is Claude Code's, which Codex gets a rendering of, and holds
 /// directories about as deep as git's own default, 2048, lets a remote send
 /// them. No reader of the tree runs out of stack.

@@ -3492,7 +3492,8 @@ those can run commands.
     So does a file that `ap apply` would skip, other than a git-ignored one,
     and the line says why.
     A mode change line shows any change to a file's permission bits.
-    A directory gets no line of its own, as in `git diff`.
+    A directory gets no line of its own, as in `git diff`, except as below
+    for one that you can't list or search.
     A file of yours that is special, or that you can't read, gets one line
     that says so when the agent changed, removed, or replaced it, before all
     that the agent has there.

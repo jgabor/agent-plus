@@ -6194,9 +6194,11 @@ fn a_change_in_a_directory_you_can_t_reach_stays_pending() {
     let is = "you have a directory there that you can't list or search";
     let within = "it is in a directory that you can't list or search";
     let skipped = format!(
-        "skipped conf: {is}\nskipped data/gone: {within}\nskipped data/tmp: {within}\nskipped data/x: {within}\nskipped fresh: {is}\nskipped fresh/f: {within}\nskipped fresh/link: {within}\nskipped half/sub: {is}\nskipped half/sub/g: {within}\nskipped old/pgdata: {is}\nskipped pgdata: {is}\n"
+        "skipped conf: {is}\nskipped data/gone: {within}\nskipped data/sub/.git/config: it is under .git\nskipped data/tmp: {within}\nskipped data/x: {within}\nskipped fresh: {is}\nskipped fresh/f: {within}\nskipped fresh/link: {within}\nskipped half/sub: {is}\nskipped half/sub/g: {within}\nskipped old/pgdata: {is}\nskipped pgdata: {is}\nskipped pipe: it is a fifo, and special files are never applied\nskipped 2 git-ignored files\n"
     );
-    let pipe = "skipped pipe: it is a fifo, and special files are never applied\n";
+    let pending_lines = (skipped.split_inclusive('\n'))
+        .filter(|line| line.ends_with("you can't list or search\n"))
+        .collect::<String>();
     for mode in [0o000, 0o444, 0o311] {
         let scratch = Scratch::new(&format!("closed-{mode:o}"));
         let share = &scratch.share;
@@ -6207,15 +6209,11 @@ fn a_change_in_a_directory_you_can_t_reach_stays_pending() {
         let output = scratch.ap(&["apply", &run]);
 
         assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
-        assert_eq!(
-            stdout(&output),
-            format!("{skipped}{pipe}skipped 1 git-ignored file\n"),
-            "{mode:o}"
-        );
+        assert_eq!(stdout(&output), skipped, "{mode:o}");
         assert_eq!(scratch.read("main.rs"), "two\n");
         let output = scratch.ap(&["diff", &run]);
         assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
-        assert_eq!(stdout(&output), skipped, "{mode:o}");
+        assert_eq!(stdout(&output), pending_lines, "{mode:o}");
 
         common::reopen(share);
         // You can read `data/.gitignore` by now, and it names `tmp`.
@@ -6267,7 +6265,7 @@ fn a_change_in_a_directory_you_can_t_reach_lands_on_the_branch() {
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
     assert_eq!(
         stdout(&output),
-        "skipped fresh/link: it is a symlink whose target goes through a directory you can't search\nskipped pipe: it is a fifo, and special files are never applied\nskipped 1 git-ignored file\n"
+        "skipped data/sub/.git/config: it is under .git\nskipped fresh/link: it is a symlink whose target goes through a directory you can't search\nskipped pipe: it is a fifo, and special files are never applied\nskipped 2 git-ignored files\n"
     );
     let branch = repository.branch();
     let names = repo::run(share, &["ls-tree", "-r", "--name-only", &branch]);

@@ -1131,7 +1131,11 @@ impl Host {
     }
 
     /// Whether `path` is a `.git` or beneath one, as [`Host::is_git`] says.
+    /// A name that says so needs no lookup, which you may not be allowed.
     fn in_git(&self, path: &[u8]) -> io::Result<bool> {
+        if path.split(|&byte| byte == b'/').any(is_dot_git) {
+            return Ok(true);
+        }
         for dir in parents(path) {
             let known = self.git.borrow().get(dir).copied();
             let git = match known {
@@ -1154,13 +1158,10 @@ impl Host {
         let Some(root) = &self.root else {
             return Ok(Yours::None);
         };
-        let looked = match look_in(root, path) {
+        let Some(looked) = allowed(look_in(root, path))? else {
             // One in a directory you can't search fails here too.
-            Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
-                let now = self.stat(path)?;
-                return Ok(now.map_or(Yours::None, |now| Yours::Unreadable(now.mode())));
-            }
-            looked => looked?,
+            let now = self.stat(path)?;
+            return Ok(now.map_or(Yours::None, |now| Yours::Unreadable(now.mode())));
         };
         Ok(match looked {
             Looked::None | Looked::Dir => Yours::None,
@@ -2565,12 +2566,12 @@ fn verdict(
             false => Ok(Verdict::History),
         };
     }
-    let dir_closed = closed == Some(Closed::Dir)
-        && matches!(
-            records.view(path),
-            View::Absent | View::Agent(Entry::Dir { .. })
-        );
-    if ignore.is_ignored(bytes_path(path), dir_closed) {
+    let closed_dir = match records.view(path) {
+        View::Agent(Entry::Dir { .. }) => closed.is_some(),
+        View::Absent => closed == Some(Closed::Dir),
+        _ => false,
+    };
+    if ignore.is_ignored(bytes_path(path), closed_dir) {
         return Ok(Verdict::Ignored);
     }
     if bare.is_some_and(|bare| bare.git) || known(host.in_git(path))? {

@@ -626,7 +626,7 @@ pub fn open(share: &Path) {
     for dir in CLOSED.into_iter().chain(["data"]) {
         fs::create_dir_all(share.join(dir)).unwrap();
     }
-    fs::write(share.join(".gitignore"), "cache/\npipe/\n").unwrap();
+    fs::write(share.join(".gitignore"), "cache/\npipe/\ntarget/\n").unwrap();
     fs::write(share.join("data/.gitignore"), "tmp\n").unwrap();
     for file in ["data/gone", "half/sub/old", "main.rs"] {
         fs::write(share.join(file), "one\n").unwrap();
@@ -660,10 +660,12 @@ pub fn close(share: &Path, pending: &Path, base: fn(&Path, &str) -> String, mode
         records += &format!("{}\n", base(share, path));
     }
     records += "DIR \"fresh\" 755 opaque\nSYMLINK \"fresh/link\" \"f\"\n";
+    records += "BASE \"data/target\" none\nDIR \"data/target\" 755 opaque\n";
     records += "DIR \"half\" 755 opaque\nDIR \"half/sub\" 755\nFIFO \"pipe\" 644\n";
     let tree = pending.join("tree");
     for (path, text) in [
         ("conf", "conf\n"),
+        ("data/sub/.git/config", "[core]\n"),
         ("data/tmp", "tmp\n"),
         ("data/x", "x\n"),
         ("fresh/f", "f\n"),
@@ -683,6 +685,9 @@ pub fn close(share: &Path, pending: &Path, base: fn(&Path, &str) -> String, mode
         fs::write(share.join(file), "yours\n").unwrap();
     }
     for dir in CLOSED {
+        // The time of the change below could be the one that `base` has.
+        let yours = fs::File::open(share.join(dir)).unwrap();
+        yours.set_modified(std::time::UNIX_EPOCH).unwrap();
         fs::set_permissions(share.join(dir), fs::Permissions::from_mode(mode)).unwrap();
     }
     fs::set_permissions(share.join("data"), fs::Permissions::from_mode(0o000)).unwrap();

@@ -1020,7 +1020,7 @@ fn no_vfat_git(host: &Host, object: &Object) -> Result<(), git::Error> {
 /// `held`, holds a second name of your `.git`, such as `GIT~2` on vfat. One
 /// that isn't in `held` is yours already, maybe as a directory deeper in a
 /// commit of yours. `git fsck` has checked the names, and one too long for any
-/// path, or that your filesystem takes for no name at all, opens nothing.
+/// path, or that your filesystem doesn't take, opens nothing.
 fn no_second_git(
     host: &Host,
     roots: &BTreeSet<Id>,
@@ -1039,10 +1039,11 @@ fn no_second_git(
             if entry.name.len() >= PATH_MAX || looked_up.contains(&entry.name) {
                 continue;
             }
+            // What filesystems say of a name that they don't take, such as one
+            // that isn't UTF-8. On Linux, exFAT says `EOVERFLOW`.
+            const NO_NAME: [i32; 3] = [libc::EINVAL, libc::EILSEQ, libc::EOVERFLOW];
             let opens = match host.opens_git(&entry.name) {
-                Err(error) if matches!(error.raw_os_error(), Some(libc::EINVAL | libc::EILSEQ)) => {
-                    false
-                }
+                Err(error) if error.raw_os_error().is_some_and(|e| NO_NAME.contains(&e)) => false,
                 opens => opens?,
             };
             if opens {

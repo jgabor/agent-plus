@@ -29,7 +29,9 @@
 //! RS, because Tera Term has more ways into that mode, and `ap`'s next sequence
 //! ends it there unless RS and another character came first. It removes SYN,
 //! because rxvt-unicode reads the byte after one in a string on its own, and so
-//! splits a character that this reads whole.
+//! splits a character that this reads whole. It writes an 8-bit control that came
+//! as a UTF-8 character in its 7-bit form, because Tera Term reads it as the C0
+//! control 0x80 below it, and so U+009B as ESC.
 //! It removes every CSI that ends in `i`, because mlterm and xterm save the
 //! screen to a file for some, and rxvt-unicode sends what follows `CSI 5 i` to a
 //! print command, a question included.
@@ -167,8 +169,9 @@ impl Filter {
         match std::str::from_utf8(&self.character) {
             Ok(_) => {
                 if let [0xc2, control @ ..=0x9f] = self.character[..] {
-                    // U+0080 to U+009F are the C1 controls.
-                    self.control1(control, &[0xc2, control], out);
+                    // U+0080 to U+009F are the C1 controls. Every terminal reads
+                    // the 7-bit form the same way.
+                    self.control1(control, &[ESC, control - 0x40], out);
                 } else {
                     for index in 0..self.character.len() {
                         self.byte(self.character[index], out);
@@ -196,8 +199,8 @@ impl Filter {
         }
     }
 
-    /// An 8-bit control, `raw` as it arrived. It interrupts any sequence.
-    fn control1(&mut self, control: u8, raw: &[u8], out: &mut Vec<u8>) {
+    /// An 8-bit control, which is written as `form`. It interrupts any sequence.
+    fn control1(&mut self, control: u8, form: &[u8], out: &mut Vec<u8>) {
         if self.is_held_whole() {
             self.remove(out);
         } else if self.state != State::Ground {
@@ -206,17 +209,17 @@ impl Filter {
         let removing = matches!(self.state, State::Removing | State::RemovingEscape);
         self.discard();
         match control {
-            C1_CSI => self.begin(State::Csi, raw),
-            C1_OSC => self.begin(State::Osc, raw),
-            C1_DCS => self.begin(State::Dcs, raw),
-            C1_APC => self.begin(State::Apc, raw),
+            C1_CSI => self.begin(State::Csi, form),
+            C1_OSC => self.begin(State::Osc, form),
+            C1_DCS => self.begin(State::Dcs, form),
+            C1_APC => self.begin(State::Apc, form),
             C1_SOS | C1_PM => self.remove(out),
             C1_ST if removing => {}
             _ => {
                 if control == C1_ST {
                     self.string_open = false;
                 }
-                out.extend_from_slice(raw);
+                out.extend_from_slice(form);
             }
         }
     }

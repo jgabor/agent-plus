@@ -733,7 +733,10 @@ directory) and writes an image into the local store.
   what your terminal would show for it. Any other byte that can't be part of a
   character where it stands becomes U+FFFD too, unless it is an 8-bit control
   (0x80 to 0x9F), because kitty 0.32 and older drop such a byte and join what
-  is on each side of it. An ESC before a character past ASCII is removed, with
+  is on each side of it. A UTF-8 character from U+0080 to U+009F that passes
+  is written in its 7-bit form, such as `ESC [` for U+009B, because Tera Term
+  reads U+009B as ESC and U+0085 as ENQ, which could hide a sequence that this
+  filter would remove. An ESC before a character past ASCII is removed, with
   any control characters between them, because kitty 0.32 and older can skip
   those characters and join the ESC to what follows them. Any `ESC %` sequence
   except `ESC % G`, which selects UTF-8, is removed, with any control characters

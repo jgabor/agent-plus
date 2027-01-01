@@ -294,11 +294,11 @@ fn an_exported_agent_runs_with_no_ap_no_store_and_no_network() {
     assert!(listed.contains(digest), "{listed}");
 
     // The second run has the approval, the home, and the layers. The share
-    // from the command line needs no approval.
+    // from the command line needs no approval, and is where the harness starts.
     let typed = machine.ap.root.join("typed");
     fs::create_dir(&typed).unwrap();
     fs::write(typed.join("here"), "").unwrap();
-    let steps = "await kept\nawait typed/here";
+    let steps = "await /home/agent/kept\nawait here";
     machine.ran(&["--share", typed.to_str().unwrap(), "--prompt", steps]);
     assert_eq!(machine.layers(), layers);
 

@@ -12,6 +12,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
+use common::linted::{HIDDEN, printed};
 use store::Agents;
 
 /// A test's own directory, with two home directories in it, so that a test
@@ -246,6 +247,29 @@ fn inspect_shows_the_approval_of_the_agentfile_the_build_read() {
         "{}",
         stderr(&output)
     );
+}
+
+// spec(Grants): `ap` does the same with any name, path, host, or reason that it shows and that a source, an agent, or a guest chose, with any other text that a source names in a build's warnings and errors, with the reason that it gives a client for a session it refuses to start, and with what the processes behind a run's VM, network, and shares write to standard error.
+#[test]
+fn inspect_escapes_the_path_of_an_agentfile_whose_approval_is_damaged() {
+    let scratch = Scratch::new("escape-path");
+    let (name, shown) = HIDDEN;
+    network_agent(&scratch, &format!("{name}/agent"), EXAMPLE);
+    for approval in fs::read_dir(scratch.home.join(".local/share/ap/approvals")).unwrap() {
+        fs::write(approval.unwrap().path(), "NOPE\n").unwrap();
+    }
+    let says = format!(
+        "ap: the approval for {}/{shown}/agent/Agentfile: line 1 isn't its `AGENTFILE` line",
+        scratch.root.display()
+    );
+    let inspect = |args: &[&str]| scratch.ap(&[&["inspect"], args].concat());
+    assert_eq!(printed(&inspect(&["agent"]), 1), [says.as_str()]);
+    assert_eq!(
+        printed(&inspect(&["agent", "--grants"]), 1),
+        [says.as_str()]
+    );
+    let network = inspect(&["agent", "--network=github.com"]);
+    assert_eq!(printed(&network, 125), [says.as_str()]);
 }
 
 // spec(Commands): When the agent or the run that a command acts on doesn't exist, the command says so on standard error.

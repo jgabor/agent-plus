@@ -27,6 +27,8 @@ use std::process::{Command, Output, Stdio};
 use std::thread;
 
 #[cfg(target_os = "linux")]
+use common::linted::HIDDEN;
+#[cfg(target_os = "linux")]
 use common::starts::stopped;
 #[cfg(target_os = "linux")]
 use common::{Started, open_once_read, wait_until};
@@ -174,6 +176,15 @@ fn refused(output: &Output, says: &str) {
     assert!(output.stdout.is_empty(), "{output:?}");
     assert!(stderr.contains(says), "{stderr}");
     assert!(!stderr.contains(PAST_CHECKS), "{stderr}");
+}
+
+/// Fails unless `output` is a failure as [`refused`] takes it, which shows the
+/// name [`HIDDEN`] escaped.
+#[cfg(target_os = "linux")]
+fn refused_escaped(output: &Output, says: &str) {
+    refused(output, says);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!stderr.contains(['\x1b', '\u{202e}']), "{stderr:?}");
 }
 
 #[test]
@@ -2611,6 +2622,133 @@ fn a_build_context_replaced_by_a_link_to_home_shares_nothing() {
     );
     // No other run is recorded, so nothing was shared.
     assert_eq!(counts(), (1, 1));
+}
+
+// spec(Grants): `ap` does the same with any name, path, host, or reason that it shows and that a source, an agent, or a guest chose, with any other text that a source names in a build's warnings and errors, with the reason that it gives a client for a session it refuses to start, and with what the processes behind a run's VM, network, and shares write to standard error.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_run_escapes_the_paths_of_the_agentfile_and_its_directory() {
+    let scratch = Scratch::new("escape-path");
+    let (name, shown) = HIDDEN;
+    let agentfile = format!("{RUNNABLE}SHARE ./app\n");
+    let dir = scratch.root.join(name).join("agent");
+    let shown = format!("{}/{shown}", scratch.root.display());
+    let app = dir.join("app");
+    fs::create_dir_all(&app).unwrap();
+    scratch.build(&format!("{name}/agent"), &agentfile);
+    let run = || scratch.ap(&["run", "agent", "-p", "hi"], &[]);
+    past_checks(&run());
+    let fails = |says: &str| refused_escaped(&run(), says);
+
+    // The share's source can't be opened, can't be approved, and is gone.
+    fs::set_permissions(&app, fs::Permissions::from_mode(0o000)).unwrap();
+    let denied = run();
+    // The next run of this check has to remove it, even if this one fails.
+    fs::set_permissions(&app, fs::Permissions::from_mode(0o755)).unwrap();
+    let says = format!("`SHARE ./app`: {shown}/agent/app: Permission denied");
+    refused_escaped(&denied, &says);
+    fs::remove_dir(&app).unwrap();
+    let not_utf8 = dir.join(OsStr::from_bytes(b"\xff"));
+    fs::create_dir(&not_utf8).unwrap();
+    std::os::unix::fs::symlink(&not_utf8, &app).unwrap();
+    fails(&format!("{shown}/agent/\u{fffd} isn't UTF-8"));
+    fs::remove_file(&app).unwrap();
+    fails(&format!("`SHARE ./app`: {shown}/agent/"));
+    fs::create_dir(&app).unwrap();
+
+    // The approval is damaged, before a run checks it and before it keeps
+    // what you approved since.
+    let damaged = format!("the approval for {shown}/agent/Agentfile: line 1 isn't its ");
+    let store = scratch.home.join(".local/share/ap");
+    let approvals = ::store::Approvals::new(&store);
+    let wider = "PATH /srv rw\nNETWORK -\nPOLICY -\n".parse().unwrap();
+    let subject = ::store::Subject::from(&dir.join("Agentfile"));
+    let shares = ap::approval::Shares::check(&approvals, subject, wider).unwrap();
+    for approval in fs::read_dir(store.join("approvals")).unwrap() {
+        fs::write(approval.unwrap().path(), "NOPE\n").unwrap();
+    }
+    fails(&damaged);
+    let kept = shares.keep(&approvals).unwrap_err();
+    assert!(kept.starts_with(&damaged), "{kept:?}");
+
+    // The directory is somewhere else, and then gone.
+    let moved = scratch.root.join(name).join("moved");
+    fs::rename(&dir, &moved).unwrap();
+    std::os::unix::fs::symlink(&moved, &dir).unwrap();
+    fails(&format!(
+        "the agent was built from {shown}/agent, which is now {shown}/moved. Build it again"
+    ));
+    fs::remove_file(&dir).unwrap();
+    fails(&format!(
+        "the agent was built from {shown}/agent, which can't be found now: "
+    ));
+}
+
+// spec(Grants): `ap` does the same with any name, path, host, or reason that it shows and that a source, an agent, or a guest chose, with any other text that a source names in a build's warnings and errors, with the reason that it gives a client for a session it refuses to start, and with what the processes behind a run's VM, network, and shares write to standard error.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_run_escapes_the_name_of_its_directory_in_a_guest_path() {
+    let scratch = Scratch::new("escape-guest-path");
+    let (name, shown) = HIDDEN;
+    let dir = scratch.root.join(name);
+    let sub = dir.join("sub");
+    fs::create_dir_all(&sub).unwrap();
+    // `SHARE .` maps to the directory's name in the guest's home.
+    let agentfile = "AGENT antigravity:1.5.30\nOS minimal\nNETWORK -\nSHARE .\n\
+                     PERSIST sessions\nPERMISSIONS -write:.\n";
+    fs::write(dir.join("Agentfile"), agentfile).unwrap();
+    common::pin_harness(&scratch.home, &dir);
+    let approve = format!(
+        "--approve={}",
+        scratch.grants(&dir, agentfile, "approved-grants").display()
+    );
+    let output = scratch.ap(&["build", "-t", "agent", &approve, name], &[]);
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    let run = |more: &[&str]| scratch.ap(&[&["run", "agent", "-p", "hi"], more].concat(), &[]);
+    past_checks(&run(&[]));
+
+    // A `-write` rule reaches a directory that the agent can enter, and
+    // that `ap` can't list.
+    fs::set_permissions(&sub, fs::Permissions::from_mode(0o311)).unwrap();
+    let unlisted = run(&[]);
+    // A typed share is opened before the rule is read.
+    let mut unopened = scratch.command(&["run", "agent", "-p", "hi", "--share", "."], &[]);
+    let unopened = unopened.current_dir(&sub).output().unwrap();
+    // The next run of this check has to remove it, even if this one fails.
+    fs::set_permissions(&sub, fs::Permissions::from_mode(0o755)).unwrap();
+    refused_escaped(
+        &unlisted,
+        &format!("can't list `/home/agent/{shown}/sub` to look for symlinks: "),
+    );
+
+    let root = scratch.root.display();
+    refused_escaped(
+        &unopened,
+        &format!("`--share .`: {root}/{shown}/sub: Permission denied"),
+    );
+    let overlap = format!(
+        "`--share {shown}`: the destination `/home/agent/{shown}` overlaps `/home/agent/{shown}` from line 4"
+    );
+    refused_escaped(&run(&["--share", name]), &overlap);
+    let typed = format!("~/{name}");
+    let mut homeless = scratch.command(&["run", &typed, "-p", "hi"], &[]);
+    homeless
+        .env("HOME", "home")
+        .env("XDG_DATA_HOME", scratch.home.join(".local/share"));
+    refused_escaped(
+        &homeless.output().unwrap(),
+        &format!("HOME isn't an absolute path, so there's no ~/{shown}"),
+    );
+
+    let none = format!("agent agent has no session in /home/agent/{shown} to resume");
+    refused_escaped(&run(&["--resume"]), &none);
+    let store = scratch.home.join(".local/share/ap");
+    let history = ap::store::sessions(&store, "agent", "antigravity", Some(&dir)).unwrap();
+    let lock = File::open(ap::store::state_lock(&history)).unwrap();
+    lock.lock_shared().unwrap();
+    let active = format!("another run of agent agent is active in /home/agent/{shown}, ");
+    refused_escaped(&run(&["--resume"]), &format!("{active}so its session"));
+    refused_escaped(&run(&[]), &format!("{active}and only one run"));
 }
 
 // spec(Paths): A relative path resolves against the directory that contains the Agentfile.

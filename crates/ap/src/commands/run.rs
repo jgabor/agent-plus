@@ -3115,7 +3115,7 @@ fn local(args: &Args, Places { home, root }: &Places) -> Result<Image, Error> {
             let home = (home.as_deref().filter(|home| home.is_absolute())).ok_or_else(|| {
                 fail(format!(
                     "HOME isn't an absolute path, so there's no {}",
-                    args.agent.to_string_lossy()
+                    output::chosen(args.agent.to_string_lossy())
                 ))
             })?;
             // `~//dir` stays under the home, as in `HostPath::resolve`.
@@ -3172,7 +3172,8 @@ fn start_image(
     let instructions = ap::store::declared(record).map_err(fail)?;
     let unreadable = |errors: Vec<agentfile::Error>| {
         let messages: Vec<String> = errors.into_iter().map(|error| error.message).collect();
-        fail(format!("{agent} can't run: {}", messages.join("; ")))
+        let messages = output::chosen(messages.join("; "));
+        fail(format!("{agent} can't run: {messages}"))
     };
     let files = Files::read(&instructions).map_err(unreadable)?;
     let home_dir = home.clone().unwrap_or_default();
@@ -3271,7 +3272,7 @@ fn start_image(
             ShareMode::ReadOnly => share::Mode::ReadOnly,
             ShareMode::ReadWrite => share::Mode::ReadWrite,
         };
-        let opened = |error: io::Error| fail(format!("{shown}: {error}"));
+        let opened = |error: io::Error| fail(format!("{shown}: {}", output::chosen(error)));
         // The share server serves this handle, so a symlink swapped in
         // since the check fails the run instead of being followed. A file
         // is served from the directory that holds it, by its name.
@@ -3323,11 +3324,13 @@ fn start_image(
     let typed = match typed {
         None => None,
         Some(typed) => 'typed: {
+            // It can be the build context, whose name you may not have chosen.
+            let shown = output::chosen(typed.to_string_lossy());
             let shown = match args.session {
-                true => format!("the session's cwd {}", typed.to_string_lossy()),
-                false => format!("`--share {}`", typed.to_string_lossy()),
+                true => format!("the session's cwd {shown}"),
+                false => format!("`--share {shown}`"),
             };
-            let opened = |error: io::Error| fail(format!("{shown}: {error}"));
+            let opened = |error: io::Error| fail(format!("{shown}: {}", output::chosen(error)));
             let host = HostPath::resolve_typed(Path::new(typed)).map_err(opened)?;
             if !host.is_dir().map_err(opened)? {
                 return Err(fail(format!("{shown}: it isn't a directory")));
@@ -3348,7 +3351,7 @@ fn start_image(
                 .to_str()
                 .ok_or_else(|| fail(format!("{shown}: its name isn't UTF-8")))?;
             let path = GuestPath::for_run_share(name, &placed)
-                .map_err(|message| fail(format!("{shown}: {message}")))?;
+                .map_err(|message| fail(format!("{shown}: {}", output::chosen(message))))?;
             roots.push(Opened {
                 directory: host.open().map_err(opened)?,
                 file: None,
@@ -3708,9 +3711,10 @@ fn start_image(
                 }
                 false => Symlinks::kept(&opened.host),
             };
-            symlinks
-                .map(Some)
-                .map_err(|error| fail(format!("can't read the symlinks in `{path}`: {error}")))
+            symlinks.map(Some).map_err(|error| {
+                let (path, error) = (output::chosen(path), output::chosen(error));
+                fail(format!("can't read the symlinks in `{path}`: {error}"))
+            })
         })
         .collect::<Result<_, _>>()?;
     for (mount, kept) in mounts.iter_mut().zip(&kept) {
@@ -3752,15 +3756,16 @@ fn start_image(
     // SPEC.md's PERSIST: `--resume` resumes the latest session in the
     // working directory, which no other run is active in. Some harnesses hold
     // a session history or sign-in alone, or find the resumed session inside
-    // the guest.
+    // the guest. The directory of `SHARE .` has the name of the build context.
+    let shown = output::chosen(&directory).to_string();
     if let Some(None) = active {
         return Err(match (session_lock, args.resume) {
             (SessionLock::Agent(line), _) => only_one(root, name, line),
             (_, true) => fail(format!(
-                "another run of {agent} is active in {directory}, so its session can't be resumed"
+                "another run of {agent} is active in {shown}, so its session can't be resumed"
             )),
             (SessionLock::Directory(who), false) => fail(format!(
-                "another run of {agent} is active in {directory}, and only one run of {who} \
+                "another run of {agent} is active in {shown}, and only one run of {who} \
                  can use a session history at a time"
             )),
             (SessionLock::Shared, false) => unreachable!("a shared lock never blocks"),
@@ -3775,7 +3780,7 @@ fn start_image(
                     ap::adapter::latest_session(harness, &tree, &keeps, directories)
                 })
                 .map_err(|error| fail(format!("can't read the agent's sessions: {error}")))?
-                .ok_or_else(|| fail(format!("{agent} has no session in {directory} to resume")))?;
+                .ok_or_else(|| fail(format!("{agent} has no session in {shown} to resume")))?;
             Some(latest)
         }
         (Some(_), None) => unreachable!("a run that resumes keeps sessions"),
@@ -4064,14 +4069,14 @@ fn check_shares(
         let now = context.canonicalize().map_err(|error| {
             fail(format!(
                 "the agent was built from {}, which can't be found now: {error}",
-                context.display()
+                output::chosen(context.display())
             ))
         })?;
         if now != context {
             return Err(fail(format!(
                 "the agent was built from {}, which is now {}. Build it again where it is",
-                context.display(),
-                now.display()
+                output::chosen(context.display()),
+                output::chosen(now.display())
             )));
         }
     }
@@ -4095,7 +4100,8 @@ fn check_shares(
                 false => host,
             })
             .and_then(|host| Ok((host.is_dir()?, host)));
-        let (directory, host) = host.map_err(|error| fail(format!("{shown}: {error}")))?;
+        let (directory, host) =
+            host.map_err(|error| fail(format!("{shown}: {}", output::chosen(error))))?;
         let built = (image.record.kinds.iter())
             .find(|kind| kind.source == share.source)
             .ok_or_else(|| {

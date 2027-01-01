@@ -159,7 +159,8 @@ fn approved(name: &str) -> Result<(::store::Agent, agentfile::Grants), String> {
         home.as_deref(),
     )
     .ok_or("ap: HOME isn't an absolute path, so there's no place for the store")?;
-    let store = |error: std::io::Error| format!("ap: {error}");
+    // An error of the store can name the Agentfile by its path.
+    let store = |error: std::io::Error| format!("ap: {}", output::chosen(error));
     let unknown = || {
         let shown = agentfile::print_argument(name);
         format!("ap: no agent named {shown}")

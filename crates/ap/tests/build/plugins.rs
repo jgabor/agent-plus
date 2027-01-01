@@ -633,7 +633,7 @@ fn part_warnings(message: &str) -> (Vec<&str>, Vec<&str>) {
         .partition(|warning| warning.contains("`mcp__gone__fits`"))
 }
 
-// spec(PLUGIN under Claude Code): In a plugin in Claude Code's own format, a command or subagent whose file is over 1 MiB gets a build warning that names it, because Claude Code never loads it.
+// spec(PLUGIN under Claude Code): Under `AGENT claude`, a command or subagent whose file is over 1 MiB, in a plugin in Claude Code's own format, gets a build warning that names it, because Claude Code never loads it.
 // spec(PLUGIN): A plugin in the harness's own format gets the same warning for a component that the harness wouldn't load or run as written, and keeps the component, because `ap` installs such a plugin as it is.
 // spec(PLUGIN): A skill, a command, or a subagent that the harness doesn't take gets no other build warning, and neither does an MCP server that it doesn't register.
 // spec(ap check): A file past the size that `ap lint` reads gets what `ap lint` gives it, and no contract finding, except `ap build`'s warning of a skill that the harness never loads because its `SKILL.md` is too long.

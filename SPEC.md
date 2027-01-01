@@ -4960,9 +4960,9 @@ subscription sign-in, and it needs the host `bridge.claudeusercontent.com`.
 - Under `AGENT claude`, a plugin's command or subagent may share its name
   with one from another plugin or from `SKILL`, because Claude Code shows
   each as `<plugin>:<name>`.
-- In a plugin in Claude Code's own format, a command or subagent whose file is
-  over 1 MiB gets a build warning that names it, because Claude Code never loads
-  it.
+- Under `AGENT claude`, a command or subagent whose file is over 1 MiB, in a
+  plugin in Claude Code's own format, gets a build warning that names it,
+  because Claude Code never loads it.
 - `ap` leaves a subagent out of a plugin that it renders for Claude Code, with a
   build warning that names it, when the rendered file would be over 1 MiB.
 - Under `AGENT claude`, a plugin's MCP server may share its name with one

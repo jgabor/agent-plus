@@ -405,6 +405,10 @@ impl Proxy {
                         stack.receive_holding(&buffer[..len], now, |flow| {
                             self.decide(flow, resolver, now)
                         });
+                        // The guest may reset a connection and open another
+                        // from the same port in the next frame, and the
+                        // stack can't tell the two apart.
+                        self.accept(stack, now);
                     }
                 }
             }
@@ -807,7 +811,8 @@ impl Proxy {
         }
     }
 
-    /// Pairs each connection the stack accepted with its open upstream.
+    /// Pairs each connection the stack accepted with its open upstream, or
+    /// its name check, and drops those that the guest won't finish opening.
     fn accept(&mut self, stack: &mut Stack, now: Instant) {
         while let Some(connection) = stack.accept() {
             let paired = self.waiting.iter().position(|waiting| {
@@ -846,33 +851,31 @@ impl Proxy {
         }
         // The guest never finished its handshake, or reset the connection,
         // which the stack then dropped without a word.
-        self.waiting.retain(|waiting| {
-            if now.duration_since(waiting.since) >= ACCEPT_WAIT {
-                stack.abandon(waiting.flow);
+        let mut opens = |flow, since| {
+            if now.duration_since(since) >= ACCEPT_WAIT {
+                stack.abandon(flow);
             }
-            stack.is_opening(&waiting.flow)
-        });
+            stack.is_opening(&flow)
+        };
+        (self.waiting).retain(|waiting| opens(waiting.flow, waiting.since));
+        (self.checking)
+            .retain(|checking| checking.accepted.is_some() || opens(checking.flow, checking.since));
     }
 
     /// Reads the first bytes of each connection a name decided, and
     /// connects it once its check passes something, or the guest has sent
     /// nothing for a while. One that the check refuses, or that the guest
-    /// cuts off or never opens, gets a reset.
+    /// cuts off, gets a reset.
     fn checks(&mut self, stack: &mut Stack, now: Instant) {
         let mut buffer = [0; 16 * 1024];
         let mut at = 0;
         while at < self.checking.len() {
             let checking = &mut self.checking[at];
-            let late = now.duration_since(checking.since) >= ACCEPT_WAIT;
             let Some((id, accepted)) = checking.accepted else {
-                if late {
-                    stack.abandon(checking.flow);
-                    self.checking.remove(at);
-                } else {
-                    at += 1;
-                }
+                at += 1;
                 continue;
             };
+            let late = now.duration_since(checking.since) >= ACCEPT_WAIT;
             let mut refused = false;
             loop {
                 let n = stack.recv(id, &mut buffer);

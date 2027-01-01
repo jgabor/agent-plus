@@ -261,10 +261,14 @@ impl Guest {
 
     /// Opens a TCP connection to the destination's name on its port.
     fn connect(&mut self) -> SocketHandle {
+        self.connect_from(49152 + self.sockets.iter().count() as u16)
+    }
+
+    /// Opens one as [`Guest::connect`] does, from the port `local`.
+    fn connect_from(&mut self, local: u16) -> SocketHandle {
         let buffer = || tcp::SocketBuffer::new(vec![0; 64 * 1024]);
         let mut socket = tcp::Socket::new(buffer(), buffer());
         let to = SocketAddr::new(IpAddr::V4(self.host), self.port);
-        let local = 49152 + self.sockets.iter().count() as u16;
         socket.connect(self.iface.context(), to, local).unwrap();
         self.sockets.add(socket)
     }
@@ -1227,6 +1231,55 @@ fn a_connection_the_guest_resets_while_it_opens_closes_at_once() {
     until_noted(&mut guest, &ended, 1);
     drop(guest);
     assert_eq!(settled(ended), ["ended", "ended"]);
+}
+
+#[test]
+fn a_connection_the_guest_resets_before_its_name_check_is_forgotten_at_once() {
+    /// The connections the guest opens at once. The proxy reads their SYNs,
+    /// and the resets of as many others, in one turn.
+    const BURST: u16 = 32;
+    // The most the proxy held while the guest reset `bursts` of them, each
+    // from the ports of the one before if `again`.
+    let held = |bursts: u16, again: bool| {
+        // The clock stands still, so that no limit on time passes.
+        let clock = Clock::new();
+        let read = clock.clone();
+        let rules = format!("NETWORK -\nNETWORK +{NAME}\n");
+        let mut guest = Guest::configured(&rules, Vec::new(), 443, Vec::new(), move |proxy| {
+            proxy.clocked(move || read.now())
+        });
+        // The guest learns the gateway's link address, so each SYN after
+        // this goes out in one poll.
+        guest.turn();
+        for burst in 0..bursts {
+            let first = 50_000 + if again { 0 } else { burst * BURST };
+            let handles: Vec<_> = (first..first + BURST)
+                .map(|port| guest.connect_from(port))
+                .collect();
+            guest.poll();
+            clock.advance(Duration::ZERO);
+            // With no socket for it, the guest's stack answers each SYN-ACK
+            // with a reset, which the proxy reads together with the next
+            // burst.
+            clock.hold();
+            for handle in handles {
+                guest.sockets.remove(handle);
+            }
+            guest.poll();
+        }
+        clock.advance(Duration::ZERO);
+        let (sockets, held) = guest.end_counting();
+        // Those of the first turn and the last one.
+        assert_eq!(sockets, 2);
+        held
+    };
+    let one = held(1, false);
+    for again in [false, true] {
+        let many = held(8, again);
+        // The proxy may hold two bursts at once, but not all eight.
+        let limit = one + 7 * usize::from(BURST) * 200;
+        assert!(many < limit, "{many} bytes, not {one}, again: {again}");
+    }
 }
 
 #[test]

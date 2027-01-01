@@ -362,7 +362,7 @@ fn plus_ip_rules_that_leave_the_resolver_no_pool_are_an_error() {
                 );
                 assert_eq!(message, error, "{rules}");
             }
-            None => assert!(!message.contains("pool"), "{rules}{message}"),
+            None => assert_eq!(output.status.code(), Some(0), "{rules}{message}"),
         }
     }
 }

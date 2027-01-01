@@ -1786,12 +1786,15 @@ fn ap_run_asks_you_before_it_opens_a_url_that_the_guest_asks_it_to() {
     run.controller
         .write_all(b"\x1b[121;2:2u\x1b[121;1:3u")
         .unwrap();
-    // The harness echoes each line it reads: the `n` above went nowhere, nor
-    // did what the `Y` sent after its press, and the line after them did.
+    // The harness echoes the line it reads, which would start with any key
+    // that reached it: the `n` above, or the repeat or release of the `Y`.
     run.type_line("after");
-    let screen = run.wait_for("typed after");
-    assert!(!screen.contains("typed n"), "{screen:?}");
-    assert!(!screen.contains("121;"), "{screen:?}");
+    let screen = run.wait_until("the line", |screen| {
+        screen
+            .split_once("typed ")
+            .is_some_and(|(_, line)| line.contains("after"))
+    });
+    assert!(screen.contains("typed after"), "{screen:?}");
 
     run.type_line("exit");
     assert_eq!(run.exit_status().code(), Some(STATUS));

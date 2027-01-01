@@ -51,7 +51,7 @@ use vmm::input::{
     REL_WHEEL,
 };
 
-use crate::keymap::{Typed, keymap, position};
+use crate::keymap::{CHARACTERS, Typed, keymap, position, released_by_command};
 
 /// The bytes of a pixel, which are blue, green, red, and one that means
 /// nothing.
@@ -62,19 +62,19 @@ const PIXEL: usize = 4;
 const WHEEL_STEP: f64 = 15.0;
 /// Caps Lock's virtual key code.
 const CAPS_LOCK: u16 = 0x39;
-/// The virtual key codes of the modifiers, and the bit that says that each is
-/// held, in the half of an event's flags that depends on the device. IOKit's
-/// `IOLLEvent.h` names the bits, such as `NX_DEVICELSHIFTKEYMASK`. AppKit's own
-/// flags don't tell the left key from the right.
-const MODIFIERS: [(u16, usize); 8] = [
-    (0x3b, 0x1),
-    (0x38, 0x2),
-    (0x3c, 0x4),
-    (0x37, 0x8),
-    (0x36, 0x10),
-    (0x3a, 0x20),
-    (0x3d, 0x40),
-    (0x3e, 0x2000),
+/// The virtual key codes of the modifiers, the bit that says that each is held,
+/// in the half of an event's flags that depends on the device, and AppKit's own
+/// flag, which doesn't tell the left key from the right. IOKit's `IOLLEvent.h`
+/// names the bits, such as `NX_DEVICELSHIFTKEYMASK`.
+const MODIFIERS: [(u16, usize, NSEventModifierFlags); 8] = [
+    (0x3b, 0x1, NSEventModifierFlags::Control),
+    (0x38, 0x2, NSEventModifierFlags::Shift),
+    (0x3c, 0x4, NSEventModifierFlags::Shift),
+    (0x37, 0x8, NSEventModifierFlags::Command),
+    (0x36, 0x10, NSEventModifierFlags::Command),
+    (0x3a, 0x20, NSEventModifierFlags::Option),
+    (0x3d, 0x40, NSEventModifierFlags::Option),
+    (0x3e, 0x2000, NSEventModifierFlags::Control),
 ];
 
 /// What a window passes your pointer, your keys, and your keyboard layout to.
@@ -672,6 +672,10 @@ impl View {
     /// Turns the desktop's wheel. AppKit's scroll is positive up and left, and
     /// the wheel's steps are positive up and right.
     fn scroll(&self, event: &NSEvent) {
+        // A window without your keyboard gets your scrolls, but not your moves.
+        if self.is_over(event) {
+            self.point(event);
+        }
         let smooth = event.hasPreciseScrollingDeltas();
         for (axis, code, delta) in [
             (0, REL_WHEEL, event.scrollingDeltaY()),
@@ -709,7 +713,7 @@ impl View {
         self.key(code, true);
         // AppKit says nothing of a key that you release while Command is held.
         let flags = event.modifierFlags();
-        if flags.contains(NSEventModifierFlags::Command) {
+        if flags.contains(NSEventModifierFlags::Command) && released_by_command(code) {
             self.key(code, false);
         }
     }
@@ -724,12 +728,15 @@ impl View {
             // This comes once each time that Caps Lock goes on or off.
             self.key(code, true);
             self.key(code, false);
-        } else if let Some((_, bit)) = MODIFIERS.iter().find(|(known, _)| *known == key) {
-            let pressed = flags.0 & bit != 0;
+        } else if let Some((_, bit, flag)) = MODIFIERS.iter().find(|(known, ..)| *known == key) {
+            // An event that a program made may have AppKit's flag alone.
+            let pressed = match MODIFIERS.iter().any(|(_, bit, _)| flags.0 & bit != 0) {
+                true => flags.0 & bit != 0,
+                false => flags.contains(*flag),
+            };
             if pressed && flags.contains(NSEventModifierFlags::Command) {
                 // As in `press`, for the keys that you held before Command.
-                let modifiers = MODIFIERS.map(|(key, _)| position(key));
-                self.let_go_of_keys(|code| !modifiers.contains(&Some(code)));
+                self.let_go_of_keys(released_by_command);
             }
             self.key(code, pressed);
         }
@@ -827,13 +834,18 @@ impl Layout {
         let held = u32::from(shift) << 1 | u32::from(option) << 3;
         let mut dead_keys = 0;
         let text = self.translate(key, held, &mut dead_keys);
-        match text.is_empty() && dead_keys != 0 {
-            true => Typed {
-                text: self.translate(SPACE, 0, &mut dead_keys),
-                dead: true,
-            },
-            false => Typed { text, dead: false },
+        if !text.is_empty() || dead_keys == 0 {
+            return Typed { text, accent: None };
         }
+        let after = |key, mut dead_keys| self.translate(key, 0, &mut dead_keys);
+        let apart = |text: String| {
+            let text = NSString::from_str(&text);
+            text.decomposedStringWithCanonicalMapping().to_string()
+        };
+        let letters = CHARACTERS
+            .iter()
+            .map(|(key, _)| (apart(after(*key, 0)), apart(after(*key, dead_keys))));
+        Typed::dead(&after(SPACE, dead_keys), letters)
     }
 
     /// What `key` types after the dead keys in `dead_keys`, which gets those

@@ -602,28 +602,74 @@ fn a_text_presses_shift_only_past_48_different_characters() {
 /// and on an ISO keyboard. Each line has a key's virtual key code, and what it
 /// types alone, with Shift, with Option, with both, and with Caps Lock, as code
 /// points, or as `-` for nothing. After `dead:` is what a dead key types before
-/// a space.
-const MACS: [(&str, &str); 2] = [
+/// a space, and then, if it adds an accent to letters, the accent, a letter, and
+/// that letter with the accent.
+const MACS: [(&str, &str); 3] = [
     ("us", include_str!("../../window/tests/layouts/us.txt")),
     (
         "german",
         include_str!("../../window/tests/layouts/german.txt"),
     ),
+    (
+        "extended",
+        include_str!("../../window/tests/layouts/extended.txt"),
+    ),
 ];
 
-/// What the keys of a layout in [`MACS`] type, by their virtual key codes.
-fn typed_on_a_mac(layout: &str) -> BTreeMap<u16, Vec<mac::Typed>> {
-    let typed = |text: &str| {
-        let (dead, text) = match text.strip_prefix("dead:") {
-            Some(text) => (true, text),
-            None => (false, text),
-        };
-        let points = text.split('+').filter(|point| *point != "-");
+/// What a dead key makes of a letter, from X11's `Compose` file for UTF-8.
+const COMPOSE: [(&str, char, char); 28] = [
+    ("dead_abovedot", 'w', 'ẇ'),
+    ("dead_abovering", 'w', 'ẘ'),
+    ("dead_acute", 'e', 'é'),
+    ("dead_acute", 'w', 'ẃ'),
+    ("dead_belowcircumflex", 'e', 'ḙ'),
+    ("dead_belowcomma", 't', 'ț'),
+    ("dead_belowdot", 'w', 'ẉ'),
+    ("dead_belowmacron", 'r', 'ṟ'),
+    ("dead_belowtilde", 'e', 'ḛ'),
+    ("dead_breve", 'e', 'ĕ'),
+    ("dead_caron", 'e', 'ě'),
+    ("dead_cedilla", 'e', 'ȩ'),
+    ("dead_circumflex", 'e', 'ê'),
+    ("dead_circumflex", 'w', 'ŵ'),
+    ("dead_diaeresis", 'e', 'ë'),
+    ("dead_diaeresis", 'w', 'ẅ'),
+    ("dead_doubleacute", 'u', 'ű'),
+    ("dead_doublegrave", 'e', 'ȅ'),
+    ("dead_grave", 'e', 'è'),
+    ("dead_grave", 'w', 'ẁ'),
+    ("dead_hook", 'e', 'ẻ'),
+    ("dead_horn", 'u', 'ư'),
+    ("dead_invertedbreve", 'e', 'ȇ'),
+    ("dead_macron", 'e', 'ē'),
+    ("dead_ogonek", 'e', 'ę'),
+    ("dead_stroke", 't', 'ŧ'),
+    ("dead_tilde", 'e', 'ẽ'),
+    ("dead_tilde", 'o', 'õ'),
+];
+
+/// What the keys of a layout in [`MACS`] type, by their virtual key codes, and
+/// for a dead key that adds an accent, XKB's name for it.
+fn typed_on_a_mac(layout: &str) -> BTreeMap<u16, Vec<(mac::Typed, Option<&'static str>)>> {
+    let text = |points: &str| -> String {
+        let points = points.split('+').filter(|point| *point != "-");
         let character = |point| char::from_u32(u32::from_str_radix(point, 16).unwrap()).unwrap();
-        mac::Typed {
-            text: points.map(character).collect(),
-            dead,
-        }
+        points.map(character).collect()
+    };
+    let typed = |types: &str| {
+        let Some(dead) = types.strip_prefix("dead:") else {
+            let text = text(types);
+            return (mac::Typed { text, accent: None }, None);
+        };
+        let dead: Vec<_> = dead.split(':').map(text).collect();
+        let [before_space, accent, letter, after] = &dead[..] else {
+            return (mac::Typed::dead(&dead[0], []), None);
+        };
+        let letters = [(); 2].map(|()| (letter.clone(), format!("{letter}{accent}")));
+        let (name, ..) = (COMPOSE.iter())
+            .find(|(_, alone, made)| [alone.to_string(), made.to_string()] == [&**letter, after])
+            .unwrap();
+        (mac::Typed::dead(before_space, letters), Some(*name))
     };
     let keys = layout.lines().map(|line| {
         let (key, types) = line.split_once(' ').unwrap();
@@ -634,9 +680,12 @@ fn typed_on_a_mac(layout: &str) -> BTreeMap<u16, Vec<mac::Typed>> {
 }
 
 /// The keymap that the window on a Mac makes of `typed`.
-fn of_a_mac(typed: &BTreeMap<u16, Vec<mac::Typed>>) -> xkb::Keymap {
-    let layout =
-        |key, shift, option| typed[&key][usize::from(shift) + 2 * usize::from(option)].clone();
+fn of_a_mac(typed: &BTreeMap<u16, Vec<(mac::Typed, Option<&str>)>>) -> xkb::Keymap {
+    let layout = |key, shift, option| {
+        typed[&key][usize::from(shift) + 2 * usize::from(option)]
+            .0
+            .clone()
+    };
     let (text, refused) = mac::keymap(Some(&layout));
     assert_eq!(refused, None);
     common::compiled(&text)
@@ -656,21 +705,10 @@ const MAC_SHIFT: u16 = 0x38;
 const MAC_RIGHT_OPTION: u16 = 0x3d;
 const MAC_CAPS_LOCK: u16 = 0x39;
 
-// spec(Run): On a Mac, a key types in the desktop what it types in the keyboard layout that you selected, or in the one that your input method uses, alone or with Shift, Option, or both.
-// spec(Run): There, the right Option key is AltGr, and the left one is Alt.
-// spec(Run): A dead key whose accent XKB has a dead key for stays dead, and any other types what it types before a space.
+// spec(Run): On a Mac, a key types in the desktop what it types in the keyboard layout that you selected, or in the one that your input method uses, alone or with Shift, the right Option key, or both.
+// spec(Run): A dead key stays dead if XKB has a dead key for the accent that it adds to letters, and any other types what it types before a space.
 #[test]
 fn a_mac_s_layout_types_in_the_desktop_what_it_types_on_the_mac() {
-    // XKB has no character for a dead key, only a name.
-    let dead = [
-        ('`', "dead_grave"),
-        ('´', "dead_acute"),
-        ('^', "dead_circumflex"),
-        ('ˆ', "dead_circumflex"),
-        ('~', "dead_tilde"),
-        ('˜', "dead_tilde"),
-        ('¨', "dead_diaeresis"),
-    ];
     for (name, layout) in MACS {
         let typed = typed_on_a_mac(layout);
         let keymap = of_a_mac(&typed);
@@ -681,15 +719,12 @@ fn a_mac_s_layout_types_in_the_desktop_what_it_types_on_the_mac() {
                 &[MAC_RIGHT_OPTION],
                 &[MAC_SHIFT, MAC_RIGHT_OPTION],
             ];
-            for (held, typed) in held.into_iter().zip(&typed[&key]) {
+            for (held, (typed, dead)) in held.into_iter().zip(&typed[&key]) {
                 let given = on_a_mac(&keymap, held, key);
-                let expected = match typed.text.chars().next() {
-                    None => Keysym::NoSymbol,
-                    Some(accent) if typed.dead => {
-                        let (_, name) = dead.iter().find(|(known, _)| *known == accent).unwrap();
-                        xkb::keysym_from_name(name, xkb::KEYSYM_NO_FLAGS)
-                    }
-                    Some(character) => xkb::utf32_to_keysym(u32::from(character)),
+                let expected = match (dead, typed.text.chars().next()) {
+                    (Some(name), _) => xkb::keysym_from_name(name, xkb::KEYSYM_NO_FLAGS),
+                    (None, Some(character)) => xkb::utf32_to_keysym(u32::from(character)),
+                    (None, None) => Keysym::NoSymbol,
                 };
                 let same = given == expected
                     || given.key_char().is_some() && given.key_char() == expected.key_char();
@@ -697,7 +732,7 @@ fn a_mac_s_layout_types_in_the_desktop_what_it_types_on_the_mac() {
             }
             // Some versions of libxkbcommon make a capital of a letter that
             // has none on the key, such as `ß`, so only the others count.
-            let [alone, shifted, _, _, caps] = &typed[&key][..] else {
+            let [(alone, _), (shifted, _), _, _, (caps, _)] = &typed[&key][..] else {
                 panic!("{key:#x} in {name}");
             };
             if alone.text != shifted.text && alone.text.to_uppercase() == shifted.text {
@@ -712,8 +747,35 @@ fn a_mac_s_layout_types_in_the_desktop_what_it_types_on_the_mac() {
         // `key` and `type` find the same keys in it, and the modifiers.
         check_layout(name, &ours(&keymap), &keymap, 0);
         check_modifiers(name, &keymap);
-        let left_option = keycode(mac::position(0x3a).unwrap());
-        assert_eq!(first(&keymap, 0, Keysym::Alt_L), Some(left_option));
+    }
+}
+
+// spec(Run): There, the right Option key is AltGr, the left one is Alt, Command is Super, Clear is Num Lock, and Help is Insert.
+// spec(Run): While you hold Command, the desktop hears each key but a modifier released at once, because macOS doesn't say when you release it.
+#[test]
+fn a_mac_s_keys_that_linux_names_otherwise_have_their_place() {
+    let keymap = of_a_mac(&typed_on_a_mac(MACS[0].1));
+    // `kVK_RightOption`, `kVK_Option`, `kVK_Command`, `kVK_RightCommand`,
+    // `kVK_ANSI_KeypadClear`, and `kVK_Help`.
+    for (key, keysym) in [
+        (MAC_RIGHT_OPTION, Keysym::ISO_Level3_Shift),
+        (0x3a, Keysym::Alt_L),
+        (0x37, Keysym::Super_L),
+        (0x36, Keysym::Super_R),
+        (0x47, Keysym::Num_Lock),
+        (0x72, Keysym::Insert),
+    ] {
+        assert_eq!(on_a_mac(&keymap, &[], key), keysym, "{key:#x}");
+    }
+    // A modifier is a key that changes what the keymap's modifiers are, and
+    // no lock is held.
+    let named = mac::NAMED.map(|(key, code, _)| (key, code));
+    for (key, code) in mac::CHARACTERS.into_iter().chain(named) {
+        let mut state = xkb::State::new(&keymap);
+        state.update_key(keycode(code), KeyDirection::Down);
+        let held = state.serialize_mods(xkb::STATE_MODS_DEPRESSED) != 0;
+        let lock = state.serialize_mods(xkb::STATE_MODS_LOCKED) != 0;
+        assert_eq!(mac::released_by_command(code), !held || lock, "{key:#x}");
     }
 }
 
@@ -733,7 +795,7 @@ fn a_mac_s_keys_are_where_linux_has_them() {
         let alone = state.key_get_utf8(keycode(code));
         state.update_key(keycode(KEY_LEFTSHIFT), KeyDirection::Down);
         let shifted = state.key_get_utf8(keycode(code));
-        let expected = [&typed[&key][0].text, &typed[&key][1].text];
+        let expected = [&typed[&key][0].0.text, &typed[&key][1].0.text];
         assert_eq!([&alone, &shifted], expected, "{key:#x}");
     }
     // The names that an agent's `key` presses have the same keys too, but for
@@ -763,26 +825,44 @@ fn a_mac_s_keys_are_where_linux_has_them() {
     assert_eq!([macs.len(), codes.len()], [keys.len(); 2]);
 }
 
-// spec(Run): A dead key whose accent XKB has a dead key for stays dead, and any other types what it types before a space.
+// spec(Run): A dead key stays dead if XKB has a dead key for the accent that it adds to letters, and any other types what it types before a space.
 // spec(Run): A key that types more than one character at once types nothing.
 #[test]
 fn a_mac_s_key_that_xkb_has_no_keysym_for_types_what_it_can() {
-    let typed = |text: &str, dead| mac::Typed {
+    let typed = |text: &str| mac::Typed {
         text: text.to_owned(),
-        dead,
+        accent: None,
+    };
+    // A dead key, and what each of these letters is after it, with its accent
+    // as a character of its own.
+    let dead = |text: &str, after: [&str; 4]| {
+        let alone = ["a", "l", "o", "="].map(str::to_owned);
+        let letters = alone.into_iter().zip(after.map(str::to_owned));
+        // After it, keys that type nothing alone type its sign.
+        let others = [(); 3].map(|()| (String::new(), text.trim_end().to_owned()));
+        mac::Typed::dead(text, letters.chain(others))
     };
     let layout = |key, shift, option| match (key, shift, option) {
-        // The keys of A, S, D, and F.
-        (0x00, false, false) => typed("лж", false),
-        (0x00, true, false) => typed("😀", false),
-        (0x00, false, true) => typed("\u{10}", false),
-        (0x01, false, false) => typed("ế ", true),
-        (0x01, true, false) => typed("¸ ", true),
-        (0x01, false, true) => typed(" ", true),
-        (0x02, false, false) => typed("", true),
-        (0x02, true, false) => typed("\u{a0}\u{311}", true),
-        (0x41, ..) => typed(",", false),
-        _ => typed("", false),
+        // The keys of A, S, D, and F. The one of G types nothing.
+        (0x00, false, false) => typed("лж"),
+        (0x00, true, false) => typed("😀"),
+        (0x00, false, true) => typed("\u{10}"),
+        // As in the Māori layout, whose dead key adds no grave accent, and as
+        // one that strokes letters, and adds another accent to one of them.
+        (0x01, false, false) => dead("`", ["a\u{304}", "`l", "o\u{304}", "`="]),
+        (0x01, true, false) => dead("- ", ["a\u{304}", "ł", "ø", "-="]),
+        (0x01, false, true) => dead(" ", ["", "", "", ""]),
+        // Accents that one letter or none has, or that XKB has no name for.
+        (0x02, false, false) => dead("", ["a", "l", "o", "="]),
+        (0x02, true, false) => dead("~", ["a", "l", "o\u{303}", "=\u{303}"]),
+        (0x02, false, true) => dead("ʔ ", ["a\u{f39}", "l\u{f39}", "o", "="]),
+        // Accents that no layout in `MACS` has, which X11's `Compose` names.
+        (0x03, false, false) => dead("᾽", ["a\u{313}", "l", "o\u{313}", "="]),
+        (0x03, true, false) => dead("῾", ["a\u{314}", "l", "o\u{314}", "="]),
+        (0x03, false, true) => dead("῀", ["a\u{342}", "l", "o\u{342}", "="]),
+        (0x03, true, true) => dead("˳", ["a\u{325}", "l", "o\u{325}", "="]),
+        (0x41, ..) => typed(","),
+        _ => typed(""),
     };
     let (text, refused) = mac::keymap(Some(&layout));
     assert_eq!(refused, None);
@@ -794,12 +874,17 @@ fn a_mac_s_key_that_xkb_has_no_keysym_for_types_what_it_can() {
         (0x00, &[][..], "NoSymbol"),
         (0x00, &shift, "U1F600"),
         (0x00, &option, "NoSymbol"),
-        (0x01, &[], "U1EBF"),
-        (0x01, &shift, "dead_cedilla"),
+        (0x01, &[], "dead_macron"),
+        (0x01, &shift, "dead_stroke"),
         (0x01, &option, "space"),
         (0x02, &[], "NoSymbol"),
-        (0x02, &shift, "NoSymbol"),
-        (0x03, &[], "NoSymbol"),
+        (0x02, &shift, "asciitilde"),
+        (0x02, &option, "U0294"),
+        (0x03, &[], "dead_psili"),
+        (0x03, &shift, "dead_dasia"),
+        (0x03, &option, "dead_perispomeni"),
+        (0x03, &[MAC_SHIFT, MAC_RIGHT_OPTION], "dead_belowring"),
+        (0x05, &[], "NoSymbol"),
         (0x41, &[], "KP_Separator"),
     ] {
         let expected = xkb::keysym_from_name(keysym, xkb::KEYSYM_NO_FLAGS);
@@ -832,7 +917,7 @@ fn a_mac_s_layout_with_no_keys_leaves_the_desktop_its_default() {
 fn no_mac_s_keymap_is_past_what_the_guest_takes() {
     let widest = |_, _, _| mac::Typed {
         text: char::MAX.to_string(),
-        dead: false,
+        accent: None,
     };
     let (keymap, _) = mac::keymap(Some(&widest));
     assert!(keymap.len() < MAX_KEYMAP / 8, "{}", keymap.len());

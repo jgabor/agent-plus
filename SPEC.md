@@ -851,11 +851,14 @@ directory) and writes an image into the local store.
   place. If your layout's keymap is larger than 256 KiB, `ap` says so, and the
   desktop uses its default layout. On a Mac, a key types in the desktop what it
   types in the keyboard layout that you selected, or in the one that your input
-  method uses, alone or with Shift, Option, or both. There, the right Option key
-  is AltGr, and the left one is Alt. A dead key whose accent XKB has a dead key
-  for stays dead, and any other types what it types before a space. A key that
-  types more than one character at once types nothing. If macOS doesn't say what
-  the keys of your layout type, `ap` says so, and the desktop uses its default
+  method uses, alone or with Shift, the right Option key, or both. There, the
+  right Option key is AltGr, the left one is Alt, Command is Super, Clear is Num
+  Lock, and Help is Insert. While you hold Command, the desktop hears each key
+  but a modifier released at once, because macOS doesn't say when you release
+  it. A dead key stays dead if XKB has a dead key for the accent that it adds to
+  letters, and any other types what it types before a space. A key that types
+  more than one character at once types nothing. If macOS doesn't say what the
+  keys of your layout type, `ap` says so, and the desktop uses its default
   layout. `ap` draws no title bar of its own, so where your desktop draws none,
   the window has none. Closing the window leaves the run running, and the run's
   end closes the window. Nothing is copied between your clipboard and the

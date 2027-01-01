@@ -568,14 +568,32 @@ mod mac {
     fn scroll(name: &str) {
         let (_window, appkits, heard) = heard(name);
         let view = appkits.contentView().unwrap();
+        // Core Graphics makes an event with no window, whose place is from the
+        // top of the main display, and AppKit's is from the bottom of it.
+        let place = |event: Option<&CGEvent>, x, y| {
+            CGEvent::set_location(event, CGPoint::new(0.0, 0.0));
+            let top = NSEvent::eventWithCGEvent(event.unwrap()).unwrap();
+            let top = top.locationInWindow().y;
+            let height = view.bounds().size.height;
+            CGEvent::set_location(event, CGPoint::new(x, top - height + y));
+        };
         let turn = |unit, up, left| {
             let event = CGEvent::new_scroll_wheel_event2(None, unit, 2, up, left, 0);
+            place(event.as_deref(), -1.0, 20.0);
             let event = NSEvent::eventWithCGEvent(&event.unwrap()).unwrap();
             let smooth = unit == CGScrollEventUnit::Pixel;
             assert_eq!(event.hasPreciseScrollingDeltas(), smooth);
             view.scrollWheel(&event);
         };
         let (vertical, horizontal) = (8, 6);
+        // AppKit tells a window without your keyboard of your scrolls, and not
+        // of your moves, so a scroll says where the pointer is. The others here
+        // are outside the window.
+        let line = CGScrollEventUnit::Line;
+        let over = CGEvent::new_scroll_wheel_event2(None, line, 1, 1, 0, 0);
+        place(over.as_deref(), 30.0, 20.0);
+        view.scrollWheel(&NSEvent::eventWithCGEvent(&over.unwrap()).unwrap());
+        assert_eq!(heard.take(), [At(30, 20), Wheel(vertical, 1)]);
         for (up, left, steps) in [
             (1, 0, vec![Wheel(vertical, 1)]),
             (-3, 0, vec![Wheel(vertical, -3)]),
@@ -588,6 +606,7 @@ mod mac {
         }
         // macOS gives a slow turn of the wheel as a part of a line.
         let slow = CGEvent::new_scroll_wheel_event2(None, CGScrollEventUnit::Line, 1, 1, 0, 0);
+        place(slow.as_deref(), -1.0, 20.0);
         let tenth = CGEventField::ScrollWheelEventFixedPtDeltaAxis1;
         CGEvent::set_double_value_field(slow.as_deref(), tenth, 0.1);
         let slow = NSEvent::eventWithCGEvent(&slow.unwrap()).unwrap();
@@ -671,6 +690,12 @@ mod mac {
             assert_eq!(heard.take(), [Key(code, 1)], "{key:#x}");
             send(FLAGS, key, 0, false);
             assert_eq!(heard.take(), [Key(code, 0)], "{key:#x}");
+        }
+        // An event that a program made can lack the second.
+        for (key, code, flag) in [(0x3c, 54, shift), (0x37, 125, command)] {
+            send(FLAGS, key, flag, false);
+            send(FLAGS, key, 0, false);
+            assert_eq!(heard.take(), [Key(code, 1), Key(code, 0)], "{key:#x}");
         }
         // The left one goes up while the right one holds the flag.
         send(FLAGS, 0x38, shift | 0x2, false);
@@ -806,18 +831,26 @@ mod mac {
         let (_other, appkits) = open_on(&other, &Memory::placed(), focused.clone());
         say(&appkits, gained);
         focused.take();
-        // SAFETY: the notification has no more than its name.
-        unsafe {
-            NSDistributedNotificationCenter::defaultCenter()
-                .postNotificationName_object_userInfo_deliverImmediately(
-                    selected, None, None, false,
-                );
+        // It reaches the whole Mac, so another run of this test, or you, can
+        // send one too, and two come here.
+        for _ in 0..2 {
+            // SAFETY: the notification has no more than its name.
+            unsafe {
+                NSDistributedNotificationCenter::defaultCenter()
+                    .postNotificationName_object_userInfo_deliverImmediately(
+                        selected, None, None, false,
+                    );
+            }
         }
         // One notice reaches both windows before the loop goes on.
         while focused.0.borrow().is_empty() {
             hear();
         }
-        assert_eq!(focused.take_keymap(), keymap);
+        let sent = focused.take();
+        assert!(
+            sent.iter().all(|sent| *sent == Keymap(keymap.clone())),
+            "{sent:?}"
+        );
         assert_eq!(heard.take(), []);
     }
 

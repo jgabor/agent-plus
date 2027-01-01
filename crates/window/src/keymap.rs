@@ -2,6 +2,7 @@
 //! the keyboard layout as an XKB keymap. It uses only the standard library, so
 //! that the compositor's tests can take this file as it is.
 
+use std::collections::BTreeMap;
 use std::fmt::Write;
 
 /// The keys whose characters the layout decides, by their virtual key codes on
@@ -140,36 +141,39 @@ const DECIMAL: u16 = 0x41;
 /// `key` tool presses by name all the same.
 const ABSENT: [(u16, &str); 3] = [(70, "Scroll_Lock"), (99, "Print"), (119, "Pause")];
 
-/// The XKB dead key for each accent that a dead key types before a space.
-/// Apple's layouts add the same mark with it: a hyphen strokes a letter, a
-/// full stop puts a dot below it, and a comma puts a comma there.
-const ACCENTS: [(char, &str); 25] = [
-    ('`', "dead_grave"),
-    ('´', "dead_acute"),
-    ('\'', "dead_acute"),
-    ('\u{384}', "dead_acute"),
-    ('^', "dead_circumflex"),
-    ('ˆ', "dead_circumflex"),
-    ('~', "dead_tilde"),
-    ('˜', "dead_tilde"),
-    ('¯', "dead_macron"),
-    ('ˉ', "dead_macron"),
-    ('˘', "dead_breve"),
-    ('˙', "dead_abovedot"),
-    ('¨', "dead_diaeresis"),
-    ('"', "dead_diaeresis"),
-    ('˚', "dead_abovering"),
-    ('°', "dead_abovering"),
-    ('˝', "dead_doubleacute"),
-    ('ˇ', "dead_caron"),
-    ('¸', "dead_cedilla"),
-    ('˛', "dead_ogonek"),
-    ('.', "dead_belowdot"),
-    (',', "dead_belowcomma"),
-    ('-', "dead_stroke"),
-    ('\u{2bc}', "dead_horn"),
-    ('\u{2c0}', "dead_hook"),
+/// XKB's dead key for each accent, by the accent's combining character, as
+/// X11's `Compose` file for UTF-8 has them.
+const ACCENTS: [(char, &str); 27] = [
+    ('\u{300}', "dead_grave"),
+    ('\u{301}', "dead_acute"),
+    ('\u{302}', "dead_circumflex"),
+    ('\u{303}', "dead_tilde"),
+    ('\u{304}', "dead_macron"),
+    ('\u{306}', "dead_breve"),
+    ('\u{307}', "dead_abovedot"),
+    ('\u{308}', "dead_diaeresis"),
+    ('\u{309}', "dead_hook"),
+    ('\u{30a}', "dead_abovering"),
+    ('\u{30b}', "dead_doubleacute"),
+    ('\u{30c}', "dead_caron"),
+    ('\u{30f}', "dead_doublegrave"),
+    ('\u{311}', "dead_invertedbreve"),
+    ('\u{313}', "dead_psili"),
+    ('\u{314}', "dead_dasia"),
+    ('\u{31b}', "dead_horn"),
+    ('\u{323}', "dead_belowdot"),
+    ('\u{325}', "dead_belowring"),
+    ('\u{326}', "dead_belowcomma"),
+    ('\u{327}', "dead_cedilla"),
+    ('\u{328}', "dead_ogonek"),
+    ('\u{32d}', "dead_belowcircumflex"),
+    ('\u{330}', "dead_belowtilde"),
+    ('\u{331}', "dead_belowmacron"),
+    (STROKE, "dead_stroke"),
+    // A Greek circumflex, which looks like a tilde.
+    ('\u{342}', "dead_tilde"),
 ];
+const STROKE: char = '\u{338}';
 
 /// The evdev code of the key with the virtual key code `key`. A few keys, such
 /// as Fn, have none that the guest's keyboard has.
@@ -180,30 +184,68 @@ pub fn position(key: u16) -> Option<u16> {
         .map(|(_, code)| code)
 }
 
+/// Whether the desktop hears the key with the evdev code `code` released at
+/// once while Command is held, when macOS doesn't say that you release it. It
+/// does for the modifiers.
+pub fn released_by_command(code: u16) -> bool {
+    !matches!(code, 29 | 42 | 54 | 56 | 97 | 100 | 125 | 126)
+}
+
 /// What a key types, with what is held with it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Typed {
     /// What it types, or what a dead key types before a space.
     pub text: String,
-    pub dead: bool,
+    /// The accent that a dead key adds to letters, as a combining character.
+    pub accent: Option<char>,
 }
 
 impl Typed {
-    fn keysym(&self) -> String {
+    /// What a dead key types, from what it types before a space, and from what
+    /// each other key types alone and after it. Those have each accent as a
+    /// character of its own, as Unicode's canonical decomposition does. What
+    /// the key types before a space can be the sign of another accent, so the
+    /// accent is the one that most letters get.
+    pub fn dead(before_space: &str, letters: impl IntoIterator<Item = (String, String)>) -> Self {
+        let mut counts = BTreeMap::new();
+        for (alone, after) in letters {
+            if alone.is_empty() || !alone.chars().all(char::is_alphabetic) {
+                continue;
+            }
+            let mut added = after.strip_prefix(&alone).unwrap_or_default().chars();
+            let accent = match (added.next(), added.next()) {
+                (Some(accent), None) => accent,
+                // Unicode has these as letters with no accent.
+                _ if matches!(&*after, "đ" | "ħ" | "ł" | "ø" | "ŧ") => STROKE,
+                _ => continue,
+            };
+            *counts.entry(accent).or_insert(0) += 1;
+        }
+        let most = counts.into_iter().max_by_key(|(_, count)| *count);
         // Some dead keys type the space too.
-        let text = match self.text.trim_end_matches(' ') {
-            accent if self.dead && !accent.is_empty() => accent,
-            _ => &self.text,
+        let text = match before_space.trim_end_matches(' ') {
+            "" => before_space,
+            text => text,
         };
-        let mut characters = text.chars();
-        let (Some(character), None) = (characters.next(), characters.next()) else {
-            return "NoSymbol".to_owned();
-        };
-        let accent = ACCENTS.iter().find(|(known, _)| *known == character);
-        match accent {
-            Some((_, name)) if self.dead => (*name).to_owned(),
-            _ if character.is_control() => "NoSymbol".to_owned(),
-            _ => format!("U{:04X}", u32::from(character)),
+        Self {
+            text: text.to_owned(),
+            accent: most
+                .filter(|(_, count)| *count > 1)
+                .map(|(accent, _)| accent),
+        }
+    }
+
+    fn keysym(&self) -> String {
+        let known = |accent| ACCENTS.iter().find(|(known, _)| *known == accent);
+        if let Some((_, name)) = self.accent.and_then(known) {
+            return (*name).to_owned();
+        }
+        let mut characters = self.text.chars();
+        match (characters.next(), characters.next()) {
+            (Some(character), None) if !character.is_control() => {
+                format!("U{:04X}", u32::from(character))
+            }
+            _ => "NoSymbol".to_owned(),
         }
     }
 }

@@ -43,9 +43,8 @@ use objc2_core_graphics::{
     kCGColorSpaceSRGB,
 };
 use objc2_foundation::{
-    NSDistributedNotificationCenter, NSNotification, NSNotificationName,
-    NSNotificationSuspensionBehavior, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize,
-    NSString,
+    NSDistributedNotificationCenter, NSNotification, NSNotificationName, NSObject,
+    NSObjectProtocol, NSPoint, NSRect, NSSize, NSString,
 };
 use vmm::input::{
     ABS_X, ABS_Y, BTN_LEFT, BTN_MIDDLE, BTN_RIGHT, EV_ABS, EV_KEY, EV_REL, Event, Kind, REL_HWHEEL,
@@ -203,18 +202,14 @@ impl Window {
         window.setDelegate(Some(ProtocolObject::from_ref(&*view)));
         window.setAcceptsMouseMovedEvents(true);
         window.makeFirstResponder(Some(&view));
-        // macOS holds the news back from an app that isn't in front, unless it
-        // is asked not to, and the view knows when to pass it on.
         // SAFETY: the view has the method, and stops listening as it closes.
         unsafe {
-            NSDistributedNotificationCenter::defaultCenter()
-                .addObserver_selector_name_object_suspensionBehavior(
-                    &view,
-                    sel!(layoutChanged:),
-                    Some(kTISNotifySelectedKeyboardInputSourceChanged),
-                    None,
-                    NSNotificationSuspensionBehavior::DeliverImmediately,
-                );
+            NSDistributedNotificationCenter::defaultCenter().addObserver_selector_name_object(
+                &view,
+                sel!(layoutChanged:),
+                Some(kTISNotifySelectedKeyboardInputSourceChanged),
+                None,
+            );
         }
         view.use_layout();
         OPEN.with_borrow_mut(|open| open.insert(view.ivars().number, view.clone()));
@@ -713,10 +708,8 @@ impl View {
         };
         self.key(code, true);
         // AppKit says nothing of a key that you release while Command is held.
-        if event
-            .modifierFlags()
-            .contains(NSEventModifierFlags::Command)
-        {
+        let flags = event.modifierFlags();
+        if flags.contains(NSEventModifierFlags::Command) {
             self.key(code, false);
         }
     }

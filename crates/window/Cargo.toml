@@ -21,7 +21,7 @@ vmm = { path = "../vmm" }
 libc = "0.2"
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSBitmapImageRep", "NSColorSpace", "NSImageRep"] }
 objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["CFRunLoop"] }
-objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["CGEvent", "CGEventSource", "CGEventTypes"] }
+objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["CGEvent", "CGEventSource", "CGEventTypes", "CGRemoteOperation"] }
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["NSArray", "NSDate", "NSDictionary", "NSEnumerator", "NSRunLoop"] }
 
 # AppKit works only on a process's main thread, and libtest gives each test a

@@ -45,7 +45,7 @@ mod mac {
     };
     use objc2_core_foundation::{CFRunLoop, CGPoint, kCFRunLoopDefaultMode};
     use objc2_core_graphics::{
-        CGEvent, CGEventField, CGEventType, CGMouseButton, CGScrollEventUnit,
+        CGEvent, CGEventField, CGEventFlags, CGEventType, CGMouseButton, CGScrollEventUnit,
     };
     use objc2_foundation::{
         NSDefaultRunLoopMode, NSDistributedNotificationCenter, NSNotificationCenter,
@@ -699,6 +699,8 @@ mod mac {
         assert_eq!(heard.take(), [Key(30, 0), Key(125, 1)]);
         send(DOWN, 0x08, 1 << 17 | 0x2 | COMMAND);
         assert_eq!(heard.take(), [Key(46, 1), Key(46, 0)]);
+        appkits.sendEvent(&key_event(&appkits, DOWN, 0x08, COMMAND, true));
+        assert_eq!(heard.take(), []);
         send(FLAGS, 0x37, 1 << 17 | 0x2);
         send(FLAGS, 0x38, 0);
         assert_eq!(heard.take(), [Key(125, 0), Key(42, 0)]);
@@ -761,6 +763,14 @@ mod mac {
                     _ => "NoSymbol".to_owned(),
                 };
                 let keysym = keysyms.get(at).copied().unwrap_or("NoSymbol");
+                // A dead key's event has no characters of its own.
+                if ["`", "´", "^", "~", "¨"].contains(&&*text) {
+                    let pressed = CGEvent::new_keyboard_event(None, key, true);
+                    CGEvent::set_flags(pressed.as_deref(), CGEventFlags(held.0 as u64));
+                    let pressed = NSEvent::eventWithCGEvent(&pressed.unwrap()).unwrap();
+                    let waits = pressed.characters().unwrap().is_empty();
+                    assert_eq!(keysym.starts_with("dead_"), waits, "{key:#x} at {at}");
+                }
                 if keysym.starts_with("dead_") {
                     assert!(!text.is_empty(), "{key:#x} at {at} is {keysym}");
                     dead += 1;
@@ -800,7 +810,7 @@ mod mac {
         unsafe {
             NSDistributedNotificationCenter::defaultCenter()
                 .postNotificationName_object_userInfo_deliverImmediately(
-                    selected, None, None, true,
+                    selected, None, None, false,
                 );
         }
         // One notice reaches both windows before the loop goes on.

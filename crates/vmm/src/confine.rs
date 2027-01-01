@@ -626,8 +626,8 @@ pub fn confine(readable: &[RawFd]) -> io::Result<()> {
 
 /// What a process that runs a guest may do in macOS's sandbox: nothing that
 /// the sandbox has a name for. That leaves it its threads, its memory, the
-/// descriptors that it holds, and its VM, which Hypervisor.framework reaches
-/// with calls that the sandbox checks only as the VM starts.
+/// descriptors that it holds, and the VM that it already made, whose vCPU
+/// runs, and whose interrupts arrive, as before.
 #[cfg(target_os = "macos")]
 const PROFILE: &std::ffi::CStr = c"(version 1)(deny default)";
 
@@ -929,6 +929,8 @@ mod tests {
     #[test]
     fn every_filter_says_that_the_host_is_not_supported() {
         for confined in [
+            // A Mac has this one, and it would confine every other test.
+            #[cfg(target_os = "linux")]
             confine(&[]),
             confine_share_server(0, Changes::Nothing, &[], None),
             share_times_filter(0).install(),

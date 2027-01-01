@@ -1250,8 +1250,8 @@ fn boot_machine(
 
 /// Confines this process as [`vmm::confine::confine`] does. A panic after
 /// that prints no backtrace, even when the user's environment asks Rust for
-/// one, because a backtrace makes calls that the filter kills the process
-/// for, such as one that opens this program's file.
+/// one, because a backtrace makes calls that the process may no longer make,
+/// such as one that opens this program's file, and Linux kills it for them.
 fn confine(readable: &[RawFd]) -> io::Result<()> {
     std::panic::set_hook(Box::new(|info| {
         let thread = thread::current();

@@ -336,6 +336,7 @@ fn check_ap_boot() -> Result<(), String> {
     }
 }
 
+// spec(Run): **Confined.** While a guest runs, the process on your host that runs its VM can't start a process or a program, open a file, connect to the network, or listen on it.
 #[test]
 fn floor_vmm_confined() {
     check("confined", true).unwrap();

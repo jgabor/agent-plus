@@ -4,7 +4,7 @@
 //! The hypervisor and the guest's architecture show only in `kvm` and `hvf`,
 //! which run the vCPU, in [`boot`], which loads a kernel and starts the vCPU
 //! in it, in how [`serial`]'s registers are reached, and in [`confine`], which
-//! allows KVM's calls. A host with another hypervisor gets modules of its own
+//! uses what the host has to confine a process. A host with another hypervisor gets modules of its own
 //! that give the same names. The devices, and what boots a guest, are the same
 //! on each.
 

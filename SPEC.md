@@ -661,6 +661,9 @@ directory) and writes an image into the local store.
   [PERSIST](#persist)), unapplied copy-on-write changes in shares (see
   [SHARE](#share)), the run's log (see [`ap logs`](#ap-logs)), and its
   transcript (see [`ap trace`](#ap-trace)).
+- **Confined.** While a guest runs, the process on your host that runs its VM
+  can't start a process or a program, open a file, connect to the network, or
+  listen on it.
 - **User.** The agent runs as the non-root user `agent`, with
   `HOME=/home/agent`. Everything the image puts in `/home/agent` belongs to
   `agent`.

@@ -1,0 +1,42 @@
+issue = 3326
+pr = 4234
+commit = "c72a7dbb8d70fad4dbf988487d45ab0413156659"
+base = "bd4b12cc9e3dd0c709fd3affb823c342c51cfd08"
+batch = { top = "af6597a8266841e5da4dbb9b4f8b61292b6a331c", prs = [4234, 4264] }
+date = "2027-01-01"
+host = "linux-x86_64"
+spec = { proven = 2425, promises = 2461, ran = ["xtask", "acp", "extensions", "ap", "control", "guest", "mcp", "erofs", "lint", "share", "store", "vmm", "compositor", "fake-client", "fake-harness", "fake-upstream", "fake-vm", "fuzz", "t1", "t2"] }
+journey = { passing = 24, steps = 31 }
+reason = ""
+
+[budgets]
+binary_bytes = 14201904
+boot_ms = 124.76
+desktop_idle_mib = 0.19
+idle_mib = 61.26
+kernel_bytes = 15655304
+noop_build_ms = 1.49
+os_bytes = 183574528
+run_ms = 147.16
+spec_general = 1860
+spec_general_unproven = 36
+spec_promises = 2461
+spec_unproven = 36
+version_ms = 0.31
+
+[seconds]
+slot = 0.0
+place = 0.0
+activity_lock = 0.0
+start = 16.5
+lint = 143.3
+tests = 479.6
+t2 = 501.1
+journey = 233.3
+bench = 33.3
+steps = { 1 = 0.0, 2 = 0.0, 3 = 0.2, 4 = 0.5, 5 = 16.9, 6 = 0.1, 7 = 0.4, 8 = 15.0, 9 = 0.8, 10 = 5.0, 11 = 1.7, 14 = 16.1, 15 = 3.3, 16 = 7.3, 17 = 13.6, 18 = 2.6, 19 = 7.6, 20 = 6.8, 22 = 29.8, 24 = 0.2, 25 = 3.5, 26 = 6.5, 27 = 26.2, 28 = 7.5 }
+programs = [{ package = "t2", name = "tests/opencode.rs", seconds = 224.9, tests = 44, longest = { name = "a_sign_in_and_each_session_last_in_opencode_s_database", seconds = 102.0 }, sum = 1737.5 }, { package = "xtask", name = "tests/merge_refresh.rs", seconds = 126.0, tests = 127, longest = { name = "handed::a_handed_over_pr_that_fails_goes_back_to_a_worker", seconds = 71.8 }, sum = 1800.6 }, { package = "xtask", name = "tests/gate.rs", seconds = 100.5, tests = 61, longest = { name = "warns_when_mutated_crate_src_changes_with_only_t1_or_t2_tests", seconds = 59.8 }, sum = 836.2 }, { package = "xtask", name = "tests/merge_prepare.rs", seconds = 99.0, tests = 80, longest = { name = "counts::a_test_program_keeps_its_proofs_result_until_what_it_declares_changes", seconds = 73.9 }, sum = 1389.2 }, { package = "t2", name = "tests/antigravity.rs", seconds = 98.0, tests = 25, longest = { name = "antigravity_headless_turns_in_each_mode_against_fake_gemini", seconds = 66.4 }, sum = 662.1 }, { package = "t2", name = "tests/claude.rs", seconds = 85.3, tests = 31, longest = { name = "claude_code_s_locks_hold_between_runs", seconds = 45.4 }, sum = 577.7 }, { package = "t2", name = "tests/codex.rs", seconds = 78.0, tests = 26, longest = { name = "a_codex_session_s_first_prompt_waits_for_mcp_servers_to_start", seconds = 73.6 }, sum = 571.2 }, { package = "xtask", name = "tests/nightly.rs", seconds = 76.8, tests = 127, longest = { name = "a_reporting_error_still_prints_check_summaries", seconds = 42.0 }, sum = 1134.7 }, { package = "xtask", name = "tests/merge_slot.rs", seconds = 75.9, tests = 44, longest = { name = "batch::a_batch_whose_proof_fails_proves_each_pr_alone", seconds = 52.1 }, sum = 783.7 }, { package = "xtask", name = "tests/bisect.rs", seconds = 65.4, tests = 20, longest = { name = "a_planted_break_is_bisected_and_reverted", seconds = 45.8 }, sum = 545.6 }]
+
+[downloads]
+layers = 1
+files = 8

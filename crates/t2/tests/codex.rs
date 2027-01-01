@@ -1793,6 +1793,15 @@ fn codex_headless_and_resumed_runs_have_transcripts() {
     );
 }
 
+/// Waits until the transcript of `run`, whose name is `name`, holds `text`.
+fn wait_until_traced(run: &mut Interactive, scratch: &Scratch, name: &str, text: &str) {
+    let what = format!("{text:?} in the transcript");
+    run.wait_until(&what, ANSWERS_WITHIN, |_| {
+        let traced = scratch.ap(&["trace", "--json", name]).stdout;
+        String::from_utf8_lossy(&traced).contains(text)
+    });
+}
+
 // spec(PERSIST across harnesses): Under Claude Code and Codex, `ap run --resume` also finds a session that ran in the same host directory when that had another path in the guest, such as before you renamed it and ran `ap build --replace`, and the session goes on at the new path.
 #[test]
 fn codex_resumes_a_session_from_before_its_directory_was_renamed() {
@@ -1817,10 +1826,7 @@ fn codex_resumes_a_session_from_before_its_directory_was_renamed() {
     (command.args(["--resume", "-i", "-p", after])).env("CODEX_API_KEY", FAKE_KEY);
     let mut run = Interactive::start(command);
     let name = listed(&scratch, &mut run);
-    run.wait_until("the turn's answer", ANSWERS_WITHIN, |_| {
-        let traced = scratch.ap(&["trace", "--json", &name]).stdout;
-        String::from_utf8_lossy(&traced).contains("stopReason")
-    });
+    wait_until_traced(&mut run, &scratch, &name, "stopReason");
     let turn = TracedTurn::read(&scratch, &name);
     assert_eq!(turn.prompt, [Content::Text(after.to_owned())]);
     let sent = requests(&upstream).concat();
@@ -1918,10 +1924,7 @@ fn a_codex_run_has_a_transcript_in_a_directory_that_another_run_made() {
     };
     enter(&mut waiting, "Say it.", "Say it.");
     // The turn comes while the run goes on.
-    waiting.wait_until("the turn's answer", ANSWERS_WITHIN, |_| {
-        let traced = scratch.ap(&["trace", "--json", &name]).stdout;
-        String::from_utf8_lossy(&traced).contains("stopReason")
-    });
+    wait_until_traced(&mut waiting, &scratch, &name, "stopReason");
     let turn = TracedTurn::read(&scratch, &name);
     assert_eq!(turn.prompt, [Content::Text("Say it.".to_owned())]);
 
@@ -1940,21 +1943,20 @@ fn a_codex_run_has_a_transcript_in_a_directory_that_another_run_made() {
     waiting.wait_until("Codex to resume the session", ANSWERS_WITHIN, |shown| {
         shown.contains("Run the tool.")
     });
-    // The guest acts on what this run does there in order. So once it has
-    // passed on a message that came after Codex's read, it has noted how long
-    // the session was, which it can't once Codex adds the turn.
+    // Before the guest passes on a message that came after Codex's read, it
+    // notes how long the session was. It can't tell that any more once Codex
+    // has added the turn.
     let after = "After Codex's read.";
-    let message = format!(
-        r#"{{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":"s","update":{{"sessionUpdate":"agent_message_chunk","content":{{"type":"text","text":"{after}"}}}}}}}}"#
-    );
+    let message = Message::Notification(Notification::Update {
+        session_id: name.clone(),
+        update: SessionUpdate::AgentMessage(Content::Text(after.to_owned())),
+    });
+    let message = message.write().unwrap();
     let write =
-        r#"cd "$(dirname ~/.codex/sessions/*/*/*/*-"$1".jsonl)"; echo "$2" >after.acp.jsonl"#;
+        r#"cd "$(dirname ~/.codex/sessions/*/*/*/*-"$1".jsonl)" && echo "$2" >after.acp.jsonl"#;
     let wrote = scratch.ap(&["exec", &name, "sh", "-c", write, "sh", id, &message]);
     assert!(wrote.status.success(), "{wrote:?}");
-    waiting.wait_until("the guest to act on Codex's read", ANSWERS_WITHIN, |_| {
-        let traced = scratch.ap(&["trace", "--json", &name]).stdout;
-        String::from_utf8_lossy(&traced).contains(after)
-    });
+    wait_until_traced(&mut waiting, &scratch, &name, after);
     let again = "Say that it's done.";
     enter(&mut waiting, again, again);
     let mut traced = String::new();

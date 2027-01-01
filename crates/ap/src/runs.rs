@@ -3594,8 +3594,6 @@ mod tests {
             ("\x1b]8;;https://exam", "ple.com\x1b\\"),
             // `CAN` ends a string, and so does the start of a sequence.
             ("\x1b]0;half a ", "title\x18"),
-            // So does the 8-bit form of what ends it.
-            ("\x1b]0;half a ", "title\u{9c}"),
             ("\x1b]0;half a ", "title\x1b[31m"),
         ] {
             let before = format!("shown{begun}");

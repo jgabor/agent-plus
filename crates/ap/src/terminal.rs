@@ -25,8 +25,6 @@ const SUB: u8 = 0x1a;
 const ESC: u8 = 0x1b;
 const BEL: u8 = 0x07;
 const DEL: u8 = 0x7f;
-/// The 8-bit form of what ends a string, U+009C.
-const ST: u8 = 0x9c;
 
 /// How much is kept of an OSC that hasn't ended. A longer one can't be shown
 /// whole.
@@ -1074,7 +1072,7 @@ impl Unfinished {
                 self.begun.clear();
                 Reading::Escape
             }
-            (_, CAN | SUB | ST) | (Reading::Osc, BEL) | (Reading::Text, _) => Reading::Text,
+            (_, CAN | SUB) | (Reading::Osc, BEL) | (Reading::Text, _) => Reading::Text,
             // The terminal does what the control says, and reads on.
             (Reading::Escape, 0..0x20 | DEL) => return,
             (Reading::Escape, b']') => Reading::Osc,

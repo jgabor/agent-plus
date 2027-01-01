@@ -212,9 +212,9 @@ pub fn skills(harness: Harness) -> &'static str {
 
 /// Whether `ap` puts a skill's folder in its text for `harness`, with
 /// [`name_skill`]. Claude Code 2.1.323 does that itself, and Antigravity 1.5.30
-/// gives the model the text as written.
+/// and OpenCode 2.5.1 give the model the text as written.
 pub fn names_skills(harness: Harness) -> bool {
-    harness == Harness::Antigravity
+    matches!(harness, Harness::Antigravity | Harness::OpenCode)
 }
 
 /// What Claude Code replaces with a skill's folder in its `SKILL.md`.

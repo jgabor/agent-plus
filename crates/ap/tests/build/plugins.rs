@@ -612,6 +612,103 @@ fn a_skill_that_claude_code_loads_gets_a_warning_and_is_installed() {
     assert!(!rendered.contains_key("skills/a.b/SKILL.md"));
 }
 
+/// Claude Code 2.1.323 loads a command or a subagent of 1 MiB from a plugin,
+/// and none a byte longer. Each here allows a tool of a server that no line
+/// registers, which gets a warning only for one that Claude Code loads.
+// spec(PLUGIN under Claude Code): Under `AGENT claude`, a plugin's command or subagent whose file is over 1 MiB gets a build warning that names it, because Claude Code never loads it, and is still installed.
+// spec(PLUGIN): A skill, a command, or a subagent that the harness doesn't take gets no other build warning, and neither does an MCP server that it doesn't register.
+#[test]
+fn a_command_or_subagent_too_long_for_claude_code_gets_a_warning_and_is_installed() {
+    const MOST: usize = 1 << 20;
+    let scratch = Scratch::new("plugin-long-parts");
+    let write = |file: PathBuf, front: &str, length: usize| {
+        let mut text = format!("---\ndescription: d\n{front}\n---\n");
+        text.extend(std::iter::repeat_n('\n', length - text.len()));
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, text).unwrap();
+    };
+    let commands = |tools: &Path| {
+        claude_plugin(tools, Some("tools"));
+        for (name, length) in [("fits", MOST), ("long", MOST + 1)] {
+            let allowed = format!("allowed-tools: mcp__gone__{name}");
+            for file in ["NAME.md", "deep/NAME.md", "NAME-skill/SKILL.md"] {
+                let file = file.replace("NAME", name);
+                write(tools.join("commands").join(file), &allowed, length);
+            }
+        }
+    };
+    let agents = |folder: &Path| {
+        for (name, length) in [("fits", MOST), ("long", MOST + 1)] {
+            let front = format!("name: {name}\ntools: mcp__gone__{name}");
+            write(folder.join(format!("{name}.md")), &front, length);
+        }
+    };
+    let remote = Remote::serve_at(&scratch, "skillful/tools", Access::Public, |work| {
+        commands(work);
+        agents(&work.join("agents"));
+        common::repo::run(work, &["add", "."]);
+    });
+    let dir = scratch.project("notes", "");
+    let tools = dir.join("tools");
+    commands(&tools);
+    agents(&tools.join("agents"));
+    let rendered = dir.join("rendered");
+    antigravity_plugin(&rendered, "rendered");
+    agents(&rendered.join("agents"));
+
+    let build = |agent: &str, line: &str| {
+        scratch.write_agentfile(&dir, &format!("AGENT {agent}\nOS minimal\n{line}\n"));
+        let output = scratch.ap(&dir, &["build"]);
+        let message = stderr(&output);
+        assert_eq!(output.status.code(), Some(0), "{message}");
+        message
+    };
+    let check = |message: &str, plugin: &str, at: &str, long: &[(&str, &str)]| {
+        let (tool, never): (Vec<&str>, Vec<&str>) = (message.lines())
+            .filter_map(|line| line.strip_prefix("Agentfile:3: warning: "))
+            .partition(|warning| warning.contains("mcp__gone__"));
+        assert!(!tool.is_empty(), "{message}");
+        assert!(!message.contains("mcp__gone__long"), "{message}");
+        let expected: Vec<String> = (long.iter())
+            .map(|(file, what)| {
+                format!(
+                    "{at}{file}: it is over {MOST} bytes, so Claude Code never loads the {what} \
+                     of the plugin `{plugin}`"
+                )
+            })
+            .collect();
+        assert_eq!(never, expected, "{message}");
+    };
+    let long = [
+        ("commands/deep/long.md", "command `deep:long`"),
+        ("commands/long-skill/SKILL.md", "command `long-skill`"),
+        ("commands/long.md", "command `long`"),
+        ("agents/long.md", "subagent `long`"),
+    ];
+    let line = format!("PLUGIN {}", remote.url);
+    for (line, at) in [
+        ("PLUGIN ./tools", format!("{}/", tools.display())),
+        (&line, String::new()),
+    ] {
+        let message = build("claude", line);
+        check(&message, "tools", &at, &long);
+        let found = plugin_files(&scratch, "notes", line, &claude_at(1, "tools"));
+        for (file, _) in long {
+            assert_eq!(file_text(&found, file).len(), MOST + 1, "{file}");
+        }
+    }
+
+    // A plugin in another harness's format too, and the limit is only Claude
+    // Code's.
+    let line = "PLUGIN ./rendered";
+    let at = format!("{}/", rendered.display());
+    check(&build("claude", line), "rendered", &at, &long[3..]);
+    let found = plugin_files(&scratch, "notes", line, &claude_at(1, "rendered"));
+    assert_eq!(file_text(&found, "agents/long.md").len(), MOST + 1);
+    let message = build("antigravity:1.5.30", line);
+    assert!(!message.contains("never loads"), "{message}");
+}
+
 // spec(PLUGIN): In a plugin in the harness's own format, which `ap` installs as it is, a symlink at or above a file or folder where that format keeps a component by default, such as `hooks -> elsewhere`, or in such a folder, such as `skills/<name> -> elsewhere`, is an error that names it, because `ap` reads no component through a symlink.
 // spec(PLUGIN): A symlink inside a skill's folder is a file of the skill, and stays.
 #[test]

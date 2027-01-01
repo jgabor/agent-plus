@@ -481,7 +481,7 @@ impl Agents {
             file
         };
         for digest in digests {
-            if !is_digest(digest) || !self.layers.path(digest).try_exists()? {
+            if !is_digest(digest) || !self.layers.has(digest)? {
                 return Ok(None);
             }
         }
@@ -503,30 +503,38 @@ impl Agents {
     /// Frees these layers as [`Agents::free_unused`] does, then removes what
     /// killed writers left in the store, even if no layer could be freed.
     fn free(&self, layers: impl IntoIterator<Item = String>) -> io::Result<bool> {
-        let freed = self.free_unused(layers)?;
-        self.layers.remove_leftovers()?;
-        Ok(freed)
+        let used = self.used()?;
+        if let Some(used) = &used {
+            self.free_unused(layers, used)?;
+        }
+        self.layers.remove_leftovers(used.as_ref())?;
+        Ok(used.is_some())
+    }
+
+    /// The digest of each layer that a record names, or that a repository in
+    /// a persisted home depends on. When any valid-named agent record in the
+    /// store is unreadable, or what a home depends on is, this is `None`, so
+    /// that no layer it may still use is removed; stray files with invalid
+    /// names can't be agent records and don't block freeing.
+    fn used(&self) -> io::Result<Option<HashSet<String>>> {
+        let listed = self.list()?;
+        if listed.unreadable.iter().any(|item| valid_name(&item.name)) {
+            return Ok(None);
+        }
+        let Ok(kept) = self.kept_layers() else {
+            return Ok(None);
+        };
+        let named = listed.agents.iter().flat_map(digests);
+        Ok(Some(named.chain(kept).collect()))
     }
 
     /// Removes each of these layers, and every other layer unless a build
-    /// holds them, that no record names, and that no repository in a persisted
-    /// home depends on. The caller holds the lock. When any valid-named agent
-    /// record in the store is unreadable, or what a home depends on is,
-    /// freeing is skipped so no layer it may still use is removed, and this
-    /// returns `false`; stray files with invalid names can't be agent records
-    /// and don't block freeing.
-    fn free_unused(&self, layers: impl IntoIterator<Item = String>) -> io::Result<bool> {
-        let listed = self.list()?;
-        if listed.unreadable.iter().any(|item| valid_name(&item.name)) {
-            return Ok(false);
-        }
-        let Ok(kept) = self.kept_layers() else {
-            return Ok(false);
-        };
-        let used: HashSet<String> = (listed.agents.iter())
-            .flat_map(digests)
-            .chain(kept)
-            .collect();
+    /// holds them, that isn't in `used`. The caller holds the lock.
+    fn free_unused(
+        &self,
+        layers: impl IntoIterator<Item = String>,
+        used: &HashSet<String>,
+    ) -> io::Result<()> {
         let (_lock, stored) = self.layers.unheld()?.unzip();
         for digest in layers.into_iter().chain(stored.unwrap_or_default()) {
             if used.contains(&digest) {
@@ -535,7 +543,7 @@ impl Agents {
             remove_if_there(&self.layers.path(&digest))?;
             self.layers.remove_copy(&digest)?;
         }
-        Ok(true)
+        Ok(())
     }
 
     /// The digest of each layer that a repository in a persisted home
@@ -649,8 +657,9 @@ fn declarable(name: &str, arguments: &[String]) -> bool {
     }
 }
 
-/// The text of `agent`'s record, after checking each part of it.
-fn record_text(agent: &Agent) -> io::Result<String> {
+/// The text of `agent`'s record, after checking each part of it. It doesn't
+/// hold the agent's name.
+pub fn record_text(agent: &Agent) -> io::Result<String> {
     let invalid = |message: String| Err(io::Error::new(io::ErrorKind::InvalidInput, message));
     check_name(&agent.name)?;
     if agent.edition == 0 {
@@ -733,8 +742,8 @@ impl Text {
     }
 }
 
-/// Reads the text of the record named `name`.
-fn read_record(name: &str, text: &str) -> Result<Agent, String> {
+/// Reads the text of the record named `name`, as [`record_text`] gives it.
+pub fn read_record(name: &str, text: &str) -> Result<Agent, String> {
     let mut edition = None;
     let mut directory = None;
     let mut directory_id = None;

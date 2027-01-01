@@ -1033,6 +1033,31 @@ fn removing_an_agent_s_state_frees_the_layers_only_its_home_needed() {
 }
 
 #[test]
+fn a_copy_that_an_image_brought_stays_while_a_home_needs_it() {
+    let root = store_root("brought-repositories");
+    let agents = Agents::new(&root);
+    let image = sha256(b"image");
+    let old = layers(&root, &["old"]).remove(0);
+    // The store has only the copy, as when an image brought its own layers.
+    Layers::new(&root).open(&old.digest).unwrap();
+    fs::remove_file(root.join("zstd-layers").join(&old.digest)).unwrap();
+    let copy = root.join("plain-layers").join(&old.digest);
+    let state = repositories(&root, &image, &[&old], &[]);
+    agents
+        .record(&agent("a", "/work/a", Vec::new()), false)
+        .unwrap();
+
+    agents.remove("a").unwrap();
+    assert!(copy.exists());
+
+    let lock = agents.lock(&image).unwrap();
+    agents
+        .keep_then(&lock, || fs::remove_dir_all(&state))
+        .unwrap();
+    assert!(!copy.exists());
+}
+
+#[test]
 fn recording_a_new_agent_frees_the_layers_only_a_removed_one_s_home_needed() {
     let root = store_root("removed-repositories");
     let agents = Agents::new(&root);

@@ -12,17 +12,22 @@
 //!
 //! The command is one argument, printed and read as the store's records
 //! are, so it keeps any text, line breaks included.
+//!
+//! `ap build` reads the value of a `SEAL` the same way, and asks here for the
+//! passphrase that seals it when there is no key to seal it to.
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs::{self, DirBuilder, File, OpenOptions};
-use std::io::{self, Write};
+use std::io::{self, IsTerminal, Read, Write};
+use std::mem::MaybeUninit;
 use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+use super::run::{RawMode, take_signals, taken_signals};
 use ap::{output, store};
 
 /// One `ap secret` subcommand, with the secret's name when it takes one.
@@ -79,7 +84,7 @@ fn subcommand(secret: &Secret) -> Result<(), String> {
             "v0.1.0 has no secret store, so give the secret in the environment variable {name}, which SECRET reads first, or name a command that prints it with `ap secret set {name} --command <command>`"
         ));
     }
-    let file = file()?;
+    let file = configured("secrets")?;
     // `set` and `rm` hold the lock from their read to their write, so two
     // at once can't lose either's change.
     let _lock = match secret {
@@ -109,12 +114,14 @@ fn subcommand(secret: &Secret) -> Result<(), String> {
     }
 }
 
-/// `~/.config/ap/secrets`.
-fn file() -> Result<PathBuf, String> {
+/// The path of `~/.config/ap/<name>`.
+pub fn configured(name: &str) -> Result<PathBuf, String> {
     let home = std::env::var_os("HOME").map(PathBuf::from);
     match home {
-        Some(home) if home.is_absolute() => Ok(home.join(".config/ap/secrets")),
-        _ => Err("HOME isn't an absolute path, so there's no place for secrets' commands".into()),
+        Some(home) if home.is_absolute() => Ok(home.join(".config/ap").join(name)),
+        _ => Err(format!(
+            "HOME isn't an absolute path, so there's no place for ~/.config/ap/{name}"
+        )),
     }
 }
 
@@ -176,7 +183,8 @@ fn write(file: &Path, commands: &BTreeMap<String, String>) -> Result<(), String>
         .map_err(failed)
 }
 
-/// The value of the secret whose environment variable is `name`, for a run.
+/// The value of the secret whose environment variable is `name`, for a run, or
+/// for a build that seals it.
 /// It is the variable's when that is set. Otherwise it is what the command
 /// kept for `name` prints, which runs with `sh -c`, and gets this process's
 /// standard input and standard error, so it can ask on the terminal. An
@@ -185,7 +193,7 @@ pub fn value(name: &str, shown: &str) -> Result<Vec<u8>, String> {
     if let Some(value) = std::env::var_os(name) {
         return Ok(value.into_vec());
     }
-    let commands = read(&file()?)?;
+    let commands = read(&configured("secrets")?)?;
     let Some(command) = commands.get(name) else {
         return Err(format!(
             "{shown} has no value. Set the environment variable `{name}`, or name a command that prints it with `ap secret set {name} --command <command>`"
@@ -225,6 +233,74 @@ fn printed(command: &str) -> Result<Vec<u8>, String> {
         return Err("printed nothing".to_owned());
     }
     Ok(value)
+}
+
+/// Asks you twice for a new passphrase, on the terminal that standard input
+/// is, and never shows what you type. A signal that ends `ap` meanwhile puts
+/// the terminal's modes back first.
+pub fn new_passphrase() -> Result<String, String> {
+    if !io::stdin().is_terminal() {
+        return Err("there is no terminal to ask on".to_owned());
+    }
+    let mut before = MaybeUninit::uninit();
+    // SAFETY: both sets are valid for the whole call, which fills `before`.
+    unsafe { libc::pthread_sigmask(libc::SIG_BLOCK, &taken_signals(), before.as_mut_ptr()) };
+    let typed = type_twice();
+    // The modes are back, so a signal can end this thread's work as before.
+    // SAFETY: `before` was filled above, and a null old set is allowed.
+    unsafe { libc::pthread_sigmask(libc::SIG_SETMASK, before.as_ptr(), std::ptr::null_mut()) };
+    typed
+}
+
+/// Asks for [`new_passphrase`], while the signals of [`taken_signals`] are
+/// blocked.
+fn type_twice() -> Result<String, String> {
+    let (first, again) = {
+        let _raw =
+            RawMode::start().map_err(|error| format!("can't set up your terminal: {error}"))?;
+        // After raw mode starts, so a signal finds the modes to put back. The
+        // thread stays, and would take a resize from a run in this process,
+        // which no run of an agent with a `SEAL` gets to yet.
+        take_signals(Vec::new(), || {});
+        // What you typed before the question, your terminal already showed.
+        // SAFETY: a plain call on a descriptor that is always there.
+        unsafe { libc::tcflush(libc::STDIN_FILENO, libc::TCIFLUSH) };
+        let first = hidden_line("Passphrase to seal with: ")?;
+        if first.is_empty() {
+            return Err("an empty one can't seal anything".to_owned());
+        }
+        (first, hidden_line("The same passphrase again: ")?)
+    };
+    if first != again {
+        return Err("the two that you typed differ".to_owned());
+    }
+    String::from_utf8(first).map_err(|_| "what you typed isn't UTF-8 text".to_owned())
+}
+
+/// Asks `prompt` on your terminal, which is in [`RawMode`], and returns the
+/// line you type. Backspace takes back a character, and `Ctrl-U` all of them.
+/// It fails when you press `Ctrl-C` or `Ctrl-D`, or when the terminal goes.
+fn hidden_line(prompt: &str) -> Result<Vec<u8>, String> {
+    let mut stderr = output::stderr();
+    let _ = write!(stderr, "{prompt}").and_then(|()| stderr.flush());
+    let mut stdin = io::stdin().lock();
+    let mut line = Vec::new();
+    let typed = loop {
+        let mut key = [0];
+        match stdin.read_exact(&mut key).map(|()| key[0]) {
+            Err(_) | Ok(0x03 | 0x04) => break Err("you gave none".to_owned()),
+            Ok(b'\r' | b'\n') => break Ok(line),
+            Ok(0x7f | 0x08) => {
+                let last = line.iter().rposition(|byte| byte & 0xc0 != 0x80);
+                line.truncate(last.unwrap_or(0));
+            }
+            Ok(0x15) => line.clear(),
+            Ok(byte) => line.push(byte),
+        }
+    };
+    // Your terminal didn't show the end of the line either.
+    let _ = write!(stderr, "\r\n");
+    typed
 }
 
 #[cfg(test)]

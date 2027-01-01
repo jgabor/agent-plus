@@ -43,10 +43,11 @@
 //! your git credentials for it are a grant of their own. Two components that
 //! the harness shows by one name, from any `PLUGIN`, `SKILL`, or `MCP` lines,
 //! fail. A `REPO` with a local source reads its `HEAD` on every build, and
-//! `ap::source` clones the commit into its layer without `git`. The
-//! instructions that need any other fetch fail. The build lists the hosts in
-//! the URLs of the servers the harness registers, each with a rule for it if
-//! `NETWORK` denies it.
+//! `ap::source` clones the commit into its layer without `git`. Each `SEAL` is
+//! a layer that holds its value's ciphertext, as `ap::seal` says, which no
+//! guest sees. The values are read once you approved the `SEAL` lines. The build
+//! lists the hosts in the URLs of the servers the harness registers, each with
+//! a rule for it if `NETWORK` denies it.
 //!
 //! `ap update` builds the same way, once `ap::lock::Lock::forget` has
 //! forgotten what it resolves again, with the OS image `ap` pins for the
@@ -85,10 +86,6 @@ use extensions::mcp::{Server, Transport};
 use extensions::plugin::Kind;
 use graviola::hashing::sha2::Sha256Context;
 use ruzstd::decoding::{FrameDecoder, StreamingDecoder};
-
-/// The instructions that need a fetch or a harness, which `ap build` can't
-/// build yet.
-const NOT_BUILT: [&str; 1] = ["SEAL"];
 
 /// Where an `MCP` line with a source is captured, as `<MCP_SOURCES>/<id>`,
 /// with the `<id>` that [`source_id`] gives [`whole_source`]. No other line
@@ -228,6 +225,7 @@ enum Content {
     Add(add::Layer),
     /// A `SKILL` with a remote source, from its fetch in the download cache.
     Skills(source::Skills),
+    /// The harness configuration's image, or a `SEAL`'s ciphertext.
     Image(Vec<u8>),
     /// An OS image's layer, to download unless the store has it.
     Fetch(lock::Image),
@@ -904,6 +902,14 @@ fn build(args: &Args) -> Result<(String, Vec<String>), String> {
         grants,
     };
     approving.approve()?;
+    // `ap update` seals each value again, so it knows of no earlier one.
+    let seals = seal(
+        &instructions,
+        &places,
+        old.as_ref().filter(|_| !args.update),
+        &layers,
+        &at,
+    )?;
 
     // A run checks that each share source is still what it was.
     let mut kinds: Vec<::store::Kind> = Vec::new();
@@ -925,7 +931,9 @@ fn build(args: &Args) -> Result<(String, Vec<String>), String> {
     let settings = Settings::read(&instructions).map_err(report)?;
     // The layers of the agent's last build, if that was at the same level.
     let settled = match old {
-        Some(old) if recorded_level(&old) == Some(settings.compression.level()) => old.layers,
+        Some(old) if recorded_level(&old) == Some(settings.compression.level()) => {
+            old.stored_layers().cloned().collect()
+        }
         _ => Vec::new(),
     };
     let agent = settings.agent;
@@ -1002,7 +1010,7 @@ fn build(args: &Args) -> Result<(String, Vec<String>), String> {
     let mut use_cache = true;
     let (lines, hints) = loop {
         // The first try uses the planned layers. A retry plans them again.
-        let (current, prompted, hints) = match planned.take() {
+        let (mut current, prompted, hints) = match planned.take() {
             Some(current) => current,
             None => {
                 let cached = Cached {
@@ -1033,6 +1041,13 @@ fn build(args: &Args) -> Result<(String, Vec<String>), String> {
                 (again.layers, again.prompted, again.hints)
             }
         };
+        current.extend((seals.iter()).map(|(line, sealed)| Planned {
+            line: *line,
+            label: label(&instructions, *line),
+            key: sealed_key(&sealed.ciphertext),
+            level: settings.compression.level(),
+            content: Content::Image(sealed.ciphertext.clone()),
+        }));
         // Text stays in the layers. Only that there is a prompt is kept, which
         // makes a run headless.
         let declared: Vec<::store::Declared> = instructions
@@ -1082,7 +1097,8 @@ fn build(args: &Args) -> Result<(String, Vec<String>), String> {
         // Until the record names them, no other `ap` frees the layers that
         // this puts.
         let held = layers.hold().map_err(|error| format!("ap: {error}"))?;
-        let (built, lines) = keep_layers(&layers, made)?;
+        let (mut built, lines) = keep_layers(&layers, made)?;
+        let sealed = built.split_off(built.len() - seals.len());
         let agent = ::store::Agent {
             name: name.clone(),
             edition: ap::store::SUPPORTED_EDITION,
@@ -1090,6 +1106,12 @@ fn build(args: &Args) -> Result<(String, Vec<String>), String> {
             directory_id: Some(located.context_id.clone()),
             agentfile: agentfile_path.clone(),
             layers: built,
+            sealed: (sealed.into_iter().zip(&seals))
+                .map(|(layer, (_, sealed))| ::store::Sealed {
+                    layer,
+                    hash: sealed.hash.clone(),
+                })
+                .collect(),
             kinds: kinds.clone(),
             declared,
         };
@@ -1963,9 +1985,8 @@ impl Lines {
 
 /// Every error in the text of the Agentfile `source`, from the directory
 /// `context`, in line order: those that `ap build` finds without reading
-/// another file. A `SEAL` isn't one, because `ap` is what lacks it. A
-/// `PERMISSIONS` rule that depends on whether a share is a directory is left
-/// to [`plan`], which reads the host.
+/// another file. A `PERMISSIONS` rule that depends on whether a share is a
+/// directory is left to [`plan`], which reads the host.
 pub fn text_errors(source: &str, context: &Path) -> Vec<Error> {
     let (instructions, errors) = agentfile::parse_lines(source, ap::adapter::reserved);
     with_line_errors(&instructions, errors, &directory_name(context))
@@ -2056,13 +2077,6 @@ fn plan(
     let fail = Error::new;
     for instruction in instructions {
         let line = instruction.line;
-        if NOT_BUILT.contains(&instruction.name.as_str()) {
-            errors.push(fail(
-                line,
-                format!("`{}` is not built yet", instruction.name),
-            ));
-            continue;
-        }
         let Some(text) = &instruction.text else {
             continue;
         };
@@ -3981,6 +3995,59 @@ fn configuration_key(image: &[u8]) -> String {
     hash.update(b"harness configuration\0");
     hash.update(image);
     ::store::hex(hash.finish())
+}
+
+/// The key of a `SEAL`'s layer. It comes from the ciphertext, which says
+/// nothing of the value.
+fn sealed_key(ciphertext: &[u8]) -> String {
+    let mut hash = Sha256Context::new();
+    hash.update(b"SEAL\0");
+    hash.update(ciphertext);
+    ::store::hex(hash.finish())
+}
+
+/// Seals the value of each `SEAL` line, as [`ap::seal::seal`] does, and returns
+/// each with its line. `old` is the agent's last build, whose ciphertext it
+/// keeps while that is still good. An error about a line is shown by `at`.
+fn seal(
+    instructions: &[Instruction],
+    places: &Places,
+    old: Option<&::store::Agent>,
+    layers: &::store::Layers,
+    at: &dyn Fn(usize, &dyn fmt::Display) -> String,
+) -> Result<Vec<(usize, ap::seal::Sealed)>, String> {
+    let Some(first) = line_of(instructions, "SEAL") else {
+        return Ok(Vec::new());
+    };
+    let file = super::secret::configured("recipients").map_err(failed)?;
+    let recipients = ap::seal::Recipients::read(&file).map_err(failed)?;
+    let mut lines = Vec::new();
+    let mut values = Vec::new();
+    for seal in instructions.iter().filter(|it| it.name == "SEAL") {
+        let name = seal.arguments.first().map_or("", String::as_str);
+        let value = super::secret::value(name, &format!("`SEAL {name}`"))
+            .map_err(|error| at(seal.line, &error))?;
+        lines.push(seal.line);
+        values.push((name, value));
+    }
+    let kept = |hash: &str| {
+        let sealed = old?.sealed.iter().find(|sealed| sealed.hash == hash)?;
+        // One that the store lost, or that is damaged, is sealed again.
+        layers.get(&sealed.layer.digest).ok()
+    };
+    let ask = || {
+        super::secret::new_passphrase().map_err(|error| {
+            at(
+                first,
+                &format!(
+                    "`SEAL` needs a passphrase, but {error}. To seal without one, put SSH public keys in {}, one on each line",
+                    file.display()
+                ),
+            )
+        })
+    };
+    let sealed = ap::seal::seal(&places.root, &recipients, &values, kept, ask)?;
+    Ok(lines.into_iter().zip(sealed).collect())
 }
 
 #[cfg(test)]

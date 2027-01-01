@@ -190,7 +190,7 @@ fn inspect(args: &Args) -> Result<String, String> {
         return Ok(grants.to_string());
     }
     let mut text = "layers:\n".to_string();
-    for layer in &agent.layers {
+    for layer in agent.stored_layers() {
         text.push_str(&format!("  {} {}\n", layer.digest, layer.instruction));
     }
     text.push_str("grants:\n");

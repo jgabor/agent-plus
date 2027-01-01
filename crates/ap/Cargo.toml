@@ -20,6 +20,7 @@ lint = { path = "../lint" }
 mcp = { path = "../mcp" }
 net = { path = "../net" }
 netstack = { path = "../netstack" }
+seal = { path = "../seal" }
 share = { path = "../share" }
 store = { path = "../store" }
 ruzstd = "0.9"

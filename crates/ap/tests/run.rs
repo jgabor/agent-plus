@@ -13,12 +13,13 @@
 )]
 
 mod common;
+#[path = "common/modes.rs"]
+mod modes;
 
 use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::io::{Read, Write};
-use std::mem::MaybeUninit;
-use std::os::fd::{AsFd, AsRawFd, BorrowedFd};
+use std::os::fd::AsFd;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
@@ -36,6 +37,7 @@ use common::starts::stopped;
 use common::{Started, open_once_read, wait_until};
 use guest::linux::{open_terminal, take_terminal};
 use guest::protocol::Size;
+use modes::modes;
 
 /// The status `ap run` exits with when it fails before the harness starts.
 const FAILED: i32 = 125;
@@ -144,16 +146,6 @@ impl Scratch {
         let status = child.wait().unwrap().code();
         let (shown, after) = shown.join().unwrap();
         (status, shown, after == before)
-    }
-}
-
-/// The local modes of the terminal that `side` is either side of.
-fn modes(side: BorrowedFd) -> libc::tcflag_t {
-    let mut modes = MaybeUninit::uninit();
-    // SAFETY: `tcgetattr` fills the whole struct when it returns 0.
-    unsafe {
-        assert_eq!(libc::tcgetattr(side.as_raw_fd(), modes.as_mut_ptr()), 0);
-        modes.assume_init().c_lflag
     }
 }
 

@@ -225,6 +225,7 @@ dependencies = [
  "rustls",
  "rustls-graviola",
  "ruzstd",
+ "seal",
  "serde_json",
  "sha1_smol",
  "share",

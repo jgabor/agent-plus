@@ -98,8 +98,8 @@
 //! decided, as [`ap::network`] says. A flag in [`FLAGS_NOT_BUILT`] fails
 //! with 125 and says so, before any VM starts. So does `--gui` on a Linux
 //! session with no Wayland socket, as [`ap::window::find_socket`] looks for
-//! one, and with an agent whose tier isn't `desktop`. `ap build` refuses each
-//! instruction that isn't built yet, so no agent in the store has one.
+//! one, with an agent whose tier isn't `desktop`, and with one that has a
+//! `SEAL`, which a run can't open yet.
 //!
 //! An agent with `OS desktop` runs with a desktop, as [`ap::boot::Desktop`]
 //! says. On Linux, its screen is shared from the start, with any number of
@@ -3198,6 +3198,12 @@ fn start_image(
     // of the secret's name, or else from its command, once for each name,
     // and a built agent's run without one fails before it asks anything.
     let secrets = Secrets::read(&instructions).map_err(unreadable)?;
+    if let Some(seal) = secrets.seals.first() {
+        return Err(fail(format!(
+            "{agent} can't run: opening `SEAL {}` is not built yet",
+            seal.name
+        )));
+    }
     let mut given = Vec::new();
     let mut hidden = Vec::new();
     for secret in &secrets.secrets {
@@ -5061,6 +5067,7 @@ mod tests {
                     digest,
                     instruction: "AGENT claude:2.1.3".to_owned(),
                 }],
+                sealed: Vec::new(),
                 kinds: (instructions.iter())
                     .filter(|instruction| instruction.name == "SHARE")
                     .map(|instruction| ::store::Kind {
@@ -7040,6 +7047,7 @@ mod tests {
             directory_id: None,
             agentfile: "/work/notes/Agentfile".to_owned(),
             layers: Vec::new(),
+            sealed: Vec::new(),
             kinds: Vec::new(),
             declared: Vec::new(),
         };

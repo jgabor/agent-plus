@@ -19,13 +19,13 @@ mod repositories;
 mod runs;
 
 pub use agents::{
-    Agent, AgentLock, Agents, DEFAULT_EDITION, Declared, Kind, Layer, Listed, Unreadable,
+    Agent, AgentLock, Agents, DEFAULT_EDITION, Declared, Kind, Layer, Listed, Sealed, Unreadable,
     names_image, valid_name,
 };
 pub use approvals::{Approvals, Subject};
 pub use layers::{
     FileLock, LayerWriter, Layers, WrittenLayer, create_private_dir, hex, is_digest, kernels,
-    names, remove_unfinished, replace, replace_locked, sha256,
+    names, open_lock, remove_unfinished, replace, replace_locked, sha256,
 };
 pub use repositories::{Repositories, state};
 pub use runs::{

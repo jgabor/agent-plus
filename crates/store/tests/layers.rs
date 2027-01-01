@@ -472,6 +472,7 @@ fn record(root: &Path, name: &str, digests: &[String]) {
         directory_id: None,
         agentfile: "/work/Agentfile".to_string(),
         layers: digests.iter().map(layer).collect(),
+        sealed: Vec::new(),
         kinds: Vec::new(),
         declared: Vec::new(),
     };

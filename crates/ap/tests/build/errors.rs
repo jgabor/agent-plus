@@ -237,22 +237,6 @@ fn a_missing_add_source_is_an_error() {
     assert!(message.contains("gone"), "{message}");
 }
 
-#[test]
-fn instructions_that_are_not_built_yet_fail() {
-    let scratch = Scratch::new("not-yet");
-    let dir = scratch.project(
-        "notes",
-        "AGENT claude\nOS minimal\n\
-         SEAL GITHUB_TOKEN @api.github.com\n\
-         NETWORK +\n",
-    );
-    let output = scratch.ap(&dir, &["build"]);
-    assert_eq!(output.status.code(), Some(1));
-    let message = stderr(&output);
-    assert_eq!(message, "Agentfile:3: `SEAL` is not built yet\n");
-    assert!(scratch.agents().list().unwrap().agents.is_empty());
-}
-
 // spec(Overview): `ap build` reports every error it can find in the Agentfile itself.
 #[test]
 fn build_reports_every_error() {

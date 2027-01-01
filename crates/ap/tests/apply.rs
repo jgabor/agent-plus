@@ -5310,6 +5310,66 @@ fn a_second_name_of_your_git_lands_as_committed() {
     }
 }
 
+/// From #4265: a tree holds a name that vfat can open as `.git`, in the agent's
+/// `HEAD`, in a commit before it, or only in the last commit, because the
+/// agent wrote in a directory of yours that has the name.
+// spec(SHARE): When the share's root is on vfat, `ap apply` refuses the branch import if a directory in any commit it would import holds a name that could open as `.git`, even one that you have too, says why, and everything stays pending.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_branch_with_a_name_that_vfat_could_open_as_git_s_stays_pending() {
+    // 0xDD is a dotted capital `I` in `iso8859-9`, and an `i` in lowercase.
+    let name = b".g\xddt";
+    let config = b".g\xddt/config";
+    for (case, vfat) in ["head", "before", "yours"]
+        .into_iter()
+        .flat_map(|case| [(case, true), (case, false)])
+    {
+        let repository = Repository::new(&format!("vfat-branch-{case}-{vfat}"), true, &[]);
+        let (share, guest) = (repository.share(), &repository.guest);
+        if case == "yours" {
+            fs::create_dir(share.join(OsStr::from_bytes(name))).unwrap();
+        } else {
+            let start = repo::run(guest, &["rev-parse", "HEAD^{tree}"]);
+            repo::commit(guest, "config", "[core]\n", "config");
+            repo::commit_named(guest, name);
+            if case == "before" {
+                repo::commit_tree(guest, &start, "without it");
+            }
+        }
+        if case != "before" {
+            write(&repository.pending, config, 0o644, b"[core]\n");
+        }
+        repository.land();
+        let before = repository.objects_and_refs();
+
+        share::serve_as_vfat(vfat);
+        let pending = ap::pending::Share {
+            root: share,
+            dir: &repository.pending,
+        };
+        let imported = (pending.import("notes", &repository.run))
+            .and_then(|import| ap::pending::land(vec![import]).map_err(|(_, error)| error));
+        share::serve_as_vfat(false);
+
+        match imported {
+            Err(error) => {
+                assert!(vfat, "{case}: {error}");
+                let why = r#"the branch would hold ".g\335t", which vfat can open as `.git`"#;
+                let why = format!("{why}, so everything stays pending");
+                assert_eq!(error.to_string(), why, "{case}");
+                assert_eq!(repository.objects_and_refs(), before, "{case}");
+                let pending = repository.scratch.runs().has_pending(&repository.run);
+                assert!(pending.unwrap(), "{case}");
+            }
+            Ok(applied) => {
+                assert!(!vfat, "{case}: the branch landed");
+                assert_eq!(applied[0].text, b"", "{case}");
+                assert!(repository.has_branch(), "{case}");
+            }
+        }
+    }
+}
+
 /// The agent's `HEAD` holds names too long for your filesystem, at the root
 /// and in a directory the agent deleted, and each has a `.git` of yours
 /// beside it.

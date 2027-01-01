@@ -680,8 +680,10 @@ impl State {
 
     /// The cursor to save on a screen in a new terminal. Only restoring a
     /// cursor brings one above the scroll region in origin mode, and the other
-    /// screen can have saved it. No terminal can get it from there without
-    /// some clearing a screen, so the one in use saves it too then.
+    /// screen can have saved it. With the alternate screen in use, restoring it
+    /// there takes a second switch to that screen, and tmux clears it then. With
+    /// the normal one in use, it takes a drawing order of its own. So the screen
+    /// in use saves it too.
     fn saved_cursor(&self, index: usize) -> Option<Cursor> {
         let (cursor, saved) = (self.cursor(), self.saved[index].clone());
         let strays = |cursor: &Cursor| cursor.strays(self.region);

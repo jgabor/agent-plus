@@ -3420,22 +3420,10 @@ mod tests {
                 "\x1b[?7l",
                 // The saved cursor is another one by now.
                 "text\x1b7",
+                "\x1b[?47hother\x1b7",
             ] {
                 let before = format!("{above}{next}");
                 an_attach_between(&before, "yz\x1b[2Bmore\x1b8back\x1b[Hhome");
-            }
-            // The other screen saved it, and no attach can take it from there,
-            // so this one saves it too.
-            for next in [
-                "\x1b[?47h",
-                "\x1b[?47hother\x1b7",
-                "\x1b[?1047h",
-                "\x1b[?1049h",
-                "\x1b[?1049hother",
-            ] {
-                let before = format!("{above}{next}");
-                let after = "yz\x1b[2Bmore\x1b8back\x1b[Hhome\x1b[?47lnormal";
-                an_attach_like(&format!("{before}\x1b7"), &before, after);
             }
             // It waits past the last column.
             an_attach_between(&format!("{above}\r{full}"), "yz");
@@ -3461,6 +3449,32 @@ mod tests {
         let saved = format!("\x1b[10H{last}\x1b[?6h\x1b[20H{full}\x1b7\x1b[5;10r");
         let xterm = format!("{saved}\x1b[6H{last}");
         an_attach_like(&xterm, &format!("{saved}\x1b8"), "yz");
+    }
+
+    /// `State::saved_cursor` says why the attach doesn't restore such a cursor
+    /// from the other screen.
+    // spec(ap attach): But if the cursor is above the scroll region in origin mode by then, and only the other screen has saved one there, its terminal saves the cursor itself on the screen in use.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_attach_saves_a_cursor_that_only_the_other_screen_saved_above_the_region() {
+        for (save, restore) in [("\x1b7", "\x1b8"), ("\x1b[s", "\x1b[u")] {
+            let above = format!("\x1b[?6h\x1b[3;4H{save}\x1b[5;10r{restore}");
+            for before in [
+                format!("{above}\x1b[?47h"),
+                format!("{above}\x1b[?47hother"),
+                format!("{above}\x1b[?1047h"),
+                format!("{above}\x1b[?1049h"),
+                format!("{above}\x1b[?1049hother"),
+                // The screen in use had saved one elsewhere.
+                format!("\x1b[?47h\x1b[9;9H{save}\x1b[?47l{above}\x1b[?47h"),
+                format!("\x1b[9;9H{save}\x1b[?47h{above}\x1b[?47l"),
+                // The normal screen is in use.
+                format!("\x1b[?47h{above}\x1b[?47l"),
+            ] {
+                let after = "yz\x1b[2Bmore\x1b8back\x1b[Hhome\x1b[?47lnormal";
+                an_attach_like(&format!("{before}\x1b7"), &before, after);
+            }
+        }
     }
 
     // spec(ap attach): Its terminal also takes the tab stops, autowrap, insert mode, mouse encoding, alternate scroll, and color scheme reports that the harness has set.

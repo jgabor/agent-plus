@@ -4645,9 +4645,9 @@ Each component of a `PLUGIN` goes where this table says:
   `ap` writes one command, which is `exec` with the program and its arguments,
   quoted for the shell. In it, only `${CLAUDE_PLUGIN_ROOT}` and
   `${CLAUDE_PLUGIN_DATA}` become the plugin's directories, and any other text,
-  such as `${CLAUDE_PROJECT_DIR}`, reaches the program as written. A handler
-  whose `args` isn't a list of strings is left out with a build warning that
-  names it, because Claude Code doesn't run it.
+  such as `${CLAUDE_PROJECT_DIR}`, reaches the program as written. A
+  `command` handler whose `args` isn't a list of strings is left out with a
+  build warning that names it, because Claude Code doesn't run it.
 - A hook handler from an Antigravity plugin with no `type` gets the type
   `command`, which is Antigravity's default, because Claude Code and Codex
   load no handler without one.

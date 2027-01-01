@@ -709,7 +709,7 @@ fn a_claude_code_plugin_s_hook_runs_with_its_args_under_codex_and_antigravity() 
     }
 }
 
-// spec(PLUGIN across harnesses): A handler whose `args` isn't a list of strings is left out with a build warning that names it, because Claude Code doesn't run it.
+// spec(PLUGIN across harnesses): A `command` handler whose `args` isn't a list of strings is left out with a build warning that names it, because Claude Code doesn't run it.
 #[test]
 fn a_claude_code_hook_whose_args_are_no_list_of_strings_is_left_out() {
     let handler =
@@ -717,20 +717,27 @@ fn a_claude_code_hook_whose_args_are_no_list_of_strings_is_left_out() {
     let handlers = ["[\"a\", 1]", "null", "[]", "\"x\""]
         .map(handler)
         .join(", ");
-    for (agent, at, file, kept) in [
+    // Codex runs this type too, which has no `args` in Claude Code.
+    let tool = "{\"type\": \"mcp_tool\", \"server\": \"a\", \"tool\": \"b\", \"args\": \"x\"}";
+    for (agent, more, at, file, kept) in [
         (
             "codex:0.171.0",
+            format!(", {tool}"),
             format!("{CODEX_PLUGINS}/tools/local"),
             "hooks/hooks.json",
-            "{\n  \"hooks\": {\n    \"Stop\": [{\"hooks\": [{\"type\": \"command\", \"command\": \
-             \"exec 'true'\"}]}]\n  }\n}\n",
+            format!(
+                "{{\n  \"hooks\": {{\n    \"Stop\": [{{\"hooks\": [{{\"type\": \"command\", \
+                 \"command\": \"exec 'true'\"}}, {tool}]}}]\n  }}\n}}\n"
+            ),
         ),
         (
             "antigravity:1.5.30",
+            String::new(),
             format!("{ANTIGRAVITY_PLUGINS}/tools"),
             "hooks.json",
             "{\n  \"tools\": {\n    \"Stop\": [{\"type\": \"command\", \"command\": \"exec 'true'\", \
-             \"timeout\": 60}]\n  }\n}\n",
+             \"timeout\": 60}]\n  }\n}\n"
+                .to_string(),
         ),
     ] {
         let scratch = Scratch::new(&format!("plugin-hook-no-args-{}", &agent[..5]));
@@ -740,7 +747,7 @@ fn a_claude_code_hook_whose_args_are_no_list_of_strings_is_left_out() {
         fs::create_dir_all(&hooks).unwrap();
         fs::write(
             hooks.join("hooks.json"),
-            format!("{{\"hooks\": {{\"Stop\": [{{\"hooks\": [{handlers}]}}]}}}}\n"),
+            format!("{{\"hooks\": {{\"Stop\": [{{\"hooks\": [{handlers}{more}]}}]}}}}\n"),
         )
         .unwrap();
         let output = scratch.ap(&dir, &["build"]);

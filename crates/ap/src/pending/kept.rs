@@ -35,10 +35,6 @@ use crate::paths;
 
 /// The attribute that makes an upper directory hide the lower ones.
 const OPAQUE: &[u8] = b"trusted.overlay.opaque";
-/// The attribute of an upper directory that was copied up. Overlayfs looks for
-/// whiteouts in one that has it, even once no lower directory is there, and
-/// lists them as files in any other. An empty value names no directory.
-const ORIGIN: &[u8] = b"trusted.overlay.origin";
 /// How long the home's [`MADE`] may be. Each run starts it again, with a few
 /// paths for each share.
 const MAX_MADE: usize = 4 << 20;
@@ -274,7 +270,6 @@ impl Opening<'_> {
             }
         }
         let first = self.made.len();
-        let mut hides = false;
         for (name, mode) in self.image.names(dir)? {
             let mut path = dir.to_vec();
             join(&mut path, &name);
@@ -292,7 +287,6 @@ impl Opening<'_> {
             } else if !is_agents {
                 let kind = "CHAR".to_owned();
                 self.made.push((path, Entry::Special { kind }));
-                hides = true;
             }
         }
         match records.entries.get(dir) {
@@ -307,9 +301,6 @@ impl Opening<'_> {
                 self.made.insert(first, (dir.to_vec(), entry));
             }
             _ => {}
-        }
-        if hides {
-            self.attributes.push(xattr(dir, ORIGIN, Some(b"")));
         }
         Ok(())
     }

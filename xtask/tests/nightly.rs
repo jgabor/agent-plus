@@ -1037,10 +1037,11 @@ fn nightly_files_and_pins_the_report_issue_the_first_time() {
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
 
     let calls = repo.calls();
+    let reads = ["--json", "modelcontextprotocol", " query=query("];
     let posted: Vec<&str> = calls
         .iter()
         .map(String::as_str)
-        .filter(|call| !call.contains("--json") && !call.contains("modelcontextprotocol"))
+        .filter(|call| !reads.iter().any(|read| call.contains(read)))
         .collect();
     assert_eq!(posted.len(), 4, "{calls:?}");
     assert!(

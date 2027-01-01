@@ -412,6 +412,8 @@ impl Bare {
             let new = parents(path).filter(|dir| !beneath(last, dir));
             last = path;
             for made_here in new.chain([path.as_slice()]) {
+                // Even where you have an entry, because `ap apply` can remove
+                // it and make it again, and vfat then shortens its name anew.
                 if let Some(entry) = bare_entry(host.made_as(made_here)) {
                     let dir = fold_dir(split(made_here).0);
                     made.entry(dir).or_default().insert(entry);
@@ -1112,11 +1114,12 @@ impl Host {
             if let Some(vfat) = known(above) {
                 break vfat;
             }
-            if let Ok(Some(yours)) = self.dir(above, DIR_SEARCH) {
-                break on_vfat(yours.as_fd());
-            }
-            if above.is_empty() {
-                break false;
+            match self.dir(above, DIR_SEARCH) {
+                Ok(Some(yours)) => break on_vfat(yours.as_fd()),
+                Ok(None) if above.is_empty() => break false,
+                Ok(None) => {}
+                // One that can't be opened could be on vfat.
+                Err(_) => break true,
             }
             above = split(above).0;
         };
@@ -1124,14 +1127,14 @@ impl Host {
         vfat
     }
 
-    /// The name that the entry at `path` counts as. On vfat, a new one counts
-    /// as the protected name that it can open as, as in the share server.
+    /// The name that an entry made at `path` counts as. On vfat, that is the
+    /// protected name that it can open as, as in the share server.
     fn made_as<'a>(&self, path: &'a [u8]) -> &'a [u8] {
         let (dir, name) = split(path);
         // Only vfat pays for reading a name as vfat does.
         match self.on_vfat(dir).then(|| vfat_name(name)).flatten() {
-            Some(opens) if !matches!(self.stat(path), Ok(Some(_))) => opens.as_bytes(),
-            _ => name,
+            Some(opens) => opens.as_bytes(),
+            None => name,
         }
     }
 
@@ -1141,10 +1144,10 @@ impl Host {
     /// `GIT~1`. Both stay open while they are compared on Linux, because vfat
     /// can number a file anew once nothing holds it.
     fn is_git(&self, path: &[u8]) -> io::Result<bool> {
-        if is_dot_git(self.made_as(path)) {
+        let (dir, name) = split(path);
+        if is_dot_git(name) || is_dot_git(self.made_as(path)) && self.stat(path)?.is_none() {
             return Ok(true);
         }
-        let (dir, name) = split(path);
         let Some(dir) = self.dir(dir, DIR_SEARCH)? else {
             return Ok(false);
         };

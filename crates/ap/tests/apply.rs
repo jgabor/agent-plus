@@ -1021,10 +1021,13 @@ fn nothing_is_applied_under_git() {
 }
 
 // spec(SHARE): Nothing is ever applied under a path component that matches `.git` case-insensitively, in any repository, including nested ones.
-// spec(SHARE): On vfat, a new name that could open as `.git` or as one of those entries counts as it, as in an `rw` share, such as `H EAD`, which opens as `HEAD` too when vfat is mounted with `nonumtail`.
+// spec(SHARE): On vfat, a new name that could open as `.git` counts as it, as in an `rw` share.
+// spec(SHARE): On vfat, each name that the agent wrote at or beneath counts as the one of those entries that it could open as, such as `H EAD`, which opens as `HEAD` too when vfat is mounted with `nonumtail`.
+// spec(SHARE): That holds even where you have an entry of that name, because vfat can shorten the name anew when `ap apply` replaces it.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_new_name_that_vfat_could_open_as_git_s_is_not_applied_there() {
+    use std::collections::BTreeMap;
     use std::ffi::OsStr;
     use std::os::unix::ffi::OsStrExt;
 
@@ -1038,7 +1041,12 @@ fn a_new_name_that_vfat_could_open_as_git_s_is_not_applied_there() {
             fs::create_dir_all(share.join(dir)).unwrap();
         }
         fs::write(share.join("headed/HEAD"), "ref: refs/heads/main\n").unwrap();
+        fs::create_dir(share.join("remade")).unwrap();
+        fs::write(share.join("remade/re fs"), "yours\n").unwrap();
         let (_, pending) = scratch.run("notes", 1);
+        // The agent puts a directory in place of your file.
+        record(&pending, &base(share, "remade/re fs"));
+        dir(&pending, "remade/re fs", 0o755);
         let git = "it is under .git";
         let bare = "it is in a bare repository";
         // Each new file, and why it is skipped on vfat, if it is.
@@ -1049,6 +1057,9 @@ fn a_new_name_that_vfat_could_open_as_git_s_is_not_applied_there() {
             (b"new/c/HE AD", Some(bare)),
             (b"new/c/o bjects/a", Some(bare)),
             (b"new/c/re fs/a", Some(bare)),
+            (b"remade/HEAD", Some(bare)),
+            (b"remade/objects/a", Some(bare)),
+            (b"remade/re fs/a", Some(bare)),
             // 0xDD is a dotted capital `I` in `iso8859-9`, and an `i` in
             // lowercase.
             (b".g\xddt/config", Some(git)),
@@ -1063,7 +1074,17 @@ fn a_new_name_that_vfat_could_open_as_git_s_is_not_applied_there() {
             // Your directory has a name of its own.
             ("yours/.g\u{131}t/file".as_bytes(), None),
         ];
-        let mut expected = Vec::new();
+        let skipped = |path: &[u8], why: &str| {
+            let mut line = b"skipped ".to_vec();
+            ap::pending::quote(&mut line, b"", path);
+            line.extend(format!(": {why}\n").bytes());
+            line
+        };
+        let replaced = &b"remade/re fs"[..];
+        let mut expected = BTreeMap::new();
+        if vfat {
+            expected.insert(replaced, skipped(replaced, bare));
+        }
         for (path, why) in files {
             let file = pending.join("tree").join(OsStr::from_bytes(path));
             fs::create_dir_all(file.parent().unwrap()).unwrap();
@@ -1073,14 +1094,10 @@ fn a_new_name_that_vfat_could_open_as_git_s_is_not_applied_there() {
             let quoted = String::from_utf8(quoted).unwrap();
             record(&pending, &format!("FILE{quoted} 644"));
             if let Some(why) = why.filter(|_| vfat) {
-                let mut line = b"skipped ".to_vec();
-                ap::pending::quote(&mut line, b"", path);
-                line.extend(format!(": {why}\n").bytes());
-                expected.push((path, line));
+                expected.insert(path, skipped(path, why));
             }
         }
-        expected.sort();
-        let expected: Vec<u8> = expected.into_iter().flat_map(|(_, line)| line).collect();
+        let expected: Vec<u8> = expected.into_values().flatten().collect();
 
         share::serve_as_vfat(vfat);
         let applied = ap::pending::Share {
@@ -1096,6 +1113,7 @@ fn a_new_name_that_vfat_could_open_as_git_s_is_not_applied_there() {
             "vfat: {vfat}"
         );
         assert_eq!(applied.pending, 0);
+        assert_eq!(share.join("remade/re fs").is_file(), vfat);
         for (path, why) in files {
             let landed = share.join(OsStr::from_bytes(path)).exists();
             assert_eq!(landed, !vfat || why.is_none(), "{}", path.escape_ascii());

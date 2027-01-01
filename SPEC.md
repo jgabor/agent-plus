@@ -1190,7 +1190,8 @@ It runs three parts, in this order:
   when it exits 1, and what `dir`, `--strict`, and a missing or unreadable
   Agentfile do.
 - `ap check` runs every part, whatever an earlier part found, unless the
-  Agentfile is missing or `ap fmt` can't read it.
+  Agentfile is missing or past the size that `ap lint` reads, or `ap fmt`
+  can't read it.
 - It prints each finding once, in the first part that finds it.
 - The format part's finding is an error.
 - It also checks each `ADD` and `SHARE` path as `ap build` does. One outside

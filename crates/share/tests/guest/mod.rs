@@ -125,6 +125,22 @@ fn write_proc(path: &CStr, data: &[u8]) -> io::Result<()> {
     }
 }
 
+/// Limits this process to `now` open files, which it can raise to `most`,
+/// or if that is `None`, as far as it could before.
+pub fn limit_open_files(now: libc::rlim_t, most: Option<libc::rlim_t>) {
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: both calls read or write only `limit`.
+    unsafe {
+        assert_eq!(libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit), 0);
+        limit.rlim_cur = now;
+        limit.rlim_max = most.unwrap_or(limit.rlim_max);
+        assert_eq!(libc::setrlimit(libc::RLIMIT_NOFILE, &limit), 0);
+    }
+}
+
 /// A directory tree with a share's root and a host file beside it.
 pub struct Tree {
     pub base: PathBuf,

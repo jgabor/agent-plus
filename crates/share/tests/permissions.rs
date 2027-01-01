@@ -81,20 +81,6 @@ fn make_casefold_dir(path: &Path) {
     assert_eq!(set, 0, "{}", std::io::Error::last_os_error());
 }
 
-/// Limits this process to `most` open files, which it can raise again.
-fn limit_descriptors(most: libc::rlim_t) {
-    let mut limit = libc::rlimit {
-        rlim_cur: 0,
-        rlim_max: 0,
-    };
-    // SAFETY: both calls read or write only `limit`.
-    unsafe {
-        assert_eq!(libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit), 0);
-        limit.rlim_cur = most;
-        assert_eq!(libc::setrlimit(libc::RLIMIT_NOFILE, &limit), 0);
-    }
-}
-
 fn run_casefold(args: String) -> u8 {
     let (mode, mount) = args.split_once('\n').unwrap();
     let mount = Path::new(mount);
@@ -298,7 +284,7 @@ fn check_casefold_shares(mount: &Path) {
     let secrets = guest.walk("SECRETS").unwrap();
     let key = guest.walk("SECRETS/KEY").unwrap();
     let other = guest.walk("other").unwrap();
-    limit_descriptors(256);
+    limit_open_files(256, None);
     let mut held: Vec<_> = std::iter::from_fn(|| File::open("/dev/null").ok()).collect();
     for left in 0..8 {
         assert!(guest.open(key, 0).is_err(), "{left} left");

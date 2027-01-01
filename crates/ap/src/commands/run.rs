@@ -136,6 +136,7 @@ use std::fs::{DirBuilder, File};
 use std::io::{self, IsTerminal, Read, Write};
 use std::mem::MaybeUninit;
 use std::net::{Shutdown, TcpListener};
+use std::ops::Range;
 use std::os::fd::{AsFd, AsRawFd, OwnedFd, RawFd};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
@@ -1668,7 +1669,8 @@ fn restore(modes: &libc::termios) {
 /// Passes what you type to the run, until your input ends. The run goes on,
 /// and ends when the harness does. With `end`, the end of your input is
 /// passed on too. While `asking` has a question open, your first key answers
-/// it instead, and so does the end of your input, as a no. With `left`,
+/// it instead, and so does the end of your input, as a no. That key's repeats
+/// and release, which come after it, aren't passed on either. With `left`,
 /// `Ctrl-]` passes on what you typed before it, sets `left`, and hangs up on
 /// the run.
 pub(super) fn pass_keys(
@@ -1703,7 +1705,8 @@ pub(super) fn pass_keys(
                 }
                 continue;
             }
-            let typed = &keys[..count];
+            let passed = asking.as_ref().map(|asking| asking.passes(&keys[..count]));
+            let typed = passed.as_deref().unwrap_or(&keys[..count]);
             let leave = left.and_then(|left| Some((left, leaving.read(typed).leave?)));
             let typed = leave.map_or(typed, |(_, at)| &typed[..at]);
             let mut writer = writer.lock().unwrap_or_else(PoisonError::into_inner);
@@ -1750,26 +1753,54 @@ struct Keys {
     /// What has come of an escape sequence, but for the text of a string, up
     /// to [`Self::MAX_SEQUENCE`].
     sequence: Vec<u8>,
-    /// Where in this read the sequence starts, or 0 if it started before.
-    start: usize,
+    /// Where in this read the sequence starts, unless it started before.
+    start: Option<usize>,
     /// Whether any of it came since the last question opened.
     since_asked: bool,
     /// Whether it started before the last question was drawn.
     before_asked: bool,
     /// Whether the sequence started with an 8-bit control.
     eight_bit: bool,
+    /// Whether a question is open, which the next key that you press answers.
+    asking: bool,
+    /// The key that answered the last question, until you release it.
+    answered: Option<Pressed>,
     /// What this read holds.
     typed: Typed,
 }
 
 /// What a read holds of what you typed.
-#[derive(Clone, Copy, Default)]
+#[derive(Default)]
 struct Typed {
     /// The first key that you pressed, as the byte it sends. One that sends a
     /// sequence is `y` if it types that, and ESC otherwise.
     key: Option<u8>,
     /// Where `Ctrl-]` starts, or 0 if it started before.
     leave: Option<usize>,
+    /// Where the repeats and the release of the key that answered the last
+    /// question are. What came of one in an earlier read has gone on, so the
+    /// rest of it isn't here, and follows it.
+    answered: Vec<Range<usize>>,
+}
+
+/// Which key you pressed, as far as what it sent tells.
+#[derive(Clone, Copy, PartialEq)]
+enum Pressed {
+    /// One that every sequence of it names in the same way, by its last byte
+    /// and the key's number.
+    Named(u8, u32),
+    /// One that sent a character, or Esc, which may not be the one that its
+    /// release names: `?` is `/` with Shift on a US keyboard.
+    Unnamed,
+}
+
+impl Pressed {
+    fn by(character: u8) -> Self {
+        match character.is_ascii_alphabetic() {
+            true => Pressed::Named(b'u', character.to_ascii_lowercase().into()),
+            false => Pressed::Unnamed,
+        }
+    }
 }
 
 /// What [`Keys`] is in the middle of.
@@ -1799,16 +1830,16 @@ impl Keys {
     const MAX_SEQUENCE: usize = 64;
 
     /// Reads the next bytes from your terminal.
-    fn read(&mut self, bytes: &[u8]) -> Typed {
+    fn read(&mut self, bytes: &[u8]) -> &Typed {
         self.typed = Typed::default();
-        self.start = 0;
+        self.start = None;
         for (at, &byte) in bytes.iter().enumerate() {
             if byte == LEAVE {
                 self.typed.leave.get_or_insert(at);
             }
             self.decode(byte, at);
         }
-        self.typed
+        &self.typed
     }
 
     /// Whether all that has come of a sequence is what a key also sends: Esc,
@@ -1876,20 +1907,20 @@ impl Keys {
 
     fn byte(&mut self, byte: u8, at: usize) {
         if byte == ESC {
-            self.end_key();
+            self.end_key(Pressed::Unnamed);
             self.reading = Reading::Escape {
                 string: matches!(self.reading, Reading::String { .. }),
             };
             self.sequence.clear();
             self.sequence.push(ESC);
-            self.start = at;
+            self.start = Some(at);
             self.eight_bit = false;
             self.since_asked = true;
             self.before_asked = false;
             return;
         }
         match self.reading {
-            Reading::Ground => self.key(byte),
+            Reading::Ground => self.key(byte, Pressed::by(byte)),
             Reading::Escape { string: true } if byte == b'\\' => self.reading = Reading::Ground,
             Reading::Escape { .. } => {
                 self.reading = match byte {
@@ -1900,7 +1931,7 @@ impl Keys {
                 self.sequence.push(byte);
                 self.since_asked = true;
             }
-            Reading::Csi => self.csi(byte),
+            Reading::Csi => self.csi(byte, at),
             Reading::Introducer => {
                 self.sequence.push(byte);
                 match reply_starts(&self.sequence[1..]) {
@@ -1928,7 +1959,7 @@ impl Keys {
         }
     }
 
-    fn csi(&mut self, byte: u8) {
+    fn csi(&mut self, byte: u8, at: usize) {
         let bare = self.sequence.len() == 2;
         match byte {
             b'M' if bare => self.reading = Reading::Mouse(3),
@@ -1954,36 +1985,61 @@ impl Keys {
                 }
                 let key = SentKey::read(&self.sequence[2..], byte);
                 if key.is_leave() {
-                    self.typed.leave.get_or_insert(self.start);
+                    self.typed.leave.get_or_insert(self.start.unwrap_or(0));
                 }
                 if key.is_press() {
                     // One that started before the question can't say yes.
                     let yes = key.types_y() && !self.before_asked;
-                    self.key(if yes { b'y' } else { ESC });
+                    self.key(if yes { b'y' } else { ESC }, key.pressed);
+                } else if key.event != Event::Press && self.has_answered(key.pressed) {
+                    (self.typed.answered).extend(self.start.map(|start| start..at + 1));
+                    if key.event == Event::Release {
+                        self.answered = None;
+                    }
                 }
             }
             _ => self.key_after(byte),
         }
     }
 
-    fn key(&mut self, key: u8) {
+    fn key(&mut self, key: u8, pressed: Pressed) {
         self.typed.key.get_or_insert(key);
+        if std::mem::take(&mut self.asking) {
+            self.answered = Some(pressed);
+        } else if self.has_answered(pressed) {
+            // You pressed it again, so its next release isn't the answer's.
+            self.answered = None;
+        }
+    }
+
+    /// Whether the key that answered the last question, which you haven't
+    /// released, is or may be `pressed`.
+    fn has_answered(&self, pressed: Pressed) -> bool {
+        (self.answered).is_some_and(|key| key == pressed || key == Pressed::Unnamed)
     }
 
     /// Ends a sequence that no reply goes on from as `byte` does, so it was a
-    /// key, and `byte` is another.
+    /// key, and `byte` is another, or the end of the same one.
     fn key_after(&mut self, byte: u8) {
-        self.end_key();
+        let pressed = match self.reading {
+            // An arrow, whose release is `CSI 1;1:3A`.
+            Reading::Csi => Pressed::Named(byte, 1),
+            _ => Pressed::Unnamed,
+        };
+        if !self.end_key(pressed) {
+            self.key(byte, Pressed::by(byte));
+        }
         self.reading = Reading::Ground;
-        self.key(byte);
     }
 
-    /// Counts what [`Self::may_be_key`] as one, unless you typed it before
-    /// the question.
-    fn end_key(&mut self) {
-        if self.may_be_key() && self.since_asked {
-            self.key(ESC);
+    /// Counts what [`Self::may_be_key`] as the key `pressed`, unless you
+    /// typed it before the question, and returns whether it did.
+    fn end_key(&mut self, pressed: Pressed) -> bool {
+        let ends = self.may_be_key() && self.since_asked;
+        if ends {
+            self.key(ESC, pressed);
         }
+        ends
     }
 }
 
@@ -2031,6 +2087,7 @@ struct SentKey {
     /// The modifiers held, whatever Caps Lock and Num Lock are.
     held: Option<u16>,
     event: Event,
+    pressed: Pressed,
 }
 
 #[derive(PartialEq)]
@@ -2051,6 +2108,8 @@ impl SentKey {
         let mut fields = parameters.split(';');
         let mut field = || fields.next().unwrap_or_default();
         let (first, second, third) = (field(), field(), field());
+        // A sequence with no `key` starts with the key's number, or 1.
+        let number = first.parse().unwrap_or(1);
         let (key, text) = match (last, first) {
             (b'u', key) => (key, third),
             (b'~', "27") => (third, ""),
@@ -2080,6 +2139,10 @@ impl SentKey {
                 "2" => Event::Repeat,
                 "3" => Event::Release,
                 _ => Event::Press,
+            },
+            pressed: match key {
+                Some(key) => Pressed::Named(b'u', key),
+                None => Pressed::Named(last, number),
             },
         }
     }
@@ -2551,8 +2614,9 @@ impl<O: Write, E: Write> Asking<O, E> {
     /// key is a no, because you may not have seen all of the question.
     fn answer(&self, bytes: &[u8]) -> bool {
         let mut asked = self.lock();
-        let key = asked.keys.read(bytes).key;
         let open = asked.opening.is_open();
+        asked.keys.asking = open;
+        let key = asked.keys.read(bytes).key;
         if let Some(key) = key
             && open
         {
@@ -2566,9 +2630,19 @@ impl<O: Write, E: Write> Asking<O, E> {
         open
     }
 
-    /// What of `bytes`, which [`Self::answer`] took last, goes to the harness.
+    /// What of `bytes`, which [`Self::answer`] took last, goes to the
+    /// harness: all but the repeats and the release of the key that answered
+    /// the last question.
     fn passes(&self, bytes: &[u8]) -> Vec<u8> {
-        bytes.to_vec()
+        let asked = self.lock();
+        let mut passes = Vec::with_capacity(bytes.len());
+        let mut from = 0;
+        for answered in &asked.keys.typed.answered {
+            passes.extend_from_slice(&bytes[from..answered.start]);
+            from = answered.end;
+        }
+        passes.extend_from_slice(&bytes[from..]);
+        passes
     }
 
     /// Whether a question is open, and what your terminal sent last can be a
@@ -2580,7 +2654,13 @@ impl<O: Write, E: Write> Asking<O, E> {
 
     /// Counts what your terminal sent last as the key, which is a no.
     fn answer_no(&self) {
-        Self::close(self.lock(), ESC);
+        let mut asked = self.lock();
+        if asked.opening.is_open() {
+            asked.keys.answered = Some(Pressed::Unnamed);
+            // It is counted, so what comes next doesn't count it again.
+            asked.keys.since_asked = false;
+        }
+        Self::close(asked, ESC);
     }
 
     /// Answers the open question, if there is one, with `key`. On yes, the

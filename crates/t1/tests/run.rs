@@ -4049,10 +4049,11 @@ fn exec_in_terminal(scratch: &Scratch, name: &str, args: &[&str], size: Size) ->
     drop(command);
     let shown = thread::spawn(move || {
         let mut shown = Vec::new();
-        let mut buffer = [0; 4096];
-        while let Ok(count @ 1..) = controller.read(&mut buffer) {
-            shown.extend_from_slice(&buffer[..count]);
-        }
+        // Linux reports the other end closing as an error, and a read that
+        // began before the last output can return it first. A second read
+        // returns the rest.
+        let _ = controller.read_to_end(&mut shown);
+        let _ = controller.read_to_end(&mut shown);
         String::from_utf8_lossy(&shown).into_owned()
     });
     let status = child.0.wait().unwrap().code().unwrap();

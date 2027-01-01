@@ -155,9 +155,14 @@ fn read_until_closed(mut controller: File) -> (String, libc::tcflag_t) {
     let mut shown = Vec::new();
     let mut buffer = [0; 4096];
     let mut last = modes(controller.as_fd());
-    while let Ok(count @ 1..) = controller.read(&mut buffer) {
-        shown.extend_from_slice(&buffer[..count]);
-        last = modes(controller.as_fd());
+    // Linux reports the other end closing as an error, and a read that began
+    // before the last output can return it first. A second round reads the
+    // rest.
+    for _ in 0..2 {
+        while let Ok(count @ 1..) = controller.read(&mut buffer) {
+            shown.extend_from_slice(&buffer[..count]);
+            last = modes(controller.as_fd());
+        }
     }
     (String::from_utf8_lossy(&shown).into_owned(), last)
 }

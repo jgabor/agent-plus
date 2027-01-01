@@ -1980,12 +1980,15 @@ validated per host: an unknown profile exits 1 and falls through without
 skipping the target. On macOS, Antigravity profiles share one Keychain account,
 so separate `--profile` names there do not represent independent quotas (a
 confirmed block on one profile applies to the other too). On any
-other stale result or non-blocking error it asks the reviewer anyway, and goes
-on to the next only if delegation fails or the finished review returns an
-error. The PR names a skipped reviewer, and one it couldn't check because a
-stale result didn't confirm a block, and nothing else from `to11y`, so no usage
-figure, plan, reset time, profile list, or raw error reaches GitHub. When a
-stale result didn't confirm a block, it never says the reviewer was blocked.
+other stale result or non-blocking error it skips the reviewer only when T3
+Code's latest failed thread for that provider and model hit a usage limit that
+hasn't reset yet. It goes on to the next reviewer only if delegation fails, the
+finished review returns an error, or T3 Code never starts the review, as happens
+at a limit, which a check scheduled once for 5 minutes later finds. The PR names
+a skipped reviewer, one that never started, and one it couldn't check because
+nothing confirmed a block, and nothing else about a limit, so no usage figure,
+plan, reset time, profile list, or raw error reaches GitHub. When nothing
+confirmed a block, it never says the reviewer was blocked.
 
 ### Merge sequence
 

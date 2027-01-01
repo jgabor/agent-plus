@@ -36,7 +36,7 @@ static SERVER_PROCESS: extern "C" fn() = server_process;
 extern "C" fn server_process() {
     guest::server_process(ARGS, |args| {
         let mut args = args.lines();
-        limit(args.next().unwrap().parse().ok());
+        limit_open_files(LIMIT, args.next().unwrap().parse().ok());
         let mode = OsString::from(args.next().unwrap());
         let directories = args.map(|directory| {
             let directory = File::open(directory).unwrap().into_raw_fd();
@@ -46,24 +46,10 @@ extern "C" fn server_process() {
     });
 }
 
-/// Limits this process to [`LIMIT`] open files, which it can raise to
-/// `most`, or if that is `None`, as far as it could before.
-fn limit(most: Option<libc::rlim_t>) {
-    let mut limit = libc::rlimit {
-        rlim_cur: 0,
-        rlim_max: 0,
-    };
-    // SAFETY: both calls read or write only `limit`.
-    unsafe {
-        assert_eq!(libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit), 0);
-        limit.rlim_cur = LIMIT;
-        limit.rlim_max = most.unwrap_or(limit.rlim_max);
-        assert_eq!(libc::setrlimit(libc::RLIMIT_NOFILE, &limit), 0);
-    }
-}
-
-/// A guest of a server in a process of its own, which starts with the limit
-/// that [`limit`] sets, and serves the share of `directories` in `mode`.
+/// A guest of a server in a process of its own, which starts with a limit
+/// of [`LIMIT`] open files that it can raise to `most`, or if that is
+/// `None`, as far as this process can, and serves the share of
+/// `directories` in `mode`.
 fn limited(most: Option<libc::rlim_t>, mode: &str, directories: &[&Path]) -> (Guest, Child) {
     let most = most.map(|most| most.to_string()).unwrap_or_default();
     let mut args = format!("{most}\n{mode}");

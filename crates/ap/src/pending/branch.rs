@@ -995,13 +995,14 @@ impl Share<'_> {
 /// `.git`, and your repository is on vfat. `git fsck` knows only the names
 /// that NTFS and HFS+ take for it. A name that you have too is refused,
 /// because a checkout can make it anew. `git fsck` hasn't checked the names
-/// yet, so none of them is taken for a path.
+/// yet, so none of them is taken for a path, and one too long for any path,
+/// which no checkout can open, isn't read or printed.
 fn no_vfat_git(host: &Host, object: &Object) -> Result<(), git::Error> {
     if object.kind != Kind::Tree || !host.on_vfat(b"") {
         return Ok(());
     }
     for entry in object.entries()? {
-        if vfat_name(&entry.name) == Some(".git") {
+        if entry.name.len() < PATH_MAX && vfat_name(&entry.name) == Some(".git") {
             let mut name = Vec::new();
             quote(&mut name, b"", &entry.name);
             return Err(git::Error::Corrupt(format!(

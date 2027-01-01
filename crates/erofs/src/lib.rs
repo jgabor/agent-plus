@@ -17,6 +17,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::ops::Range;
 
 /// A directory, with its entries by name.
 pub struct Dir {
@@ -177,6 +178,27 @@ pub fn write_owned(
     owner: &dyn Fn(&[u8]) -> Owner,
     out: &mut dyn Write,
 ) -> Result<(), Error> {
+    write_around(root, owner, None, out).map(drop)
+}
+
+/// Writes `root` like [`write`], but leaves out the blocks of the file at
+/// `path`, and never reads its content. Returns where in the image they
+/// belong, or `None` if there is no such file, or it is empty. The file fills
+/// them from their start, and zeros fill the rest of the last one.
+pub fn write_without(
+    root: Dir,
+    path: &[u8],
+    out: &mut dyn Write,
+) -> Result<Option<Range<u64>>, Error> {
+    write_around(root, &|_| Owner::ROOT, Some(path), out)
+}
+
+fn write_around(
+    root: Dir,
+    owner: &dyn Fn(&[u8]) -> Owner,
+    left_out: Option<&[u8]>,
+    out: &mut dyn Write,
+) -> Result<Option<Range<u64>>, Error> {
     let mut inodes = Vec::new();
     plan_dir(root, Vec::new(), 0, owner, &mut inodes)?;
 
@@ -209,9 +231,15 @@ pub fn write_owned(
     }
     out.write_all(&meta)?;
 
+    let mut gap = None;
     for inode in inodes {
         let size = u64::from(inode.size);
         match inode.data {
+            Data::Content(_, path) if size > 0 && left_out == Some(path.as_slice()) => {
+                let start = u64::from(inode.start) * BLOCK as u64;
+                gap = Some(start..start + size.next_multiple_of(BLOCK as u64));
+                continue;
+            }
             Data::Bytes(bytes) => out.write_all(&bytes)?,
             Data::Content(mut content, path) => {
                 let copied = io::copy(&mut (&mut content).take(size), out)?;
@@ -225,7 +253,7 @@ pub fn write_owned(
             out.write_all(&[0; BLOCK][tail..])?;
         }
     }
-    Ok(())
+    Ok(gap)
 }
 
 /// Adds `dir` and everything under it to `inodes` in depth-first order, and

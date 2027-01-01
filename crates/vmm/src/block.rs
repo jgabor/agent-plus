@@ -17,6 +17,14 @@ const DEVICE_ID: u32 = 2;
 const QUEUE_SIZE: u16 = 256;
 const REQUESTS: usize = 0;
 const READ_ONLY: u64 = 1 << 5;
+/// The configuration says which requests serve the disk best.
+const TOPOLOGY: u64 = 1 << 10;
+/// Where the configuration's best size of a request is, after the disk's
+/// size and what this device doesn't offer.
+const BEST_SIZE_AT: usize = 28;
+/// The best size of a request on a disk that the guest reads a little of, in
+/// sectors: a page.
+const BEST_SIZE: u32 = 8;
 
 const SECTOR: u64 = 512;
 const HEADER: usize = 16;
@@ -58,6 +66,12 @@ impl Disk for Vec<u8> {
 
     fn descriptor(&self) -> Option<RawFd> {
         None
+    }
+}
+
+impl From<&Vec<u8>> for Box<dyn Disk> {
+    fn from(bytes: &Vec<u8>) -> Self {
+        Box::new(bytes.clone())
     }
 }
 
@@ -104,6 +118,27 @@ impl Block {
     /// A device that serves `disk`, which is padded with zeros to a whole
     /// sector. `id` is what the guest reads as the serial, cut to 20 bytes.
     pub fn new(disk: impl Disk + 'static, id: &[u8]) -> io::Result<Self> {
+        let sectors = disk.size()?.div_ceil(SECTOR);
+        Self::offering(0, sectors.to_le_bytes().to_vec(), disk, id)
+    }
+
+    /// A device like [`new`](Self::new)'s, for a disk that the guest reads a
+    /// little of. Linux reads 8 MiB around what a program touches of a disk
+    /// that doesn't say which requests serve it best, and 128 KiB of this one.
+    pub fn sparsely_read(disk: impl Disk + 'static, id: &[u8]) -> io::Result<Self> {
+        let sectors = disk.size()?.div_ceil(SECTOR);
+        let mut config = sectors.to_le_bytes().to_vec();
+        config.resize(BEST_SIZE_AT, 0);
+        config.extend(BEST_SIZE.to_le_bytes());
+        Self::offering(TOPOLOGY, config, disk, id)
+    }
+
+    fn offering(
+        features: u64,
+        config: Vec<u8>,
+        disk: impl Disk + 'static,
+        id: &[u8],
+    ) -> io::Result<Self> {
         let size = disk.size()?;
         let sectors = size.div_ceil(SECTOR);
         let mut padded = [0; ID_LEN];
@@ -112,8 +147,8 @@ impl Block {
         Ok(Self {
             transport: Transport::new(
                 DEVICE_ID,
-                READ_ONLY,
-                sectors.to_le_bytes().to_vec(),
+                READ_ONLY | features,
+                config,
                 1,
                 QUEUE_SIZE,
             ),

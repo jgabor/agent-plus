@@ -99,7 +99,7 @@ fn attach(store: &Path, images: &[Vec<u8>]) -> Vec<Layer> {
 fn boot_with(init: &[u8], kernel: &[u8], layers: Vec<Layer>) -> BTreeMap<String, String> {
     let guest = Guest {
         kernel: kernel.into(),
-        init: init.into(),
+        init: Box::new(init.to_vec()),
         files: &[],
         layers,
         request: Some(ToGuest::Run {

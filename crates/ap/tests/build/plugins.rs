@@ -612,72 +612,58 @@ fn a_skill_that_claude_code_loads_gets_a_warning_and_is_installed() {
     assert!(!rendered.contains_key("skills/a.b/SKILL.md"));
 }
 
-/// Claude Code 2.1.323 loads a command or a subagent of 1 MiB from a plugin,
-/// and none a byte longer. Each here allows a tool of a server that no line
-/// registers, which gets a warning only for one that Claude Code loads.
-// spec(PLUGIN under Claude Code): Under `AGENT claude`, a plugin's command or subagent whose file is over 1 MiB gets a build warning that names it, because Claude Code never loads it, and is still installed.
+/// The most bytes of a plugin's command or subagent that Claude Code 2.1.323
+/// loads.
+const MOST: usize = 1 << 20;
+
+/// Writes a command or a subagent of `length` bytes at `file`, with `front` in
+/// its front matter.
+fn write_part(file: &Path, front: &str, length: usize) {
+    let mut text = format!("---\ndescription: d\n{front}\n---\n");
+    text.extend(std::iter::repeat_n('\n', length - text.len()));
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::write(file, text).unwrap();
+}
+
+/// The build warnings in `message` for line 3: those about a tool that `fits`
+/// allows, which only a component that Claude Code loads gets, and the others.
+fn part_warnings(message: &str) -> (Vec<&str>, Vec<&str>) {
+    (message.lines())
+        .filter_map(|line| line.strip_prefix("Agentfile:3: warning: "))
+        .partition(|warning| warning.contains("`mcp__gone__fits`"))
+}
+
+// spec(PLUGIN under Claude Code): Under `AGENT claude`, a plugin's command or subagent whose file is over 1 MiB gets a build warning that names it, because Claude Code never loads it.
+// spec(PLUGIN): A plugin in the harness's own format gets the same warning for a component that the harness wouldn't load or run as written, and keeps the component, because `ap` installs such a plugin as it is.
 // spec(PLUGIN): A skill, a command, or a subagent that the harness doesn't take gets no other build warning, and neither does an MCP server that it doesn't register.
+// spec(ap check): A file past the size that `ap lint` reads gets what `ap lint` gives it, and no contract finding, except `ap build`'s warning of a skill that the harness never loads because its `SKILL.md` is too long.
 #[test]
 fn a_command_or_subagent_too_long_for_claude_code_gets_a_warning_and_is_installed() {
-    const MOST: usize = 1 << 20;
     let scratch = Scratch::new("plugin-long-parts");
-    let write = |file: PathBuf, front: &str, length: usize| {
-        let mut text = format!("---\ndescription: d\n{front}\n---\n");
-        text.extend(std::iter::repeat_n('\n', length - text.len()));
-        fs::create_dir_all(file.parent().unwrap()).unwrap();
-        fs::write(file, text).unwrap();
-    };
-    let commands = |tools: &Path| {
+    let write = |tools: &Path| {
         claude_plugin(tools, Some("tools"));
         for (name, length) in [("fits", MOST), ("long", MOST + 1)] {
             let allowed = format!("allowed-tools: mcp__gone__{name}");
             for file in ["NAME.md", "deep/NAME.md", "NAME-skill/SKILL.md"] {
-                let file = file.replace("NAME", name);
-                write(tools.join("commands").join(file), &allowed, length);
+                let file = tools.join("commands").join(file.replace("NAME", name));
+                write_part(&file, &allowed, length);
             }
-        }
-    };
-    let agents = |folder: &Path| {
-        for (name, length) in [("fits", MOST), ("long", MOST + 1)] {
             let front = format!("name: {name}\ntools: mcp__gone__{name}");
-            write(folder.join(format!("{name}.md")), &front, length);
+            write_part(&tools.join(format!("agents/{name}.md")), &front, length);
         }
     };
     let remote = Remote::serve_at(&scratch, "skillful/tools", Access::Public, |work| {
-        commands(work);
-        agents(&work.join("agents"));
+        write(work);
         common::repo::run(work, &["add", "."]);
     });
     let dir = scratch.project("notes", "");
     let tools = dir.join("tools");
-    commands(&tools);
-    agents(&tools.join("agents"));
-    let rendered = dir.join("rendered");
-    antigravity_plugin(&rendered, "rendered");
-    agents(&rendered.join("agents"));
-
-    let build = |agent: &str, line: &str| {
-        scratch.write_agentfile(&dir, &format!("AGENT {agent}\nOS minimal\n{line}\n"));
+    write(&tools);
+    let build = |line: &str| {
+        scratch.write_agentfile(&dir, &format!("AGENT claude\nOS minimal\n{line}\n"));
         let output = scratch.ap(&dir, &["build"]);
-        let message = stderr(&output);
-        assert_eq!(output.status.code(), Some(0), "{message}");
-        message
-    };
-    let check = |message: &str, plugin: &str, at: &str, long: &[(&str, &str)]| {
-        let (tool, never): (Vec<&str>, Vec<&str>) = (message.lines())
-            .filter_map(|line| line.strip_prefix("Agentfile:3: warning: "))
-            .partition(|warning| warning.contains("mcp__gone__"));
-        assert!(!tool.is_empty(), "{message}");
-        assert!(!message.contains("mcp__gone__long"), "{message}");
-        let expected: Vec<String> = (long.iter())
-            .map(|(file, what)| {
-                format!(
-                    "{at}{file}: it is over {MOST} bytes, so Claude Code never loads the {what} \
-                     of the plugin `{plugin}`"
-                )
-            })
-            .collect();
-        assert_eq!(never, expected, "{message}");
+        assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+        stderr(&output)
     };
     let long = [
         ("commands/deep/long.md", "command `deep:long`"),
@@ -690,42 +676,125 @@ fn a_command_or_subagent_too_long_for_claude_code_gets_a_warning_and_is_installe
         ("PLUGIN ./tools", format!("{}/", tools.display())),
         (&line, String::new()),
     ] {
-        let message = build("claude", line);
-        check(&message, "tools", &at, &long);
+        let message = build(line);
+        let expected = long.map(|(file, what)| {
+            format!(
+                "{at}{file}: it is over {MOST} bytes, so Claude Code never loads the {what} of \
+                 the plugin `tools`"
+            )
+        });
+        let (tool, never) = part_warnings(&message);
+        assert_eq!(tool.len(), 4, "{message}");
+        assert_eq!(never, expected, "{message}");
         let found = plugin_files(&scratch, "notes", line, &claude_at(1, "tools"));
         for (file, _) in long {
             assert_eq!(file_text(&found, file).len(), MOST + 1, "{file}");
         }
     }
 
-    // `ap check` says so of a `SKILL.md`, the one file it takes at any size.
-    for file in [
-        "commands/long.md",
-        "commands/deep/long.md",
-        "agents/long.md",
-    ] {
+    // `ap check` reads a plugin with a command's `SKILL.md` past the size.
+    for (file, _) in [long[0], long[2], long[3]] {
         fs::remove_file(tools.join(file)).unwrap();
     }
-    let at = format!("{}/", tools.display());
-    check(
-        &build("claude", "PLUGIN ./tools"),
-        "tools",
-        &at,
-        &long[1..2],
-    );
+    let message = build("PLUGIN ./tools");
+    assert_eq!(part_warnings(&message).1.len(), 1, "{message}");
     let output = scratch.ap(&dir, &["check"]);
-    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
-    check(&stderr(&output), "tools", &at, &long[1..2]);
+    let message = stderr(&output);
+    assert_eq!(output.status.code(), Some(0), "{message}");
+    let (tool, other) = part_warnings(&message);
+    assert_eq!(tool.len(), 4, "{message}");
+    assert_eq!(other, [""; 0], "{message}");
+}
 
-    // A plugin in another harness's format too, and the limit is only Claude
-    // Code's.
-    let line = "PLUGIN ./rendered";
-    let at = format!("{}/", rendered.display());
-    check(&build("claude", line), "rendered", &at, &long[3..]);
-    let found = plugin_files(&scratch, "notes", line, &claude_at(1, "rendered"));
-    assert_eq!(file_text(&found, "agents/long.md").len(), MOST + 1);
-    let message = build("antigravity:1.5.30", line);
-    assert!(!message.contains("never loads"), "{message}");
+/// `ap` writes new front matter for a subagent that sets `tools`, so its file
+/// can go past the limit, or come back from it.
+// spec(PLUGIN under Claude Code): `ap` leaves a subagent out of a plugin that it renders for Claude Code, with a build warning that names it, when the rendered file would be over 1 MiB.
+// spec(PLUGIN): A skill, a command, or a subagent that the harness doesn't take gets no other build warning, and neither does an MCP server that it doesn't register.
+// spec(ap check): **Contract.** Each error and warning that `ap build` gives for the Agentfile, its lockfile, and the files its lines name, in the same words, found without building, for what `ap check` can read.
+#[test]
+fn a_subagent_that_would_be_too_long_once_rendered_for_claude_code_is_left_out() {
+    let scratch = Scratch::new("plugin-long-rendered");
+    let dir = scratch.project("notes", "");
+    let tools = dir.join("tools");
+    antigravity_plugin(&tools, "tools");
+    let agent = |name: &str| tools.join(format!("agents/{name}.md"));
+    // Writes one whose file has `length` bytes once it is rendered.
+    let write_rendered = |name: &str, unused: &str, length: usize| {
+        let tool = format!("mcp__gone__{name}");
+        let front = format!("name: {name}\n{unused}tools: {tool}, list_dir");
+        let written = format!("---\ndescription: d\n{front}\n---\n");
+        let rendered = format!(
+            "---\nname: \"{name}\"\ndescription: \"d\"\ntools: [\"{tool}\", \
+             \"mcp__plugin_tools_notes\"]\n---\n"
+        );
+        let size = length - rendered.len() + written.len();
+        write_part(&agent(name), &front, size);
+        size
+    };
+    assert!(write_rendered("fits", "", MOST) < MOST);
+    assert!(write_rendered("grows", "", MOST + 1) < MOST);
+    let unused = format!("# {}\n", "-".repeat(200));
+    assert!(write_rendered("shrinks", &unused, MOST) > MOST);
+    // One with no `tools` keeps its front matter.
+    write_part(&agent("long"), "name: long", MOST + 1);
+
+    let run = |harness: &str, command: &str| {
+        let agentfile = format!("AGENT {harness}\nOS minimal\nPLUGIN ./tools\n");
+        scratch.write_agentfile(&dir, &agentfile);
+        let output = scratch.ap(&dir, &[command]);
+        assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+        stderr(&output)
+    };
+    let check = |message: &str, left_out: &[&str], loaded: &[&str]| {
+        let mut expected: Vec<String> = (left_out.iter())
+            .map(|name| {
+                format!(
+                    "{}: `ap` leaves out the subagent `{name}` of the plugin `tools`, because its \
+                     file for Claude Code would be over {MOST} bytes, and is never loaded",
+                    agent(name).display()
+                )
+            })
+            .collect();
+        for name in loaded {
+            expected.push(format!(
+                "`ap` knows no Claude Code tool for `list_dir`, so it leaves it out of the plugin \
+                 `tools`'s subagent `{name}`"
+            ));
+            expected.push(format!(
+                "the plugin `tools`'s `agents/{name}.md` allows `mcp__gone__{name}`, and no \
+                 server `gone` is registered"
+            ));
+        }
+        expected.sort();
+        let mut warnings: Vec<&str> = (message.lines())
+            .filter_map(|line| line.strip_prefix("Agentfile:3: warning: "))
+            .collect();
+        warnings.sort();
+        assert_eq!(warnings, expected, "{message}");
+    };
+    check(
+        &run("claude", "build"),
+        &["grows", "long"],
+        &["fits", "shrinks"],
+    );
+    let found = plugin_files(&scratch, "notes", "PLUGIN ./tools", &claude_at(1, "tools"));
+    for name in ["fits", "shrinks"] {
+        let text = file_text(&found, &format!("agents/{name}.md"));
+        assert_eq!(text.len(), MOST, "{name}");
+    }
+    for name in ["grows", "long"] {
+        assert!(!found.contains_key(&format!("agents/{name}.md")), "{name}");
+    }
+    // The limit is only Claude Code's.
+    let message = run("antigravity:1.5.30", "build");
+    assert!(!message.contains("never loaded"), "{message}");
+
+    // `ap check` reads a file of up to 1 MiB, which is what `grows` is.
+    for name in ["shrinks", "long"] {
+        fs::remove_file(agent(name)).unwrap();
+    }
+    check(&run("claude", "build"), &["grows"], &["fits"]);
+    check(&run("claude", "check"), &["grows"], &["fits"]);
 }
 
 // spec(PLUGIN): In a plugin in the harness's own format, which `ap` installs as it is, a symlink at or above a file or folder where that format keeps a component by default, such as `hooks -> elsewhere`, or in such a folder, such as `skills/<name> -> elsewhere`, is an error that names it, because `ap` reads no component through a symlink.

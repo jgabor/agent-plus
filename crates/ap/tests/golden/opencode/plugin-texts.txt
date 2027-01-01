@@ -57,6 +57,7 @@ description: "Helps."
 mode: subagent
 ---
 Run /usr/local/lib/ap/plugins/tools/scripts/x.sh for /home/agent/.local/share/ap/plugins/tools/log, not $CLAUDE_PLUGIN_ROOT or ${PLUGIN_ROOT}.
+Kept: ${CLAUDE_SKILL_DIR}.
 === /home/agent/.config/opencode/commands/tools/about.md
 ---
 ---
@@ -65,6 +66,7 @@ Run /usr/local/lib/ap/plugins/tools/scripts/x.sh for /home/agent/.local/share/ap
 ---
 ---
 Run /usr/local/lib/ap/plugins/tools/scripts/x.sh for /home/agent/.local/share/ap/plugins/tools/log, not $CLAUDE_PLUGIN_ROOT or ${PLUGIN_ROOT}.
+Kept: ${CLAUDE_SKILL_DIR}.
 === /home/agent/.config/opencode/skills/tools/lint/SKILL.md
 ---
 name: lint
@@ -93,8 +95,10 @@ name: helper
 description: Helps.
 ---
 Run ${CLAUDE_PLUGIN_ROOT}/scripts/x.sh for ${CLAUDE_PLUGIN_DATA}/log, not $CLAUDE_PLUGIN_ROOT or ${PLUGIN_ROOT}.
+Kept: ${CLAUDE_SKILL_DIR}.
 === /usr/local/lib/ap/plugins/tools/commands/show.md
 Run ${CLAUDE_PLUGIN_ROOT}/scripts/x.sh for ${CLAUDE_PLUGIN_DATA}/log, not $CLAUDE_PLUGIN_ROOT or ${PLUGIN_ROOT}.
+Kept: ${CLAUDE_SKILL_DIR}.
 === /usr/local/lib/ap/plugins/tools/notes.txt
 A note.
 === /usr/local/lib/ap/plugins/tools/scripts/x.sh

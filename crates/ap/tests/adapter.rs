@@ -2377,6 +2377,7 @@ fn a_plugin_s_texts_name_its_own_files_by_path_under_opencode() {
                  $DIR/../../notes.txt, ${DIR}../../notes.txt, and /srv/../../notes.txt.\n\
                  Its own: ${CLAUDE_SKILL_DIR}/more.md and \
                  ${CLAUDE_SKILL_DIR}/../../scripts/x.sh, not $CLAUDE_SKILL_DIR.\n";
+    let folder = "Kept: ${CLAUDE_SKILL_DIR}.\n";
     let about = format!("{{\"content\": {}}}", json::string(variables));
     let manifest = format!(
         "{{\"name\": \"tools\", \"commands\": {{\"about\": {about}, \
@@ -2384,8 +2385,8 @@ fn a_plugin_s_texts_name_its_own_files_by_path_under_opencode() {
     );
     for (path, text) in [
         (".claude-plugin/plugin.json", manifest.as_str()),
-        ("agents/helper.md", &front("helper")),
-        ("commands/show.md", variables),
+        ("agents/helper.md", &(front("helper") + folder)),
+        ("commands/show.md", &(variables.to_owned() + folder)),
         ("notes.txt", "A note.\n"),
         ("scripts/x.sh", "echo ran\n"),
         ("skills/lint/SKILL.md", &(front("lint") + paths)),

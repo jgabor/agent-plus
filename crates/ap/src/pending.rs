@@ -744,11 +744,7 @@ fn open_in(root: &OwnedFd, path: &[u8], flags: i32) -> io::Result<Option<OwnedFd
     let (mut above, mut path) = (None, path);
     while path.len() >= PATH_MAX {
         let (first, rest) = split(&path[..PATH_MAX]);
-        let dir = open(
-            above.as_ref().unwrap_or(root),
-            first,
-            O_PATH | libc::O_DIRECTORY,
-        )?;
+        let dir = open(above.as_ref().unwrap_or(root), first, SEARCH)?;
         if dir.is_none() {
             return Ok(None);
         }
@@ -977,8 +973,7 @@ impl Host {
         #[cfg(target_os = "linux")]
         let opened = {
             let name = CString::new(root.as_os_str().as_bytes()).map_err(io::Error::other)?;
-            let flags = O_PATH | libc::O_DIRECTORY;
-            match openat2(libc::AT_FDCWD, &name, flags, NO_SYMLINKS) {
+            match openat2(libc::AT_FDCWD, &name, SEARCH, NO_SYMLINKS) {
                 Ok(root) => Ok(Some(root)),
                 Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
                 Err(error) if error.raw_os_error() == Some(libc::ELOOP) => Err(io::Error::other(

@@ -887,7 +887,7 @@ fn run_agent(
     // removes the socket however this process ends. The name is the run's
     // alone, so there's no other socket it could remove.
     let (lifeline, held) = io::pipe().map_err(fail("can't start the run"))?;
-    let exe = Path::new("/proc/self/exe");
+    let exe = &ap::own_program().map_err(fail("can't start the run"))?;
     let mut cleanup = Command::new(exe);
     for secret in &names {
         cleanup.env_remove(secret);

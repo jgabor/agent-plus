@@ -531,6 +531,48 @@ mod tests {
 
     use super::*;
 
+    /// Starts itself again, with a stand-in for `open` first on its `PATH`,
+    /// and that process opens a URL.
+    // spec(Run): On macOS, the opener is `open`.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_mac_opens_a_url_with_open() {
+        use std::os::unix::fs::PermissionsExt;
+        use std::time::{Duration, Instant};
+
+        const OPENS: &str = "AP_TEST_OPENS";
+        const URL: &str = "https://sign-in.example/?a=$HOME&b=c d";
+        if std::env::var_os(OPENS).is_some() {
+            open(URL).unwrap();
+            return;
+        }
+        let bin = std::env::temp_dir().join(format!("ap-opener-{}", std::process::id()));
+        std::fs::create_dir(&bin).unwrap();
+        let opener = bin.join("open");
+        let script =
+            "#!/bin/sh\ncd \"${0%/*}\"\nprintf '%s\\n' \"$#\" \"$@\" >part\nmv part opened\n";
+        std::fs::write(&opener, script).unwrap();
+        std::fs::set_permissions(&opener, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let status = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "approval::tests::a_mac_opens_a_url_with_open"])
+            .env(OPENS, "")
+            .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+            .status()
+            .unwrap();
+        // The opener is a job of its own, so it can still be at work. A
+        // guard against a hang, far past the slowest run.
+        let guard = Instant::now() + Duration::from_secs(60);
+        let opened = loop {
+            match std::fs::read_to_string(bin.join("opened")) {
+                Err(_) if status.success() && Instant::now() < guard => thread::yield_now(),
+                opened => break opened,
+            }
+        };
+        std::fs::remove_dir_all(&bin).unwrap();
+        assert!(status.success(), "{status}");
+        assert_eq!(opened.unwrap(), format!("1\n{URL}\n"));
+    }
+
     // spec(Run): When another program on your host holds that port, `ap` forwards nothing, and opens the page all the same.
     #[test]
     fn a_callback_port_held_on_every_address_forwards_nothing() {

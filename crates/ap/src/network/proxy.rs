@@ -1248,6 +1248,7 @@ fn socket_error(fd: i32) -> io::Result<i32> {
 /// Reads one message from `fd` without waiting: `None` if none has come,
 /// and `Some(0)` once the other end closed.
 pub(super) fn recv(fd: i32, buffer: &mut [u8]) -> io::Result<Option<usize>> {
+    let mut closed = false;
     loop {
         // SAFETY: `buffer` has room for the bytes the call writes.
         let got = unsafe {
@@ -1264,7 +1265,14 @@ pub(super) fn recv(fd: i32, buffer: &mut [u8]) -> io::Result<Option<usize>> {
         let error = io::Error::last_os_error();
         match error.kind() {
             io::ErrorKind::Interrupted => {}
-            io::ErrorKind::WouldBlock => return Ok(None),
+            // What came before the other end closed is read first.
+            io::ErrorKind::WouldBlock if closed => return Ok(Some(0)),
+            io::ErrorKind::WouldBlock => {
+                closed = vmm::net::other_end_closed(fd);
+                if !closed {
+                    return Ok(None);
+                }
+            }
             _ if hung_up(&error) => return Ok(Some(0)),
             _ => return Err(error),
         }
@@ -1288,20 +1296,22 @@ pub(super) fn send(fd: i32, message: &[u8]) -> io::Result<()> {
     }
 }
 
-/// Whether a socket call only ran out of time, or was interrupted.
+/// Whether a socket call only ran out of time, or was interrupted. A link on
+/// macOS that has no room says so at once, with `ENOBUFS`.
 fn waited(error: &io::Error) -> bool {
     matches!(
         error.kind(),
         io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut | io::ErrorKind::Interrupted
-    )
+    ) || error.raw_os_error() == Some(libc::ENOBUFS)
 }
 
-/// Whether the link's other end has closed.
+/// Whether the link's other end has closed. On macOS, only the first call
+/// after that gets a reset, and a write after it has no address to go to.
 fn hung_up(error: &io::Error) -> bool {
     matches!(
         error.kind(),
         io::ErrorKind::BrokenPipe | io::ErrorKind::ConnectionReset
-    )
+    ) || error.raw_os_error() == Some(libc::EDESTADDRREQ)
 }
 
 #[cfg(test)]
@@ -1356,7 +1366,6 @@ mod tests {
 
     /// What the network process reads of the `NETWORK` rules of `rules`,
     /// for a harness with no hosts.
-    #[cfg(target_os = "linux")]
     fn read_rules(rules: &[&str]) -> (Network, Vec<String>) {
         let args: Vec<std::ffi::OsString> = (std::iter::once("--").chain(rules.iter().copied()))
             .map(Into::into)
@@ -1366,7 +1375,6 @@ mod tests {
 
     /// The line `ap logs` shows for UDP to `example.com` on `port`, under
     /// the `NETWORK` rules of `rules`, with the secrets of `injection`.
-    #[cfg(target_os = "linux")]
     fn udp_line(rules: &[&str], injection: Injection, port: u16) -> String {
         let (network, harness) = read_rules(rules);
         let (mine, theirs) = super::super::link().unwrap();
@@ -1387,7 +1395,6 @@ mod tests {
     }
 
     // spec(ap logs): On a host the proxy decrypts that has no URL rules, the rule for UDP that decryption denies, such as QUIC, is the host's decryption.
-    #[cfg(target_os = "linux")]
     #[test]
     fn udp_that_decryption_denies_is_logged_as_the_host_s_decryption() {
         let host = ["-", "+example.com"];
@@ -1430,7 +1437,6 @@ mod tests {
     /// The lines `ap logs` shows for what came on `reports`, whose other end
     /// is closed, under the `NETWORK` rules of `rules`. Each report must be a
     /// decision, and none a blocked host.
-    #[cfg(target_os = "linux")]
     fn logged(rules: &[&str], reports: OwnedFd) -> Vec<String> {
         let (mut keeper, log) = super::super::decisions::tests::keeper(rules);
         let reports = UnixDatagram::from(reports);
@@ -1444,7 +1450,6 @@ mod tests {
     // spec(ap logs): A connection to a name that gets no address is denied, and its rule says that your host's resolver gave none.
     // spec(ap logs): A TCP connection whose lookup takes longer than 15 seconds counts as one.
     // spec(Run): It leaves out a connection to a name that gets no address.
-    #[cfg(target_os = "linux")]
     #[test]
     fn a_name_that_gets_no_address_is_logged_and_is_no_blocked_host() {
         let rules = ["-", "+example.com"];
@@ -1490,7 +1495,6 @@ mod tests {
     }
 
     // spec(NETWORK): A connection to an address in the pool that no name has is refused.
-    #[cfg(target_os = "linux")]
     #[test]
     fn a_pool_address_that_no_name_has_is_refused_whatever_the_rules() {
         let open = vec!["+"];
@@ -1527,7 +1531,6 @@ mod tests {
 
     // spec(ap logs): Where the rules would allow a connection to an address in the resolver's pool that no name has, the rule is the resolver's pool (see [`NETWORK`](#network)).
     // spec(Run): It leaves out a connection to an address in the resolver's pool that no name has.
-    #[cfg(target_os = "linux")]
     #[test]
     fn a_pool_address_that_no_name_has_is_logged_and_is_no_blocked_host() {
         let pool = "the resolver's pool, where no name has this address";
@@ -1599,7 +1602,6 @@ mod tests {
     /// `ap run` holds the other end of the socket the proxy asks for
     /// lookups on, so it ending ends the run, and the proxy with it. The
     /// network process says something only when its proxy fails.
-    #[cfg(target_os = "linux")]
     #[test]
     fn the_proxy_ends_without_failing_when_ap_run_ends_first() {
         let instructions = agentfile::parse("AGENT claude\nNETWORK +\n").unwrap();
@@ -1752,6 +1754,8 @@ mod tests {
         drop(guest);
     }
 
+    /// Only Linux's `poll` returns for such a socket when it's asked for no
+    /// events.
     #[cfg(target_os = "linux")]
     #[test]
     fn wait_sleeps_when_an_idle_pipe_s_upstream_hung_up_or_reset() {

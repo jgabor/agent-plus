@@ -9,9 +9,9 @@
 
 use std::ffi::OsString;
 use std::io;
-use std::os::fd::OwnedFd;
+use std::os::fd::AsRawFd;
 #[cfg(target_os = "linux")]
-use std::os::fd::{AsRawFd, FromRawFd};
+use std::os::fd::{FromRawFd, OwnedFd};
 use std::os::unix::net::UnixStream;
 
 use ap::output;
@@ -137,13 +137,47 @@ fn resume(serving: Option<&(libc::pid_t, Option<OwnedFd>)>) {
     };
 }
 
-/// macOS has no `SO_PEERCRED` or pidfds, and no stand-in for them yet, so
-/// `ap stop` names no `ap run` there.
+/// What macOS names one process by, its `audit_token_t`. It holds the
+/// process's id and that id's version, so it names no process that takes the
+/// id later.
 #[cfg(target_os = "macos")]
-fn server(_stream: &UnixStream) -> Option<(libc::pid_t, Option<OwnedFd>)> {
-    None
+#[repr(C)]
+struct AuditToken([u32; 8]);
+
+#[cfg(target_os = "macos")]
+unsafe extern "C" {
+    /// Sends `signal` to the process that `token` names, and returns 0, or
+    /// the error. macOS has it since 15, the oldest that `ap` runs on.
+    fn proc_signal_with_audittoken(token: *mut AuditToken, signal: libc::c_int) -> libc::c_int;
 }
 
-/// With no `ap run` named, there is none to resume.
+/// The `ap run` that serves the socket at the other end of `stream`, which
+/// the kernel names.
 #[cfg(target_os = "macos")]
-fn resume(_serving: Option<&(libc::pid_t, Option<OwnedFd>)>) {}
+fn server(stream: &UnixStream) -> Option<AuditToken> {
+    let mut token = AuditToken([0; 8]);
+    let mut length = size_of::<AuditToken>() as libc::socklen_t;
+    // SAFETY: `token` and `length` are valid for the call, and `length` is
+    // the size of `token`.
+    let read = unsafe {
+        libc::getsockopt(
+            stream.as_raw_fd(),
+            libc::SOL_LOCAL,
+            libc::LOCAL_PEERTOKEN,
+            (&raw mut token).cast(),
+            &mut length,
+        )
+    };
+    (read == 0).then_some(token)
+}
+
+/// Resumes this `ap run`, in case it is suspended. `SIGCONT` does nothing
+/// to one that runs, so a failure here holds back no stop that would reach
+/// the run anyway.
+#[cfg(target_os = "macos")]
+fn resume(serving: Option<&AuditToken>) {
+    if let Some(&AuditToken(token)) = serving {
+        // SAFETY: the call reads the token, which outlives it.
+        unsafe { proc_signal_with_audittoken(&mut AuditToken(token), libc::SIGCONT) };
+    }
+}

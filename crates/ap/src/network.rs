@@ -227,10 +227,24 @@ fn link() -> io::Result<(OwnedFd, OwnedFd)> {
     Ok(unsafe { (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])) })
 }
 
-/// macOS has no `SOCK_CLOEXEC`, and no stand-in for it yet.
+/// How many bytes wait in a link on macOS, which refuses a message that
+/// doesn't fit at once. By default, two frames fill one.
+#[cfg(target_os = "macos")]
+const LINK_BUFFER: c_int = 1 << 20;
+
+/// A pair of connected sockets that keep message boundaries, and that a
+/// program this process starts doesn't inherit. macOS has no
+/// `SOCK_SEQPACKET`, so these are datagram sockets, whose readers ask
+/// [`vmm::net::other_end_closed`] for the end.
 #[cfg(target_os = "macos")]
 fn link() -> io::Result<(OwnedFd, OwnedFd)> {
-    Err(crate::not_on_macos())
+    let (mine, theirs) = UnixDatagram::pair()?;
+    for end in [&mine, &theirs] {
+        for option in [libc::SO_SNDBUF, libc::SO_RCVBUF] {
+            set_option(end.as_fd(), option, &LINK_BUFFER)?;
+        }
+    }
+    Ok((mine.into(), theirs.into()))
 }
 
 /// The network process's main: its standard input is its link, its
@@ -308,6 +322,10 @@ pub fn main(args: &[OsString]) -> u8 {
     }
     share::raise_descriptor_limit();
     let mut stack = stack();
+    // macOS has no profile for a process that connects out, and the proxy
+    // opens no socket there. So a run that opens only its harness's hosts
+    // can't reach them yet, and one that opens more doesn't start.
+    let harness_alone = cfg!(target_os = "macos") && allows_nothing(&network);
     // A proxy that can reach nothing asks for no lookups, so it needs no
     // socket but its link.
     let (mut proxy, confined) = match reaches_nothing(&network, &harness) {
@@ -320,7 +338,13 @@ pub fn main(args: &[OsString]) -> u8 {
                 .decrypting(decryption)
                 .injecting(injection)
                 .reporting(Rc::clone(&reporter)),
-            confine_connecting(link.as_fd()),
+            match harness_alone {
+                true => {
+                    output::eprintln("ap: the harness can't reach its own hosts on macOS yet");
+                    confine(link.as_fd())
+                }
+                false => confine_connecting(link.as_fd()),
+            },
         ),
     };
     let served = confined
@@ -345,11 +369,15 @@ pub fn asks(args: &[OsString]) -> bool {
 /// connection at all.
 fn reaches_nothing(network: &Network, harness: &[String]) -> bool {
     let hosts: Vec<&str> = harness.iter().map(String::as_str).collect();
-    network.default == Sign::Deny
-        && network.rules.iter().all(|rule| rule.sign == Sign::Deny)
+    allows_nothing(network)
         && hosts
             .iter()
             .all(|host| !::net::could_allow(network, &hosts, host))
+}
+
+/// Whether `network` allows no connection, except to the harness's hosts.
+fn allows_nothing(network: &Network) -> bool {
+    network.default == Sign::Deny && network.rules.iter().all(|rule| rule.sign == Sign::Deny)
 }
 
 /// Whether the proxy may decrypt TLS under `network`, with the hidden
@@ -505,14 +533,20 @@ fn set_timeout(socket: BorrowedFd, option: c_int, wait: Duration) -> io::Result<
         tv_sec: wait.as_secs() as _,
         tv_usec: wait.subsec_micros() as _,
     };
-    // SAFETY: `timeout` is a `struct timeval`, which outlives the call.
+    set_option(socket, option, &timeout)
+}
+
+/// Sets the socket-level option `option` of `socket` to `value`.
+fn set_option<T>(socket: BorrowedFd, option: c_int, value: &T) -> io::Result<()> {
+    // SAFETY: `value` is a `T`, which outlives the call, and the kernel
+    // reads no more than its size.
     let set = unsafe {
         libc::setsockopt(
             socket.as_raw_fd(),
             libc::SOL_SOCKET,
             option,
-            (&raw const timeout).cast(),
-            size_of_val(&timeout) as libc::socklen_t,
+            (&raw const *value).cast(),
+            size_of::<T>() as libc::socklen_t,
         )
     };
     match set {
@@ -578,6 +612,7 @@ mod tests {
     /// one starts the other.
     #[used]
     #[cfg_attr(target_os = "linux", unsafe(link_section = ".init_array"))]
+    #[cfg_attr(target_os = "macos", unsafe(link_section = "__DATA,__mod_init_func"))]
     static PANICKING_PROCESS: extern "C" fn() = panicking_process;
 
     extern "C" fn panicking_process() {
@@ -620,8 +655,6 @@ mod tests {
     /// for, such as one that opens this program's file. This starts this
     /// program again, with `RUST_BACKTRACE` set, and that process starts a
     /// network process as `ap run` does, which confines itself and panics.
-    /// Only Linux runs the processes before the test harness.
-    #[cfg(target_os = "linux")]
     #[test]
     fn a_network_process_panics_under_rust_backtrace() {
         vmm::confine::check_panic(PANIC, true);
@@ -629,7 +662,6 @@ mod tests {
 
     /// Why `ap run` can't start `program` with `args` as its network
     /// process.
-    #[cfg(target_os = "linux")]
     fn refusal(program: &str, args: &[&str], injection: &Injection) -> io::Error {
         let args: Vec<_> = args.iter().map(OsString::from).collect();
         let started = start(
@@ -641,10 +673,9 @@ mod tests {
         started.err().expect("the network process started")
     }
 
-    #[cfg(target_os = "linux")]
     #[test]
     fn a_network_process_that_exits_before_its_authority_fails_the_start() {
-        let error = refusal("/bin/false", &[], &Injection::default());
+        let error = refusal("/bin/sh", &["-c", "exit 1"], &Injection::default());
         assert_eq!(
             error.to_string(),
             "the network process sent no certificate authority"
@@ -653,7 +684,6 @@ mod tests {
 
     /// The injection is far larger than a socket's buffer, so the send waits
     /// for a process that never reads it.
-    #[cfg(target_os = "linux")]
     #[test]
     fn a_network_process_that_exits_before_the_secrets_fails_the_start() {
         let injection = Injection {
@@ -673,7 +703,6 @@ mod tests {
 
     /// The process reads both messages of the injection: its length, then
     /// its bytes.
-    #[cfg(target_os = "linux")]
     #[test]
     fn a_network_process_that_exits_after_the_secrets_fails_the_start() {
         let script = "echo -----BEGIN CERTIFICATE-----; dd bs=16384 count=2 <&1 >/dev/null 2>&1";

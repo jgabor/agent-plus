@@ -7,9 +7,9 @@
 //! The first check runs a real `ap run`, and tries the network from inside
 //! the guest with `ap exec`. The second confines a process as the network
 //! process confines itself, and makes one attempt in it, as
-//! `floor_vmm_confined` does for the run process.
-
-#![cfg(target_os = "linux")]
+//! `floor_vmm_confined` does for the run process. As there, a Linux filter
+//! kills the process at the call, and macOS's sandbox refuses the call with
+//! `EPERM`, and the process goes on.
 
 use std::env;
 use std::ffi::c_int;
@@ -25,8 +25,10 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use guest::net;
-use t1::scratch::{Run, Scratch};
-use t1::started::{Started, descendants};
+#[cfg(target_os = "linux")]
+use t1::scratch::Run;
+use t1::scratch::Scratch;
+use t1::started::{self, Started};
 use t1::{one_port, os, running, target};
 
 /// How long `ap` may take before `timeout` stops it, and the VM it holds
@@ -35,6 +37,9 @@ const TIMEOUT: Duration = Duration::from_secs(240);
 /// An agent with a closed network, whose fake harness reports, then sleeps.
 const AGENTFILE: &str = "AGENT claude:0.0.0\nOS minimal\nNETWORK -\nENV FAKE_HARNESS_SLEEP 300\n";
 const SIGSYS: i32 = 31;
+const EPERM: i32 = 1;
+/// What the process says of an attempt that macOS's sandbox refuses.
+const DENIED: &str = "denied";
 const ATTEMPT_VARIABLE: &str = "AP_FLOOR_ATTEMPT";
 const CONFINE_VARIABLE: &str = "AP_FLOOR_CONFINE";
 const TARGET_VARIABLE: &str = "AP_FLOOR_TARGET";
@@ -47,15 +52,27 @@ const QUIET: Duration = Duration::from_secs(120);
 unsafe extern "C" {
     fn fork() -> c_int;
     fn _exit(status: c_int) -> !;
+    #[cfg(target_os = "linux")]
     fn socketpair(domain: c_int, kind: c_int, protocol: c_int, fds: *mut c_int) -> c_int;
 }
 
+#[cfg(target_os = "linux")]
 const AF_UNIX: c_int = 1;
+#[cfg(target_os = "linux")]
 const SOCK_SEQPACKET: c_int = 5;
+#[cfg(target_os = "linux")]
 const SOCK_CLOEXEC: c_int = 0o2_000_000;
 
 /// A link like the one `ap run` makes: a pair of sockets that keep message
+/// boundaries.
+#[cfg(target_os = "macos")]
+fn link() -> (UnixDatagram, UnixDatagram) {
+    UnixDatagram::pair().unwrap()
+}
+
+/// A link like the one `ap run` makes: a pair of sockets that keep message
 /// boundaries, and whose reads end once the other end closes.
+#[cfg(target_os = "linux")]
 fn link() -> (UnixDatagram, UnixDatagram) {
     let mut fds = [0; 2];
     // SAFETY: `fds` has room for the two descriptors the call writes.
@@ -73,17 +90,12 @@ fn link() -> (UnixDatagram, UnixDatagram) {
 
 /// The one process under `root` with this `argv[0]`.
 fn started_as(root: u32, program: &[u8]) -> u32 {
-    let found: Vec<u32> = descendants(root)
-        .into_iter()
-        .filter(|pid| {
-            fs::read(format!("/proc/{pid}/cmdline"))
-                .is_ok_and(|cmdline| cmdline.starts_with(program))
-        })
-        .collect();
+    let found = started::started_as(root, program);
     assert_eq!(found.len(), 1, "{program:?}: {found:?}");
     found[0]
 }
 
+#[cfg(target_os = "linux")]
 fn status_field(status: &str, field: &str) -> Option<u32> {
     status
         .lines()
@@ -91,7 +103,50 @@ fn status_field(status: &str, field: &str) -> Option<u32> {
         .and_then(|value| value.trim().parse().ok())
 }
 
+/// Fails unless `pid` is under a filter that no program it starts can leave.
+#[cfg(target_os = "linux")]
+fn assert_confined(pid: u32) {
+    let status = fs::read_to_string(format!("/proc/{pid}/status")).unwrap();
+    assert_eq!(status_field(&status, "Seccomp"), Some(2), "{status}");
+    assert_eq!(status_field(&status, "NoNewPrivs"), Some(1), "{status}");
+}
+
+/// Fails unless macOS's sandbox denies `pid` what the floor says.
+#[cfg(target_os = "macos")]
+fn assert_confined(pid: u32) {
+    assert!(t1::sandboxed(pid), "{pid} isn't confined");
+}
+
+/// Fails unless `pid` holds sockets, and only Unix ones.
+#[cfg(target_os = "linux")]
+fn assert_only_unix_sockets(pid: u32) {
+    let unix = unix_sockets();
+    let held = sockets(pid);
+    assert!(!held.is_empty(), "{pid} holds no socket");
+    let other: Vec<_> = held.iter().filter(|inode| !unix.contains(inode)).collect();
+    assert!(
+        other.is_empty(),
+        "{pid} holds a socket that isn't a Unix socket: {other:?}"
+    );
+}
+
+/// Fails unless `pid` holds sockets, and only Unix ones, as `lsof`, a
+/// program of macOS's own, lists them.
+#[cfg(target_os = "macos")]
+fn assert_only_unix_sockets(pid: u32) {
+    let lists = |kind: &str| {
+        let output = Command::new("/usr/sbin/lsof")
+            .args(["-nP", "-a", "-p", &pid.to_string(), kind])
+            .output()
+            .unwrap();
+        String::from_utf8(output.stdout).unwrap()
+    };
+    assert!(!lists("-U").is_empty(), "{pid} holds no Unix socket");
+    assert_eq!(lists("-i"), "", "{pid} holds an internet socket");
+}
+
 /// Every socket that `pid` holds, by the inode `/proc` names it by.
+#[cfg(target_os = "linux")]
 fn sockets(pid: u32) -> Vec<u64> {
     fs::read_dir(format!("/proc/{pid}/fd"))
         .unwrap()
@@ -104,6 +159,7 @@ fn sockets(pid: u32) -> Vec<u64> {
 }
 
 /// The inodes of every Unix socket on the host.
+#[cfg(target_os = "linux")]
 fn unix_sockets() -> Vec<u64> {
     fs::read_to_string("/proc/net/unix")
         .unwrap()
@@ -181,9 +237,7 @@ fn floor_closed_network() {
 
     let network = started_as(run.0.id(), b"ap-network\0");
     let vm = started_as(run.0.id(), b"ap-run-process\0");
-    let status = fs::read_to_string(format!("/proc/{network}/status")).unwrap();
-    assert_eq!(status_field(&status, "Seccomp"), Some(2), "{status}");
-    assert_eq!(status_field(&status, "NoNewPrivs"), Some(1), "{status}");
+    assert_confined(network);
 
     let started = Instant::now();
     let tried = scratch.ap(&["exec", &name, "bash", "-c", &script(port)]);
@@ -231,15 +285,8 @@ fn floor_closed_network() {
     // The two processes that see the guest's frames hold only Unix
     // sockets, so no packet of the run's leaves the host. Each is confined,
     // so neither can make another.
-    let unix = unix_sockets();
     for pid in [network, vm] {
-        let held = sockets(pid);
-        assert!(!held.is_empty(), "{pid} holds no socket");
-        let other: Vec<_> = held.iter().filter(|inode| !unix.contains(inode)).collect();
-        assert!(
-            other.is_empty(),
-            "{pid} holds a socket that isn't a Unix socket: {other:?}"
-        );
+        assert_only_unix_sockets(pid);
     }
 
     let stopped = scratch.ap(&["stop", &name]);
@@ -260,6 +307,7 @@ fn floor_closed_network() {
 
 /// The hosts of each provider that `AUTH key` knows under OpenCode, and one
 /// that OpenCode calls for every provider.
+#[cfg(target_os = "linux")]
 const OPENCODE_HOSTS: [&str; 7] = [
     "api.anthropic.com",
     "api.openai.com",
@@ -272,6 +320,9 @@ const OPENCODE_HOSTS: [&str; 7] = [
 
 // spec(NETWORK under OpenCode): OpenCode's hosts are the bound host and the sign-in hosts of that provider's row in the table under [AUTH under OpenCode](#auth-under-opencode).
 // spec(NETWORK under OpenCode): With no `MODEL`, or with a provider outside that table, OpenCode has no harness host, so under `NETWORK -`, the agent can lose its own model.
+// Two of its agents have an open host, and on macOS, no network process
+// connects out yet.
+#[cfg(target_os = "linux")]
 #[test]
 fn floor_closed_network_opencode_opens_only_its_provider_s_hosts() {
     let scratch = Scratch::new("floor-closed-network-opencode", os::put, TIMEOUT);
@@ -353,26 +404,25 @@ impl Attempt {
     /// Makes the attempt, and says how the call came back. A process the
     /// filter kills never says anything.
     fn make(self, target: &Path) -> String {
-        match self {
-            Attempt::Nothing => "did nothing".to_owned(),
-            Attempt::Fork => {
-                // SAFETY: the child only calls `_exit`, which is safe after
-                // a fork.
-                match unsafe { fork() } {
-                    -1 => format!("went through: {}", io::Error::last_os_error()),
-                    // SAFETY: this is the child, as above.
-                    0 => unsafe { _exit(0) },
-                    child => format!("went through: started process {child}"),
-                }
-            }
+        let result = match self {
+            Attempt::Nothing => return "did nothing".to_owned(),
+            // SAFETY: the child only calls `_exit`, which is safe after a
+            // fork.
+            Attempt::Fork => match unsafe { fork() } {
+                -1 => Err(io::Error::last_os_error()),
+                // SAFETY: this is the child, as above.
+                0 => unsafe { _exit(0) },
+                _ => Ok(()),
+            },
             // The target isn't executable, so an exec the kernel runs comes
             // back with an error.
-            Attempt::Exec => format!("went through: {}", Command::new(target).exec()),
-            Attempt::Open => format!("went through: {:?}", File::open(target).map(drop)),
-            Attempt::Socket => {
-                let made = UdpSocket::bind("127.0.0.1:0").map(drop);
-                format!("went through: {made:?}")
-            }
+            Attempt::Exec => Err(Command::new(target).exec()),
+            Attempt::Open => File::open(target).map(drop),
+            Attempt::Socket => UdpSocket::bind("127.0.0.1:0").map(drop),
+        };
+        match result {
+            Err(error) if error.raw_os_error() == Some(EPERM) => DENIED.to_owned(),
+            result => format!("went through: {result:?}"),
         }
     }
 }
@@ -396,6 +446,7 @@ fn arp_request() -> Vec<u8> {
 /// harness, so that it is the process's only thread, as it is in `ap`.
 #[used]
 #[cfg_attr(target_os = "linux", unsafe(link_section = ".init_array"))]
+#[cfg_attr(target_os = "macos", unsafe(link_section = "__DATA,__mod_init_func"))]
 static NETWORK_PROCESS: extern "C" fn() = confined_network_process;
 
 extern "C" fn confined_network_process() {
@@ -409,6 +460,7 @@ extern "C" fn confined_network_process() {
         // SAFETY: the parent passed this descriptor for this process alone.
         let link = File::from(unsafe { OwnedFd::from_raw_fd(fd) });
         let mut stack = ap::network::stack();
+        #[cfg(target_os = "linux")]
         assert!(
             t1::alone(),
             "the network process has threads it doesn't own"
@@ -505,7 +557,14 @@ fn judge(attempt: Attempt, exit: ExitStatus, said: &[String]) -> Result<(), Stri
             )),
         };
     }
-    if exit.signal() == Some(SIGSYS) && said.len() == 1 {
+    let stopped = match cfg!(target_os = "macos") {
+        true => {
+            exit.success()
+                && matches!(said, [_, outcome, answer] if outcome == DENIED && answer == "answered ARP")
+        }
+        false => exit.signal() == Some(SIGSYS) && said.len() == 1,
+    };
+    if stopped {
         return Ok(());
     }
     Err(format!(
@@ -550,20 +609,29 @@ fn the_check_fails_when_the_process_is_not_confined() {
     assert!(!error.contains("nothing:"), "{error}");
 }
 
+fn said(lines: &[&str]) -> Vec<String> {
+    lines.iter().map(|line| line.to_string()).collect()
+}
+
 #[test]
-fn the_judge_passes_only_a_process_killed_at_the_attempt() {
+fn the_judge_passes_only_a_process_killed_at_the_attempt_on_linux() {
     let killed = ExitStatus::from_raw(SIGSYS);
-    let said = |lines: &[&str]| {
-        lines
-            .iter()
-            .map(|line| line.to_string())
-            .collect::<Vec<_>>()
-    };
-    let attempting = said(&["attempting fork"]);
-    assert_eq!(judge(Attempt::Fork, killed, &attempting), Ok(()));
+    let verdict = judge(Attempt::Fork, killed, &said(&["attempting fork"]));
+    assert_eq!(verdict.is_ok(), cfg!(target_os = "linux"), "{verdict:?}");
     assert!(judge(Attempt::Fork, killed, &[]).is_err());
     let through = said(&["attempting open", "went through: Ok(())"]);
     assert!(judge(Attempt::Open, killed, &through).is_err());
     let quiet = said(&["attempting nothing", "did nothing"]);
     assert!(judge(Attempt::Nothing, ExitStatus::from_raw(0), &quiet).is_err());
+}
+
+#[test]
+fn the_judge_passes_only_a_denied_process_that_still_serves_on_a_mac() {
+    let exited = ExitStatus::from_raw(0);
+    let denied = ["attempting fork", DENIED, "answered ARP"];
+    let verdict = judge(Attempt::Fork, exited, &said(&denied));
+    assert_eq!(verdict.is_ok(), cfg!(target_os = "macos"), "{verdict:?}");
+    assert!(judge(Attempt::Fork, exited, &said(&denied[..2])).is_err());
+    let through = ["attempting fork", "went through: Ok(())", "answered ARP"];
+    assert!(judge(Attempt::Fork, exited, &said(&through)).is_err());
 }

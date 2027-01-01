@@ -21,7 +21,7 @@ use crate::{guest_binary, kernel, sha256, target};
 const ROOTS: &str = "roots.pem";
 
 /// A home with the kernel and OS layers in its store and the fake harness in
-/// its download cache, and the static `ap` to run in it.
+/// its download cache, and the `ap` of this host to run in it.
 pub struct Scratch {
     /// Where the scratch keeps all it holds, each agent's build context
     /// among it.
@@ -70,7 +70,7 @@ impl Scratch {
             root,
             home,
             runtime,
-            ap: guest_binary::ap(),
+            ap: guest_binary::host_ap(),
             timeout,
             owned: true,
         }
@@ -184,7 +184,7 @@ impl Scratch {
         digest
     }
 
-    /// The static `ap` with `args`, under a timeout, with no input. Its
+    /// The `ap` with `args`, under a timeout, with no input. Its
     /// environment holds only `HOME` and `XDG_RUNTIME_DIR`, and
     /// `SSL_CERT_FILE` once [`Scratch::trust`] wrote its file.
     pub fn command(&self, args: &[&str]) -> Command {

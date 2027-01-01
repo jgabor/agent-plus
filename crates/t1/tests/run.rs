@@ -29,7 +29,7 @@ use t1::remote::Remote;
 use t1::report::{array, seen, sessions, shown, string};
 use t1::scratch::{Run, Scratch, opened_once};
 use t1::started::{Started, Stop, descendants, stopped, wait_until};
-use t1::{guest_binary, os, reserve, running, server, sha256, upstream};
+use t1::{guest_binary, os, reserve, running, server, sha256, started, upstream};
 
 #[path = "../../ap/tests/common/drawn.rs"]
 mod drawn;
@@ -3089,20 +3089,9 @@ fn network_process(ap_run: u32) -> u32 {
 
 /// The one process that `ap run` started with this `argv[0]`.
 fn started_as(ap_run: u32, program: &[u8]) -> u32 {
-    let found = all_started_as(ap_run, program);
+    let found = started::started_as(ap_run, program);
     assert_eq!(found.len(), 1, "{found:?}");
     found[0]
-}
-
-/// Each process `ap_run` started whose command line starts with `program`.
-fn all_started_as(ap_run: u32, program: &[u8]) -> Vec<u32> {
-    descendants(ap_run)
-        .into_iter()
-        .filter(|pid| {
-            fs::read(format!("/proc/{pid}/cmdline"))
-                .is_ok_and(|cmdline| cmdline.starts_with(program))
-        })
-        .collect()
 }
 
 // spec(ap ps): `ap ps`, `ap attach`, `ap exec`, and `ap stop` find an active run whatever `XDG_RUNTIME_DIR` it started with.
@@ -3679,7 +3668,7 @@ fn ap_stop_stops_a_run_whose_ap_run_its_terminal_suspends_again() {
 fn ap_runs(shell: &Started) -> Vec<u32> {
     let mut program = guest_binary::ap().as_os_str().as_encoded_bytes().to_vec();
     program.extend_from_slice(b"\0run\0");
-    all_started_as(shell.0.id(), &program)
+    started::started_as(shell.0.id(), &program)
 }
 
 // spec(ap stop): An interactive run that `ap stop` reaches leaves your terminal's modes as they are if it ends while its `ap run` is in the background of your terminal.
@@ -4875,7 +4864,7 @@ fn a_run_starts_its_share_servers_and_cleanup_without_a_hidden_secret_s_variable
     }
     // #440: the `rw` share has a share server of its own, and the `ro` and
     // copy-on-write shares have another.
-    let servers = all_started_as(ap_run, b"ap-share-server\0");
+    let servers = started::started_as(ap_run, b"ap-share-server\0");
     assert_eq!(servers.len(), 2, "{servers:?}");
     for pid in servers {
         assert!(
@@ -5728,14 +5717,14 @@ fn persist_sessions_keeps_the_harness_s_history_between_runs() {
     assert_eq!(sessions(&report), held, "{report}");
     let path = "/home/agent/.claude/projects/-home-agent/s1.jsonl";
     printed(&scratch.exec(&name, &["cat", path], b""), "first\n");
-    let servers = all_started_as(run.0.id(), b"ap-share-server\0");
+    let servers = started::started_as(run.0.id(), b"ap-share-server\0");
     assert_eq!(servers.len(), 1, "{servers:?}");
     // `ap run` exits after its share servers, so no record is left held.
     printed(&scratch.ap(&["stop", &name]), "");
     wait_within(&mut run, Duration::from_secs(60));
     scratch.build("forgets", &fake("ENV FAKE_HARNESS_SLEEP 300\n"));
     let (run, _, _) = start_reporting(&scratch, "forgets", &[]);
-    let servers = all_started_as(run.0.id(), b"ap-share-server\0");
+    let servers = started::started_as(run.0.id(), b"ap-share-server\0");
     assert_eq!(servers, Vec::<u32>::new());
     drop(run);
 

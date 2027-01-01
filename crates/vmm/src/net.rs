@@ -171,6 +171,7 @@ impl Receiver {
         let link = self.0;
         // One byte more than a frame, so that a longer message is seen.
         let mut buffer = vec![0; MAX_FRAME + 1];
+        let mut closed = false;
         while !link.gone.load(Ordering::SeqCst) {
             match (&link.socket).read(&mut buffer) {
                 Ok(0) => return,
@@ -183,11 +184,32 @@ impl Receiver {
                     drop(inbox);
                     wake();
                 }
-                Err(error) if waited(&error) => {}
+                // What came before the other end closed is read first.
+                Err(error) if waited(&error) && !closed => {
+                    closed = other_end_closed(link.socket.as_raw_fd());
+                }
                 Err(_) => return,
             }
         }
     }
+}
+
+/// Whether the other end of `socket`, one of a pair that keeps message
+/// boundaries, has closed, where a read may not say so. On Linux, a read
+/// does, so this never has to.
+#[cfg(target_os = "linux")]
+pub fn other_end_closed(_socket: RawFd) -> bool {
+    false
+}
+
+/// Whether the other end of `socket`, one of a pair that keeps message
+/// boundaries, has closed. On macOS, such a pair is of datagram sockets. A
+/// close there wakes no read that already waits, and only the next call on
+/// the socket fails. So once a reader finds no message, it asks this, and
+/// then reads once more, for what came before the close.
+#[cfg(target_os = "macos")]
+pub fn other_end_closed(socket: RawFd) -> bool {
+    !sys::connected(socket)
 }
 
 /// Whether a socket call only ran out of time, or was interrupted.

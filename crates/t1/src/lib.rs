@@ -253,6 +253,7 @@ pub fn make_fifo(path: &str) {
 /// threads hasn't exited. Its first thread reads as exited as soon as it
 /// exits, while the others can still be exiting, and holding the process's
 /// files and their locks.
+#[cfg(target_os = "linux")]
 pub fn running(pid: u32) -> bool {
     let tasks = std::fs::read_dir(format!("/proc/{pid}/task"));
     tasks.into_iter().flatten().flatten().any(|task| {
@@ -260,9 +261,43 @@ pub fn running(pid: u32) -> bool {
     })
 }
 
+/// Whether the process `pid` runs: whether it exists, and doesn't wait to be
+/// reaped.
+#[cfg(target_os = "macos")]
+pub fn running(pid: u32) -> bool {
+    started::info(pid).is_some_and(|info| info.pbi_status != libc::SZOMB)
+}
+
+/// Whether macOS's sandbox denies `pid` all that the floors say: to start a
+/// process or a program, to use the network, and to read or write a host
+/// file. A sandbox holds every thread of its process.
+#[cfg(target_os = "macos")]
+pub fn sandboxed(pid: u32) -> bool {
+    use std::ffi::{c_char, c_int};
+
+    unsafe extern "C" {
+        /// Whether macOS's sandbox denies `pid` this operation. Another
+        /// process may ask.
+        fn sandbox_check(pid: c_int, operation: *const c_char, filter: c_int, ...) -> c_int;
+    }
+    [
+        c"process-fork",
+        c"process-exec*",
+        c"network-outbound",
+        c"network-bind",
+        c"file-read-data",
+        c"file-write-data",
+    ]
+    .iter()
+    // SAFETY: the operation is a C string that outlives the call, and with no
+    // filter, the call reads no more arguments.
+    .all(|operation| unsafe { sandbox_check(pid as c_int, operation.as_ptr(), 0) } == 1)
+}
+
 /// Whether a thread whose `/proc` stat line reads `stat` hasn't exited.
 /// One that has is a zombie, `Z`, until it is reaped, and then dead, `X`,
 /// until the kernel releases it.
+#[cfg(target_os = "linux")]
 fn alive(stat: &str) -> bool {
     stat.rsplit_once(") ")
         .and_then(|(_, rest)| rest.chars().next())

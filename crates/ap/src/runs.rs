@@ -3360,13 +3360,27 @@ mod tests {
         an_attach_between(&format!("{full}\x1b[80G\x1b[41m\x1b[P"), "yz");
         // So does the alternate screen that 1049 clears.
         an_attach_between("normal\x1b[41m\x1b[?1049h", "yz\x1b[?1049lmore");
+        let drawn_in = |columns, before: &str| {
+            let (keys, _harness) = UnixStream::pair().unwrap();
+            let (execs, _run) = execs_with(Some(keys));
+            execs.resize(Size { columns, ..SIZE }).unwrap();
+            execs.show(false, before.as_bytes());
+            String::from_utf8(execs.drawn()).unwrap()
+        };
         // One column has no room for a wide character, which erases nothing.
-        let (keys, _harness) = UnixStream::pair().unwrap();
-        let (execs, _run) = execs_with(Some(keys));
-        execs.resize(Size { columns: 1, ..SIZE }).unwrap();
-        execs.show(false, "\x1b[24Hx\r\x1b[41m中".as_bytes());
-        let drawn = String::from_utf8(execs.drawn()).unwrap();
+        let drawn = drawn_in(1, "\x1b[24Hx\r\x1b[41m中");
         assert!(drawn.contains('x'), "{drawn:?}");
+        // Wide characters leave the last of 79 columns empty, in the color of
+        // each line that they scroll in.
+        let before = "\x1b[41m中\x1b[4999b";
+        let [yours, attached] = [before, &drawn_in(79, before)].map(|shown| {
+            let mut terminal = avt::Terminal::new(79, SIZE.rows.into()).unwrap();
+            terminal.feed(shown);
+            let screen = terminal.screen();
+            let rows = (0..SIZE.rows.into()).map(|row| screen.row(row).unwrap().cells().to_vec());
+            rows.collect::<Vec<_>>()
+        });
+        assert!(attached == yours, "{attached:?}");
     }
 
     // spec(ap attach): When `ap attach` attaches to an interactive run, its terminal shows the harness's whole screen at once, as `ap run`'s terminal shows it.
@@ -3442,6 +3456,11 @@ mod tests {
         // One that was saved below the region goes to its last line.
         let saved = "\x1b[?6h\x1b[20;4H\x1b7\x1b[5;10r";
         an_attach_like(&format!("{saved}\x1b[6;4H"), &format!("{saved}\x1b8"), "yz");
+        // It still waits there, and that line keeps its last character.
+        let last = "c".repeat(80);
+        let saved = format!("\x1b[10H{last}\x1b[?6h\x1b[20H{full}\x1b7\x1b[5;10r");
+        let xterm = format!("{saved}\x1b[6H{last}");
+        an_attach_like(&xterm, &format!("{saved}\x1b8"), "yz");
     }
 
     // spec(ap attach): Its terminal also takes the tab stops, autowrap, insert mode, mouse encoding, alternate scroll, and color scheme reports that the harness has set.

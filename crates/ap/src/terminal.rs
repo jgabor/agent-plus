@@ -580,10 +580,11 @@ impl State {
     /// Draws a character so many times more.
     fn repeat(&mut self, character: char, count: u16) {
         let width = width(&character.to_string());
-        // Once the screen is full of it, a whole line more changes nothing.
+        // Once it has filled the screen, and then scrolled all of that out, a
+        // whole line more changes nothing.
         let (rows, columns) = self.model.screen().size();
         let line = u32::from((columns.get() / width).max(1));
-        let full = line * (u32::from(rows.get()) + 1);
+        let full = line * (2 * u32::from(rows.get()) + 1);
         let count = u32::from(count);
         for _ in 0..count.min(full + count.saturating_sub(full) % line) {
             self.draw_in_room(character, width);
@@ -941,8 +942,6 @@ impl Perform for State {
             ([], '@' | 'C' | 'D' | 'P' | 'X' | 'a') => self.settle(),
             // The rest erase nothing on the screen, and the wrap outlasts them.
             ([] | b"?", 'J' | 'K') if param(0) <= 2 => self.settle(),
-            // xterm goes to the first column, and `vt100` stays.
-            ([], 'L' | 'M') if self.scrolls() => self.pending.push('\r'),
             ([], 'E' | 'F') => self.pending.push('\r'),
             _ => {}
         }
@@ -960,8 +959,14 @@ impl Perform for State {
             ([], '@' | 'P') => self.shift(count, last),
             ([], 'A' | 'F') => self.move_up(count),
             ([], 'B' | 'E') => self.move_down(count),
-            ([], 'L' | 'M') if !self.scrolls() => {}
-            ([], 'L' | 'M' | 'S' | 'T') => self.scroll(count, last),
+            ([], 'L' | 'M') => {
+                if self.scrolls() {
+                    // xterm goes to the first column, and `vt100` stays.
+                    self.pending.push('\r');
+                    self.scroll(count, last);
+                }
+            }
+            ([], 'S' | 'T') => self.scroll(count, last),
             // `vt100` knows it as `CSI C`.
             ([], 'a') => self.pass("", params, 'C'),
             ([], 'd') => {
@@ -1115,7 +1120,11 @@ fn place(
     stray: &str,
 ) {
     let (rows, columns) = screen.size();
-    let mut row = cursor.row.min(rows.get() - 1);
+    // Origin mode goes no further than the last line of the region.
+    let end = region
+        .filter(|_| cursor.origin)
+        .map_or(rows.get(), |(_, bottom)| bottom);
+    let mut row = cursor.row.min(end - 1);
     let mut column = cursor.column.min(columns.get() - 1);
     // Only drawing the last character of the row again leaves the cursor
     // past it, so that the next one wraps.

@@ -1940,6 +1940,21 @@ fn a_codex_run_has_a_transcript_in_a_directory_that_another_run_made() {
     waiting.wait_until("Codex to resume the session", ANSWERS_WITHIN, |shown| {
         shown.contains("Run the tool.")
     });
+    // The guest acts on what this run does there in order. So once it has
+    // passed on a message that came after Codex's read, it has noted how long
+    // the session was, which it can't once Codex adds the turn.
+    let after = "After Codex's read.";
+    let message = format!(
+        r#"{{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":"s","update":{{"sessionUpdate":"agent_message_chunk","content":{{"type":"text","text":"{after}"}}}}}}}}"#
+    );
+    let write =
+        r#"cd "$(dirname ~/.codex/sessions/*/*/*/*-"$1".jsonl)"; echo "$2" >after.acp.jsonl"#;
+    let wrote = scratch.ap(&["exec", &name, "sh", "-c", write, "sh", id, &message]);
+    assert!(wrote.status.success(), "{wrote:?}");
+    waiting.wait_until("the guest to act on Codex's read", ANSWERS_WITHIN, |_| {
+        let traced = scratch.ap(&["trace", "--json", &name]).stdout;
+        String::from_utf8_lossy(&traced).contains(after)
+    });
     let again = "Say that it's done.";
     enter(&mut waiting, again, again);
     let mut traced = String::new();

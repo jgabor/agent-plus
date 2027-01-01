@@ -86,6 +86,9 @@ struct Mark {
 impl Mark {
     /// Reads a mark, or `None` for what isn't an export's.
     fn read(mark: &[u8; MARK_LEN]) -> Option<Mark> {
+        if !mark.starts_with(&MAGIC) {
+            return None;
+        }
         let number = |at: usize| mark[at..at + 8].try_into().map(u64::from_le_bytes);
         let mark = Mark {
             at: number(16).ok()?,
@@ -124,9 +127,37 @@ pub fn running() -> io::Result<Option<Export>> {
     // SAFETY: `MARK` is a static, so it is valid and aligned, and nothing
     // writes to it.
     let mark = unsafe { std::ptr::read_volatile(&raw const MARK.0) };
-    match Mark::read(&mark) {
+    match marked(&mark)? {
         Some(mark) => Export::read(File::open(SELF)?, mark).map(Some),
         None => Ok(None),
+    }
+}
+
+/// As [`running`], but `None` for a process that an export started as a part
+/// of its run, such as the run process. Those start from [`SELF`], and nothing
+/// else does, so an export can have the name that one of them goes by.
+pub fn started() -> io::Result<Option<Export>> {
+    #[cfg(target_os = "linux")]
+    {
+        // SAFETY: the kernel gives every process this entry, the path that it
+        // was started from, as a C string that stays for the process's life.
+        let path = unsafe {
+            let path = libc::getauxval(libc::AT_EXECFN) as *const libc::c_char;
+            (!path.is_null()).then(|| std::ffi::CStr::from_ptr(path))
+        };
+        if path.is_some_and(|path| path.to_bytes() == SELF.as_bytes()) {
+            return Ok(None);
+        }
+    }
+    running()
+}
+
+/// What the mark of a running `ap` says, or `None` if it is no export's. Any
+/// other mark than the one that an `ap` is built with is an export's.
+fn marked(mark: &[u8; MARK_LEN]) -> io::Result<Option<Mark>> {
+    match *mark == unmarked() {
+        true => Ok(None),
+        false => Mark::read(mark).ok_or_else(damaged).map(Some),
     }
 }
 
@@ -179,7 +210,10 @@ impl Export {
             rest = after;
         }
         let agent = ::store::read_record("export", rest).map_err(|_| damaged())?;
-        if end != size {
+        // A run brings its layers until the store has each of them.
+        let whole = (agent.layers.iter())
+            .all(|layer| frames.iter().any(|(digest, _)| *digest == layer.digest));
+        if end != size || !whole {
             return Err(damaged());
         }
         Ok(Export {
@@ -240,7 +274,7 @@ impl Export {
                 .bring(digest, frame)
                 .map_err(|error| match error.kind() {
                     io::ErrorKind::InvalidData => damaged(),
-                    _ => error,
+                    kind => io::Error::new(kind, format!("can't copy the agent's layers: {error}")),
                 })?;
         }
         Ok(())
@@ -395,6 +429,8 @@ pub fn write(root: &Path, agent: &Agent, kernel: &Path, path: &Path) -> io::Resu
             &mut frames,
             &record,
         )?;
+        // Before the last look, because this can take seconds.
+        file.sync_all()?;
         is_taken(path).map(drop)
     })?;
     let dir = path.parent().filter(|dir| !dir.as_os_str().is_empty());
@@ -597,12 +633,32 @@ mod tests {
         for at in ap..ap + index {
             assert!(open(&change(at)).is_err(), "at {at}");
         }
+        for at in 2000..2000 + MARK_LEN {
+            let changed = change(at);
+            let mark = changed[2000..2000 + MARK_LEN].try_into().unwrap();
+            let started = marked(mark)
+                .and_then(|mark| Export::read(file(&changed), mark.expect("a plain `ap`")))
+                .and_then(|export| export.check());
+            assert!(started.is_err(), "at {at}");
+        }
         for at in [0, 1000, 1999, 2000 + MARK_LEN, ap - 1] {
             let error = open(&change(at)).unwrap().check().unwrap_err();
             assert!(error.to_string().contains("damaged"), "{at}: {error}");
         }
         // Only the pinned kernel boots.
         let error = open(&whole).unwrap().kernel().unwrap_err();
+        assert!(error.to_string().contains("damaged"), "{error}");
+    }
+
+    #[test]
+    fn an_index_that_leaves_a_layer_out_is_damaged() {
+        let mut out = file(b"");
+        let text = ::store::record_text(&handed_on(&record())).unwrap();
+        write_to(&mut out, program(), file(b"the kernel"), &mut [], &text).unwrap();
+        out.rewind().unwrap();
+        let mut bytes = Vec::new();
+        out.read_to_end(&mut bytes).unwrap();
+        let error = open(&bytes).err().expect("an export with no layer opened");
         assert!(error.to_string().contains("damaged"), "{error}");
     }
 

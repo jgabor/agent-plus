@@ -105,6 +105,18 @@ fn bad_usage_exits_2() {
     }
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn an_export_is_not_built_yet_on_macos() {
+    let scratch = Scratch::new("export-macos");
+    let dir = scratch.project("notes", "AGENT codex\nOS minimal\n");
+    let output = scratch.ap(&dir, &["build", "--exe"]);
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = stderr(&output);
+    assert!(stderr.contains("not built yet on macOS"), "{stderr}");
+    assert!(scratch.agents().list().unwrap().agents.is_empty());
+}
+
 #[test]
 fn the_usage_message_lists_build() {
     let scratch = Scratch::new("usage-lists");

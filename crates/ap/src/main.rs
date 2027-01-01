@@ -87,6 +87,18 @@ fn main() -> ExitCode {
     }
 
     let args: Vec<_> = args.collect();
+    // First, because you may give an export any name.
+    match ap::export::started() {
+        Ok(None) => {}
+        Ok(Some(export)) => {
+            let status = commands::run::run_export(export, program.as_deref(), &args);
+            return ExitCode::from(status);
+        }
+        Err(error) => {
+            output::eprintln(format_args!("ap: {error}"));
+            return ExitCode::from(ap::runs::FAILED_STATUS);
+        }
+    }
     if program.as_deref() == Some(OsStr::new(guest::agent::AS_AGENT)) {
         // The guest's init started this to become `agent` and exec the harness.
         let error = guest::agent::exec_as_agent(&args);
@@ -107,6 +119,12 @@ fn main() -> ExitCode {
         output::eprintln(format_args!("ap exec: {name}: {error}"));
         return ExitCode::from(guest::agent::status_of_failure(&error));
     }
+    let name = program.as_deref().map(Path::new).and_then(Path::file_name);
+    if name == Path::new(guest::agent::OPENER).file_name() {
+        // A harness in the guest runs this, where the init bound it, to open
+        // a URL.
+        return ExitCode::from(guest::agent::ask_to_open(&args));
+    }
     if program.as_deref() == Some(OsStr::new(ap::runs::RUN_PROCESS)) {
         ap::runs::leave_terminal_signals();
         return ExitCode::from(ap::runs::run_process(&args));
@@ -124,23 +142,6 @@ fn main() -> ExitCode {
     }
     if program.as_deref() == Some(OsStr::new(ap::session::PROGRAM)) {
         return ExitCode::from(commands::run::session(&args));
-    }
-    match ap::export::running() {
-        Ok(None) => {}
-        Ok(Some(export)) => {
-            let status = commands::run::run_export(export, program.as_deref(), &args);
-            return ExitCode::from(status);
-        }
-        Err(error) => {
-            output::eprintln(format_args!("ap: {error}"));
-            return ExitCode::from(ap::runs::FAILED_STATUS);
-        }
-    }
-    let name = program.as_deref().map(Path::new).and_then(Path::file_name);
-    if name == Path::new(guest::agent::OPENER).file_name() {
-        // A harness in the guest runs this, where the init bound it, to open
-        // a URL. You may give an export this name.
-        return ExitCode::from(guest::agent::ask_to_open(&args));
     }
     if args.len() == 1 && args[0] == "--version" {
         if let Err(error) = output::write(format!("{}\n", ap::VERSION)) {

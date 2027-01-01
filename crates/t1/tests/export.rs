@@ -7,7 +7,8 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::{Read, Write};
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::os::unix::fs::{FileExt, MetadataExt, PermissionsExt};
+use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::time::Duration;
@@ -31,8 +32,8 @@ fn text(bytes: &[u8]) -> String {
 }
 
 /// Builds the agent `name` from `lines`, and exports it with `exe`, an
-/// `--exe` option, from the scratch's directory. Returns its image's digest,
-/// as the build printed it.
+/// `--exe` option, from the scratch's directory `out`. Returns its image's
+/// digest, as the build printed it.
 fn export(scratch: &Scratch, name: &str, lines: &str, exe: &str) -> String {
     scratch.build(name, &agentfile(lines));
     let output = exporting(scratch, name, exe).output().unwrap();
@@ -47,11 +48,13 @@ fn export(scratch: &Scratch, name: &str, lines: &str, exe: &str) -> String {
 }
 
 /// The build that exports the agent `name`, which is built already, with the
-/// option `exe`, from the scratch's directory.
+/// option `exe`, from the scratch's directory `out`.
 fn exporting(scratch: &Scratch, name: &str, exe: &str) -> Command {
     let dir = scratch.root.join(name);
     let mut command = scratch.command(&["build", exe, dir.to_str().unwrap()]);
-    command.current_dir(&scratch.root);
+    let out = scratch.root.join("out");
+    fs::create_dir_all(&out).unwrap();
+    command.current_dir(out);
     command
 }
 
@@ -143,6 +146,14 @@ impl Machine {
         assert_eq!(text(&output.stdout), "");
     }
 
+    /// The name of each run of the image `digest`.
+    fn runs(&self, digest: &str) -> Vec<String> {
+        let listed = text(&self.ap.ap(&["ps", "-a"]).stdout);
+        let rows = listed.lines().filter(|row| row.contains(digest));
+        rows.map(|row| row.split_whitespace().next().unwrap().to_owned())
+            .collect()
+    }
+
     fn store(&self) -> PathBuf {
         self.ap.home.join(".local/share/ap")
     }
@@ -171,7 +182,6 @@ fn copy(from: &Path, to: &Path) {
 /// Changes the byte at `at` in `file`, as [`copy`] copies.
 fn change(file: &Path, at: u64) {
     let byte = {
-        use std::os::unix::fs::FileExt;
         let mut byte = [0];
         let file = fs::File::open(file).unwrap();
         file.read_exact_at(&mut byte, at).unwrap();
@@ -223,17 +233,8 @@ fn an_exported_agent_runs_with_no_ap_no_store_and_no_network() {
     let scratch = Scratch::new("export", os::put, TIMEOUT);
     fs::create_dir_all(scratch.root.join("notes/shared")).unwrap();
     let lines = "WORKDIR ~\nPERSIST home\nSHARE ./shared ~/shared rw\n";
-    fs::create_dir(scratch.root.join("out")).unwrap();
-    scratch.build("notes", &agentfile(lines));
-    let mut exporting = scratch.command(&["build", "--exe", "../notes"]);
-    let output = exporting
-        .current_dir(scratch.root.join("out"))
-        .output()
-        .unwrap();
-    assert_eq!(output.status.code(), Some(0), "{output:?}");
-    let stdout = text(&output.stdout);
-    let digest = (stdout.lines().find_map(|line| line.strip_prefix("image "))).unwrap();
-    assert!(store::is_digest(digest), "{stdout}");
+    let digest = &export(&scratch, "notes", lines, "--exe");
+    assert!(store::is_digest(digest), "{digest}");
     let exe = scratch.root.join("out/notes");
     // The same kind of ELF file as the `ap` that wrote it.
     let header = |path: &Path| {
@@ -269,7 +270,7 @@ fn an_exported_agent_runs_with_no_ap_no_store_and_no_network() {
         asked.contains(&format!("PATH {}", shared.display())),
         "{asked}"
     );
-    let steps = "put kept first\nput shared/made by the run";
+    let steps = "put kept first\nput shared/made by the run\ntext a word from the model";
     machine.ran(&[&machine.approved(), "-p", steps]);
     assert_eq!(
         fs::read_to_string(shared.join("made")).unwrap(),
@@ -290,17 +291,32 @@ fn an_exported_agent_runs_with_no_ap_no_store_and_no_network() {
     );
     let state = machine.store().join("state").join(digest);
     assert!(state.exists());
-    let listed = text(&machine.ap.ap(&["ps", "-a"]).stdout);
-    assert!(listed.contains(digest), "{listed}");
+    let [first] = &machine.runs(digest)[..] else {
+        panic!("not one run")
+    };
+    let said = |command: &str, run: &str| {
+        let output = machine.ap.ap(&[command, run]);
+        assert_eq!(output.status.code(), Some(0), "{output:?}");
+        text(&output.stdout)
+    };
+    assert!(said("logs", first).starts_with("{\"arguments\":"));
+    let traced = said("trace", first);
+    assert!(traced.contains("a word from the model"), "{traced}");
 
     // The second run has the approval, the home, and the layers. The share
     // from the command line needs no approval, and is where the harness starts.
     let typed = machine.ap.root.join("typed");
     fs::create_dir(&typed).unwrap();
     fs::write(typed.join("here"), "").unwrap();
-    let steps = "await /home/agent/kept\nawait here";
+    let steps = "await /home/agent/kept\nawait here\nput pending theirs";
     machine.ran(&["--share", typed.to_str().unwrap(), "--prompt", steps]);
     assert_eq!(machine.layers(), layers);
+    // What it wrote to that share is a pending change.
+    let runs = machine.runs(digest);
+    let second = runs.iter().find(|run| *run != first).unwrap();
+    let changed = said("diff", second);
+    assert!(changed.contains("pending"), "{changed}");
+    assert!(!typed.join("pending").exists());
 
     // Nothing is left but the store, and what the run wrote to the share.
     let none: [PathBuf; 0] = [];
@@ -317,7 +333,7 @@ fn an_exported_agent_runs_with_no_ap_no_store_and_no_network() {
 fn a_freed_layer_stays_for_an_active_export_and_is_back_for_the_next() {
     let scratch = Scratch::new("export-freed", os::put, TIMEOUT);
     export(&scratch, "notes", "", "--exe=notes.run");
-    let machine = Machine::new(&scratch, "other", &scratch.root.join("notes.run"));
+    let machine = Machine::new(&scratch, "other", &scratch.root.join("out/notes.run"));
     machine.approve();
     let wait = "await /home/agent/go";
     let mut command = machine.command(&[&machine.approved(), "-p", wait]);
@@ -366,13 +382,13 @@ fn a_freed_layer_stays_for_an_active_export_and_is_back_for_the_next() {
     assert_eq!(back, Vec::from_iter(layers.into_keys()));
 }
 
-// spec(ap build): A run that reads a part of the executable that was cut short or changed fails with exit status 125, and says that the export is damaged.
+// spec(ap build): When an executable that was cut short still starts, or its run reads a part that was changed, the run fails with exit status 125, and says that the export is damaged.
 // spec(ap build): The local store is `$XDG_DATA_HOME/ap`, or `~/.local/share/ap` when that variable isn't an absolute path.
 #[test]
 fn a_damaged_export_says_so() {
     let scratch = Scratch::new("export-damaged", os::put, TIMEOUT);
     export(&scratch, "notes", "", "--exe=notes.run");
-    let exe = scratch.root.join("notes.run");
+    let exe = scratch.root.join("out/notes.run");
     let size = fs::metadata(&exe).unwrap().len();
     let ap = fs::metadata(guest_binary::ap()).unwrap().len();
 
@@ -435,47 +451,79 @@ fn a_damaged_export_says_so() {
 
 // spec(ap build): `--exe=<path>` writes it to `<path>` instead, which resolves against your current directory, with no `~` expansion.
 // spec(ap build): An executable that an earlier `ap build --exe` wrote there is replaced.
-// spec(ap build): A build that fails or is killed leaves what was there.
+// spec(ap build): A build that fails or is killed leaves what was there, and a killed one can leave an unfinished file beside it, whose name starts with a dot.
+// spec(ap build): When only the export fails, the agent stays built.
 #[test]
 fn an_export_is_replaced_whole_or_not_at_all() {
     let scratch = Scratch::new("export-replaced", os::put, TIMEOUT);
-    fs::create_dir(scratch.root.join("~")).unwrap();
-    // Named as what a guest runs to open a URL, it is still an export.
-    let exe = "--exe=~/xdg-open";
+    let dir = scratch.root.join("out/~");
+    fs::create_dir_all(&dir).unwrap();
+    let exe = "--exe=~/notes.run";
     let first = export(&scratch, "notes", "", exe);
-    let path = scratch.root.join("~/xdg-open");
-    let mut named = Command::new(&path);
-    let output = named.arg("--nope").env_clear().output().unwrap();
-    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    let path = dir.join("notes.run");
+    // It is an export under any name, such as one that an `ap` starts a part
+    // of itself with, or that a guest runs to open a URL.
+    for name in [
+        "ap",
+        "ap-network",
+        "ap-run-process",
+        "ap-session",
+        "xdg-open",
+    ] {
+        let mut named = Command::new(&path);
+        let output = named.arg0(name).arg("--nope").env_clear().output().unwrap();
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
+        let usage = text(&output.stderr);
+        assert!(usage.starts_with(&format!("usage: {name} ")), "{usage}");
+    }
     let was = |path: &Path| (fs::metadata(path).unwrap().ino(), sha256(path));
     let before = was(&path);
 
-    // Each of these stops midway, once the file has 2 or 4 MiB: the first is
-    // killed by `SIGXFSZ`, and the second gets an error from its write.
-    for (trap, status) in [("", None), ("trap '' XFSZ; ", Some(1))] {
+    // Each of these builds the changed agent, and stops midway in its export,
+    // once the file has 2 or 4 MiB: the first is killed by `SIGXFSZ`, and the
+    // second gets an error from its write.
+    let changed = "ENV ADDED later\n";
+    fs::write(scratch.root.join("notes/Agentfile"), agentfile(changed)).unwrap();
+    for (trap, killed) in [("", true), ("trap '' XFSZ; ", false)] {
         let build = exporting(&scratch, "notes", exe);
+        let args: Vec<_> = build.get_args().collect();
+        // The limit is for `ap` alone, after `timeout` and its arguments.
+        let (guard, ap) = args.split_at(3);
         let script = format!("ulimit -c 0; ulimit -f 4096; {trap}exec \"$@\"");
-        let output = Command::new("sh")
-            .args(["-c", &script, "sh"])
-            // `timeout` and its arguments stay out, because it reports the
-            // signal as a status of its own.
-            .args(build.get_args().skip(3))
-            .current_dir(&scratch.root)
+        let output = Command::new("timeout")
+            .args(guard)
+            .args(["sh", "-c", &script, "sh"])
+            .args(ap)
+            .current_dir(scratch.root.join("out"))
             .env_clear()
             .env("HOME", &scratch.home)
             .output()
             .unwrap();
-        assert_eq!(output.status.code(), status, "{output:?}");
-        assert_eq!(was(&path), before);
-        if status.is_some() {
-            let beside = files(&scratch.root.join("~"), Path::new(""));
-            let left = |path: &&PathBuf| path.file_name().unwrap().as_encoded_bytes()[0] == b'.';
-            // Only the killed one left its unfinished file.
-            assert_eq!(beside.iter().filter(left).count(), 1, "{beside:?}");
+        match killed {
+            // `timeout` ends as its command did, or says how in its status.
+            true => assert!(
+                output.status.signal() == Some(libc::SIGXFSZ)
+                    || output.status.code() == Some(128 + libc::SIGXFSZ),
+                "{output:?}"
+            ),
+            false => assert_eq!(output.status.code(), Some(1), "{output:?}"),
         }
+        assert_eq!(was(&path), before);
+        // The killed one left its unfinished file, and the other none.
+        let mut beside = files(&dir, Path::new(""));
+        beside.retain(|beside| *beside != path);
+        let [left] = &beside[..] else {
+            panic!("{beside:?}")
+        };
+        let name = left.file_name().unwrap().to_str().unwrap();
+        assert!(name.starts_with(".notes.run."), "{name}");
+        let agents = Agents::new(scratch.home.join(".local/share/ap"));
+        let built = agents.get("notes").unwrap().unwrap();
+        let added = |declared: &store::Declared| declared.arguments == ["ADDED", "later"];
+        assert!(built.declared.iter().any(added), "{:?}", built.declared);
     }
 
-    let second = export(&scratch, "notes", "ENV ADDED later\n", exe);
+    let second = export(&scratch, "notes", changed, exe);
     assert_ne!(first, second);
     assert_ne!(was(&path), before);
 }

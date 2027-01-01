@@ -153,7 +153,15 @@ impl Layers {
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => return Err(error),
         }
-        let copy = self.copy(digest, self.frame(digest)?)?;
+        let frame = self.frame(digest)?;
+        // So that what this removes below is never what `bring` copied.
+        let _lock = self.lock(digest)?;
+        match File::open(&path) {
+            Ok(file) => return Ok(file),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+        let copy = self.copy(digest, frame)?;
         // Freeing removes the layer, then its copy. A layer freed while this
         // made the copy is gone by now, so the copy goes too, and this run
         // keeps reading what it opened.

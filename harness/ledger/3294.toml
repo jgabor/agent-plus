@@ -1,0 +1,42 @@
+issue = 3294
+pr = 4222
+commit = "1bfba53a06993302886ce6c352e62ed41fc43c02"
+base = "c78a4ab67653cecdeecb8390f63c292af0be52da"
+batch = { top = "fc159dc379d0c9f78f3c2b4898d3e840cc8e00f8", prs = [4222, 4228] }
+date = "2027-01-01"
+host = "linux-x86_64"
+spec = { proven = 2412, promises = 2448, ran = ["ap", "control", "guest", "mcp", "erofs", "lint", "share", "store", "vmm", "compositor", "fake-harness", "fake-upstream", "fake-vm", "fuzz", "t1", "t2"] }
+journey = { passing = 24, steps = 31 }
+reason = ""
+
+[budgets]
+binary_bytes = 15463472
+boot_ms = 128.94
+desktop_idle_mib = 0.13
+idle_mib = 63.29
+kernel_bytes = 15655304
+noop_build_ms = 1.57
+os_bytes = 183574528
+run_ms = 155.89
+spec_general = 1852
+spec_general_unproven = 36
+spec_promises = 2448
+spec_unproven = 36
+version_ms = 0.32
+
+[seconds]
+slot = 0.0
+place = 0.0
+activity_lock = 0.0
+start = 21.9
+lint = 151.7
+tests = 312.4
+t2 = 506.1
+journey = 210.7
+bench = 32.8
+steps = { 1 = 0.0, 2 = 0.0, 3 = 0.2, 4 = 0.5, 5 = 17.0, 6 = 0.1, 7 = 0.4, 8 = 16.4, 9 = 0.8, 10 = 5.0, 11 = 1.6, 14 = 16.2, 15 = 3.1, 16 = 7.2, 17 = 13.6, 18 = 2.6, 19 = 7.8, 20 = 7.1, 22 = 35.2, 24 = 0.2, 25 = 4.9, 26 = 6.5, 27 = 26.8, 28 = 7.6 }
+programs = [{ package = "t2", name = "tests/opencode.rs", seconds = 193.6, tests = 43, longest = { name = "a_sign_in_and_each_session_last_in_opencode_s_database", seconds = 92.1 }, sum = 1506.4 }, { package = "t2", name = "tests/claude.rs", seconds = 130.4, tests = 31, longest = { name = "claude_code_s_locks_hold_between_runs", seconds = 87.7 }, sum = 928.6 }, { package = "t2", name = "tests/antigravity.rs", seconds = 94.3, tests = 25, longest = { name = "antigravity_headless_turns_in_each_mode_against_fake_gemini", seconds = 66.9 }, sum = 678.1 }, { package = "t2", name = "tests/codex.rs", seconds = 73.3, tests = 26, longest = { name = "a_codex_session_s_first_prompt_waits_for_mcp_servers_to_start", seconds = 64.9 }, sum = 532.1 }, { package = "t1", name = "tests/floor_guest_host.rs", seconds = 43.2 }, { package = "ap", name = "tests/rm.rs", seconds = 36.7, tests = 26, longest = { name = "a_record_that_can_t_be_read_stops_no_rm_or_reset", seconds = 36.7 }, sum = 38.5 }, { package = "ap", name = "tests/apply.rs", seconds = 34.0, tests = 143, longest = { name = "a_deep_tree_within_the_limits_lands_within_a_fixed_time", seconds = 34.0 }, sum = 209.9 }, { package = "ap", name = "tests/decrypt.rs", seconds = 30.0, tests = 53, longest = { name = "a_client_hello_that_never_ends_is_reset", seconds = 30.0 }, sum = 42.7 }, { package = "ap", name = "tests/build/main.rs", seconds = 27.9, tests = 375, longest = { name = "repo::a_remote_source_with_deltas_of_480_mib_on_several_bases_fetches", seconds = 16.3 }, sum = 308.5 }, { package = "t1", name = "tests/run.rs", seconds = 25.8, tests = 132, longest = { name = "ap_stop_keeps_the_harness_s_status_while_nothing_reads_its_output", seconds = 17.8 }, sum = 361.7 }]
+
+[downloads]
+layers = 1
+files = 8

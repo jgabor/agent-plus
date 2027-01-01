@@ -55,25 +55,37 @@ fn a_missing_share_causes_no_error_on_a_rule_it_could_cover() {
     fs::create_dir(dir.join("work")).unwrap();
     fs::create_dir(dir.join("docs")).unwrap();
     fs::write(dir.join("todo.md"), "").unwrap();
+    let missing = |line: usize, name: &str| {
+        format!(
+            "Agentfile:{line}: {}/./{name}: No such file or directory (os error 2)\n",
+            dir.display()
+        )
+    };
     // Each `lines` comes after a `SHARE` with no host path, on line 2. Then
     // come the rules, each with the path its error names, if it has one.
     for (lines, rules) in [
         ("", &[("-read:/srv/m/x", None)][..]),
-        // No share could cover these, whatever the missing one is.
+        // Whatever the missing one is, no share could cover these.
         (
             "SHARE ./todo.md /srv/todo.md\n",
             &[
-                ("-read:/srv/m", None),
                 ("-read:/srv/x", Some("/srv/x")),
                 ("-read:/srv/todo.md/x", Some("/srv/todo.md/x")),
             ],
         ),
-        // The missing one is the working directory, if it is a directory.
-        ("", &[("-read:x", None), ("-read:/srv/x", Some("/srv/x"))]),
+        // The missing one is the working directory, if it is a directory. An
+        // error names the path from where the harness starts without it.
+        ("", &[("-read:x", None), ("-read:../x", Some("/home/x"))]),
+        // Only one of two missing ones may be a directory. With the second,
+        // the first rule here is `/srv/todo.md`.
+        (
+            "SHARE ./gone /srv/app/gone\nSHARE ./todo.md /srv/todo.md\n",
+            &[("-read:../../todo.md", None), ("-read:../../x", Some("/x"))],
+        ),
         // Here the other one is, unless the missing one is a directory too.
         (
             "SHARE ./work /srv/work\n",
-            &[("-read:x", None), ("-read:../x", None)],
+            &[("-read:x", None), ("-read:../x", Some("/srv/x"))],
         ),
         // Nothing that the missing one could be moves the working directory.
         (
@@ -89,10 +101,10 @@ fn a_missing_share_causes_no_error_on_a_rule_it_could_cover() {
         ),
     ] {
         let mut agentfile = format!("AGENT claude\nSHARE ./missing /srv/m\n{lines}");
-        let mut expected = format!(
-            "Agentfile:2: {}/./missing: No such file or directory (os error 2)\n",
-            dir.display()
-        );
+        let mut expected = missing(2, "missing");
+        if lines.contains("./gone") {
+            expected += &missing(3, "gone");
+        }
         for (rule, path) in rules {
             agentfile += &format!("PERMISSIONS {rule}\n");
             if let Some(path) = path {

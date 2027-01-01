@@ -4578,12 +4578,13 @@ pub(super) struct ShareTarget<'a> {
 }
 
 /// Checks `rules` at build time against `shares` and `persisted` guest paths
-/// (with `directory` as the working directory of a run without `--share`),
-/// returning any build errors or else build warnings for `+write` rules that
-/// target an `ro` share or a path `SHARE` keeps read-only in an `rw` share.
+/// (with the first of `directories` as the working directory of a run without
+/// `--share`, and the others as what it may be instead), returning any build
+/// errors, as [`place_rules`] does, or else build warnings for `+write` rules
+/// that target an `ro` share or a path `SHARE` keeps read-only in an `rw` share.
 pub(super) fn check_permissions(
     rules: &[Rule],
-    directory: &str,
+    directories: &[&str],
     shares: &[ShareTarget],
     persisted: &[&str],
 ) -> Result<Vec<agentfile::Error>, Vec<agentfile::Error>> {
@@ -4600,7 +4601,7 @@ pub(super) fn check_permissions(
             shows: None,
         }))
         .collect();
-    place_rules(rules, &[directory], &mounts)?;
+    place_rules(rules, directories, &mounts)?;
     // Classifies a mount coverage entry: `Some(true)` for an `ro` share,
     // `Some(false)` for a path `SHARE` keeps read-only in an `rw` share, and
     // `None` when the target is writable.
@@ -4619,7 +4620,7 @@ pub(super) fn check_permissions(
         if !(rule.allow && rule.access == agentfile::Access::Write) {
             continue;
         }
-        let path = rule_path(rule, directory);
+        let path = rule_path(rule, directories[0]);
         let shown = format_rule(rule);
         let message = match serving(&path, &mounts) {
             Some((index, rest)) => match unwritable(index, rest) {
@@ -7990,7 +7991,7 @@ mod tests {
             mode: ShareMode::ReadOnly,
             host: &dir.join("ro-a"),
         }];
-        let warnings = check_permissions(&rules, "/home/agent", &ro_only, &[]).unwrap();
+        let warnings = check_permissions(&rules, &["/home/agent"], &ro_only, &[]).unwrap();
         assert_eq!(warnings.len(), 1, "{warnings:?}");
         assert!(warnings[0].message.contains("+write:/srv"), "{warnings:?}");
 
@@ -8009,7 +8010,7 @@ mod tests {
                 host: &dir.join("rw-b"),
             },
         ];
-        let warnings = check_permissions(&rules, "/home/agent", &mixed, &[]).unwrap();
+        let warnings = check_permissions(&rules, &["/home/agent"], &mixed, &[]).unwrap();
         assert_eq!(warnings, [], "{warnings:?}");
 
         // Parent `/srv` covers an `ro` share and a protected `rw` file share (`Agentfile`) -> warns.
@@ -8027,7 +8028,7 @@ mod tests {
                 host: &dir.join("Agentfile"),
             },
         ];
-        let warnings = check_permissions(&rules, "/home/agent", &all_protected, &[]).unwrap();
+        let warnings = check_permissions(&rules, &["/home/agent"], &all_protected, &[]).unwrap();
         assert_eq!(warnings.len(), 1, "{warnings:?}");
         assert!(warnings[0].message.contains("+write:/srv"), "{warnings:?}");
 

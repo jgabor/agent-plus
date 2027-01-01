@@ -1777,8 +1777,8 @@ fn fetched<'a>(
 /// A build can't know a run's `--share`, so a relative rule resolves against
 /// the working directory the Agentfile gives, which depends on the guest paths
 /// of its `repos` too. Each of `failed` is the guest path of a share whose
-/// host path has an error, so it may be a directory or a file, and a rule gets
-/// an error only if it has the same one either way.
+/// host path has an error, so it may be a directory or a file, and a rule that
+/// one of them could cover gets no error.
 fn check_rules(
     instructions: &[Instruction],
     files: &Files,
@@ -1809,21 +1809,13 @@ fn check_rules(
             host,
         })
         .collect();
-    let check = |directory: &str| {
-        super::run::check_permissions(&files.permissions, directory, &share_targets, &covered)
-    };
-    let directory = directory_with(None);
-    let mut checked = check(&directory);
-    // A share that failed moves the working directory if it is a directory,
-    // unless `WORKDIR` or two other directories settle it.
-    let moved = (failed.iter())
-        .map(|path| directory_with(Some(path)))
-        .find(|moved| *moved != directory);
-    if let (Err(errors), Some(moved)) = (&mut checked, moved) {
-        let moved = check(&moved).err().unwrap_or_default();
-        errors.retain(|error| moved.contains(error));
-    }
-    checked
+    // A failed share moves the working directory if it is a directory, unless
+    // `WORKDIR` or two other directories settle it.
+    let mut directories = vec![directory_with(None)];
+    directories.extend(failed.iter().map(|path| directory_with(Some(path))));
+    directories.dedup();
+    let directories: Vec<&str> = directories.iter().map(String::as_str).collect();
+    super::run::check_permissions(&files.permissions, &directories, &share_targets, &covered)
 }
 
 /// The guest path of each persisted state that `instructions`, which hold

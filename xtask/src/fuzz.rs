@@ -46,6 +46,9 @@ pub fn run(root: &Path, hold: &Hold, deadline: Deadline) -> Result<Option<Verdic
         &[
             ("CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS", on),
             ("CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS", on),
+            // Cargo's default, because the one unit that makes `ap` small
+            // can take the fuzzer's build past its limit.
+            ("CARGO_PROFILE_RELEASE_CODEGEN_UNITS", OsStr::new("16")),
             ("CC", no_compiler),
             ("CXX", no_compiler),
         ],

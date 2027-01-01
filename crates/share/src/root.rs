@@ -6,6 +6,8 @@ use agentfile::ignorable;
 use caseless::Caseless;
 use std::ffi::{CStr, CString, OsStr};
 use std::io;
+#[cfg(target_os = "linux")]
+use std::iter::repeat_n;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Component, Path, PathBuf};
@@ -413,47 +415,133 @@ fn vfat_unescaped(name: &[u8]) -> Vec<u8> {
     out
 }
 
-/// The protected entry that a new entry `name` can open as on vfat, by its
-/// long name or its short one, as git and `ap` spell it. As the kernel's
-/// `vfat_create_shortname` makes one, a short name has no spaces, and no dot
-/// but the one its extension follows. No protected name that fits in one has
-/// an extension.
+/// `name` as vfat reads the name of a new entry.
 #[cfg(target_os = "linux")]
-pub(crate) fn vfat_name(name: &[u8]) -> Option<&'static str> {
+fn vfat_read(name: &[u8]) -> Vec<u8> {
     // vfat cuts the dots off the end before it reads the escapes.
     let end = name.iter().rposition(|&byte| byte != b'.');
-    let name = vfat_unescaped(&name[..end.map_or(0, |last| last + 1)]);
-    // In code pages 850 and 857, the capital of a dotless `i` is `I`, and in
-    // 857, a dotted `I` in lowercase is `i`. Bytes that aren't UTF-8 can be
-    // either in the filesystem's character set, as 0xDD is a dotted `I` in
-    // `iso8859-9`, and 0xA9 0xA5 is one dotless `i` in `cp949`. So a run of
-    // them is one `i`, and no protected name has two together. The kernel
-    // takes them for no other ASCII letter, except in its Mac character sets,
-    // which tell no two letters apart.
-    let mut long = String::with_capacity(name.len());
-    for chunk in name.utf8_chunks() {
-        long.push_str(&chunk.valid().replace(['\u{130}', '\u{131}'], "i"));
-        // After the first, a chunk with no valid part goes on with a run.
-        let starts = long.is_empty() || !chunk.valid().is_empty();
-        if starts && !chunk.invalid().is_empty() {
-            long.push('i');
+    vfat_unescaped(&name[..end.map_or(0, |last| last + 1)])
+}
+
+/// `name` with an `i` for each run of what could be one, or a `_`, or a letter
+/// outside ASCII. In a character set that isn't UTF-8, each byte outside ASCII
+/// can have another case, and a code page that lacks its letter has a `_` for
+/// it. Some have an `i` there, as 0xDD is in `iso8859-9`, and 0xA9 0xA5 is in
+/// `cp949`. The kernel takes them for no other ASCII letter, except in its Mac
+/// character sets, which tell no two letters apart.
+#[cfg(target_os = "linux")]
+fn vfat_letters(name: &[u8]) -> String {
+    let mut out = String::with_capacity(name.len());
+    for &byte in name {
+        let c = match byte {
+            b'I' | b'_' | 0x80.. => 'i',
+            _ => char::from(byte),
+        };
+        if c != 'i' || !out.ends_with(c) {
+            out.push(c);
         }
     }
+    out
+}
+
+/// The name of a new entry on vfat, to tell which names the entry can open as.
+#[cfg(target_os = "linux")]
+pub(crate) struct VfatName {
+    long: Vec<u8>,
+    /// What a short name is cut from: the long one without spaces, and with a
+    /// `_` for each character that it can't have.
+    short: Vec<u8>,
+}
+
+#[cfg(target_os = "linux")]
+impl VfatName {
+    pub(crate) fn new(name: &[u8]) -> Self {
+        let long = vfat_read(name);
+        let short = long.iter().filter(|&&byte| byte != b' ');
+        let short = short.map(|&byte| match byte {
+            b'+' | b',' | b';' | b'=' | b'[' | b']' => b'_',
+            byte => byte,
+        });
+        let short = short.collect();
+        Self { long, short }
+    }
+
+    /// Whether the entry can open as `name`, by its long name or its short one.
+    pub(crate) fn opens(&self, name: &[u8]) -> bool {
+        let names = [&self.long, &self.short, &vfat_read(name)];
+        let [long, short, name] = match names.map(|name| str::from_utf8(name)) {
+            [Ok(long), Ok(short), Ok(name)] => [long, short, name].map(str::to_owned),
+            _ => names.map(|name| vfat_letters(name)),
+        };
+        let folded = |name: &str| fold_undotted(name.replace(VFAT_I, "i").as_bytes());
+        folded(&long) == folded(&name) || vfat_shortens(&short, &name)
+    }
+}
+
+/// The letters outside ASCII that vfat can take for an `i`. In code pages 850
+/// and 857, the capital of a dotless `i` is `I`, and in 857, a dotted `I` in
+/// lowercase is `i`.
+#[cfg(target_os = "linux")]
+const VFAT_I: [char; 2] = ['\u{130}', '\u{131}'];
+
+/// Whether vfat can cut `long` to the short name `short`, as the kernel's
+/// `vfat_create_shortname` does. Unless vfat is mounted with `nonumtail`, or
+/// when the name is taken, it cuts a name further and ends it in `~1`, up to
+/// `~9`, and then in four hex digits and such a tail.
+#[cfg(target_os = "linux")]
+fn vfat_shortens(long: &str, short: &str) -> bool {
+    // A name that ends in a dot has no extension, and nor has one with only
+    // dots before its last one.
+    let (base, extension) = (long.rsplit_once('.'))
+        .filter(|(base, extension)| !extension.is_empty() && !base.trim_matches('.').is_empty())
+        .unwrap_or((long, ""));
+    let (short, short_extension) = short.split_once('.').unwrap_or((short, ""));
+    let tailed = |(kept, tail): (&str, &str)| {
+        let at = kept.len().checked_sub(4);
+        let hashed = at.and_then(|at| kept.split_at_checked(at));
+        let hashed = hashed.is_some_and(|(kept, hash)| {
+            hash.bytes().all(|byte| byte.is_ascii_hexdigit()) && vfat_cuts(base, kept, 2)
+        });
+        matches!(tail.as_bytes(), [b'1'..=b'9']) && (hashed || vfat_cuts(base, kept, 6))
+    };
+    !short.is_empty()
+        && vfat_cuts(extension, short_extension, 3)
+        && (vfat_cuts(base, short, 8) || short.rsplit_once('~').is_some_and(tailed))
+}
+
+/// Whether `short` is what fits of `long` in `room` bytes of a short name,
+/// which has no dots. A letter outside ASCII takes one byte or two in a code
+/// page, or is a `_` if the code page lacks it.
+#[cfg(target_os = "linux")]
+fn vfat_cuts(long: &str, short: &str, room: usize) -> bool {
+    let most = |c: char| if c.is_ascii() { 1 } else { 2 };
+    let kept = long.chars().filter(|&c| c != '.');
+    // A code page lacks each letter that is two UTF-16 units, and has a `_` for
+    // each unit.
+    let mut left = kept.flat_map(|c| match c.len_utf16() {
+        1 => repeat_n(c, 1),
+        units => repeat_n('_', units),
+    });
+    let lower = |c| {
+        let c = if VFAT_I.contains(&c) { 'i' } else { c };
+        c.to_lowercase()
+    };
+    let same = |from: char, c| lower(from).eq(lower(c)) || c == '_' && !from.is_ascii();
+    // The 8 bytes of a whole base take half of a letter that doesn't fit.
+    let fits = |c| if room == 8 { 1 } else { most(c) };
+    short.chars().count() <= room
+        && (short.chars()).all(|c| left.next().is_some_and(|from| same(from, c)))
+        && (left.next())
+            .is_none_or(|next| short.chars().map(most).sum::<usize>() + fits(next) > room)
+}
+
+/// The protected entry that a new entry `name` can open as on vfat, as git
+/// and `ap` spell it.
+#[cfg(target_os = "linux")]
+pub(crate) fn vfat_name(name: &[u8]) -> Option<&'static str> {
+    let new = VfatName::new(name);
     // A bare repository protects every name that any place does.
-    let protected = |read: &str| Place::Bare.names().find(|n| n.eq_ignore_ascii_case(read));
-    if let Some(name) = fold(long.as_bytes()).and_then(|long| protected(&long)) {
-        return Some(name);
-    }
-    let skipped = |c: char| matches!(c, ' ' | '.');
-    // A name that still ends in a dot has no extension.
-    let (base, _) = (long.rsplit_once('.'))
-        .filter(|(_, extension)| !extension.is_empty())
-        .unwrap_or_default();
-    if !base.chars().all(skipped) {
-        return None;
-    }
-    long.retain(|c| !skipped(c));
-    protected(&long).filter(|short| short.len() <= 8)
+    Place::Bare.names().find(|name| new.opens(name.as_bytes()))
 }
 
 /// Whether a directory holds what git finds a bare repository by: `HEAD`,
@@ -654,6 +742,80 @@ mod tests {
             (b"config:", None),
         ] {
             assert_eq!(vfat_name(name), opens, "{name:?}");
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_new_name_on_vfat_opens_by_its_long_name_or_its_short_one() {
+        for (new, name, opens) in [
+            ("se cret", "secret", true),
+            ("SE CRET.T XT", "secret.txt", true),
+            ("secret.txt", "secret", false),
+            ("se cret", "se cret2", false),
+            // A name that isn't made by it, but that it is cut to.
+            ("passwords", "password", true),
+            ("password", "passwords", false),
+            ("password\u{5bc6}", "password", true),
+            ("passwor\u{5bc6}", "passwor", false),
+            ("page.ht\u{5bc6}", "page.ht", true),
+            ("page.html", "page.htm", true),
+            ("page.html", "page.ht", false),
+            ("my secrets.d", "mysecret.d", true),
+            ("my+[key]", "my__key_", true),
+            ("my-key", "my_key", false),
+            // vfat compares a letter outside ASCII in both cases, and has a
+            // `_` for one that its code page lacks.
+            ("caf\u{e9} s", "CAF\u{c9}S", true),
+            ("caf\u{e9}", "caf_", true),
+            ("k\u{1f600}y", "k__y", true),
+            ("k\u{131}n g", "king", true),
+            ("k\u{131}ng", "k_ng", true),
+            ("king", "k_ng", false),
+            // Each of these takes two bytes of a short name, or one.
+            (
+                "\u{79d8}\u{5bc6}\u{79d8}\u{5bc6}x",
+                "\u{79d8}\u{5bc6}\u{79d8}\u{5bc6}",
+                true,
+            ),
+            (
+                "\u{79d8}\u{5bc6}\u{79d8}x",
+                "\u{79d8}\u{5bc6}\u{79d8}",
+                false,
+            ),
+            // The tails that a short name can end in.
+            ("secret", "secret~1", true),
+            ("secret plans.txt", "secret~9.txt", true),
+            ("secret plans", "secretp~1", false),
+            ("secret plans", "secre~1", false),
+            ("se cr", "secr~2", true),
+            ("secret", "secret~0", false),
+            ("secret plans", "se0A1b~3", true),
+            ("secret plans", "se0g1b~3", false),
+            ("secret plans", "sec0A1b~3", false),
+            ("s", "s0A1b~3", true),
+            ("~1", "~1", true),
+            ("x", "~1", false),
+            (".secret", "secret", true),
+            ("secret", ".secret", false),
+        ] {
+            let read = VfatName::new(new.as_bytes());
+            assert_eq!(read.opens(name.as_bytes()), opens, "{new:?} as {name:?}");
+        }
+        // In a character set such as `iso8859-1`, a letter has another case
+        // that makes the name one that isn't UTF-8.
+        for (new, name, opens) in [
+            (&b"caf\xe3\xa9"[..], "caf\u{e9}", true),
+            (b"\xe3\xa9\xc3\xa9", "\u{e9}\u{e9}", true),
+            (b"CAF\xc1", "caf_", true),
+            (b"caf\xe3\xa9", "caf", false),
+            (b"caf\xe3\xa9", "cafe", false),
+            (b"caf\xe3\xa9.", "caf\u{e9}", true),
+            (b"caf\xe3 \xa9.t xt", "caf\u{e9}.txt", true),
+            (b"my;key.\xc1", "my_key._", true),
+        ] {
+            let read = VfatName::new(new);
+            assert_eq!(read.opens(name.as_bytes()), opens, "{new:?} as {name:?}");
         }
     }
 

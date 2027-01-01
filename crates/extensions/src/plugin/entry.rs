@@ -439,17 +439,24 @@ impl<'a, R: io::Read, O: FnMut(&str) -> io::Result<R>> Source<'a, O> {
         if has_manifest {
             self.claude_hooks(has)?;
         }
+        let entry = value.as_object().unwrap_or_default();
+        let replaced: BTreeSet<&str> = entry.iter().map(|(event, _)| event.as_str()).collect();
         let mut all: Members = Vec::new();
+        // Where each event is in `all`.
+        let mut places: BTreeMap<String, usize> = BTreeMap::new();
         for hook in std::mem::take(&mut self.parts.hooks) {
-            if value.get(&hook.event).is_some() {
+            if replaced.contains(hook.event.as_str()) {
                 continue;
             }
-            match all.iter_mut().find(|(event, _)| *event == hook.event) {
-                Some((_, Value::Array(groups))) => groups.push(hook.group),
-                _ => all.push((hook.event, Value::Array(vec![hook.group]))),
+            let place = *places.entry(hook.event).or_insert_with_key(|event| {
+                all.push((event.clone(), Value::Array(Vec::new())));
+                all.len() - 1
+            });
+            if let Value::Array(groups) = &mut all[place].1 {
+                groups.push(hook.group);
             }
         }
-        all.extend(value.as_object().unwrap_or_default().iter().cloned());
+        all.extend(entry.iter().cloned());
         Ok(Value::Object(all))
     }
 

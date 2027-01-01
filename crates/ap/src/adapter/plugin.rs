@@ -19,6 +19,9 @@
 //! A component the harness has no equivalent for is a warning that names
 //! it.
 
+use std::collections::HashMap;
+use std::hash::Hash;
+
 use agentfile::{Harness, Mode, opencode_model};
 use extensions::json::{Layout, Value, string as json};
 use extensions::mcp::{Server, Transport};
@@ -746,12 +749,8 @@ pub fn translate(harness: Harness, plugin: &Plugin) -> Result<Rendering, String>
     // The hooks on each event the harness fires, and a warning for each
     // other event, and for each handler that the harness doesn't run as
     // written.
-    let mut hook_warnings = Vec::new();
-    let mut warn = |warning: String| {
-        if !hook_warnings.contains(&warning) {
-            hook_warnings.push(warning);
-        }
-    };
+    let mut hook_warnings = Once(HashMap::new());
+    let mut warn = |warning: String| hook_warnings.add(warning);
     // Whether the hooks go from another harness's form to Antigravity's, or
     // the other way around.
     let changes_form = harness == Harness::Antigravity || plugin.format == Format::Antigravity;
@@ -1124,7 +1123,7 @@ pub fn translate(harness: Harness, plugin: &Plugin) -> Result<Rendering, String>
     if !events.is_empty() && harness != Harness::Antigravity {
         rendering.write("hooks/hooks.json", hooks(&events));
     }
-    rendering.warnings.extend(hook_warnings);
+    rendering.warnings.extend(hook_warnings.in_order());
     Ok(rendering)
 }
 
@@ -1398,14 +1397,27 @@ fn opencode_limits<'a>(
 }
 
 /// `items`, with each one only where it is first.
-fn once_each<T: PartialEq>(items: impl IntoIterator<Item = T>) -> Vec<T> {
-    let mut once = Vec::new();
-    for item in items {
-        if !once.contains(&item) {
-            once.push(item);
-        }
+fn once_each<T: Eq + Hash>(items: impl IntoIterator<Item = T>) -> Vec<T> {
+    let mut once = Once(HashMap::new());
+    items.into_iter().for_each(|item| once.add(item));
+    once.in_order()
+}
+
+/// Items, each with how many others came before it was first added.
+struct Once<T>(HashMap<T, usize>);
+
+impl<T: Eq + Hash> Once<T> {
+    fn add(&mut self, item: T) {
+        let before = self.0.len();
+        self.0.entry(item).or_insert(before);
     }
-    once
+
+    /// The items, in the order they were first added.
+    fn in_order(self) -> Vec<T> {
+        let mut items: Vec<(T, usize)> = self.0.into_iter().collect();
+        items.sort_unstable_by_key(|&(_, before)| before);
+        items.into_iter().map(|(item, _)| item).collect()
+    }
 }
 
 /// The permissions that OpenCode asks for `tool`, as a subagent of the plugin

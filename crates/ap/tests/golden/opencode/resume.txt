@@ -1,22 +1,39 @@
-Interactive: ["sh", "notes", "/home/agent/app", "\"agent\":\"build\"", "\"model\":{\"id\":\"b\",\"providerID\":\"a\",\"variant\":\"default\"}", "", "/usr/local/bin/opencode", "--standalone"]
-Headless: ["sh", "notes", "/home/agent/app", "\"agent\":\"build\"", "\"model\":{\"id\":\"b\",\"providerID\":\"a\",\"variant\":\"default\"}", "", "/usr/local/bin/opencode", "run", "--standalone", "--auto", "--model", "a/b"]
+Interactive: ["sh", "notes", "/home/agent/app", "\"agent\":\"build\"", "\"model\":{\"id\":\"b\",\"providerID\":\"a\",\"variant\":\"default\"}", "", "/usr/local/bin/opencode", "{\"directory\":\"/home/agent/app\"}", "/home/agent/old \"name\"", "--", "--standalone"]
+Headless: ["sh", "notes", "/home/agent/app", "\"agent\":\"build\"", "\"model\":{\"id\":\"b\",\"providerID\":\"a\",\"variant\":\"default\"}", "", "/usr/local/bin/opencode", "{\"directory\":\"/home/agent/app\"}", "/home/agent/old \"name\"", "--", "run", "--standalone", "--auto", "--model", "a/b"]
 /bin/sh -c
 ap_agent=$1 ap_directory=$2 ap_its_agent=$3 ap_its_model=$4 ap_session_file=$5 ap_opencode=$6
 shift 6
-ap_listed=$("$ap_opencode" api --standalone session.list \
-  --param directory="$(pwd -P)" --param parentID=null \
-  --param archived=false --param order=desc --param limit=1) || exit
-case $ap_listed in
-  '{"data":[{"id":"ses_'*) ;;
-  '{"data":[]'*)
-    echo "ap: agent $ap_agent has no session in $ap_directory to resume" >&2
-    exit 125 ;;
-  *)
-    echo "ap: can't read OpenCode's list of sessions" >&2
-    exit 125 ;;
-esac
+ap_moves_to=$1 ap_listed= ap_latest=-1
+shift
+set -- "$(pwd -P)" "$@"
+while [ "$1" != -- ]; do
+  ap_answer=$("$ap_opencode" api --standalone session.list \
+    --param directory="$1" --param parentID=null \
+    --param archived=false --param order=desc --param limit=1) || exit
+  case $ap_answer in
+    '{"data":[{"id":"ses_'*)
+      ap_updated=${ap_answer#*'"time":{'}
+      ap_updated=${ap_updated#*'"updated":'}
+      ap_updated=${ap_updated%%[!0-9]*}
+      if [ "${ap_updated:-0}" -gt "$ap_latest" ]; then
+        ap_latest=${ap_updated:-0} ap_listed=$ap_answer ap_ran_in=$1
+      fi ;;
+    '{"data":[]'*) ;;
+    *)
+      echo "ap: can't read OpenCode's list of sessions" >&2
+      exit 125 ;;
+  esac
+  shift
+done
+shift
+if [ -z "$ap_listed" ]; then
+  echo "ap: agent $ap_agent has no session in $ap_directory to resume" >&2
+  exit 125
+fi
 ap_id=${ap_listed#*'"id":"'}
 ap_id=${ap_id%%'"'*}
+[ "$ap_ran_in" = "$(pwd -P)" ] ||
+  "$ap_opencode" api --standalone session.move --param sessionID="$ap_id" --data "$ap_moves_to" || exit
 switch() {
   case $ap_listed in *"$2"*) return ;; esac
   "$ap_opencode" api --standalone "$1" --param sessionID="$ap_id" --data "{$2}" || exit

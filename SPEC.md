@@ -5675,6 +5675,13 @@ the other hosts that OpenCode's own sign-in to that provider needs.
   which is the session that OpenCode updated last. Under OpenCode,
   `ap run --resume` passes over an archived session, as OpenCode's own
   `--continue` does.
+- Under OpenCode, `ap run --resume` also finds a session from when the same host
+  directory had another path in the guest, such as before you renamed it and ran
+  `ap build --replace`, and moves that session to the new path. Of the latest
+  sessions at the new path and at each earlier one, it takes the one that
+  OpenCode updated last. It passes over an earlier path at which a run started
+  in another host directory too, because OpenCode's database doesn't say which
+  of the two a session ran in.
 - Under OpenCode, `ap run --resume` sets the session to the agent's `MODEL` and
   `EFFORT`, and to the OpenCode agent that its `MODE` starts with. With no
   `MODEL`, the session keeps the model it had.

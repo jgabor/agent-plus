@@ -76,8 +76,9 @@
 //! session's ID, and with the prompt from `-p` or none, never `PROMPT`.
 //! OpenCode keeps its history in the database that holds its sign-in, so each
 //! run with `AUTH login` holds that lock alone, beside the sign-in, and
-//! `--resume` has OpenCode find the session in the guest, as
-//! [`ap::adapter::opencode::resume`] says.
+//! `--resume` has OpenCode find the session in the guest, in the same
+//! directories without the earlier ones that [`ap::store::alone_at`] leaves
+//! out, as [`ap::adapter::opencode::resume`] says.
 //!
 //! Each `PORT` is bound on your host's `127.0.0.1` before any VM starts, and
 //! recorded in the run's record for `ap ps`. Every connection to it is
@@ -3563,8 +3564,6 @@ fn start_image(
         .filter(|kept| matches!(kept.keeps, Keeps::SignIn(_)))
         .count();
     let mut history = None;
-    // Each guest path at which runs had the directory whose history it is.
-    let mut shown_at = Vec::new();
     let mut kept_home = None;
     for kept in persisted {
         let named = harness.name();
@@ -3592,14 +3591,8 @@ fn start_image(
                 ("sign-in", host, mode.map(share::Mode::Names))
             }
             Keeps::Sessions => {
-                let started_in = started_in.as_ref();
-                let host = started_in.map(|(host, _)| host.as_path());
-                let host = ap::store::sessions(root, name, named, host).and_then(|history| {
-                    if let Some((_, guest)) = started_in {
-                        shown_at = ap::store::shown_at(&history, guest)?;
-                    }
-                    Ok(history)
-                });
+                let host = started_in.as_ref().map(|(host, _)| host.as_path());
+                let host = ap::store::sessions(root, name, named, host);
                 ("sessions", host, Ok(share::Mode::State))
             }
             Keeps::Home(left_out) => {
@@ -3635,6 +3628,24 @@ fn start_image(
         });
         shares.push(kept.path.to_owned());
     }
+    // Each guest path at which runs had the host directory of the history.
+    // OpenCode has one history for every directory, so a path that another one
+    // had too doesn't tell whose session ran there.
+    let in_guest = ap::adapter::session_resume(harness) == SessionResume::Guest;
+    let shown_at = match &started_in {
+        Some((host, guest)) if history.is_some() || keeps_home => {
+            ap::store::sessions(root, name, harness.name(), Some(host))
+                .and_then(|history| {
+                    let shown_at = ap::store::shown_at(&history, guest)?;
+                    match in_guest {
+                        true => ap::store::alone_at(&history, shown_at),
+                        false => Ok(shown_at),
+                    }
+                })
+                .map_err(|error| fail(format!("can't keep the agent's sessions: {error}")))?
+        }
+        _ => Vec::new(),
+    };
     for (key, value) in variables {
         env.insert(key.as_bytes().to_vec(), value.as_bytes().to_vec());
     }
@@ -3690,11 +3701,10 @@ fn start_image(
             }
         })
         .collect();
-    let finds_session = args.resume && ap::adapter::session_resume(harness) == SessionResume::Host;
     // Only a `-` rule and the working directory of the session to resume
     // follow the symlinks in persisted state.
     let denies = files.permissions.iter().any(|rule| !rule.allow);
-    let follows = finds_session || denies;
+    let follows = args.resume || denies;
     let store = ::store::Layers::new(root);
     // The image's layers, from the bottom up, each opened as it is reached.
     let open_layers = || (record.layers.iter()).map(|layer| store.open(&layer.digest));
@@ -3722,7 +3732,7 @@ fn start_image(
         mount.shows = mount.shows.or(kept.as_ref().map(Shows::Kept));
     }
     // Each guest path at which the session to resume can have run.
-    let looks_in = finds_session.then(|| {
+    let looks_in = args.resume.then(|| {
         // The boot says which layer it can't read.
         let in_image = |at: &Path| image_symlink(open_layers(), at).ok()?;
         let resolves = |path: &str| resolves_to(path, &mounts, in_image);
@@ -3774,6 +3784,7 @@ fn start_image(
     }
     let resumed = match (&looks_in, &history) {
         (None, _) => None,
+        (Some(_), _) if in_guest => None,
         (Some(directories), Some(history)) => {
             let latest = ap::pending::keeps(history)
                 .and_then(|keeps| {
@@ -3813,7 +3824,7 @@ fn start_image(
         &settings,
         name,
         &directory,
-        args.resume,
+        looks_in.as_deref(),
         prepared.adapter_prompt.as_deref(),
     );
 
@@ -3828,7 +3839,7 @@ fn start_image(
         .then(|| {
             ap::adapter::replay(
                 harness,
-                args.resume,
+                looks_in.as_deref(),
                 has_prior_sessions,
                 resumed.as_ref().map(|(id, _)| id.clone()),
                 |key| env.contains_key(key.as_bytes()),

@@ -3074,7 +3074,7 @@ fn only_a_replay_of_opencode_has_policies() {
     let denies = r#"{"policies":[
         {"action":"mcp.use","resource":"*","effect":"deny"},
         {"action":"plugin.use","resource":"*","effect":"deny"}]}"#;
-    let replay = adapter::replay(settings.agent.harness, false, false, None, |_| false).unwrap();
+    let replay = adapter::replay(settings.agent.harness, None, false, None, |_| false).unwrap();
     let given = replay.env.iter().find(|(key, _)| key == name.as_bytes());
     let given = String::from_utf8(given.unwrap().1.clone().unwrap()).unwrap();
     for taking in [Taking::Interactive, Taking::Headless, Taking::Session] {
@@ -3324,7 +3324,7 @@ fn opencode_loads_the_first_prompts_plugin_only_for_a_run_that_has_it() {
         &settings_for(Some("a/b")),
         "notes",
         "/home/agent",
-        false,
+        None,
         with_model.adapter_prompt.as_deref(),
     );
     assert_eq!(
@@ -3379,7 +3379,7 @@ fn opencode_loads_the_first_prompts_plugin_only_for_a_run_that_has_it() {
             &settings_for(model),
             "notes",
             "/home/agent",
-            resume,
+            resume.then_some(&["/home/agent".to_owned()][..]),
             prepared.adapter_prompt.as_deref(),
         );
         assert!(
@@ -4004,7 +4004,7 @@ fn each_harness_has_an_adapter() {
         assert!(!adapter::headers(harness).is_empty(), "{harness:?}");
         // How a run is read: from the harness's files, or by a replay.
         let files = adapter::session_files(harness, "/home/agent").is_some();
-        let replay = adapter::replay(harness, false, false, None, |_| false).is_some();
+        let replay = adapter::replay(harness, None, false, None, |_| false).is_some();
         assert!(files ^ replay, "{harness:?}");
     }
 }
@@ -4057,7 +4057,7 @@ fn home_paths(harness: agentfile::Harness) -> BTreeSet<String> {
         paths.extend(adapter::transcripts(harness, taking).map(str::to_owned));
     }
     let sessions = adapter::session_files(harness, "/home/agent/project");
-    let replay = adapter::replay(harness, false, false, None, |_| false);
+    let replay = adapter::replay(harness, None, false, None, |_| false);
     let guest = (sessions.into_iter().map(|files| files.directory))
         .chain(replay.into_iter().flat_map(|replay| replay.preserve_files));
     paths.extend(guest.map(|path| String::from_utf8(path).unwrap()));
@@ -4357,32 +4357,43 @@ fn opencode_start_matches_golden() {
 
 /// A stand-in for `opencode`. It adds the arguments of each `api` to `asked`
 /// beside it, and answers with `list` where it lists or creates sessions, or
-/// fails as `api` does when that is missing. Any other start prints its
-/// arguments.
+/// fails as `api` does when that is missing. The list of a directory with a file
+/// of its name beside `list` is that one. Any other start prints its arguments.
 const STAND_IN: &str = r#"#!/bin/sh
 cd "${0%/*}" || exit
 [ "$1" = api ] || { printf '%s\n' "$@"; exit; }
 printf '%s\n' "$@" >> asked
 [ -e list ] || { echo 'opencode: broken' >&2; exit 7; }
-case $3 in session.list | session.create) cat list ;; esac
+case $3 in
+  session.list) at=${5##*/}; [ -f "$at" ] || at=list; cat "$at" ;;
+  session.create) cat list ;;
+esac
 "#;
 
 // spec(PERSIST): `ap run --resume <agent>` resumes the harness's latest session for that directory, by session ID, so a headless session counts too.
 // spec(PERSIST under OpenCode): Under OpenCode, the latest session for `ap run --resume` is the one that OpenCode's own session list shows first for the run's working directory, which is the session that OpenCode updated last.
 // spec(PERSIST under OpenCode): Under OpenCode, `ap run --resume` passes over an archived session, as OpenCode's own `--continue` does.
+// spec(PERSIST under OpenCode): Under OpenCode, `ap run --resume` also finds a session from when the same host directory had another path in the guest, such as before you renamed it and ran `ap build --replace`, and moves that session to the new path.
+// spec(PERSIST under OpenCode): Of the latest sessions at the new path and at each earlier one, it takes the one that OpenCode updated last.
 // spec(PERSIST under OpenCode): Under OpenCode, `ap run --resume` sets the session to the agent's `MODEL` and `EFFORT`, and to the OpenCode agent that its `MODE` starts with.
 // spec(PERSIST under OpenCode): With no `MODEL`, the session keeps the model it had.
 // spec(PERSIST under OpenCode): Under OpenCode, an interactive `ap run --resume -p <prompt>` sends `<prompt>` through OpenCode's server once its plugins and models have loaded, so the prompt reaches the session's model even when OpenCode lists it after the session opens.
 // spec(PERSIST under OpenCode): A slash command that OpenCode's server knows runs as a command, and an interface-only command such as `/exit` is sent as a prompt.
 #[test]
 fn opencode_resumes_the_first_session_that_its_own_list_shows() {
+    let looks_in = ["/home/agent/app", "/home/agent/old \"name\""].map(str::to_owned);
     let start = |program: &str, taking, model, effort, mode, session_file| {
         let mut argv = vec![program.to_owned()];
         argv.extend(opencode::arguments(taking, model, effort, mode));
+        // Only the golden file has an earlier path, and the checks of it below.
+        let looks_in = match program.starts_with("/usr/local") {
+            true => &looks_in[..],
+            false => &looks_in[..1],
+        };
         opencode::resume(
             argv,
             "notes",
-            "/home/agent/app",
+            ("/home/agent/app", looks_in),
             model,
             effort,
             mode,
@@ -4495,7 +4506,7 @@ fn opencode_resumes_the_first_session_that_its_own_list_shows() {
         (Some(r#"{"data":[],"cursor":{}}"#), (Some(125), "")),
         (None, (Some(7), "")),
     ] {
-        let (status, found, _) = run(opencode::find_latest(program), list, None);
+        let (status, found, _) = run(opencode::find_latest(program, &looks_in[..1]), list, None);
         assert_eq!((status, &found[..]), finds);
     }
 
@@ -4527,6 +4538,62 @@ fn opencode_resumes_the_first_session_that_its_own_list_shows() {
         let asked = fs::read_to_string(root.join("asked")).unwrap();
         let after = asked.split_once("--param\nlimit=1\n").unwrap().1;
         assert_eq!(after, expected, "{model:?} {effort:?} {mode:?}");
+    }
+
+    // Where the directory had other paths, it takes the session that OpenCode
+    // updated last at any of them, and moves one that it finds at another.
+    let session = |id: &str, updated: u32| {
+        format!(
+            r#"{{"data":[{{"id":"ses_{id}","agent":"build","time":{{"created":9,"updated":{updated}}},"title":"\"updated\":99"}}]}}"#
+        )
+    };
+    let looks_in = ["/now \"1\"", "/was/one", "/was/two"].map(str::to_owned);
+    let moved = |id: &str| {
+        let data = r#"{"directory":"/now \"1\""}"#;
+        format!("api\n--standalone\nsession.move\n--param\nsessionID=ses_{id}\n--data\n{data}\n")
+    };
+    for (now, one, two, finds) in [
+        (Some(3), Some(2), Some(1), Some(("now", String::new()))),
+        (Some(2), Some(10), None, Some(("one", moved("one")))),
+        (None, Some(9), Some(10), Some(("two", moved("two")))),
+        (None, None, None, None),
+    ] {
+        let none = r#"{"data":[],"cursor":{}}"#.to_owned();
+        let list = |id, updated: Option<u32>| match updated {
+            Some(updated) => session(id, updated),
+            None => none.clone(),
+        };
+        fs::write(root.join("one"), list("one", one)).unwrap();
+        fs::write(root.join("two"), list("two", two)).unwrap();
+        let now = list("now", now);
+        let argv = [program, "--standalone"].map(str::to_owned).to_vec();
+        let argv = opencode::resume(
+            argv,
+            "notes",
+            (&looks_in[0], &looks_in),
+            None,
+            None,
+            Mode::Full,
+            None,
+        );
+        let after_lists = || {
+            let asked = fs::read_to_string(root.join("asked")).unwrap();
+            let (_, after) = asked.rsplit_once("--param\nlimit=1\n").unwrap();
+            after.to_owned()
+        };
+        // The guest finds and moves it before the run, to replay it.
+        let (_, found, _) = run(opencode::find_latest(program, &looks_in), Some(&now), None);
+        let moved_first = after_lists();
+        let (status, stdout, stderr) = run(argv, Some(&now), None);
+        let Some((id, after)) = finds else {
+            let says = "ap: agent notes has no session in /now \"1\" to resume\n";
+            assert_eq!((status, &stderr[..], &found[..]), (Some(125), says, ""));
+            continue;
+        };
+        assert_eq!(found, format!("ses_{id}\n"));
+        let started = format!("--session\nses_{id}\n--standalone\n");
+        assert_eq!((status, stdout, &stderr[..]), (Some(0), started, ""));
+        assert_eq!([moved_first, after_lists()], [after.clone(), after]);
     }
 
     // An interactive resume with a prompt writes the session ID only after

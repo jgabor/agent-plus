@@ -1474,13 +1474,15 @@ pub fn run_arguments(
 
 /// Finishes `argv` (executable and [`run_arguments`]) as guest bytes, applying
 /// any in-guest resume wrapper and adapter-handled prompt from
-/// [`prepare_run`].
+/// [`prepare_run`]. A run that resumes a session gives `looks_in`, the guest
+/// paths that its working directory, `directory`, has had, as [`latest_session`]
+/// takes them.
 pub fn finish_argv(
     argv: Vec<String>,
     settings: &agentfile::Settings,
     agent: &str,
     directory: &str,
-    resume: bool,
+    looks_in: Option<&[String]>,
     adapter_prompt: Option<&[u8]>,
 ) -> Vec<Vec<u8>> {
     match settings.agent.harness {
@@ -1488,7 +1490,7 @@ pub fn finish_argv(
         Harness::Codex => codex::finish_argv(argv),
         Harness::Antigravity => antigravity::finish_argv(argv),
         Harness::OpenCode => {
-            opencode::finish_argv(argv, settings, agent, directory, resume, adapter_prompt)
+            opencode::finish_argv(argv, settings, agent, directory, looks_in, adapter_prompt)
         }
     }
 }
@@ -1533,11 +1535,12 @@ pub fn session_files(harness: Harness, directory: &str) -> Option<guest::protoco
 
 /// How the guest replays a finished headless or interactive run's transcript
 /// through the harness's ACP server (`session/list` and `session/load`), as
-/// [`guest::replay`] says. `has_env` reports whether a variable is already set
+/// [`guest::replay`] says. A run that resumes a session gives `looks_in`, as
+/// [`finish_argv`] takes it. `has_env` reports whether a variable is already set
 /// in the run's environment.
 pub fn replay(
     harness: Harness,
-    resume: bool,
+    looks_in: Option<&[String]>,
     has_prior_sessions: bool,
     resumed_session: Option<String>,
     has_env: impl Fn(&str) -> bool,
@@ -1571,8 +1574,8 @@ pub fn replay(
     };
     let mut argv = vec![binary_path(harness)];
     argv.extend(arguments.iter().map(|&argument| argument.to_owned()));
-    let find_resumed = match harness {
-        Harness::OpenCode if resume => opencode::find_latest(&argv[0]),
+    let find_resumed = match (harness, looks_in) {
+        (Harness::OpenCode, Some(looks_in)) => opencode::find_latest(&argv[0], looks_in),
         _ => Vec::new(),
     };
     Some(guest::protocol::Replay {
@@ -1580,7 +1583,7 @@ pub fn replay(
         env,
         auth_method,
         read_model,
-        resume,
+        resume: looks_in.is_some(),
         has_prior_sessions,
         resumed_session,
         find_resumed: argv_bytes(find_resumed),
@@ -2694,7 +2697,7 @@ mod tests {
 
     #[test]
     fn a_replay_needs_no_sign_in_and_no_provider_of_the_run() {
-        let replay = |harness, key| super::replay(harness, false, false, None, |_| key);
+        let replay = |harness, key| super::replay(harness, None, false, None, |_| key);
         let name = opencode::DISABLE_FREE_MODELS.as_bytes().to_vec();
         let opencode = replay(Harness::OpenCode, false).unwrap();
         assert!(opencode.env.contains(&(name, None)), "{opencode:?}");
@@ -2714,7 +2717,7 @@ mod tests {
     // spec(MCP under Antigravity): When `ap` replays an Antigravity run into its [transcript](#ap-trace), it starts none of the agent's MCP servers.
     #[test]
     fn a_replay_of_antigravity_reads_its_sessions_and_not_its_configuration() {
-        let replay = super::replay(Harness::Antigravity, false, false, None, |_| false).unwrap();
+        let replay = super::replay(Harness::Antigravity, None, false, None, |_| false).unwrap();
         let option = |name: &str| {
             let value = (replay.argv.iter())
                 .find_map(|argument| std::str::from_utf8(argument).unwrap().strip_prefix(name));

@@ -12,7 +12,8 @@
 //! layer. The store's [`Repositories`] says which layer that was.
 //!
 //! Overlayfs makes a new directory of the agent's opaque too, which would
-//! hide a new repository beneath it. [`Opening`] makes it show that alone.
+//! hide a new repository beneath it, and so would a whiteout. [`Opening`]
+//! makes either show that alone.
 //!
 //! Like `ap diff`, this runs no git, follows no symlink of the agent's, and
 //! bounds what it reads. It reads at most [`MAX_OBJECT`] of the agent's
@@ -124,8 +125,8 @@ pub fn settle(root: &Path, agent: &str, mut shown: BTreeMap<String, String>) -> 
     step()
 }
 
-/// Makes each repository that is in `shown`, and not in `last`, show beneath
-/// the agent's directories that hide it, as [`Opening`] does.
+/// Makes each repository that is in `shown`, and not in `last`, show where the
+/// home hides it, as [`Opening`] does.
 fn open_above(
     root: &Path,
     agent: &str,
@@ -135,11 +136,10 @@ fn open_above(
 ) -> io::Result<()> {
     let (mut records, lost) = read_home(home)?;
     drop_made(&mut records, home, made);
-    let repositories: BTreeSet<_> = shown.keys().map(|path| in_upper(path.as_bytes())).collect();
     let (mut new, mut tops) = (BTreeSet::new(), BTreeSet::new());
     for path in shown.keys().filter(|path| !last.contains_key(*path)) {
         let path = in_upper(path.as_bytes());
-        if let Some(top) = hidden_by(&records, &path, &repositories) {
+        if let Some(top) = hidden_by(&records, &path) {
             tops.insert(top.to_vec());
             new.insert(path);
         }
@@ -158,21 +158,19 @@ fn open_above(
             made: Vec::new(),
             attributes: Vec::new(),
         };
-        opening.open(&top, 0)?;
+        if !new.contains(&top) {
+            opening.open(&top)?;
+        }
         opening.write(home, &top)?;
     }
     Ok(())
 }
 
-/// The topmost directory of the agent's that hides the image at `path`, where
-/// a new repository is, if nothing else is in the repository's way: no file
-/// of the agent's there or above it, and no repository above it, which is one
-/// of `repositories` or a directory with a `.git`.
-fn hidden_by<'p>(
-    records: &Records,
-    path: &'p [u8],
-    repositories: &BTreeSet<Vec<u8>>,
-) -> Option<&'p [u8]> {
+/// The topmost path that hides the image at `path`, where a new repository is:
+/// an opaque directory above it, or what is deleted, there or above it. `None`
+/// if nothing does, or if something else is in the repository's way: a file of
+/// the agent's, there or above it, or a directory with a `.git` above it.
+fn hidden_by<'p>(records: &Records, path: &'p [u8]) -> Option<&'p [u8]> {
     let entry = |path: &[u8]| records.entries.get(path);
     let mut top = None;
     for dir in parents(path) {
@@ -180,25 +178,24 @@ fn hidden_by<'p>(
             Some(Entry::Dir { opaque, .. }) => {
                 top = top.or(opaque.then_some(dir));
                 let git = entry(&[dir, b"/.git"].concat());
-                let is_repository =
-                    repositories.contains(dir) || !matches!(git, None | Some(Entry::Deleted));
-                if top.is_some() && is_repository {
+                if top.is_some() && !matches!(git, None | Some(Entry::Deleted)) {
                     return None;
                 }
             }
             None => {}
-            // Here, it is what the guest made, as `drop_made` says.
-            Some(Entry::Deleted) if top.is_some() => {}
+            Some(Entry::Deleted) => top = top.or(Some(dir)),
             Some(_) => return None,
         }
     }
-    let gives_way = match entry(path) {
-        None | Some(Entry::Deleted) => true,
-        Some(Entry::Dir { .. }) => (records.entries.range(below(path)))
-            .all(|(_, entry)| matches!(entry, Entry::Dir { .. } | Entry::Deleted)),
-        Some(_) => false,
-    };
-    top.filter(|_| gives_way)
+    let mut beneath = records.entries.range(below(path));
+    match entry(path) {
+        None => top,
+        Some(Entry::Deleted) => top.or(Some(path)),
+        Some(Entry::Dir { .. }) => top.filter(|_| {
+            beneath.all(|(_, entry)| matches!(entry, Entry::Dir { .. } | Entry::Deleted))
+        }),
+        Some(_) => None,
+    }
 }
 
 /// The layers of an agent's image, the top one first.
@@ -235,10 +232,10 @@ impl Image {
     }
 }
 
-/// What makes an opaque directory of the agent's show the new repositories
-/// beneath it, and nothing else of the image that it didn't show before: it
-/// isn't opaque anymore, and a whiteout hides each other name that the image
-/// has in it.
+/// What makes an opaque directory or a whiteout show the new repositories
+/// there, and nothing else of the image that it hid: a directory that isn't
+/// opaque takes its place, where a whiteout hides each other name that the
+/// image has in it.
 struct Opening<'a> {
     records: &'a Records,
     /// What the tree lost, which the records still name.
@@ -255,9 +252,9 @@ struct Opening<'a> {
 }
 
 impl Opening<'_> {
-    /// Adds what the directory `dir` needs, which has the mode `mode` in the
-    /// image. Where the home has none, it gets one only to hide something.
-    fn open(&mut self, dir: &[u8], mode: u32) -> io::Result<()> {
+    /// Adds what the directory `dir` needs. Where the home has none, it gets
+    /// one, with the image's mode, only to hide something.
+    fn open(&mut self, dir: &[u8]) -> io::Result<()> {
         let records = self.records;
         let new = self.new;
         let leads = |path: &[u8]| new.range(below(path)).next().is_some();
@@ -270,7 +267,7 @@ impl Opening<'_> {
             }
         }
         let first = self.made.len();
-        for (name, mode) in self.image.names(dir)? {
+        for name in self.image.names(dir)?.into_keys() {
             let mut path = dir.to_vec();
             join(&mut path, &name);
             let entry = records.entries.get(&path);
@@ -283,10 +280,9 @@ impl Opening<'_> {
                 continue;
             }
             if leads(&path) {
-                self.open(&path, mode)?;
+                self.open(&path)?;
             } else if !is_agents {
-                let kind = "CHAR".to_owned();
-                self.made.push((path, Entry::Special { kind }));
+                self.made.push((path, whiteout()));
             }
         }
         match records.entries.get(dir) {
@@ -296,8 +292,11 @@ impl Opening<'_> {
                 }
             }
             _ if self.made.len() > first => {
-                let opaque = false;
-                let entry = Entry::Dir { mode, opaque };
+                let (above, name) = split(dir);
+                let entry = Entry::Dir {
+                    mode: self.image.names(above)?[name],
+                    opaque: false,
+                };
                 self.made.insert(first, (dir.to_vec(), entry));
             }
             _ => {}
@@ -306,13 +305,24 @@ impl Opening<'_> {
     }
 
     /// Writes it to `home`, where all of it is beneath `top`, or is `top`. One
-    /// group of records shows it all, so a kill leaves `top` as it was, but
-    /// for what was stale, or done.
+    /// group of records shows it all, so wherever this is killed, `top` hides
+    /// the image as it did, or is done.
     fn write(&self, home: &Path, top: &[u8]) -> io::Result<()> {
-        if !self.stale.is_empty() {
-            let lines = self.stale.iter().map(|path| line(path, &Entry::Deleted));
-            records::add(home, top, &lines.collect::<Vec<_>>())?;
+        let above = split(top).0;
+        let delete = |path: &[u8]| line(path, &Entry::Deleted);
+        let is_dir = matches!(self.records.entries.get(top), Some(Entry::Dir { .. }));
+        let mut lines: Vec<_> = self.stale.iter().map(|path| delete(path)).collect();
+        // The guest can have made something over the whiteout. A whiteout
+        // hides the image whatever the tree has there.
+        if !is_dir {
+            lines.extend([delete(top), line(top, &whiteout())]);
+        }
+        if !lines.is_empty() {
+            records::add(home, above, &lines)?;
             step()?;
+        }
+        if !is_dir {
+            remove(home, top)?;
         }
         // One can be there that no record names, as in `Copy::take`.
         let made = self.made.iter().map(|(path, _)| path);
@@ -327,10 +337,21 @@ impl Opening<'_> {
             }
             step()?;
         }
-        let made = self.made.iter().map(|(path, entry)| line(path, entry));
-        let lines: Vec<_> = made.chain(self.attributes.iter().cloned()).collect();
-        records::add(home, top, &lines)?;
+        let mut lines = Vec::new();
+        if !is_dir {
+            lines.push(delete(top));
+        }
+        lines.extend(self.made.iter().map(|(path, entry)| line(path, entry)));
+        lines.extend(self.attributes.iter().cloned());
+        records::add(home, above, &lines)?;
         step()
+    }
+}
+
+/// What a home's records name a whiteout with.
+fn whiteout() -> Entry {
+    Entry::Special {
+        kind: "CHAR".to_owned(),
     }
 }
 
@@ -1488,12 +1509,13 @@ mod tests {
         fs::remove_dir_all(&scratch).unwrap();
     }
 
-    // spec(REPO): A new `REPO` shows beneath a directory that the agent made.
-    // spec(REPO): Whatever else that build's image has in the directory stays hidden, such as a file that the agent deleted.
+    // spec(REPO): A `REPO` is new when the agent's last run didn't have it.
+    // spec(REPO): A new one shows beneath a directory that the agent made, and where the agent deleted what the image had.
+    // spec(REPO): Whatever else that build's image has there stays hidden, such as a file that the agent deleted.
     // spec(REPO): Files that the agent itself made at a new `REPO`'s path stay in the repository's place.
     // spec(REPO): A repository that the agent keeps hides a new one beneath it.
     #[test]
-    fn a_new_repository_shows_beneath_the_agent_s_opaque_directory() {
+    fn a_new_repository_shows_where_the_home_hides_the_image() {
         let scratch = std::env::temp_dir().join(format!("ap-kept-beneath-{}", std::process::id()));
         let _ = fs::remove_dir_all(&scratch);
         let (root, files) = (scratch.join("store"), scratch.join("files"));
@@ -1535,33 +1557,41 @@ mod tests {
         let home = crate::store::home(&root, AGENT).unwrap();
         let (git, made) = (home.join("tree/upper/git"), home.join("tree/made"));
 
-        // The home of an agent that made `~/git`, with `src/own` in it, and
-        // `more`, each a file, or a directory if it ends in `/`. The guest
-        // made `made/cfg` for a share, and the tree lost `deep`.
-        let start = |more: &[&str]| {
+        // The home of an agent with `src/own` in `~/git`, and `more`, each a
+        // file, a directory if it ends in `/`, or a whiteout if it ends in
+        // `!`. The guest made `made/cfg` there for a share.
+        let start = |before: &str, more: &[&str]| {
             fs::remove_dir_all(store::state(&root, AGENT)).unwrap();
             crate::store::home(&root, AGENT).unwrap();
-            let mut records = "DIR \"upper\" 755\nDIR \"upper/git\" 755\n\
-                               XATTR \"upper/git\" \"trusted.overlay.opaque\" \"y\"\n\
-                               DIR \"upper/git/deep\" 700\n\
-                               XATTR \"upper/git/deep\" \"user.note\" \"y\"\n"
-                .to_owned();
             fs::create_dir_all(&git).unwrap();
+            let mut records = format!("DIR \"upper\" 755\nDIR \"upper/git\" 755\n{before}");
             for path in ["src/", "src/own", "made/", "made/cfg"].iter().chain(more) {
-                let name = path.trim_end_matches('/');
-                records += &match name == *path {
-                    true => format!("FILE \"upper/git/{name}\" 644\n"),
-                    false => format!("DIR \"upper/git/{name}\" 755\n"),
+                let name = path.trim_end_matches(['/', '!']);
+                let (word, rest) = match &path[name.len()..] {
+                    "/" => ("DIR", "755"),
+                    "!" => ("CHAR", "0 0 0"),
+                    _ => ("FILE", "644"),
                 };
-                match name == *path {
-                    true => fs::write(git.join(name), "").unwrap(),
-                    false => fs::create_dir(git.join(name)).unwrap(),
+                records += &format!("{word} \"upper/git/{name}\" {rest}\n");
+                match word {
+                    "DIR" => fs::create_dir(git.join(name)).unwrap(),
+                    _ => fs::write(git.join(name), "").unwrap(),
                 }
             }
             fs::write(git.join("src/own"), "own").unwrap();
             fs::write(&made, "/home/agent/git/made/cfg\0/home/agent/git/made\0").unwrap();
             fs::write(home.join("records"), records + "FILE \"made\" 644\n").unwrap();
         };
+        let opaque = |path: &str| format!("XATTR \"{path}\" \"trusted.overlay.opaque\" \"y\"\n");
+        // The agent made `~/git`, where the tree lost `deep`.
+        let lost = "DIR \"upper/git/deep\" 700\nXATTR \"upper/git/deep\" \"user.note\" \"y\"\n";
+        let all = opaque("upper/git") + lost;
+        // The agent deleted `made` too, before the guest made it.
+        let some = ["src", "made"].map(|name| {
+            let path = format!("upper/git/{name}");
+            format!("DIR \"{path}\" 755\n{}", opaque(&path))
+        });
+        let some = some.concat();
         // What the next run's agent sees of the image in `~/git`.
         let image = || -> Vec<&str> {
             let (records, _) = read_home(&home).unwrap();
@@ -1575,34 +1605,38 @@ mod tests {
                 .collect()
         };
 
-        // Wherever it stops, they all show, or the image is still hidden.
-        for steps in 0.. {
-            start(&[]);
-            STEPS.set(steps);
-            let stopped = settle(&root, AGENT, new.clone());
-            STEPS.set(usize::MAX);
-            if let Err(error) = &stopped {
-                assert_eq!(error.kind(), io::ErrorKind::Interrupted, "{error}");
-                let seen = image();
-                assert!(seen.is_empty() || seen == repositories, "{steps} {seen:?}");
-                settle(&root, AGENT, new.clone()).unwrap();
-            }
-            assert_eq!(image(), repositories, "{steps}");
-            // The next guest would remove a repository's file here.
-            assert_eq!(fs::read(&made).unwrap(), b"", "{steps}");
-            let (held, _) = read_home(&home).unwrap();
-            assert!(
-                !held.entries.contains_key(&b"upper/git/made"[..]),
-                "{steps}"
-            );
-            // What the records said of the directory that was lost is gone.
-            let records = String::from_utf8(records::read(&home).unwrap()).unwrap();
-            let deleted = records.find("DELETE \"upper/git/deep\"\n");
-            let again = records.find("DIR \"upper/git/deep\" 755\n");
-            assert!(deleted.is_some() && deleted < again, "{steps} {records}");
-            if stopped.is_ok() {
-                assert!(steps > 5, "{steps}");
-                break;
+        // Wherever it stops, nothing else of the image shows.
+        let whiteouts = ["old!", "deep!", "tools!"];
+        for (before, more) in [(&all, &[][..]), (&some, &whiteouts)] {
+            for steps in 0.. {
+                start(before, more);
+                STEPS.set(steps);
+                let stopped = settle(&root, AGENT, new.clone());
+                STEPS.set(usize::MAX);
+                if let Err(error) = &stopped {
+                    assert_eq!(error.kind(), io::ErrorKind::Interrupted, "{error}");
+                    let seen = image();
+                    let is_new = |path: &&str| repositories.iter().any(|new| new == path);
+                    assert!(seen.iter().all(is_new), "{steps} {seen:?}");
+                    settle(&root, AGENT, new.clone()).unwrap();
+                }
+                assert_eq!(image(), repositories, "{steps}");
+                // The next guest would remove a repository's file here.
+                assert_eq!(fs::read(&made).unwrap(), b"", "{steps}");
+                let (held, _) = read_home(&home).unwrap();
+                assert!(
+                    !held.entries.contains_key(&b"upper/git/made"[..]),
+                    "{steps}"
+                );
+                // What the records said of the directory before is gone.
+                let records = String::from_utf8(records::read(&home).unwrap()).unwrap();
+                let deleted = records.find("DELETE \"upper/git/deep\"\n");
+                let again = records.find("DIR \"upper/git/deep\" 755\n");
+                assert!(deleted.is_some() && deleted < again, "{steps} {records}");
+                if stopped.is_ok() {
+                    assert!(steps > 5, "{steps}");
+                    break;
+                }
             }
         }
 
@@ -1617,7 +1651,7 @@ mod tests {
             (&["deep"], &[guest_s, tools]),
             (&[".git/"], &[]),
         ] {
-            start(more);
+            start(&all, more);
             settle(&root, AGENT, new.clone()).unwrap();
             assert_eq!(image(), shows, "{more:?}");
             let own = more.iter().filter(|path| path.ends_with("own"));
@@ -1625,6 +1659,16 @@ mod tests {
                 assert!(git.join(path).exists(), "{path}");
             }
         }
+
+        // One that the last run had isn't new, so it stays deleted.
+        start(&some, &whiteouts);
+        let last = Repositories {
+            shown: BTreeMap::from([(PATH.to_owned(), digest)]),
+            left: BTreeSet::new(),
+        };
+        last.write(&store::state(&root, AGENT)).unwrap();
+        settle(&root, AGENT, new).unwrap();
+        assert_eq!(image(), [deep, guest_s]);
         fs::remove_dir_all(&scratch).unwrap();
     }
 

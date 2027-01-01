@@ -5458,8 +5458,8 @@ fn a_new_repo_shows_where_the_agent_s_directory_held_only_a_file_share() {
 
 // The agent's `~/git` takes the place of the image's, and its `~/made` is one
 // that the image never had. Overlayfs makes both opaque.
-// spec(REPO): A new `REPO` shows beneath a directory that the agent made.
-// spec(REPO): Whatever else that build's image has in the directory stays hidden, such as a file that the agent deleted.
+// spec(REPO): A new one shows beneath a directory that the agent made, and where the agent deleted what the image had.
+// spec(REPO): Whatever else that build's image has there stays hidden, such as a file that the agent deleted.
 #[test]
 fn a_new_repo_shows_beneath_a_directory_that_the_agent_made() {
     let scratch = scratch("repo-beneath");
@@ -5497,35 +5497,34 @@ fn a_new_repo_shows_beneath_a_directory_that_the_agent_made() {
     scratch.build("home", &agentfile(&share));
     run("cat made/shared/cfg.json", "shared\n");
 
-    let repos = [
-        "git/tools",
-        "git/deep/tools",
-        "git/empty",
-        "made/on/tools",
-        "made/shared",
-    ];
-    let lines = repos.map(|at| format!("REPO {url} ~/{at}\n")).concat();
-    let with_repos = agentfile(&format!("{seed}{lines}"));
-    let status = repos.map(|at| format!(" && git -C {at} status --porcelain"));
-    let look = format!(
-        "find git made -name .git -prune -o -type f -print | sort | xargs grep ''{}",
-        status.concat()
-    );
-    let shows = |commit: &str| {
-        format!(
-            "git/deep/tools/README.md:{commit}\ngit/empty/README.md:{commit}\n\
-             git/src/own:own\ngit/tools/README.md:{commit}\n\
-             made/on/tools/README.md:{commit}\nmade/own:own\n\
-             made/shared/README.md:{commit}\n"
-        )
+    let with_repos = |repos: &[&str]| {
+        let lines = repos.iter().map(|at| format!("REPO {url} ~/{at}\n"));
+        agentfile(&format!("{seed}{}", lines.collect::<String>()))
     };
-    scratch.build_locked("home", &with_repos, &one);
+    // Each repository is clean, and nothing else of the image's shows.
+    let shows = |repos: &[&str], commit: &str| {
+        let status = repos
+            .iter()
+            .map(|at| format!(" && git -C {at} status --porcelain"));
+        let look = format!(
+            "find git made -name .git -prune -o -type f -print | sort | xargs grep ''{}",
+            status.collect::<String>()
+        );
+        let files = repos.iter().map(|at| format!("{at}/README.md:{commit}\n"));
+        let own = ["git/src/own:own\n", "made/own:own\n"].map(str::to_owned);
+        let files: std::collections::BTreeSet<String> = files.chain(own).collect();
+        run(&look, &files.into_iter().collect::<String>());
+    };
+    let mut repos = vec!["git/tools", "git/empty", "made/on/tools", "made/shared"];
+    scratch.build_locked("home", &with_repos(&repos), &one);
     for _ in 0..2 {
-        run(&look, &shows("one"));
+        shows(&repos, "one");
     }
+    // The last build hid `~/git/deep`, which this one's repository is in.
+    repos.push("git/deep/tools");
     let (_, two) = cached_commit(&scratch, url, "two");
-    scratch.build_locked("home", &with_repos, &two);
-    run(&look, &shows("two"));
+    scratch.build_locked("home", &with_repos(&repos), &two);
+    shows(&repos, "two");
 
     // With nothing of the image's in them, the directories list only what
     // the agent sees there.

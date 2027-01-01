@@ -46,6 +46,68 @@ fn a_permissions_rule_outside_every_share_fails_the_build() {
     assert_eq!(stderr(&output), expected);
 }
 
+// spec(Overview): `ap build` reports every error it can find in the Agentfile itself.
+#[test]
+fn a_missing_share_causes_no_error_on_a_rule_it_could_cover() {
+    let scratch = Scratch::new("permissions-missing");
+    let dir = scratch.project("rules", "AGENT claude\n");
+    fs::create_dir(dir.join("work")).unwrap();
+    fs::create_dir(dir.join("docs")).unwrap();
+    fs::write(dir.join("todo.md"), "").unwrap();
+    // Each `lines` comes after a `SHARE` with no host path, on line 2. Then
+    // come the rules, each with the path its error names, if it has one.
+    for (lines, rules) in [
+        ("", &[("-read:/srv/m/x", None)][..]),
+        // No share could cover these, whatever the missing one is.
+        (
+            "SHARE ./todo.md /srv/todo.md\n",
+            &[
+                ("-read:/srv/m", None),
+                ("-read:/srv/x", Some("/srv/x")),
+                ("-read:/srv/todo.md/x", Some("/srv/todo.md/x")),
+            ],
+        ),
+        // The missing one is the working directory, if it is a directory.
+        ("", &[("-read:x", None), ("-read:/srv/x", Some("/srv/x"))]),
+        // Here the other one is, unless the missing one is a directory too.
+        (
+            "SHARE ./work /srv/work\n",
+            &[("-read:x", None), ("-read:../x", None)],
+        ),
+        // Nothing that the missing one could be moves the working directory.
+        (
+            "SHARE ./work /srv/work\nSHARE ./docs /srv/docs\n",
+            &[("-read:x", Some("/home/agent/x"))],
+        ),
+        (
+            "SHARE ./todo.md /srv/todo.md\nWORKDIR /srv\n",
+            &[
+                ("-read:m/x", None),
+                ("-read:todo.md/x", Some("/srv/todo.md/x")),
+            ],
+        ),
+    ] {
+        let mut agentfile = format!("AGENT claude\nSHARE ./missing /srv/m\n{lines}");
+        let mut expected = format!(
+            "Agentfile:2: {}/./missing: No such file or directory (os error 2)\n",
+            dir.display()
+        );
+        for (rule, path) in rules {
+            agentfile += &format!("PERMISSIONS {rule}\n");
+            if let Some(path) = path {
+                expected += &format!(
+                    "Agentfile:{}: `PERMISSIONS {rule}`: `{path}` is outside every share and persisted state\n",
+                    agentfile.lines().count()
+                );
+            }
+        }
+        scratch.write_agentfile(&dir, &agentfile);
+        let output = scratch.ap(&dir, &["build"]);
+        assert_eq!(output.status.code(), Some(1), "{agentfile}");
+        assert_eq!(stderr(&output), expected, "{agentfile}");
+    }
+}
+
 // spec(PERMISSIONS): `PERMISSIONS` decides which files in shares and in persisted state the agent can read and write.
 #[test]
 fn a_build_takes_a_permissions_rule_in_persisted_state() {

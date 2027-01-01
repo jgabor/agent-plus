@@ -841,6 +841,69 @@ fn a_rule_matches_paths_the_way_the_host_filesystem_does() {
     assert!(server.wait().unwrap().success());
 }
 
+// spec(PERMISSIONS): On vfat, a `-` rule for a path in ASCII also covers a new name that could open as that path, such as `se cret`, which opens as `secret` too when vfat is mounted with `nonumtail`.
+#[test]
+fn a_rule_covers_each_new_name_that_vfat_could_open_as_its_path() {
+    // Mounting vfat takes root, so the server takes the filesystem beneath
+    // its first share for vfat.
+    for (vfat, copy) in [(true, false), (true, true), (false, false), (false, true)] {
+        let tree = Tree::new(&format!("permissions-vfat-{vfat}-{copy}"));
+        let root = &tree.root;
+        for dir in ["there", "only"] {
+            fs::create_dir(root.join(dir)).unwrap();
+        }
+        for file in ["there/secret", "other"] {
+            fs::write(root.join(file), file).unwrap();
+        }
+        let mut share = match copy {
+            false => direct(root, Mode::ReadWrite),
+            true => cow_root(root, &tree.base.join("pending")),
+        };
+        share.rules = [
+            ("-write:3", c"secret"),
+            ("-write:4", c"there/secret"),
+            ("-read:4", c"above/key"),
+            ("-write:3", c"only"),
+            ("+write:4", c"only/free"),
+        ]
+        .map(|(rule, path)| Rule::read(rule, path.to_owned()).unwrap())
+        .into();
+        let mut guest = Guest::made(move || {
+            share::serve_as_vfat(vfat);
+            Server::new(vec![share]).unwrap()
+        });
+        let refused = if vfat { EACCES } else { 0 };
+        let there = guest.walk("there").unwrap();
+        for (dir, name) in [1, there]
+            .into_iter()
+            .flat_map(|dir| ["s:0065cret", "se cret", "secret."].map(|name| (dir, name)))
+        {
+            let step = format!("{name} in {dir}, vfat: {vfat}, copy: {copy}");
+            let name = name.as_bytes();
+            for removes in [UNLINK, RMDIR] {
+                let made = match removes {
+                    UNLINK => guest.create(dir, name, 0).map(drop),
+                    _ => guest.mkdir(dir, name).map(drop),
+                };
+                assert_eq!(made.err().unwrap_or(0), refused, "{step}");
+                assert_eq!(guest.remove(removes, dir, name), refused, "{step}");
+            }
+            assert_eq!(guest.rename(1, b"other", dir, name, 0), refused, "{step}");
+            if !vfat {
+                assert_eq!(guest.rename(dir, name, 1, b"other", 0), 0, "{step}");
+            }
+        }
+        // A name that vfat opens as no rule's path is free.
+        guest.create(1, b"secrets", 0).unwrap();
+        // A directory can't bring a file to a path that a rule denies.
+        assert_eq!(guest.rename(1, b"other", 1, b"ab ove", 0), refused);
+        // A `+` rule is only for its path.
+        let only = guest.walk("only").unwrap();
+        assert_eq!(guest.create(only, b"fr ee", 0).map(drop), Err(EACCES));
+        guest.create(only, b"free", 0).unwrap();
+    }
+}
+
 /// A guest of the kept state in `dir`, with `rules`.
 fn kept(dir: &Path, mode: Mode, rules: &[(&str, &str)]) -> Guest {
     ruled(direct(dir, mode), rules)

@@ -3919,6 +3919,9 @@ PERMISSIONS -read:.env
   state doesn't stop the run from starting.
 - Paths in a share match the way your host's filesystem does, so on macOS,
   `-read:.env` also covers `.ENV`.
+- On vfat, a `-` rule for a path in ASCII also covers a new name that could open
+  as that path, such as `se cret`, which opens as `secret` too when vfat is
+  mounted with `nonumtail`.
 - A `+` rule only allows again what a broader `-` rule denied. It can't make
   an `ro` share writable, or open the files that `SHARE` keeps read-only.
 - A `+write` rule for a path in an `ro` share, or for one of the files that

@@ -819,11 +819,11 @@ fn inspect_network_says_that_a_host_s_decryption_can_still_deny_udp() {
     notes_name(
         &scratch,
         "narrowed",
-        &["github.com", "github.com:443"],
+        &["github.com", "github.com:443", "github.com:22"],
         more,
     );
-    let unread = ["github.com:22", "https://github.com/x"];
-    notes_name(&scratch, "narrowed", &unread, NAME_CHECK);
+    let url = ["https://github.com/x"];
+    notes_name(&scratch, "narrowed", &url, NAME_CHECK);
     // A harness host is decrypted only for its key.
     let api = [
         "api.anthropic.com",
@@ -841,10 +841,13 @@ fn inspect_network_says_that_a_host_s_decryption_can_still_deny_udp() {
         "NETWORK +example.com",
     ];
     granted_agent(&scratch, "secrets", &secrets);
-    let hidden = ["hidden.example.com", "HIDDEN.example.com:443"];
+    let hidden = [
+        "hidden.example.com",
+        "HIDDEN.example.com:443",
+        "hidden.example.com:22",
+    ];
     notes_name(&scratch, "secrets", &hidden, more);
-    let unread = ["hidden.example.com:22", "shown.example.com"];
-    notes_name(&scratch, "secrets", &unread, NAME_CHECK);
+    notes_name(&scratch, "secrets", &["shown.example.com"], NAME_CHECK);
 }
 
 // spec(Commands): When the agent or the run that a command acts on doesn't exist, the command says so on standard error.

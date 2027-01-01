@@ -195,7 +195,8 @@ connection against the rules.
   Terminal, that app may need the permission, under **Local Network** in
   **Privacy & Security** in System Settings. `ap logs` says when a name got
   none.
-- UDP follows the same rules. ICMP isn't carried, so `ping` gets no reply.
+- UDP follows the same rules, but a host that the proxy decrypts gets no UDP
+  on any port. ICMP isn't carried, so `ping` gets no reply.
 
 For enforcement in depth, see the [Manuals](../../manuals/_index.md).
 

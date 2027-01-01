@@ -252,30 +252,26 @@ impl Check {
 pub enum NoUdp {
     /// The name has URL rules, and UDP isn't HTTP.
     UrlRules,
-    /// The proxy decrypts TLS to the name, which has no URL rules, and would
-    /// have to read the UDP: QUIC's, or any to a host whose every request
-    /// must carry a placeholder.
+    /// The proxy decrypts TLS to the name, which has no URL rules, and can't
+    /// read the UDP, which could be QUIC on any port.
     Decryption,
 }
 
-/// Why the proxy refuses UDP to `name` on `port`, if it does, where `name`
-/// may be a bound host of a hidden secret of `injection`.
+/// Why the proxy refuses UDP to `name`, if it does, where `name` may be a
+/// bound host of a hidden secret of `injection`. It refuses UDP on every port
+/// to a host that it decrypts on any.
 pub(super) fn no_udp(
     network: &Network,
     harness: &[&str],
     injection: &Injection,
     name: &str,
-    port: u16,
 ) -> Option<NoUdp> {
     if url_rules(network, name) {
         return Some(NoUdp::UrlRules);
     }
-    // QUIC to a host the proxy decrypts would carry what the proxy can't
-    // read: a request for another name, or the placeholder. A host whose
-    // every request must carry a placeholder gets no UDP at all.
-    let quic =
-        port == 443 && (injection.binds(name) || net::narrowed(network, harness, name, port));
-    (quic || injection.requires(name)).then_some(NoUdp::Decryption)
+    let narrowed = |port| net::narrowed(network, harness, name, port);
+    (injection.binds(name) || network.ports().into_iter().any(narrowed))
+        .then_some(NoUdp::Decryption)
 }
 
 struct UdpFlow {
@@ -1067,16 +1063,11 @@ fn allowed(
     (addresses, yours): (&[IpAddr], &[IpAddr]),
     tcp: bool,
 ) -> (Vec<IpAddr>, Check) {
-    if let (false, Some(name)) = (tcp, name)
-        && let Some(why) = no_udp(network, harness, injection, name, port)
-    {
-        return (Vec::new(), Check::NoUdp(why));
-    }
     let requests = name.is_some_and(|name| url_rules(network, name));
     let bound = name.is_some_and(|name| injection.binds(name));
     let narrowed = name.is_some_and(|name| net::narrowed(network, harness, name, port));
     let mut by_name = false;
-    let allowed = addresses
+    let allowed: Vec<IpAddr> = addresses
         .iter()
         .copied()
         .filter(|&address| {
@@ -1096,6 +1087,11 @@ fn allowed(
             allows
         })
         .collect();
+    if let (false, false, Some(name)) = (tcp, allowed.is_empty(), name)
+        && let Some(why) = no_udp(network, harness, injection, name)
+    {
+        return (Vec::new(), Check::NoUdp(why));
+    }
     let check = match (requests, by_name) {
         (true, _) => Check::Requests,
         (false, true) if narrowed && tcp => Check::Hosts,
@@ -1409,14 +1405,19 @@ mod tests {
                 ..Injection::default()
             }
         };
-        let decryption = "deny   example.com:443  the host's decryption, which only TCP passes";
-        // QUIC to a narrowed host, and to a hidden secret's bound host.
-        assert_eq!(udp_line(&narrowed, Injection::default(), 443), decryption);
-        assert_eq!(udp_line(&host, secret(false), 443), decryption);
-        // A key's host gets no UDP on any port.
+        for port in [443, 53] {
+            let decryption =
+                format!("deny   example.com:{port}  the host's decryption, which only TCP passes");
+            // A narrowed host, a hidden secret's bound host, and a key's.
+            assert_eq!(udp_line(&narrowed, Injection::default(), port), decryption);
+            assert_eq!(udp_line(&host, secret(false), port), decryption);
+            assert_eq!(udp_line(&host, secret(true), port), decryption);
+        }
+        // UDP that no rule allows is denied without it.
+        let on_one_port = ["-", "+example.com:443", "-gist.example.com"];
         assert_eq!(
-            udp_line(&host, secret(true), 53),
-            decryption.replace(":443", ":53")
+            udp_line(&on_one_port, Injection::default(), 53),
+            "deny   example.com:53  the default"
         );
         // A host with URL rules gets none either, by its URL rules.
         let url = ["-", "+example.com", "-https://example.com/secret"];

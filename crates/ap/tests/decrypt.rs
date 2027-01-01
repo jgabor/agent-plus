@@ -1897,30 +1897,34 @@ fn denies_udp(mut guest: Guest, server: &UdpSocket) {
     assert_eq!(flow.arrived(&mut guest).0, b"last");
 }
 
-// spec(NETWORK): QUIC to a host that needs decrypting is blocked, so clients fall back to TCP.
-// spec(NETWORK): UDP port 443 is denied to a host the proxy decrypts.
+// spec(NETWORK): The proxy denies UDP on every port to a host that it decrypts on any port, for any reason that **Decryption** gives, so clients that try QUIC fall back to TCP.
 #[test]
-fn udp_to_port_443_is_denied_to_a_host_the_proxy_decrypts() {
-    if !inside("udp_to_port_443_is_denied_to_a_host_the_proxy_decrypts") {
+fn udp_is_denied_on_every_port_to_a_host_the_proxy_decrypts() {
+    if !inside("udp_is_denied_on_every_port_to_a_host_the_proxy_decrypts") {
         return;
     }
-    let quic = &udp_server(443);
-    let other = &udp_server(0);
-    let guest = |rules: &str, server| Guest::new(rules, Vec::new(), port_of(server));
-    // A host rule alone lets QUIC through.
     let host = format!("NETWORK -\nNETWORK +{NAME}\n");
-    passes_udp(guest(&host, quic), quic);
-    // Under a `+` rule with a narrower `-` rule beneath it, a host gets no
-    // QUIC, and UDP on another port as the rules decide.
-    let narrowed = format!("{host}NETWORK -gist.{NAME}\n");
-    denies_udp(guest(&narrowed, quic), quic);
-    passes_udp(guest(&narrowed, other), other);
-    // A hidden secret's bound host gets none either.
-    let bound = Guest::injecting(&host, Vec::new(), port_of(quic), bound_to(NAME));
-    denies_udp(bound, quic);
-    // A host with URL rules gets no UDP at all.
     let url = format!("{host}NETWORK -https://{NAME}/secret\n");
-    denies_udp(guest(&url, quic), quic);
+    let narrowed = format!("{host}NETWORK -gist.{NAME}\n");
+    // A narrower rule on one port has the proxy decrypt that port alone.
+    let on_one_port = format!("{host}NETWORK -gist.{NAME}:443\n");
+    // QUIC's port, and one that no rule names.
+    for server in [&udp_server(443), &udp_server(0)] {
+        let guest = |rules: &str, injection| {
+            Guest::injecting(rules, Vec::new(), port_of(server), injection)
+        };
+        // A host that the proxy doesn't decrypt keeps its UDP.
+        passes_udp(guest(&host, Injection::default()), server);
+        for (rules, injection) in [
+            (&url, Injection::default()),
+            (&narrowed, Injection::default()),
+            (&on_one_port, Injection::default()),
+            (&host, bound_to(NAME)),
+            (&host, key_for(NAME)),
+        ] {
+            denies_udp(guest(rules, injection), server);
+        }
+    }
 }
 
 /// A clock for the proxy that stands still until the test moves it, and
@@ -3326,19 +3330,6 @@ fn the_key_for_opencode_s_gemini_model_reaches_opencode_ai_alone() {
         let sent = request.replace(PLACEHOLDER, expected);
         assert_eq!(settled(seen), [sent], "{name}");
     }
-}
-
-#[test]
-fn a_key_s_host_gets_no_udp() {
-    let server = udp_server(0);
-    // A hidden secret's bound host still gets UDP on a port that isn't
-    // QUIC's. A key's host gets none.
-    let rules = format!("NETWORK -\nNETWORK +{NAME}\n");
-    let port = port_of(&server);
-    let bound = Guest::injecting(&rules, Vec::new(), port, bound_to(NAME));
-    passes_udp(bound, &server);
-    let keyed = Guest::injecting(&rules, Vec::new(), port, key_for(NAME));
-    denies_udp(keyed, &server);
 }
 
 #[test]

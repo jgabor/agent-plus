@@ -551,10 +551,10 @@ fn vfat_shortens(long: &str, short: &str) -> bool {
 /// outside ASCII takes one byte or two in a code page, and is a `_` if the code
 /// page lacks it, or one for each of its bytes in a character set that isn't
 /// UTF-8. Code page 864 lacks `%`, and the kernel's `iso8859-6` has digits that
-/// the code pages lack. In a name that is read byte by byte, a byte outside ASCII can have
-/// another case. It can also be one letter with the byte after it, which can be
-/// in ASCII. The kernel takes no letter but an `i` for one in ASCII, except in
-/// its Mac character sets, which tell no two letters apart.
+/// the code pages lack. In a name that is read byte by byte, a byte outside
+/// ASCII can have another case. It can also be one letter with the byte after
+/// it, which can be in ASCII. The kernel takes no letter but an `i` for one in
+/// ASCII, except in its Mac character sets, which tell no two letters apart.
 #[cfg(target_os = "linux")]
 fn vfat_cuts(long: &str, short: &str, room: usize) -> bool {
     let short: Vec<char> = short.chars().collect();
@@ -910,8 +910,6 @@ mod tests {
             (b"api\x81Akeys", "api_keys", true),
             (b"api\x81Akeys", "api_ke~1", true),
             (b"confi\x80g", "config", false),
-            // Such a letter can end in UTF-8 that is another one, or start in
-            // it, and one of its bytes can be a dotless `i`.
             // In code page 949, a `₩` ends what it is in.
             ("secret₩".as_bytes(), "secret", true),
             (b"secret:20a9", "secret", true),
@@ -929,6 +927,8 @@ mod tests {
             (b"a%b", "a_b", true),
             (b"my_key", "my1key", false),
             (b"my1longkey", "my_longkey", false),
+            // In a character set with letters of two bytes, such a letter can
+            // start or end in a letter of UTF-8, and it can be a dotless `i`.
             ("\u{5bc6}xinit\u{5bc6}x.py".as_bytes(), "__init__.py", true),
             ("api\u{5bc6}xkeys".as_bytes(), "api__k~1", true),
             ("secret.in\u{540}".as_bytes(), "secret.ini", true),

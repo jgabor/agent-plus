@@ -698,6 +698,25 @@ fn a_command_or_subagent_too_long_for_claude_code_gets_a_warning_and_is_installe
         }
     }
 
+    // `ap check` says so of a `SKILL.md`, the one file it takes at any size.
+    for file in [
+        "commands/long.md",
+        "commands/deep/long.md",
+        "agents/long.md",
+    ] {
+        fs::remove_file(tools.join(file)).unwrap();
+    }
+    let at = format!("{}/", tools.display());
+    check(
+        &build("claude", "PLUGIN ./tools"),
+        "tools",
+        &at,
+        &long[1..2],
+    );
+    let output = scratch.ap(&dir, &["check"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    check(&stderr(&output), "tools", &at, &long[1..2]);
+
     // A plugin in another harness's format too, and the limit is only Claude
     // Code's.
     let line = "PLUGIN ./rendered";

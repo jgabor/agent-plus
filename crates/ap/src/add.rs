@@ -29,7 +29,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use agentfile::{Add, Harness};
-use extensions::plugin::{CLAUDE_CODE, Plugin};
+use extensions::plugin::{Body, CLAUDE_CODE, Plugin};
 use graviola::hashing::sha2::Sha256Context;
 
 use crate::adapter::plugin::Places;
@@ -1086,6 +1086,12 @@ fn place_plugin(
         |path| at(&inside(path)),
         |path| reader.size(&inside(path)),
     ));
+    plugins.warnings.extend(long_part_warnings(
+        &mut plugin,
+        harness,
+        |path| at(&inside(path)),
+        |path| reader.size(&inside(path)),
+    ));
     let mut plugin_texts = texts(&plugin.skills, as_written);
     let mut component_files = BTreeMap::new();
     if limited {
@@ -1552,14 +1558,58 @@ pub fn read_skills(
     })
 }
 
+/// The most bytes of a skill's, a command's, or a subagent's file that
+/// `harness` loads, from a plugin if `in_plugin`, when it has a limit.
+fn longest(harness: Harness, in_plugin: bool) -> Option<usize> {
+    match harness {
+        Harness::Claude => Some(crate::adapter::claude::longest_component(in_plugin)),
+        Harness::Codex | Harness::Antigravity | Harness::OpenCode => None,
+    }
+}
+
 /// The most bytes of a `SKILL.md` that `harness` loads, if a skill whose own
 /// has `size` bytes is past that, in a plugin if `in_plugin`.
 pub fn too_long(harness: Harness, in_plugin: bool, size: usize) -> Option<usize> {
-    let most = match harness {
-        Harness::Claude => crate::adapter::claude::longest_skill_md(in_plugin),
-        Harness::Codex | Harness::Antigravity | Harness::OpenCode => return None,
+    longest(harness, in_plugin).filter(|&most| size > most)
+}
+
+/// The warning for `what`, whose file, shown as `file`, is over the `most`
+/// bytes that `harness` loads.
+fn never_loaded(file: &str, most: usize, harness: Harness, what: &str) -> String {
+    let harness = crate::adapter::name(harness);
+    format!("{file}: it is over {most} bytes, so {harness} never loads the {what}")
+}
+
+/// The warning for each command and subagent of `plugin` whose file is too
+/// long for `harness` to load, with `at` and `size` as [`skill_warnings`] takes
+/// them. Each is left with no tools, as a skill is there.
+fn long_part_warnings(
+    plugin: &mut Plugin,
+    harness: Harness,
+    at: impl Fn(&str) -> String,
+    size: impl Fn(&str) -> usize,
+) -> Vec<String> {
+    // Without a limit, no file is read for its size.
+    let Some(most) = longest(harness, true) else {
+        return Vec::new();
     };
-    (size > most).then_some(most)
+    let commands = plugin
+        .commands
+        .iter_mut()
+        .filter_map(|one| match &one.body {
+            Body::File(file, _) => Some(("command", &one.name, file, &mut one.allowed_tools)),
+            Body::Inline(_) => None,
+        });
+    let agents =
+        (plugin.agents.iter_mut()).map(|one| ("subagent", &one.name, &one.file, &mut one.tools));
+    (commands.chain(agents))
+        .filter(|(_, _, file, _)| size(file) > most)
+        .map(|(kind, name, file, tools)| {
+            *tools = None;
+            let what = format!("{kind} `{name}` of the plugin `{}`", plugin.name);
+            never_loaded(&at(file), most, harness, &what)
+        })
+        .collect()
 }
 
 /// The warning for each of `skills`, those of `plugin` if it names one, whose
@@ -1588,11 +1638,8 @@ pub fn skill_warnings<'a>(
         let size = size(&file);
         if let Some(most) = too_long(harness, plugin.is_some(), size) {
             skill.allowed_tools = None;
-            return Some(format!(
-                "{}: it is over {most} bytes, so {harness_name} never loads the skill \
-                 `{name}`{of}",
-                at(&file)
-            ));
+            let what = format!("skill `{name}`{of}");
+            return Some(never_loaded(&at(&file), most, harness, &what));
         }
         let fault = skill.fault.as_ref()?;
         Some(format!(

@@ -1051,17 +1051,17 @@ fn only_cleanup_is_left(ap: u32) -> bool {
 fn a_run_that_ends_after_a_reset_leaves_the_new_home_s_sign_in() {
     let scratch = Scratch::new("ending");
     let store = scratch.home.join(".local/share/ap");
-    let runs = store::Runs::new(&store);
     let agents = store::Agents::new(&store);
     for (name, reset) in [("same", false), ("new", true)] {
         scratch.build(name, &format!("{RUNNABLE}PERSIST home\n"));
-        // The run process can't open its first layer, whose uncompressed
-        // copy is a FIFO, until the test opens it to write.
+        // The run process opens its layers in order, and can't open either
+        // of the first two, whose uncompressed copies are FIFOs, until the
+        // test opens that one to write.
         let agent = agents.get(name).unwrap().unwrap();
         let plain = store.join("plain-layers");
         fs::create_dir_all(&plain).unwrap();
-        let gate = plain.join(&agent.layers[0].digest);
-        common::mkfifo(&gate);
+        let gates = [0, 1].map(|layer: usize| plain.join(&agent.layers[layer].digest));
+        gates.iter().for_each(|gate| common::mkfifo(gate));
         let mut command = scratch.command(&["run", name, "-p", "hi"], &[]);
         command.stdout(Stdio::piped()).stderr(Stdio::piped());
         let mut ending = Started(Some(command.spawn().unwrap()));
@@ -1071,23 +1071,19 @@ fn a_run_that_ends_after_a_reset_leaves_the_new_home_s_sign_in() {
             // `ap run` that this test started and hasn't reaped.
             assert_eq!(unsafe { libc::kill(id as i32, signal) }, 0);
         };
-        // `ap run` makes the transcript once it has sent the run process its
-        // request, so nothing more keeps that from its first layer.
-        wait_until("the run's transcript", || {
-            let listed = runs.list().unwrap().runs;
-            let mut ours = listed.iter().filter(|run| run.agent == name);
-            ours.any(|run| runs.transcript(&run.name).unwrap().is_some()) || ending.exited()
-        });
-        assert!(!ending.exited(), "the run ended before its first layer");
+        // The run process opens its first layer only once it has the whole
+        // request from `ap run`, so it needs nothing more from that to end.
+        let first = open_once_read("the run's first layer", &gates[0], || ending.exited());
+        drop(first.expect("the run ended before its first layer"));
         // `ap run` holds still while the run process and the share servers
         // end, so it still has all of its own work to do.
         signal(libc::SIGSTOP);
         wait_until("`ap run` to stop", || stopped(id));
-        drop(open_once_read("the run's first layer", &gate, || {
+        drop(open_once_read("the run's second layer", &gates[1], || {
             only_cleanup_is_left(id)
         }));
         wait_until("the run's processes to end", || only_cleanup_is_left(id));
-        fs::remove_file(&gate).unwrap();
+        gates.iter().for_each(|gate| fs::remove_file(gate).unwrap());
 
         if reset {
             let output = scratch.ap(&["reset", name], &[]);

@@ -4715,6 +4715,10 @@ Each component of a `PLUGIN` goes where this table says:
   can't deny it with a `decision` of `deny`. As in a plugin rendered for
   Antigravity, `ap` doesn't translate the call or the answer, and keeps the
   hook.
+- A plugin in Antigravity's format that keeps a `SessionStart` hook under Claude
+  Code or Codex gets a build warning that names the event, because `ap` doesn't
+  translate the hook's answer, and neither harness gives the model the
+  `injectSteps` in it.
 - A `PostToolUse` hook from an Antigravity plugin goes on `PostToolUseFailure`
   too for Claude Code, so that it also runs after a tool that failed, as in
   Antigravity. Codex runs such a hook after a command that fails, but not after

@@ -5481,9 +5481,9 @@ ends then, with status 1.
 - Under OpenCode, `ap` keeps a command's `description` and `model`, and a
   subagent's `description`, `model`, `tools`, and `disallowedTools`. A `model`
   of `inherit` gets no warning, because OpenCode gives a command or a subagent
-  with no `model` the conversation's. A skill's folder is installed as it is,
-  and each field of its `SKILL.md` that Claude Code acts on and OpenCode
-  ignores, such as the tools that it allows, gets a build warning.
+  with no `model` the conversation's. Each field of a skill's `SKILL.md` that
+  Claude Code acts on and OpenCode ignores, such as the tools that it allows,
+  gets a build warning.
 - OpenCode runs each shell command in a plugin's command, `!` and then text in
   backticks, without asking in any mode, so with `read`, `ask`, and `edit`, such
   a command gets a build warning.

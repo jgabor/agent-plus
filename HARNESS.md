@@ -222,6 +222,13 @@ that spends also gets its provider's key, as [Paid checks](#check-tiers) says.
 Step 29 runs `cargo test` on the host, so it also gets the path of the cargo
 that runs `xtask`, as `CARGO`.
 
+Step 30 judges the newest [record of a Mac's run](#nightly-job), which the
+nightly job gives it as a file, in `MAC_RECORD`. It passes when the record is
+less than 36 hours old, its tests passed, and every step before Release's
+passed in it. Otherwise it names each thing that is missing. Step 29 is
+Release's own, so the Mac needn't pass it. Step 30 needs steps that spend, so
+only the nightly job runs it.
+
 A step runs in a process group of its own, which is stopped when the step
 ends, and when `xtask` dies. A step that runs for 20 minutes is stopped, and
 fails. The journey names each process the step was still running, sends
@@ -2668,6 +2675,11 @@ does the following on `main`:
    check is skipped. One that answers without those releases or folders fails
    it.
 
+   Before the journey, the job reads the newest record of a Mac's run on
+   `main`, as described below, and gives it to step 30. When GitHub can't
+   say, the log says why, and the step fails without calling the record
+   missing. Neither stops the report.
+
    These checks run in one [place](#check-tiers), which the job waits for once,
    30 minutes at most. When it gets none by then, the gate fails without
    running, the checks after it are skipped, and the log says that no place was
@@ -2730,6 +2742,32 @@ does the following on `main`:
    failed check like any other.
 8. Write the [roadmap](#roadmap) and its details, with this run of the
    journey, to the open issues titled `Roadmap` and `Roadmap details`.
+
+**The Mac's record.** A record says what a Mac's run gave for one commit. It
+is the status `xtask/mac` on the commit that the Mac tested. A status holds
+140 characters, so its link leads to a comment on the same commit, and the
+comment's body is the record:
+
+```toml
+commit = "984b8834a4930ca75ecdbe29b2b9b1ac14d8872c"
+ended = 1798800000
+tests = "pass"
+
+[steps]
+1 = "pass"
+2 = "fail"
+
+[budgets]
+boot_ms = 141.2
+```
+
+`ended` is when the run ended, in seconds since 1970. `tests`, and each step,
+is `pass`, `fail`, or `skip`. `Record` in `xtask/src/mac.rs` both writes and
+reads it. A record counts only when the owner's account posted both the status
+and the comment, because anyone can comment on a commit. The newest record is
+the one on the newest commit that has one, among the last 500 on `main`, which
+is about a week of them. A record that can't be read, or that names another
+commit, is an error, and no older one takes its place.
 
 The command has one limit for the whole run, and keeps the report's share of
 it. A step with a limit of its own stops at that limit, or at the time the run

@@ -84,6 +84,14 @@ pub struct ClosedIssue {
     pub sub_issues: SubIssues,
 }
 
+/// A status on a commit, and the page it leads to.
+pub struct LinkedStatus {
+    pub commit: String,
+    /// Who set it, or nothing when GitHub names nobody.
+    pub author: String,
+    pub link: String,
+}
+
 /// What GitHub counts under an issue, so that nothing has to list them.
 pub struct SubIssues {
     pub closed: u64,
@@ -567,6 +575,53 @@ impl Gh {
         Ok(text("state").map(|state| (state, text("description").unwrap_or_default())))
     }
 
+    /// This status on each of 100 commits that has it, newest first, and what
+    /// to give as `after` for the 100 before them, if there are more. The first
+    /// 100 end at `head`.
+    pub fn statuses_before(
+        &self,
+        head: &str,
+        context: &str,
+        after: Option<&str>,
+    ) -> Result<(Vec<LinkedStatus>, Option<String>), Problem> {
+        let query = format!(
+            "query($owner: String!, $repo: String!, $commit: GitObjectID!, $after: String) {{ repository(owner: $owner, name: $repo) {{ object(oid: $commit) {{ ... on Commit {{ history(first: 100, after: $after) {{ pageInfo {{ hasNextPage endCursor }} nodes {{ oid status {{ context(name: \"{context}\") {{ targetUrl creator {{ login }} }} }} }} }} }} }} }} }}"
+        );
+        let mut fields = vec![
+            "owner={owner}".to_string(),
+            "repo={repo}".to_string(),
+            format!("commit={head}"),
+        ];
+        fields.extend(after.map(|after| format!("after={after}")));
+        let mut args = vec!["api", "graphql"];
+        for field in &fields {
+            // Only `-F` fills in `{owner}` and `{repo}`, and it would read an
+            // all-digit commit as a number.
+            let flag = if field.contains('{') { "-F" } else { "-f" };
+            args.extend([flag, field]);
+        }
+        let query = format!("query={query}");
+        args.extend(["-f", &query]);
+        read_history(&self.json(&args)?).ok_or_else(|| unexpected("gh api graphql"))
+    }
+
+    /// The body of a comment on a commit, if `author` wrote it.
+    pub fn commit_comment(&self, id: &str, author: &str) -> Result<Option<String>, Problem> {
+        let Some(value) = self.found(&format!("repos/{{owner}}/{{repo}}/comments/{id}"))? else {
+            return Ok(None);
+        };
+        if value
+            .get("user")
+            .and_then(|user| user.get("login")?.as_str())
+            != Some(author)
+        {
+            return Ok(None);
+        }
+        let body = value.get("body").and_then(Json::as_str);
+        body.map(|body| Some(body.to_string()))
+            .ok_or_else(|| unexpected("gh api"))
+    }
+
     pub fn pin_issue(&self, number: u64) -> Result<(), Problem> {
         self.text(&["issue", "pin", &number.to_string()], None)?;
         Ok(())
@@ -742,6 +797,32 @@ impl Forge for Gh {
 
 pub fn unexpected(command: &str) -> Problem {
     Problem(format!("`{command}` printed an unexpected shape"))
+}
+
+fn read_history(value: &Json) -> Option<(Vec<LinkedStatus>, Option<String>)> {
+    let repository = value.get("data")?.get("repository")?;
+    let history = repository.get("object")?.get("history")?;
+    let mut statuses = Vec::new();
+    for commit in history.get("nodes")?.as_arr()? {
+        // A commit with no status has a null one, and one without this status
+        // has a null context.
+        let Some(context) = (commit.get("status")?.get("context")).filter(|c| **c != Json::Null)
+        else {
+            continue;
+        };
+        let text = |value: Option<&Json>| value.and_then(Json::as_str).unwrap_or("").to_string();
+        statuses.push(LinkedStatus {
+            commit: commit.get("oid")?.as_str()?.to_string(),
+            author: text(context.get("creator")?.get("login")),
+            link: text(context.get("targetUrl")),
+        });
+    }
+    let page = history.get("pageInfo")?;
+    let next = match page.get("hasNextPage")?.as_bool()? {
+        true => Some(page.get("endCursor")?.as_str()?.to_string()),
+        false => None,
+    };
+    Some((statuses, next))
 }
 
 /// A comment's number is only in its URL, because `--json` gives a node id.

@@ -240,8 +240,7 @@ const THREE_KEYS: &str = "[[milestone]]\nname = \"m\"\nsummary = \"s\"\ncommands
 const HOSTS: &str = "[[milestone]]\nname = \"m\"\nsummary = \"s\"\ncommands = []\n\n[[milestone]]\nname = \"Release\"\nsummary = \"s\"\ncommands = []\n\n[[step]]\nid = 1\nname = \"first\"\nmilestone = \"m\"\nneeds = []\nscript = \"harness/journey/ok.sh\"\n\n[[step]]\nid = 2\nname = \"second\"\nmilestone = \"m\"\nneeds = [1]\nscript = \"harness/journey/ok.sh\"\n\n[[step]]\nid = 29\nname = \"release\"\nmilestone = \"Release\"\nneeds = [1]\nscript = \"harness/journey/ok.sh\"\n\n[[step]]\nid = 30\nname = \"hosts\"\nmilestone = \"Release\"\nneeds = [1, 2, 29]\nscript = \"harness/journey/30-hosts.sh\"\n";
 
 /// A journey step that records the Mac's record it was given, and passes.
-const RECORD_SCRIPT: &str =
-    "#!/bin/sh\nprintf '%s' \"${MAC_RECORD-none}\" > \"$HOME/../record\"\n";
+const RECORD_SCRIPT: &str = "#!/bin/sh\nprintf '%s' \"${MAC_RECORD-none}\" > \"$HOME/../record\"\n";
 
 const CLEAN: Recorded = Recorded {
     issue: 5,
@@ -1712,9 +1711,17 @@ fn step_30_passes_or_fails_by_the_newest_record_of_a_mac_on_main() {
     repo.post_mac_record(&newest, "o", "mallory", &bad);
     judged("someone else's comment", "pass", &[]);
     repo.post_mac_record(&newest, "o", "o", &bad);
-    judged("a failed step", "fail", &["step 2 didn't pass on the Mac: fail"]);
+    judged(
+        "a failed step",
+        "fail",
+        &["step 2 didn't pass on the Mac: fail"],
+    );
     repo.post_mac_record(&newest, "o", "o", &good);
-    let of_another = judged("another commit's record", "fail", &["couldn't read the Mac's record"]);
+    let of_another = judged(
+        "another commit's record",
+        "fail",
+        &["couldn't read the Mac's record"],
+    );
     assert!(!of_another.contains(none), "{of_another}");
 
     fs::write(repo.bin.join("no-history"), "").unwrap();

@@ -1,11 +1,11 @@
 //! `cargo xtask nightly`: the slow checks on `main`, then the report.
 
 use crate::forge::{Forge, Gh};
-use crate::journey::Outcome;
+use crate::journey::{Given, Keys, Outcome};
 use crate::report::ISSUE_TITLE;
 use crate::score::Score;
 use crate::{
-    Problem, Verdict, base, bench, bisect, fuzz, gate, journey, ledger, limit, lock, mutation,
+    Problem, Verdict, base, bench, bisect, fuzz, gate, journey, ledger, limit, lock, mac, mutation,
     report, roadmap, sandbox, work, workspace,
 };
 use std::cmp::Ordering;
@@ -18,9 +18,9 @@ use std::{env, fs, io, thread};
 
 const ISSUE_BODY: &str = "Each night's report is a comment on this issue.";
 const STATUS: &str = "xtask/nightly";
-const PASS: &str = "pass";
-const FAIL: &str = "fail";
-const SKIP: &str = "skip";
+pub const PASS: &str = "pass";
+pub const FAIL: &str = "fail";
+pub const SKIP: &str = "skip";
 /// Where the owner puts each provider's key for the paid checks, under `HOME`,
 /// as `<provider>-api-key`. Each belongs to a workspace or project whose spend
 /// limit the provider enforces.
@@ -255,7 +255,10 @@ fn in_place(
     // T3 has no tests yet. The journey's spend steps are its first checks.
     checks.push(("t3", SKIP));
     hold.between()?;
-    let walked = paid_keys().and_then(|keys| journey::outcomes(root, &keys));
+    let walked = paid_keys().and_then(|keys| {
+        let mac = mac_record(root, commit);
+        journey::outcomes(root, &Given { keys, mac })
+    });
     checks.push(("journey", state(journey_holds(root, &walked))));
     // Fuzzing and mutation testing use up the night, so a night that bisects a
     // failing gate keeps what is left for that, and skips them.
@@ -326,8 +329,8 @@ fn built(
 
 /// The keys for the paid checks that the owner has put in place. A key is
 /// never printed, so no message here quotes a file.
-fn paid_keys() -> Result<journey::Keys, Problem> {
-    let mut keys = journey::Keys::new();
+fn paid_keys() -> Result<Keys, Problem> {
+    let mut keys = Keys::new();
     let Some(home) = env::var_os("HOME") else {
         return Ok(keys);
     };
@@ -345,6 +348,18 @@ fn paid_keys() -> Result<journey::Keys, Problem> {
         }
     }
     Ok(keys)
+}
+
+/// The newest record of a Mac's run on `main`, as the journey gives it to its
+/// step: empty when there is none, and nothing when it couldn't be read.
+fn mac_record(root: &Path, commit: &str) -> Option<String> {
+    match mac::newest(root, commit) {
+        Ok(record) => Some(record.map_or(String::new(), |record| record.render())),
+        Err(Problem(message)) => {
+            eprintln!("nightly: couldn't read the Mac's record: {message}");
+            None
+        }
+    }
 }
 
 /// HEAD, which has to be `main` as everyone else sees it, or the report and the

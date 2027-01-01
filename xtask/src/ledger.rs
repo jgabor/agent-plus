@@ -498,13 +498,13 @@ fn read_measured(root: &Path, commit: &str) -> Result<Option<Measured>, Problem>
     Ok((measured.commit == commit).then_some(measured))
 }
 
-fn push_budgets(text: &mut String, budgets: &BTreeMap<String, f64>) {
+pub fn push_budgets(text: &mut String, budgets: &BTreeMap<String, f64>) {
     for (name, value) in budgets {
         text.push_str(&format!("{name} = {value}\n"));
     }
 }
 
-fn read_values(table: &Table, key: &str) -> Result<BTreeMap<String, f64>, String> {
+pub fn read_values(table: &Table, key: &str) -> Result<BTreeMap<String, f64>, String> {
     let mut budgets = BTreeMap::new();
     for (name, value) in section(table, key)?.entries() {
         let value = number(value, name).map_err(|e| format!("budget {e}"))?;

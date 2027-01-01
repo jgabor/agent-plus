@@ -437,6 +437,10 @@ fn no_error_in_the_agentfile_hides_another() {
             "AGENT claude\nREPO \"a/b\nPERMISSIONS -read:x\nPERMISSIONS -read:/srv/x\n",
             &[2, 4],
         ),
+        (
+            "AGENT claude\nSHARE ./data /srv/data\nREPO a/b\nREPO \"a/c\nPERMISSIONS -read:x\n",
+            &[4, 5],
+        ),
         // Persisted state is in the home, and the harness says where there.
         (
             "AGENT claude\nPERSIST \"home\nPERMISSIONS -read:~/x\nPERMISSIONS -read:/srv/x\n",
@@ -449,6 +453,16 @@ fn no_error_in_the_agentfile_hides_another() {
         (
             "AGENT bogus\nAUTH login\nPERMISSIONS -read:~/.codex\nPERMISSIONS -read:~/x\n",
             &[1, 4],
+        ),
+        (
+            "AGENT claude\nAGENT codex\nAUTH login\nPERMISSIONS -read:~/.codex\n\
+             PERMISSIONS -read:~/x\n",
+            &[2, 5],
+        ),
+        (
+            "AGENT opencode\nPERSIST sessions\nPERMISSIONS -read:~/.local/share/opencode\n\
+             PERMISSIONS -read:~/x\n",
+            &[2, 4],
         ),
         (
             "AGENT claude\nOS huge\nAUTH login\nPERMISSIONS -read:~/.codex\n",

@@ -1781,7 +1781,8 @@ fn check_rules(
 
 /// The guest path of each persisted state that `instructions`, which hold
 /// `files`, can ask for. An `AGENT`, a `PERSIST`, or an `AUTH` that can't be
-/// read may be meant as any.
+/// read may be meant as any, and any line of a repeated one may be the one
+/// that stays.
 fn persisted_paths(instructions: &[Instruction], files: &Files) -> Vec<&'static str> {
     let any_state = lines_of(instructions, "PERSIST").count() > files.persist.len();
     let kept =
@@ -1790,12 +1791,18 @@ fn persisted_paths(instructions: &[Instruction], files: &Files) -> Vec<&'static 
         Secrets::read(std::slice::from_ref(auth))
             .map_or(true, |secrets| secrets.auth == Some(Auth::Login))
     });
-    let harnesses = match agent(instructions) {
-        Some(agent) => vec![agent.harness],
-        None => Harness::ALL.to_vec(),
+    let agents: Option<Vec<Harness>> = lines_of(instructions, "AGENT")
+        .map(|line| Some(agent(line)?.harness))
+        .collect();
+    let harnesses = match agents {
+        Some(named) if !named.is_empty() => named,
+        _ => Harness::ALL.to_vec(),
     };
     (harnesses.into_iter())
         .flat_map(|harness| {
+            // OpenCode's sessions are in its sign-in, so they need the
+            // `AUTH login` that the error of their line asks for.
+            let login = login || harness == Harness::OpenCode && kept(State::Sessions);
             ap::adapter::persisted(harness, login, kept(State::Sessions), kept(State::Home)).0
         })
         .map(|kept| kept.path)
@@ -1821,11 +1828,13 @@ fn outside_rules(instructions: &[Instruction], files: &Files, dir_name: &str) ->
     let Some(shares) = placed("SHARE") else {
         return Vec::new();
     };
-    // A share may be a file, so without `WORKDIR`, which directory is the only
-    // one is known when there is no share, or more than one `REPO`.
-    let repos = match lines_of(instructions, "WORKDIR").count() {
-        0 => placed("REPO").filter(|repos| shares.is_empty() || repos.len() > 1),
-        1 if files.workdir.is_some() => Some(Vec::new()),
+    // Without `WORKDIR`, an only directory is the working directory. A share
+    // may be a file, and two of `REPO` leave no only one.
+    let count = |name| lines_of(instructions, name).count();
+    let repos = match (count("WORKDIR"), count("REPO")) {
+        (0, 0 | 1) => placed("REPO").filter(|_| shares.is_empty()),
+        (0, _) => Some(Vec::new()),
+        (1, _) if files.workdir.is_some() => Some(Vec::new()),
         _ => None,
     };
     let directory = repos.map(|repos| {
@@ -1950,8 +1959,8 @@ impl Lines {
 /// Every error in the text of the Agentfile `source`, from the directory
 /// `context`, in line order: those that `ap build` finds without reading
 /// another file. A `SEAL` isn't one, because `ap` is what lacks it. A
-/// `PERMISSIONS` rule that a share covers only if it is a directory is left to
-/// [`plan`], which reads the host.
+/// `PERMISSIONS` rule that depends on whether a share is a directory is left
+/// to [`plan`], which reads the host.
 pub fn text_errors(source: &str, context: &Path) -> Vec<Error> {
     let (instructions, errors) = agentfile::parse_lines(source, ap::adapter::reserved);
     with_line_errors(&instructions, errors, &directory_name(context))
@@ -3451,18 +3460,18 @@ fn settle_sources(
 /// line. An error in any other line doesn't hide it. A channel's version is
 /// known only once the lock is settled.
 fn unsupported_version(instructions: &[Instruction]) -> Option<Error> {
-    let agent = agent(instructions)?;
+    let first = lines_of(instructions, "AGENT").next()?;
+    let agent = agent(first)?;
     if !lock::is_exact(&agent.version) {
         return None;
     }
     let error = ap::adapter::unsupported(agent.harness, &agent.version)?;
-    Some(Error::new(agent_line(instructions), error))
+    Some(Error::new(first.line, error))
 }
 
-/// What the first `AGENT` names, whatever errors the other lines have.
-fn agent(instructions: &[Instruction]) -> Option<Agent> {
-    let first = lines_of(instructions, "AGENT").next()?;
-    Some(Settings::read(std::slice::from_ref(first)).ok()?.agent)
+/// What `line`, an `AGENT`, names, if it can be read.
+fn agent(line: &Instruction) -> Option<Agent> {
+    Some(Settings::read(std::slice::from_ref(line)).ok()?.agent)
 }
 
 /// The error for an `EFFORT` that isn't the level that the name in `MODEL`

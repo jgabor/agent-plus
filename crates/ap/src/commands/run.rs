@@ -136,6 +136,7 @@ use std::fs::{DirBuilder, File};
 use std::io::{self, IsTerminal, Read, Write};
 use std::mem::MaybeUninit;
 use std::net::{Shutdown, TcpListener};
+use std::ops::Bound;
 use std::os::fd::{AsFd, AsRawFd, OwnedFd, RawFd};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
@@ -4545,6 +4546,7 @@ pub(super) fn place_rules(
     mounts: &[Mount],
 ) -> Result<Vec<Vec<share::Rule>>, Vec<agentfile::Error>> {
     let mut placed = vec![Vec::new(); mounts.len()];
+    let covered = Covered::new(mounts.iter().map(|mount| (mount.path, mount.directory)));
     let mut errors = Vec::new();
     let mut targets = Targets::new();
     let opened: Vec<PathBuf> = (rules.iter())
@@ -4556,6 +4558,7 @@ pub(super) fn place_rules(
             rule,
             directories,
             mounts,
+            &covered,
             &opened,
             &mut targets,
             &mut placed,
@@ -4693,40 +4696,64 @@ fn rule_path(rule: &Rule, directory: &str) -> PathBuf {
     })
 }
 
-/// The error of each of `rules` that covers none of the guest paths
-/// `covered`, even if each one is a directory. A relative rule has none
-/// without `directory`, the working directory.
-pub(super) fn outside_rules(
+/// The error of each of `rules` that covers no mount from any of
+/// `directories`, as [`place_rules`] gives it. `mounts` holds the guest path
+/// of each, and whether it is a directory. Without directories, a relative
+/// rule has no error.
+pub(super) fn outside_rules<'a>(
     rules: &[Rule],
-    directory: Option<&str>,
-    covered: &[&str],
+    directories: &[&str],
+    mounts: impl IntoIterator<Item = (&'a str, bool)>,
 ) -> Vec<agentfile::Error> {
-    let mounts: Vec<Mount> = (covered.iter())
-        .map(|path| Mount {
-            path,
-            directory: true,
-            shows: None,
-        })
-        .collect();
+    let covered = Covered::new(mounts);
     (rules.iter())
-        .filter(|rule| directory.is_some() || !is_relative(rule))
-        .filter_map(|rule| outside(rule, &[rule_path(rule, directory.unwrap_or(HOME))], &mounts))
+        .filter_map(|rule| covered.outside(rule, directories))
         .collect()
 }
 
-/// The error of `rule`, which names the first of `paths`, its guest paths, if
-/// none of `mounts` is at, above, or beneath any of them.
-fn outside(rule: &Rule, paths: &[PathBuf], mounts: &[Mount]) -> Option<agentfile::Error> {
-    (paths.iter())
-        .all(|path| covering(path, mounts).is_empty())
-        .then(|| {
-            let message = format!(
-                "{}: `{}` is outside every share and persisted state",
-                format_rule(rule),
-                paths[0].display()
-            );
-            agentfile::Error::new(rule.line, message)
-        })
+/// The guest path of each mount, and whether it is a directory, in an order
+/// that finds what a rule covers without a look at every mount.
+struct Covered<'a>(BTreeMap<&'a Path, bool>);
+
+impl<'a> Covered<'a> {
+    fn new(mounts: impl IntoIterator<Item = (&'a str, bool)>) -> Covered<'a> {
+        let mut covered = BTreeMap::new();
+        for (path, directory) in mounts {
+            *covered.entry(Path::new(path)).or_default() |= directory;
+        }
+        Covered(covered)
+    }
+
+    /// The error of `rule`, which names its path from the first of
+    /// `directories`, if it covers nothing from any of them.
+    fn outside(&self, rule: &Rule, directories: &[&str]) -> Option<agentfile::Error> {
+        let directories = match is_relative(rule) {
+            true => directories,
+            false => &[HOME],
+        };
+        let path = rule_path(rule, directories.first()?);
+        (directories.iter())
+            .all(|directory| !self.holds(&rule_path(rule, directory)))
+            .then(|| {
+                let message = format!(
+                    "{}: `{}` is outside every share and persisted state",
+                    format_rule(rule),
+                    path.display()
+                );
+                agentfile::Error::new(rule.line, message)
+            })
+    }
+
+    /// Whether a rule for the guest path `path` covers a mount, by the same
+    /// rules as [`covering`].
+    fn holds(&self, path: &Path) -> bool {
+        // `path` itself and what is beneath it come first from there.
+        let mut from = self
+            .0
+            .range::<Path, _>((Bound::Included(path), Bound::Unbounded));
+        (path.ancestors()).any(|above| self.0.get(above) == Some(&true))
+            || from.next().is_some_and(|(next, _)| next.starts_with(path))
+    }
 }
 
 /// Gives each mount that `rule` covers the rule, as [`place_rules`] says.
@@ -4736,6 +4763,7 @@ fn place_rule(
     rule: &Rule,
     directories: &[&str],
     mounts: &[Mount],
+    covered: &Covered,
     opened: &[PathBuf],
     targets: &mut Targets,
     placed: &mut [Vec<share::Rule>],
@@ -4750,7 +4778,7 @@ fn place_rule(
             paths.push(path);
         }
     }
-    if let Some(outside) = outside(rule, &paths, mounts) {
+    if let Some(outside) = covered.outside(rule, directories) {
         return Err(outside);
     }
     let write = rule.access == agentfile::Access::Write;
@@ -6786,6 +6814,30 @@ mod tests {
                 "`PERMISSIONS -read:../notes`: `/home/agent/notes` is outside every share and persisted state",
             ]
         );
+    }
+
+    // `covering` looks at each mount, and `Covered` finds them by their order.
+    // spec(PERMISSIONS): A rule covers its path and everything under it.
+    #[test]
+    fn a_rule_is_outside_exactly_when_it_covers_no_mount() {
+        let paths = [
+            "/", "/a", "/a-b", "/a.b", "/a/b", "/a/b-c", "/a/b/c", "/a/c", "/ab", "/b",
+        ];
+        for chosen in 0..1 << paths.len() {
+            let picked = |index: usize| chosen >> index & 1 == 1;
+            for directory in [true, false] {
+                let mounts: Vec<Mount> = (paths.iter().enumerate())
+                    .filter(|(index, _)| picked(*index))
+                    .map(|(index, path)| mount(path, directory || index % 2 == 0))
+                    .collect();
+                let covered =
+                    Covered::new(mounts.iter().map(|mount| (mount.path, mount.directory)));
+                for path in paths.map(Path::new) {
+                    let covers = !covering(path, &mounts).is_empty();
+                    assert_eq!(covered.holds(path), covers, "{path:?} {chosen:b}");
+                }
+            }
+        }
     }
 
     // spec(PERMISSIONS): `PERMISSIONS` decides which files in shares and in persisted state the agent can read and write.

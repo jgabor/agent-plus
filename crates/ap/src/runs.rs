@@ -3255,6 +3255,11 @@ mod tests {
         for (xterm, before) in [
             ("  text\r\x1b[41m\x1b[2X", "text\r\x1b[41m\x1b[2@"),
             ("\x1b[41m\x1b[80X", "text\r\x1b[41m\x1b[99@"),
+            // They show no underline, and aren't inverse.
+            (
+                "\x1b[41m  \x1b[mtext\r\x1b[4;7;41m",
+                "text\r\x1b[4;7;41m\x1b[2@",
+            ),
             // So is a wide character that this splits, at the cursor or at the
             // end of the line.
             ("\x1b[41m\x1b[3X\x1b[4Ga\x1b[2G", "中\x1b[41ma\x1b[2G\x1b[@"),
@@ -3298,7 +3303,7 @@ mod tests {
         ] {
             an_attach_between(before, after);
         }
-        // xterm repeats no accent, and nothing else that has no width.
+        // An accent isn't repeated, and nothing else that has no width.
         for text in ["e\u{301}", "\u{2764}\u{fe0f}"] {
             for mode in ["", "\x1b[4h"] {
                 let text = format!("{text}{mode}");

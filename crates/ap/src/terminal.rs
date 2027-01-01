@@ -401,15 +401,20 @@ impl State {
         let columns = self.columns();
         let screen = self.model.screen();
         let (row, column) = screen.cursor_position();
+        let attributes = screen.attributes_formatted();
         let count = count.min(columns - column);
+        // xterm shows no underline there, and nothing inverse.
+        self.pending.push_str("\x1b[24;27m");
         for right in [column, columns - count] {
             let cell = screen.cell(row, right);
             if cell.is_some_and(vt100::Cell::is_wide_continuation) {
                 push(&mut self.pending, format_args!("\x1b[{right}G\x1b[2X"));
             }
         }
-        let inserted = format_args!("\x1b[{}G\x1b[{count}@\x1b[{count}X", column + 1);
-        push(&mut self.pending, inserted);
+        push(
+            &mut self.pending,
+            format_args!("\x1b[{}G\x1b[{count}@\x1b[{count}X{attributes}", column + 1),
+        );
     }
 
     /// Moves the cursor to a row, from 1, which origin mode counts from the top
@@ -481,8 +486,8 @@ impl State {
         }
     }
 
-    /// Draws a character so many times more. As in xterm, that is nothing for
-    /// one that only combines with another.
+    /// Draws a character so many times more, which is nothing for one that only
+    /// combines with another.
     fn repeat(&mut self, character: char, count: u16) {
         let width = width(&character.to_string());
         if width == 0 {

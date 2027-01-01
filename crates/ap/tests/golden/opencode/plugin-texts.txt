@@ -73,10 +73,12 @@ description: Helps.
 Run /usr/local/lib/ap/plugins/tools/scripts/x.sh for /home/agent/.local/share/ap/plugins/tools/log, not $CLAUDE_PLUGIN_ROOT or ${PLUGIN_ROOT}.
 Found: `/usr/local/lib/ap/plugins/tools/scripts/x.sh --all`, [notes](/usr/local/lib/ap/plugins/tools/notes.txt#top), "/usr/local/lib/ap/plugins/tools/scripts/", /usr/local/lib/ap/plugins/tools/skills/other/SKILL.md, /usr/local/lib/ap/plugins/tools/linked/x.sh, /usr/local/lib/ap/plugins/tools/scripts/*.sh, and _/usr/local/lib/ap/plugins/tools/notes.txt_.
 Kept: ../../missing.sh, ../../../tools/notes.txt, `cd ../..`, scripts/x.sh, $DIR/../../notes.txt, ${DIR}../../notes.txt, and /srv/../../notes.txt.
+Its own: /usr/local/lib/ap/plugins/tools/skills/lint/more.md and /usr/local/lib/ap/plugins/tools/skills/lint/../../scripts/x.sh, not $CLAUDE_SKILL_DIR.
 === /home/agent/.config/opencode/skills/tools/lint/more.md
 Run ${CLAUDE_PLUGIN_ROOT}/scripts/x.sh for ${CLAUDE_PLUGIN_DATA}/log, not $CLAUDE_PLUGIN_ROOT or ${PLUGIN_ROOT}.
 Found: `../../scripts/x.sh --all`, [notes](../../notes.txt#top), "../../scripts/", ../other/SKILL.md, ../../linked/x.sh, ../../scripts/*.sh, and _../../notes.txt_.
 Kept: ../../missing.sh, ../../../tools/notes.txt, `cd ../..`, scripts/x.sh, $DIR/../../notes.txt, ${DIR}../../notes.txt, and /srv/../../notes.txt.
+Its own: ${CLAUDE_SKILL_DIR}/more.md and ${CLAUDE_SKILL_DIR}/../../scripts/x.sh, not $CLAUDE_SKILL_DIR.
 === /home/agent/.config/opencode/skills/tools/other/SKILL.md
 ---
 name: other
@@ -105,10 +107,12 @@ description: Helps.
 Run ${CLAUDE_PLUGIN_ROOT}/scripts/x.sh for ${CLAUDE_PLUGIN_DATA}/log, not $CLAUDE_PLUGIN_ROOT or ${PLUGIN_ROOT}.
 Found: `../../scripts/x.sh --all`, [notes](../../notes.txt#top), "../../scripts/", ../other/SKILL.md, ../../linked/x.sh, ../../scripts/*.sh, and _../../notes.txt_.
 Kept: ../../missing.sh, ../../../tools/notes.txt, `cd ../..`, scripts/x.sh, $DIR/../../notes.txt, ${DIR}../../notes.txt, and /srv/../../notes.txt.
+Its own: ${CLAUDE_SKILL_DIR}/more.md and ${CLAUDE_SKILL_DIR}/../../scripts/x.sh, not $CLAUDE_SKILL_DIR.
 === /usr/local/lib/ap/plugins/tools/skills/lint/more.md
 Run ${CLAUDE_PLUGIN_ROOT}/scripts/x.sh for ${CLAUDE_PLUGIN_DATA}/log, not $CLAUDE_PLUGIN_ROOT or ${PLUGIN_ROOT}.
 Found: `../../scripts/x.sh --all`, [notes](../../notes.txt#top), "../../scripts/", ../other/SKILL.md, ../../linked/x.sh, ../../scripts/*.sh, and _../../notes.txt_.
 Kept: ../../missing.sh, ../../../tools/notes.txt, `cd ../..`, scripts/x.sh, $DIR/../../notes.txt, ${DIR}../../notes.txt, and /srv/../../notes.txt.
+Its own: ${CLAUDE_SKILL_DIR}/more.md and ${CLAUDE_SKILL_DIR}/../../scripts/x.sh, not $CLAUDE_SKILL_DIR.
 === /usr/local/lib/ap/plugins/tools/skills/other/SKILL.md
 ---
 name: other

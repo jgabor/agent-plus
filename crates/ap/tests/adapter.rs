@@ -2353,6 +2353,7 @@ fn the_opencode_adapter_puts_each_component_where_opencode_reads_it() {
 }
 
 // spec(PLUGIN under OpenCode): Under OpenCode, `ap` writes the plugin's directory in the guest in place of `${CLAUDE_PLUGIN_ROOT}`, and its data directory in place of `${CLAUDE_PLUGIN_DATA}`, in a plugin's commands, its subagents, and each skill's `SKILL.md`, because OpenCode gives the model each of them as written, and sets no such variable for a command's shell.
+// spec(PLUGIN under OpenCode): In each `SKILL.md`, it writes the path of the skill's folder in the plugin's directory in place of `${CLAUDE_SKILL_DIR}`, so a path from there, such as `${CLAUDE_SKILL_DIR}/../../scripts/x.sh`, finds the plugin's own files.
 // spec(PLUGIN under OpenCode): Every other variable stays as written there, such as `${PLUGIN_ROOT}`, or `$CLAUDE_PLUGIN_ROOT` with no braces, and so does every variable in a skill's other files.
 // spec(PLUGIN under OpenCode): Under OpenCode, a symlink in a plugin's skill whose target leaves the skill's folder but not the plugin, such as `scripts -> ../../scripts`, leads to the same place in the plugin's directory in the guest, because OpenCode reads a copy of the folder.
 // spec(PLUGIN under OpenCode): For the same reason, in the skill's `SKILL.md`, a path that starts with `../` and names a file or a folder of the plugin, or goes through a symlink in it, becomes its path in the guest.
@@ -2373,7 +2374,9 @@ fn a_plugin_s_texts_name_its_own_files_by_path_under_opencode() {
                  \"../../scripts/\", ../other/SKILL.md, ../../linked/x.sh, \
                  ../../scripts/*.sh, and _../../notes.txt_.\n\
                  Kept: ../../missing.sh, ../../../tools/notes.txt, `cd ../..`, scripts/x.sh, \
-                 $DIR/../../notes.txt, ${DIR}../../notes.txt, and /srv/../../notes.txt.\n";
+                 $DIR/../../notes.txt, ${DIR}../../notes.txt, and /srv/../../notes.txt.\n\
+                 Its own: ${CLAUDE_SKILL_DIR}/more.md and \
+                 ${CLAUDE_SKILL_DIR}/../../scripts/x.sh, not $CLAUDE_SKILL_DIR.\n";
     let about = format!("{{\"content\": {}}}", json::string(variables));
     let manifest = format!(
         "{{\"name\": \"tools\", \"commands\": {{\"about\": {about}, \

@@ -5485,9 +5485,13 @@ ends then, with status 1.
   `${CLAUDE_PLUGIN_ROOT}`, and its data directory in place of
   `${CLAUDE_PLUGIN_DATA}`, in a plugin's commands, its subagents, and each
   skill's `SKILL.md`, because OpenCode gives the model each of them as written,
-  and sets no such variable for a command's shell. Every other variable stays
-  as written there, such as `${PLUGIN_ROOT}`, or `$CLAUDE_PLUGIN_ROOT` with no
-  braces, and so does every variable in a skill's other files.
+  and sets no such variable for a command's shell. In each `SKILL.md`, it writes
+  the path of the skill's folder in the plugin's directory in place of
+  `${CLAUDE_SKILL_DIR}`, so a path from there, such as
+  `${CLAUDE_SKILL_DIR}/../../scripts/x.sh`, finds the plugin's own files. Every
+  other variable stays as written there, such as `${PLUGIN_ROOT}`, or
+  `$CLAUDE_PLUGIN_ROOT` with no braces, and so does every variable in a skill's
+  other files.
 - Under OpenCode, a symlink in a plugin's skill whose target leaves the skill's
   folder but not the plugin, such as `scripts -> ../../scripts`, leads to the
   same place in the plugin's directory in the guest, because OpenCode reads a
@@ -5536,6 +5540,10 @@ ends then, with status 1.
 - Under `AGENT opencode`, a skill named `venv` produces a build warning that
   names it, because OpenCode never looks in a folder with that name, and is
   still installed. `ap build --strict` makes that an error.
+- Under `AGENT opencode`, `${CLAUDE_SKILL_DIR}` in the `SKILL.md` of a skill
+  from `SKILL` becomes the path of the skill's folder in the guest,
+  `/home/agent/.config/opencode/skills/<skill>`, because OpenCode gives the
+  model the text as written, and stays as written in the skill's other files.
 
 #### MCP under OpenCode
 

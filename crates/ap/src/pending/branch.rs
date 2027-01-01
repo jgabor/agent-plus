@@ -994,17 +994,19 @@ impl Share<'_> {
 /// Fails if `object` is a tree that holds a name that vfat can open as
 /// `.git`, and your repository is on vfat. `git fsck` knows only the names
 /// that NTFS and HFS+ take for it. A name that you have too is refused,
-/// because a checkout can make it anew.
+/// because a checkout can make it anew. `git fsck` hasn't checked the names
+/// yet, so none of them is taken for a path.
 fn no_vfat_git(host: &Host, object: &Object) -> Result<(), git::Error> {
     if object.kind != Kind::Tree || !host.on_vfat(b"") {
         return Ok(());
     }
     for entry in object.entries()? {
-        if is_dot_git(host.made_as(&entry.name)) {
+        if vfat_name(&entry.name) == Some(".git") {
             let mut name = Vec::new();
             quote(&mut name, b"", &entry.name);
             return Err(git::Error::Corrupt(format!(
-                "the branch would hold {}, which vfat can open as `.git`",
+                "the branch's tree {} holds {}, which vfat can open as `.git`",
+                object.id(),
                 String::from_utf8_lossy(&name)
             )));
         }

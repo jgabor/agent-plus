@@ -5312,31 +5312,52 @@ fn a_second_name_of_your_git_lands_as_committed() {
 
 /// From #4265: a tree holds a name that vfat can open as `.git`, in the agent's
 /// `HEAD`, in a commit before it, or only in the last commit, because the
-/// agent wrote in a directory of yours that has the name.
-// spec(SHARE): When the share's root is on vfat, `ap apply` refuses the branch import if a directory in any commit it would import holds a name that could open as `.git`, even one that you have too, says why, and everything stays pending.
+/// agent wrote in a directory of yours that has the name. The history that it
+/// started from can hold one too, in `old`, and that stops nothing.
+// spec(SHARE): When the share's root is on vfat, `ap apply` refuses the branch import if a directory in any commit it would import holds a name that could open as `.git` as a new one, even one that you have too, says why, and everything stays pending.
+// spec(SHARE): That doesn't count a directory that your repository already has as a git object.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_branch_with_a_name_that_vfat_could_open_as_git_s_stays_pending() {
     // 0xDD is a dotted capital `I` in `iso8859-9`, and an `i` in lowercase.
     let name = b".g\xddt";
     let config = b".g\xddt/config";
-    for (case, vfat) in ["head", "before", "yours"]
+    let old = |share: &Path| {
+        let id = |rev| repo::run(share, &["rev-parse", rev]);
+        let (start, readme) = (id("HEAD"), id("HEAD:README"));
+        repo::commit_named(share, name);
+        let named = id("HEAD^{tree}");
+        repo::run(share, &["update-ref", "HEAD", &start]);
+        let root = format!("100644 blob {readme}\tREADME\n040000 tree {named}\told\n");
+        let root = repo::run_with(share, &["mktree"], root.as_bytes());
+        repo::commit_tree(share, &root, "old");
+    };
+    for (case, vfat) in ["head", "before", "yours", "old"]
         .into_iter()
         .flat_map(|case| [(case, true), (case, false)])
     {
-        let repository = Repository::new(&format!("vfat-branch-{case}-{vfat}"), true, &[]);
+        let setup = Setup {
+            before: (case == "old").then_some(&old),
+            ..Setup::default()
+        };
+        let repository = Repository::with(&format!("vfat-branch-{case}-{vfat}"), true, setup);
         let (share, guest) = (repository.share(), &repository.guest);
-        if case == "yours" {
-            fs::create_dir(share.join(OsStr::from_bytes(name))).unwrap();
-        } else {
-            let start = repo::run(guest, &["rev-parse", "HEAD^{tree}"]);
-            repo::commit(guest, "config", "[core]\n", "config");
-            repo::commit_named(guest, name);
-            if case == "before" {
-                repo::commit_tree(guest, &start, "without it");
+        let tree = || repo::run(guest, &["rev-parse", "HEAD^{tree}"]);
+        let mut named = None;
+        match case {
+            "old" => _ = repository.commit("README", "hello, world\n"),
+            "yours" => fs::create_dir(share.join(OsStr::from_bytes(name))).unwrap(),
+            _ => {
+                let start = tree();
+                repo::commit(guest, "config", "[core]\n", "config");
+                repo::commit_named(guest, name);
+                named = Some(tree());
+                if case == "before" {
+                    repo::commit_tree(guest, &start, "without it");
+                }
             }
         }
-        if case != "before" {
+        if matches!(case, "head" | "yours") {
             write(&repository.pending, config, 0o644, b"[core]\n");
         }
         repository.land();
@@ -5353,16 +5374,21 @@ fn a_branch_with_a_name_that_vfat_could_open_as_git_s_stays_pending() {
 
         match imported {
             Err(error) => {
-                assert!(vfat, "{case}: {error}");
-                let why = r#"the branch would hold ".g\335t", which vfat can open as `.git`"#;
-                let why = format!("{why}, so everything stays pending");
-                assert_eq!(error.to_string(), why, "{case}");
+                let error = error.to_string();
+                assert!(vfat && case != "old", "{case}: {error}");
+                let why = (error.strip_prefix("the branch's tree "))
+                    .and_then(|why| why.split_once(' '))
+                    .filter(|(tree, _)| named.as_ref().is_none_or(|named| tree == named));
+                let holds = r#"holds ".g\335t", which vfat can open as `.git`"#;
+                let holds = format!("{holds}, so everything stays pending");
+                let why = why.map(|(_, why)| why);
+                assert_eq!(why, Some(&*holds), "{case}: {error}");
                 assert_eq!(repository.objects_and_refs(), before, "{case}");
                 let pending = repository.scratch.runs().has_pending(&repository.run);
                 assert!(pending.unwrap(), "{case}");
             }
             Ok(applied) => {
-                assert!(!vfat, "{case}: the branch landed");
+                assert!(!vfat || case == "old", "{case}: the branch landed");
                 assert_eq!(applied[0].text, b"", "{case}");
                 assert!(repository.has_branch(), "{case}");
             }

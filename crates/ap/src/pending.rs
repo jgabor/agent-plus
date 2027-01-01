@@ -402,11 +402,16 @@ struct Bare {
 impl Bare {
     fn new(root: &Path, host: &Host, records: &Records) -> Bare {
         let mut made: BTreeMap<_, BTreeSet<_>> = BTreeMap::new();
+        let mut last: &[u8] = b"";
         for (path, entry) in &records.entries {
             if let Entry::Deleted = entry {
                 continue;
             }
-            for made_here in parents(path).chain([path.as_slice()]) {
+            // The paths are in order, so most are beside the last one, whose
+            // directories are in `made` already.
+            let new = parents(path).filter(|dir| !beneath(last, dir));
+            last = path;
+            for made_here in new.chain([path.as_slice()]) {
                 if let Some(entry) = bare_entry(host.made_as(made_here)) {
                     let dir = fold_dir(split(made_here).0);
                     made.entry(dir).or_default().insert(entry);

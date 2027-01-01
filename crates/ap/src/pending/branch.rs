@@ -1019,29 +1019,43 @@ fn no_vfat_git(host: &Host, object: &Object) -> Result<(), git::Error> {
 /// Fails if one of `roots`, the root trees of the commits in the quarantine
 /// `held`, holds a second name of your `.git`, such as `GIT~2` on vfat. One
 /// that isn't in `held` is yours already, maybe as a directory deeper in a
-/// commit of yours. One tree's names are mostly the next one's too, so only
-/// those that the last one didn't hold are looked up. That takes each for a
-/// path, so it comes after `git fsck`, which checks them.
+/// commit of yours. `git fsck` has checked the names, and one too long for any
+/// path, or that your filesystem takes for no name at all, opens nothing.
 fn no_second_git(
     host: &Host,
     roots: &BTreeSet<Id>,
     held: &Repository,
     agent: &Agent,
 ) -> Result<(), git::Error> {
-    let mut looked_up = HashSet::new();
+    // The trees share most of their names, so each is looked up once, unless
+    // there are too many to hold.
+    let (mut looked_up, mut bytes) = (HashSet::new(), 0);
     for id in roots {
-        let root = match held.object(id)? {
-            Some(root) => root,
-            None => agent.object(id)?,
+        let entries = match held.object(id)? {
+            Some(root) => root.entries()?,
+            None => agent.object(id)?.entries()?,
         };
-        let entries = root.entries()?;
-        for entry in &entries {
-            if !looked_up.contains(&entry.name) && host.opens_git(&entry.name)? {
+        for entry in entries {
+            if entry.name.len() >= PATH_MAX || looked_up.contains(&entry.name) {
+                continue;
+            }
+            let opens = match host.opens_git(&entry.name) {
+                Err(error) if matches!(error.raw_os_error(), Some(libc::EINVAL | libc::EILSEQ)) => {
+                    false
+                }
+                opens => opens?,
+            };
+            if opens {
                 let why = "which is a second name of your `.git`";
                 return Err(holds_git(id, &entry.name, why));
             }
+            if looked_up.len() >= MAX_PATHS || bytes >= MAX_READ {
+                looked_up.clear();
+                bytes = 0;
+            }
+            bytes += entry.name.len();
+            looked_up.insert(entry.name);
         }
-        looked_up = entries.into_iter().map(|entry| entry.name).collect();
     }
     Ok(())
 }

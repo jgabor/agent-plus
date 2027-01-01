@@ -90,8 +90,12 @@ impl Scratch {
 /// nothing has it open.
 fn read_more(master: &mut File, screen: &mut String) -> bool {
     let mut buffer = [0; 4096];
-    // Linux reports the other end closing as an error.
-    let count = master.read(&mut buffer).unwrap_or(0);
+    // Linux reports the other end closing as an error, and a read that began
+    // before the last output can return it first. A second read returns the
+    // rest.
+    let count = (master.read(&mut buffer))
+        .or_else(|_| master.read(&mut buffer))
+        .unwrap_or(0);
     screen.push_str(&String::from_utf8_lossy(&buffer[..count]));
     count != 0
 }

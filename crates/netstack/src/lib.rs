@@ -191,10 +191,7 @@ impl Stack {
             Seen::Drop => return,
             Seen::Other => {}
             // A SYN sent again is no new flow.
-            Seen::Flow(Flow::Tcp {
-                source,
-                destination,
-            }) if self.holds(source, destination) => {}
+            Seen::Flow(flow) if self.is_opening(&flow) => {}
             Seen::Flow(flow) if self.held.iter().any(|(held, _)| *held == flow) => return,
             // The guest sends a SYN again, and a datagram is best effort.
             Seen::Flow(flow) if self.full(&flow) => return,
@@ -422,6 +419,24 @@ impl Stack {
     /// next [`Stack::poll`] has sent what it queued.
     pub fn forget(&mut self, id: ConnectionId) {
         self.forgotten.push((id.0, None));
+    }
+
+    /// Whether the stack took a connection for `flow`, and the guest has
+    /// neither finished opening it nor reset it. One that the guest finished
+    /// opening comes from [`Stack::accept`] instead.
+    pub fn is_opening(&self, flow: &Flow) -> bool {
+        let Flow::Tcp {
+            source,
+            destination,
+        } = *flow
+        else {
+            return false;
+        };
+        self.opening.iter().any(|&handle| {
+            let socket = self.sockets.get::<tcp::Socket>(handle);
+            socket.local_endpoint().map(SocketAddr::from) == Some(destination)
+                && socket.remote_endpoint().map(SocketAddr::from) == Some(source)
+        })
     }
 
     /// Resets and frees a connection that the stack took for `flow` but
@@ -667,16 +682,6 @@ impl Stack {
                 self.udp.len() >= UDP_PORTS && !self.udp.contains_key(&destination.port())
             }
         }
-    }
-
-    /// Whether a connection the stack is still opening is the one from
-    /// `source` to `destination`.
-    fn holds(&self, source: SocketAddr, destination: SocketAddr) -> bool {
-        self.opening.iter().any(|&handle| {
-            let socket = self.sockets.get::<tcp::Socket>(handle);
-            socket.local_endpoint().map(SocketAddr::from) == Some(destination)
-                && socket.remote_endpoint().map(SocketAddr::from) == Some(source)
-        })
     }
 
     /// Opens a socket that takes the next SYN to `destination`. The stack

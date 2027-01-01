@@ -11,6 +11,9 @@
 //! layer into the home, as an opaque directory, which shows nothing of any
 //! layer. The store's [`Repositories`] says which layer that was.
 //!
+//! Overlayfs makes a new directory of the agent's opaque too, which would
+//! hide a new repository beneath it. [`Opening`] makes it show that alone.
+//!
 //! Like `ap diff`, this runs no git, follows no symlink of the agent's, and
 //! bounds what it reads. It reads at most [`MAX_OBJECT`] of the agent's
 //! files in a copy, but for the objects, and for a file as long as the
@@ -24,7 +27,7 @@ use std::time::SystemTime;
 use git::{IndexEntry, Repository};
 use guest::agent::HOME;
 use guest::share::{MADE, UPPER};
-use store::{Layers, Repositories};
+use store::{Agents, Layers, Repositories};
 
 use super::branch::{MAX_OBJECT, MAX_OBJECTS, Quarantine, below, read_within};
 use super::*;
@@ -32,6 +35,10 @@ use crate::paths;
 
 /// The attribute that makes an upper directory hide the lower ones.
 const OPAQUE: &[u8] = b"trusted.overlay.opaque";
+/// The attribute of an upper directory that was copied up. Overlayfs looks for
+/// whiteouts in one that has it, even once no lower directory is there, and
+/// lists them as files in any other. An empty value names no directory.
+const ORIGIN: &[u8] = b"trusted.overlay.origin";
 /// How long the home's [`MADE`] may be. Each run starts it again, with a few
 /// paths for each share.
 const MAX_MADE: usize = 4 << 20;
@@ -108,6 +115,9 @@ pub fn settle(root: &Path, agent: &str, mut shown: BTreeMap<String, String>) -> 
         copy.settle()?;
         step()?;
     }
+    if shown.keys().any(|path| !kept.shown.contains_key(path)) {
+        open_above(root, agent, &home, &made, [&kept.shown, &shown])?;
+    }
     forget_made(&home, &made)?;
     step()?;
     let last = std::mem::replace(&mut kept.shown, shown);
@@ -116,6 +126,221 @@ pub fn settle(root: &Path, agent: &str, mut shown: BTreeMap<String, String>) -> 
         .retain(|digest| !kept.shown.values().any(|shown| shown == digest));
     kept.write(&state)?;
     step()
+}
+
+/// Makes each repository that is in `shown`, and not in `last`, show beneath
+/// the agent's directories that hide it, as [`Opening`] does.
+fn open_above(
+    root: &Path,
+    agent: &str,
+    home: &Path,
+    made: &BTreeSet<Vec<u8>>,
+    [last, shown]: [&BTreeMap<String, String>; 2],
+) -> io::Result<()> {
+    let (mut records, lost) = read_home(home)?;
+    drop_made(&mut records, home, made);
+    let repositories: BTreeSet<_> = shown.keys().map(|path| in_upper(path.as_bytes())).collect();
+    let (mut new, mut tops) = (BTreeSet::new(), BTreeSet::new());
+    for path in shown.keys().filter(|path| !last.contains_key(*path)) {
+        let path = in_upper(path.as_bytes());
+        if let Some(top) = hidden_by(&records, &path, &repositories) {
+            tops.insert(top.to_vec());
+            new.insert(path);
+        }
+    }
+    if tops.is_empty() {
+        return Ok(());
+    }
+    let image = Image::open(root, agent)?;
+    for top in tops {
+        let mut opening = Opening {
+            records: &records,
+            lost: &lost,
+            image: &image,
+            new: &new,
+            stale: Vec::new(),
+            made: Vec::new(),
+            attributes: Vec::new(),
+        };
+        opening.open(&top, 0)?;
+        opening.write(home, &top)?;
+    }
+    Ok(())
+}
+
+/// The topmost directory of the agent's that hides the image at `path`, where
+/// a new repository is, if nothing else is in the repository's way: no file
+/// of the agent's there or above it, and no repository above it, which is one
+/// of `repositories` or a directory with a `.git`.
+fn hidden_by<'p>(
+    records: &Records,
+    path: &'p [u8],
+    repositories: &BTreeSet<Vec<u8>>,
+) -> Option<&'p [u8]> {
+    let entry = |path: &[u8]| records.entries.get(path);
+    let mut top = None;
+    for dir in parents(path) {
+        match entry(dir) {
+            Some(Entry::Dir { opaque, .. }) => {
+                top = top.or(opaque.then_some(dir));
+                let git = entry(&[dir, b"/.git"].concat());
+                let is_repository =
+                    repositories.contains(dir) || !matches!(git, None | Some(Entry::Deleted));
+                if top.is_some() && is_repository {
+                    return None;
+                }
+            }
+            None => {}
+            // Here, it is what the guest made, as `drop_made` says.
+            Some(Entry::Deleted) if top.is_some() => {}
+            Some(_) => return None,
+        }
+    }
+    let gives_way = match entry(path) {
+        None | Some(Entry::Deleted) => true,
+        Some(Entry::Dir { .. }) => (records.entries.range(below(path)))
+            .all(|(_, entry)| matches!(entry, Entry::Dir { .. } | Entry::Deleted)),
+        Some(_) => false,
+    };
+    top.filter(|_| gives_way)
+}
+
+/// The layers of an agent's image, the top one first.
+struct Image(Vec<File>);
+
+impl Image {
+    fn open(root: &Path, agent: &str) -> io::Result<Image> {
+        let agent = (Agents::new(root).get(agent)?).ok_or(io::ErrorKind::NotFound)?;
+        let layers = Layers::new(root);
+        let images = agent.layers.iter().rev();
+        let images = images.map(|layer| layers.open(&layer.digest));
+        Ok(Image(images.collect::<io::Result<_>>()?))
+    }
+
+    /// The names in the image's directory at `dir`, a path in the home's
+    /// records, each with its mode if it is a directory, and 0 if not.
+    fn names(&self, dir: &[u8]) -> io::Result<BTreeMap<Vec<u8>, u32>> {
+        let dir = [HOME.as_bytes(), &dir[UPPER.len()..]].concat();
+        let mut names = BTreeMap::new();
+        for mut image in &self.0 {
+            erofs::walk(&mut image, &dir, &mut |name, entry| {
+                if name.is_empty() {
+                    return Ok(true);
+                }
+                let mode = match entry {
+                    erofs::Entry::Dir { mode } => u32::from(mode),
+                    _ => 0,
+                };
+                names.entry(name.to_vec()).or_insert(mode);
+                Ok(false)
+            })?;
+        }
+        Ok(names)
+    }
+}
+
+/// What makes an opaque directory of the agent's show the new repositories
+/// beneath it, and nothing else of the image that it didn't show before: it
+/// isn't opaque anymore, and a whiteout hides each other name that the image
+/// has in it.
+struct Opening<'a> {
+    records: &'a Records,
+    /// What the tree lost, which the records still name.
+    lost: &'a BTreeSet<Vec<u8>>,
+    image: &'a Image,
+    /// Where each new repository is that is to show.
+    new: &'a BTreeSet<Vec<u8>>,
+    /// What is in the way, and nothing of the agent's.
+    stale: Vec<Vec<u8>>,
+    /// Each directory and whiteout that the home gets, in order.
+    made: Vec<(Vec<u8>, Entry)>,
+    /// The records of the attributes that change.
+    attributes: Vec<Vec<u8>>,
+}
+
+impl Opening<'_> {
+    /// Adds what the directory `dir` needs, which has the mode `mode` in the
+    /// image. Where the home has none, it gets one only to hide something.
+    fn open(&mut self, dir: &[u8], mode: u32) -> io::Result<()> {
+        let records = self.records;
+        let new = self.new;
+        let leads = |path: &[u8]| new.range(below(path)).next().is_some();
+        // Overlayfs would have made each opaque in a directory that shows
+        // the image.
+        for (path, entry) in records.entries.range(below(dir)) {
+            let plain = matches!(entry, Entry::Dir { opaque: false, .. });
+            if plain && split(path).0 == dir && !new.contains(path) && !leads(path) {
+                self.attributes.push(xattr(path, OPAQUE, Some(b"y")));
+            }
+        }
+        let first = self.made.len();
+        let mut hides = false;
+        for (name, mode) in self.image.names(dir)? {
+            let mut path = dir.to_vec();
+            join(&mut path, &name);
+            let entry = records.entries.get(&path);
+            let is_new = new.contains(&path);
+            let is_agents = !is_new && !matches!(entry, None | Some(Entry::Deleted));
+            if !is_agents && (entry.is_some() || self.lost.contains(&path)) {
+                self.stale.push(path.clone());
+            }
+            if is_new {
+                continue;
+            }
+            if leads(&path) {
+                self.open(&path, mode)?;
+            } else if !is_agents {
+                let kind = "CHAR".to_owned();
+                self.made.push((path, Entry::Special { kind }));
+                hides = true;
+            }
+        }
+        match records.entries.get(dir) {
+            Some(Entry::Dir { opaque, .. }) => {
+                if *opaque {
+                    self.attributes.push(xattr(dir, OPAQUE, None));
+                }
+            }
+            _ if self.made.len() > first => {
+                let opaque = false;
+                let entry = Entry::Dir { mode, opaque };
+                self.made.insert(first, (dir.to_vec(), entry));
+            }
+            _ => {}
+        }
+        if hides {
+            self.attributes.push(xattr(dir, ORIGIN, Some(b"")));
+        }
+        Ok(())
+    }
+
+    /// Writes it to `home`, where all of it is beneath `top`, or is `top`. One
+    /// group of records shows it all, so a kill leaves `top` as it was, but
+    /// for what was stale, or done.
+    fn write(&self, home: &Path, top: &[u8]) -> io::Result<()> {
+        if !self.stale.is_empty() {
+            let lines = self.stale.iter().map(|path| line(path, &Entry::Deleted));
+            records::add(home, top, &lines.collect::<Vec<_>>())?;
+            step()?;
+        }
+        // One can be there that no record names, as in `Copy::take`.
+        let made = self.made.iter().map(|(path, _)| path);
+        for path in self.stale.iter().chain(made) {
+            remove(home, path)?;
+        }
+        for (path, entry) in &self.made {
+            let to = home.join("tree").join(bytes_path(path));
+            match entry {
+                Entry::Dir { .. } => fs::DirBuilder::new().mode(0o700).create(to)?,
+                _ => drop(new_file(&to)?),
+            }
+            step()?;
+        }
+        let made = self.made.iter().map(|(path, entry)| line(path, entry));
+        let lines: Vec<_> = made.chain(self.attributes.iter().cloned()).collect();
+        records::add(home, top, &lines)?;
+        step()
+    }
 }
 
 /// Where the home's records and tree have `path`, a guest path in the home.
@@ -312,6 +537,26 @@ fn line(path: &[u8], entry: &Entry) -> Vec<u8> {
     let mut line = Vec::new();
     entry_record(&mut line, path, entry);
     line
+}
+
+/// The record that gives `path` the attribute `name` with `value`, or takes
+/// it away, with its newline.
+fn xattr(path: &[u8], name: &[u8], value: Option<&[u8]>) -> Vec<u8> {
+    let mut line = b"XATTR".to_vec();
+    records::quote(&mut line, path);
+    records::quote(&mut line, name);
+    match value {
+        Some(value) => records::quote(&mut line, value),
+        None => line.extend(b" none"),
+    }
+    line.push(b'\n');
+    line
+}
+
+/// Makes the file at `to`, in a home's tree.
+fn new_file(to: &Path) -> io::Result<File> {
+    let mut options = File::options();
+    options.write(true).create_new(true).mode(0o600).open(to)
 }
 
 /// The layer that a repository was last shown from.
@@ -694,12 +939,7 @@ impl Copy<'_> {
     /// yet, and then one group of records shows them all, so that a kill
     /// before it leaves the layer's, and one after it the home's.
     fn keep(&self, seen: &BTreeMap<&[u8], Seen>) -> io::Result<()> {
-        let mut opaque = b"XATTR".to_vec();
-        for word in [&self.path, OPAQUE, b"y"] {
-            records::quote(&mut opaque, word);
-        }
-        opaque.push(b'\n');
-        let mut lines = vec![opaque];
+        let mut lines = vec![xattr(&self.path, OPAQUE, Some(b"y"))];
         if let Some(layer) = &self.layer {
             erofs::walk(&mut &layer.image, &layer.path, &mut |path, entry| {
                 match seen.get(path) {
@@ -739,10 +979,6 @@ impl Copy<'_> {
         if !(dir && there) {
             remove(self.home, &self.at(path))?;
         }
-        let file = || {
-            let mut options = File::options();
-            options.write(true).create_new(true).mode(0o600).open(&to)
-        };
         Ok(match entry {
             erofs::Entry::Dir { mode } => {
                 if !there {
@@ -758,7 +994,7 @@ impl Copy<'_> {
                 size,
                 content,
             } => {
-                let mut file = file()?;
+                let mut file = new_file(&to)?;
                 if io::copy(content, &mut file)? != u64::from(size) {
                     return Err(io::ErrorKind::UnexpectedEof.into());
                 }
@@ -769,7 +1005,7 @@ impl Copy<'_> {
                 }
             }
             erofs::Entry::Symlink { target } => {
-                file()?;
+                new_file(&to)?;
                 Entry::Symlink { target }
             }
         })

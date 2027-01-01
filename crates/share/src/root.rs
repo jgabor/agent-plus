@@ -457,16 +457,19 @@ impl VfatName {
             && let [Ok(long), Ok(short), Ok(name)] = names.map(|name| str::from_utf8(name))
         {
             let folded = |name: &str| fold_undotted(name.replace(VFAT_I, "i").as_bytes());
-            return folded(long) == folded(name) || vfat_shortens(short, name);
-        }
-        // In another character set, a byte outside ASCII can be any letter, so
-        // each is a NUL here, which no name has.
-        let letter = |&byte: &u8| {
-            if byte.is_ascii() {
-                char::from(byte)
-            } else {
-                '\0'
+            let opens = folded(long) == folded(name) || vfat_shortens(short, name);
+            // In another character set, two names outside ASCII that differ
+            // here can be one, but most mounts read UTF-8.
+            if opens || long.is_ascii() || !name.is_ascii() {
+                return opens;
             }
+        }
+        // In another character set, each byte outside ASCII is a letter, or a
+        // part of one.
+        let letter = |&byte: &u8| match byte {
+            ..0x80 => char::from(byte),
+            _ if self.utf8 && !VFAT_I_BYTES.contains(&byte) => VFAT_BYTE,
+            _ => VFAT_I_BYTE,
         };
         let [long, short, name] = names.map(|name| name.iter().map(letter).collect::<String>());
         let [whole, other] = [&long, &name].map(|name| name.trim_end_matches('.'));
@@ -479,6 +482,17 @@ impl VfatName {
 /// lowercase is `i`.
 #[cfg(target_os = "linux")]
 const VFAT_I: [char; 2] = ['\u{130}', '\u{131}'];
+
+/// The bytes that one of these starts with in a character set of the kernel's.
+#[cfg(target_os = "linux")]
+const VFAT_I_BYTES: [u8; 7] = [0x8d, 0x98, 0xa9, 0xb9, 0xd5, 0xdd, 0xfd];
+
+/// A byte outside ASCII, in a name that is read byte by byte: one that can be
+/// an `i`, and one that can't. No name on vfat has these characters.
+#[cfg(target_os = "linux")]
+const VFAT_I_BYTE: char = '\0';
+#[cfg(target_os = "linux")]
+const VFAT_BYTE: char = '\x01';
 
 /// Whether vfat can cut `long` to the short name `short`, as the kernel's
 /// `vfat_create_shortname` does. Unless vfat is mounted with `nonumtail`, or
@@ -506,14 +520,14 @@ fn vfat_shortens(long: &str, short: &str) -> bool {
         && (vfat_cuts(base, short, 8) || short.rsplit_once('~').is_some_and(tailed))
 }
 
-/// Whether `short` is what fits of `long` in `room` bytes of a short name. A
-/// letter outside ASCII takes one byte or two in a code page, and is a `_` if
-/// the code page lacks it, or one for each of its bytes in a character set that
-/// isn't UTF-8. A NUL is a byte in such a set. It can have another case, or be
-/// an `i`, as 0xDD is in `iso8859-9`. With the byte after it, it can be one
-/// letter, such as the `i` that 0xA9 0xA5 is in `cp949`, and that byte can be
-/// in ASCII. The kernel takes no letter for another one in ASCII, except in its
-/// Mac character sets, which tell no two letters apart.
+/// Whether `short` is what fits of `long` in `room` bytes of a short name, or
+/// is the whole of it, if `room` is `usize::MAX`. In a short name, a letter
+/// outside ASCII takes one byte or two in a code page, and is a `_` if the code
+/// page lacks it, or one for each of its bytes in a character set that isn't
+/// UTF-8. In a name that is read byte by byte, a byte outside ASCII can have
+/// another case. It can also be one letter with the byte after it, which can be
+/// in ASCII. The kernel takes no letter but an `i` for one in ASCII, except in
+/// its Mac character sets, which tell no two letters apart.
 #[cfg(target_os = "linux")]
 fn vfat_cuts(long: &str, short: &str, room: usize) -> bool {
     let short: Vec<char> = short.chars().collect();
@@ -523,8 +537,11 @@ fn vfat_cuts(long: &str, short: &str, room: usize) -> bool {
         let c = if VFAT_I.contains(&c) { 'i' } else { c };
         c.to_lowercase()
     };
-    let same = |from, to| match from {
-        '\0' => matches!(to, '\0' | 'i' | 'I' | '_'),
+    let is_byte = |c| matches!(c, VFAT_BYTE | VFAT_I_BYTE);
+    let same = |from, to| match to {
+        '_' if is_byte(from) => room < usize::MAX,
+        'i' | 'I' if from == VFAT_I_BYTE => true,
+        _ if is_byte(from) => is_byte(to),
         _ => lower(from).eq(lower(to)),
     };
     // Where in `short` the letters so far can end.
@@ -532,7 +549,7 @@ fn vfat_cuts(long: &str, short: &str, room: usize) -> bool {
     let mut last = None;
     for from in long.chars() {
         // The 8 bytes of a whole base take half of a letter that doesn't fit.
-        let wide = room != 8 && (from == '\0' || !from.is_ascii());
+        let wide = room != 8 && (is_byte(from) || !from.is_ascii());
         if ends.contains(&short.len()) && width + if wide { 2 } else { 1 } > room {
             break;
         }
@@ -544,16 +561,19 @@ fn vfat_cuts(long: &str, short: &str, room: usize) -> bool {
             }
             let lacks = short[end..].iter().take(bytes).take_while(|&&to| to == '_');
             next.extend((1..=lacks.count()).map(|count| end + count));
-            let trails = from == '\0' || from >= '@' && short[..end].ends_with(&['_']);
-            if last == Some('\0') && trails {
+            let trails = is_byte(from) || from >= '@' && short[..end].ends_with(&['_']);
+            if last.is_some_and(is_byte) && trails {
                 next.insert(end);
             }
+        }
+        if next.is_empty() {
+            return false;
         }
         ends = next;
         last = Some(from);
     }
-    // How many bytes a NUL takes there isn't known.
-    let least = short.iter().filter(|&&c| c != '\0').count();
+    // How many bytes of a short name these take isn't known.
+    let least = short.iter().filter(|&&c| !is_byte(c)).count();
     least <= room && ends.contains(&short.len())
 }
 
@@ -866,6 +886,19 @@ mod tests {
             (b"api\x81Akeys", "api_keys", true),
             (b"api\x81Akeys", "api_ke~1", true),
             (b"confi\x80g", "config", false),
+            // Such a letter can end in UTF-8 that is another one, or start in
+            // it, and one of its bytes can be a dotless `i`.
+            ("\u{5bc6}xinit\u{5bc6}x.py".as_bytes(), "__init__.py", true),
+            ("api\u{5bc6}xkeys".as_bytes(), "api__k~1", true),
+            ("secret.in\u{540}".as_bytes(), "secret.ini", true),
+            ("my_ap\u{540}".as_bytes(), "my_api~1", true),
+            ("ap\u{740}key".as_bytes(), "api_key", true),
+            ("a\u{5bc6}\u{2a65}b".as_bytes(), "a__ib~1", true),
+            (
+                "my\u{e9}long\u{e9}key\u{e9}name".as_bytes(),
+                "my_long_key_name",
+                false,
+            ),
         ] {
             let read = VfatName::new(new);
             assert_eq!(read.opens(name.as_bytes()), opens, "{new:?} as {name:?}");

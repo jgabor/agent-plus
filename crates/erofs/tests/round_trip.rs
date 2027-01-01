@@ -650,6 +650,29 @@ fn the_checksum_seed_is_the_magic_and_a_zero_checksum() {
     assert_eq!(crc32c(!0, &head), 0x5045_B54A);
 }
 
+#[test]
+fn a_path_is_made_below_a_directory_and_never_below_a_file() {
+    let node = |data: &[u8]| Node::File(file(0o644, data.to_vec()));
+    let mut root = Dir::empty();
+    assert!(root.put("/a//b/one", node(b"old")).unwrap().is_none());
+    let old = root.put("a/b/one/", node(b"new")).unwrap();
+    assert!(matches!(old, Some(Node::File(File { size: 3, .. }))));
+    root.make("/a/c//d/").unwrap();
+    root.make("").unwrap().mode = 0o700;
+    for path in ["a/b/one", "a/b/one/two"] {
+        let error = root.make(path).err().unwrap();
+        assert_eq!(error.kind(), io::ErrorKind::AlreadyExists, "{path}");
+    }
+    assert!(root.put("a/b/one/two", node(b"two")).is_err());
+
+    let mut image = Vec::new();
+    erofs::write(root, &mut image).unwrap();
+    let b = dir(0o755, [("one", text(0o644, "new"))]);
+    let c = dir(0o755, [("d", dir(0o755, []))]);
+    let a = dir(0o755, [("b", b), ("c", c)]);
+    assert_eq!(Reader::read(&image), dir(0o700, [("a", a)]));
+}
+
 fn root_with(name: &[u8], node: Node) -> Dir {
     Dir {
         mode: 0o755,

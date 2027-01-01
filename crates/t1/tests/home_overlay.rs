@@ -165,7 +165,7 @@ impl Boots for Scratch {
         let argv = ["/home-probe", "/bin/sh", "-c", script];
         let guest = Guest {
             kernel: (&kernel).into(),
-            init: Box::new(init.clone()),
+            init: Box::new(init),
             files: &[],
             layers,
             request: Some(ToGuest::Run {

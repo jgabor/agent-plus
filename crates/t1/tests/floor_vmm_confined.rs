@@ -190,7 +190,7 @@ fn confined_owner_process() {
     let mut log = File::create(log).unwrap();
     let guest = Guest {
         kernel: (&kernel).into(),
-        init: Box::new(init.clone()),
+        init: Box::new(init),
         files: &[],
         layers: Vec::new(),
         request: None,

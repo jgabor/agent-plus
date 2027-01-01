@@ -67,7 +67,7 @@ fn boot(
     let input = Input::new([-1, -1]);
     let guest = Guest {
         kernel: (&image).into(),
-        init: Box::new(init.clone()),
+        init: Box::new(init),
         files: &entries,
         layers: Vec::new(),
         request: Some(ToGuest::Start(Start {

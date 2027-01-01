@@ -173,24 +173,8 @@ mod tests {
     /// An image that holds each of `entries` beneath `/home/agent`: a
     /// symlink to its target, or a file, with the directories above it.
     fn image(entries: &[(&str, Option<&str>)]) -> io::Result<io::Cursor<Vec<u8>>> {
-        let dir = || erofs::Dir {
-            mode: 0o755,
-            entries: BTreeMap::new(),
-        };
-        let mut root = dir();
+        let mut root = erofs::Dir::empty();
         for (path, target) in entries {
-            let path = format!("home/agent/{path}");
-            let (above, name) = path.rsplit_once('/').unwrap();
-            let mut into = &mut root;
-            for name in above.split('/') {
-                let next = (into.entries)
-                    .entry(name.into())
-                    .or_insert_with(|| erofs::Node::Dir(dir()));
-                let erofs::Node::Dir(next) = next else {
-                    panic!("{path} is beneath a file");
-                };
-                into = next;
-            }
             let node = match target {
                 Some(target) => erofs::Node::Symlink(erofs::Symlink {
                     mode: 0o777,
@@ -202,7 +186,7 @@ mod tests {
                     content: Box::new(io::empty()),
                 }),
             };
-            into.entries.insert(name.into(), node);
+            root.put(&format!("home/agent/{path}"), node).unwrap();
         }
         let mut image = Vec::new();
         erofs::write(root, &mut image).unwrap();

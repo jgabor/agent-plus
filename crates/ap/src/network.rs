@@ -80,6 +80,9 @@ use std::time::{Duration, SystemTime};
 use agentfile::{Destination, Error, Instruction, Network, Sign};
 use guest::net;
 use netstack::{Config, Pool, Resolver, Stack};
+#[cfg(target_os = "macos")]
+use vmm::net::set_option;
+use vmm::net::set_timeout;
 
 use blocked::Reporter;
 
@@ -528,33 +531,6 @@ fn set_timeouts(link: BorrowedFd) -> io::Result<()> {
     set_timeout(link, libc::SO_SNDTIMEO, SEND_WAIT)
 }
 
-fn set_timeout(socket: BorrowedFd, option: c_int, wait: Duration) -> io::Result<()> {
-    let timeout = libc::timeval {
-        tv_sec: wait.as_secs() as _,
-        tv_usec: wait.subsec_micros() as _,
-    };
-    set_option(socket, option, &timeout)
-}
-
-/// Sets the socket-level option `option` of `socket` to `value`.
-fn set_option<T>(socket: BorrowedFd, option: c_int, value: &T) -> io::Result<()> {
-    // SAFETY: `value` is a `T`, which outlives the call, and the kernel
-    // reads no more than its size.
-    let set = unsafe {
-        libc::setsockopt(
-            socket.as_raw_fd(),
-            libc::SOL_SOCKET,
-            option,
-            (&raw const *value).cast(),
-            size_of::<T>() as libc::socklen_t,
-        )
-    };
-    match set {
-        0 => Ok(()),
-        _ => Err(io::Error::last_os_error()),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::net::Ipv4Addr;
@@ -695,7 +671,9 @@ mod tests {
         assert!(
             matches!(
                 error.kind(),
-                io::ErrorKind::BrokenPipe | io::ErrorKind::ConnectionReset
+                io::ErrorKind::BrokenPipe
+                    | io::ErrorKind::ConnectionReset
+                    | io::ErrorKind::NotConnected
             ),
             "{error}"
         );

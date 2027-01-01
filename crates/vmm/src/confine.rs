@@ -612,7 +612,7 @@ fn supported() -> io::Result<()> {
         true => Ok(()),
         false => Err(io::Error::new(
             io::ErrorKind::Unsupported,
-            "ap can't confine a process on this host yet, only on Linux x86_64",
+            "ap can't confine this process on this host yet, only on Linux x86_64",
         )),
     }
 }

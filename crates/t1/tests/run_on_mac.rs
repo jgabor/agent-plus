@@ -10,18 +10,24 @@
 use std::cell::RefCell;
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::fd::{AsFd, AsRawFd};
 use std::os::unix::process::CommandExt;
-use std::process::{Command, Output, Stdio};
-use std::ptr;
+use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
 use t1::report::{shown, string};
-use t1::scratch::{Run, Scratch};
+use t1::scratch::{Run, Scratch, printed};
 use t1::started::{Started, started_as, stopped, wait_until};
 use t1::{guest_binary, os, running};
+
+#[path = "../../ap/tests/common/modes.rs"]
+mod modes;
+#[path = "../../ap/tests/common/terminal.rs"]
+mod terminal;
+
+use modes::modes;
 
 /// How long each `ap` that [`Scratch::ap`] runs may take.
 const TIMEOUT: Duration = Duration::from_secs(120);
@@ -79,14 +85,6 @@ fn ps(scratch: &Scratch, options: &[&str]) -> Vec<Vec<String>> {
     rows.lines().skip(1).map(columns).collect()
 }
 
-/// Fails unless a command succeeded, and printed `stdout` and no error.
-#[track_caller]
-fn printed(output: &Output, stdout: &str) {
-    assert_eq!(output.status.code(), Some(0), "{output:?}");
-    assert_eq!(String::from_utf8_lossy(&output.stdout), stdout);
-    assert_eq!(String::from_utf8_lossy(&output.stderr), "");
-}
-
 /// The exit status of `process`, once it has one.
 #[track_caller]
 fn status(process: &mut Started) -> Option<i32> {
@@ -103,6 +101,13 @@ fn status(process: &mut Started) -> Option<i32> {
 fn ended(processes: &[u32]) {
     let all = || !processes.iter().any(|pid| running(*pid));
     wait_until(all, "a process outlived its run");
+}
+
+/// Another program in the job of `run`, as `less` is in `ap run ... | less`.
+fn beside(run: &Run) -> Started {
+    let mut other = Command::new("sleep");
+    other.arg("300").process_group(run.process.0.id() as i32);
+    Started(other.spawn().unwrap())
 }
 
 /// Suspends the whole job of `run`, as Ctrl-Z does, and returns once `ap
@@ -165,10 +170,7 @@ fn ap_stop_resumes_a_suspended_ap_run_and_nothing_else_in_its_job() {
     let scratch = scratch("suspended", "ENV FAKE_HARNESS_SLEEP 300\n");
     let mut run = start(&scratch);
     let others = others(&run);
-    // Another part of the job, as `less` is in `ap run ... | less`.
-    let mut other = Command::new("sleep");
-    other.arg("300").process_group(run.process.0.id() as i32);
-    let other = Started(other.spawn().unwrap());
+    let other = beside(&run);
 
     // The cleanup process is a job of its own, and no stop reaches it.
     suspend(&run, &[others[0], others[1], other.0.id()]);
@@ -185,14 +187,18 @@ fn killing_ap_run_ends_its_run_suspended_or_not() {
     for suspended in [false, true] {
         let mut run = start(&scratch);
         let others = others(&run);
+        // It keeps the job from being orphaned, or macOS would resume it all.
+        let other = beside(&run);
         let socket = scratch.runtime.join(format!("ap/{}.sock", run.name));
         assert!(socket.exists(), "{socket:?}");
         if suspended {
-            suspend(&run, &others[..2]);
+            suspend(&run, &[others[0], others[1], other.0.id()]);
         }
         run.process.0.kill().unwrap();
         assert_eq!(status(&mut run.process), None);
         ended(&others);
+        assert!(running(other.0.id()));
+        assert_eq!(stopped(other.0.id()), suspended);
         assert!(!socket.exists(), "{socket:?} outlived the run");
         assert!(ps(&scratch, &[]).is_empty(), "suspended: {suspended}");
     }
@@ -212,6 +218,11 @@ fn a_run_that_would_connect_out_says_so_or_does_not_start() {
     let open = scratch.ap(&["run", "--network=+example.com", "agent", "-p", "hi"]);
     assert_eq!(open.status.code(), Some(125), "{open:?}");
     assert_eq!(open.stdout, b"", "{open:?}");
+    let says = "can't confine this process on this host yet";
+    assert!(
+        String::from_utf8_lossy(&open.stderr).contains(says),
+        "{open:?}"
+    );
 }
 
 /// `ap` in a terminal of its own, which this test uses as you would.
@@ -224,33 +235,16 @@ struct Terminal {
 
 impl Terminal {
     fn start(scratch: &Scratch, args: &[&str]) -> Terminal {
-        let (mut controller, mut terminal) = (-1, -1);
-        let mut size = libc::winsize {
+        let (controller, terminal) = terminal::terminal();
+        let size = libc::winsize {
             ws_row: 24,
             ws_col: 80,
             ws_xpixel: 0,
             ws_ypixel: 0,
         };
-        // SAFETY: the call writes a descriptor to each of the first two, and
-        // reads `size`.
-        let opened = unsafe {
-            libc::openpty(
-                &mut controller,
-                &mut terminal,
-                ptr::null_mut(),
-                ptr::null_mut(),
-                &mut size,
-            )
-        };
-        assert_eq!(opened, 0, "{}", io::Error::last_os_error());
-        // SAFETY: both descriptors are new, and nothing else owns them.
-        let [controller, terminal] =
-            [controller, terminal].map(|fd| unsafe { OwnedFd::from_raw_fd(fd) });
-        for end in [&controller, &terminal] {
-            // SAFETY: `fcntl` with `F_SETFD` takes no pointer.
-            let set = unsafe { libc::fcntl(end.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC) };
-            assert_eq!(set, 0, "{}", io::Error::last_os_error());
-        }
+        // SAFETY: the call reads `size`, which outlives it.
+        let set = unsafe { libc::ioctl(controller.as_raw_fd(), libc::TIOCSWINSZ, &size) };
+        assert_eq!(set, 0, "{}", io::Error::last_os_error());
         let mut command = ap(scratch, args);
         command
             .stdin(terminal.try_clone().unwrap())
@@ -266,7 +260,6 @@ impl Terminal {
             })
         };
         let ap = Started(command.spawn().unwrap());
-        let controller = File::from(controller);
         let screen = Arc::new(Mutex::new(Vec::new()));
         let (mut reading, showing) = (controller.try_clone().unwrap(), Arc::clone(&screen));
         thread::spawn(move || {
@@ -295,12 +288,7 @@ impl Terminal {
     /// Whether the terminal is in raw mode, as `ap` puts it while every key
     /// goes to the run. Only the controller's side tells once `ap` exits.
     fn raw(&self) -> bool {
-        // SAFETY: all zeroes is a valid `termios`.
-        let mut modes: libc::termios = unsafe { std::mem::zeroed() };
-        // SAFETY: the call writes `modes`, which outlives it.
-        let read = unsafe { libc::tcgetattr(self.controller.as_raw_fd(), &mut modes) };
-        assert_eq!(read, 0, "{}", io::Error::last_os_error());
-        modes.c_lflag & libc::ICANON == 0
+        modes(self.controller.as_fd()) & libc::ICANON == 0
     }
 
     fn type_line(&mut self, line: &str) {

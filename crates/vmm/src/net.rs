@@ -21,6 +21,7 @@ use std::time::Duration;
 
 use crate::memory::GuestMemory;
 use crate::sys::{self, SO_RCVTIMEO, SO_SNDTIMEO};
+pub use crate::sys::{set_option, set_timeout};
 use crate::virtio::{Chain, Transport};
 
 const DEVICE_ID: u32 = 1;
@@ -69,8 +70,8 @@ impl Net {
     /// A device whose frames go to `socket`. Call it before the process is
     /// confined, because it sets how long the socket's calls wait.
     pub fn new(socket: OwnedFd, mac: [u8; 6]) -> io::Result<Self> {
-        sys::set_timeout(socket.as_fd(), SO_RCVTIMEO, RECEIVE_WAIT)?;
-        sys::set_timeout(socket.as_fd(), SO_SNDTIMEO, SEND_WAIT)?;
+        set_timeout(socket.as_fd(), SO_RCVTIMEO, RECEIVE_WAIT)?;
+        set_timeout(socket.as_fd(), SO_SNDTIMEO, SEND_WAIT)?;
         Ok(Self {
             transport: Transport::new(DEVICE_ID, MAC_FEATURE, mac.to_vec(), QUEUES, QUEUE_SIZE),
             link: Arc::new(Link {

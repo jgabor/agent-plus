@@ -131,18 +131,22 @@ fn assert_only_unix_sockets(pid: u32) {
 }
 
 /// Fails unless `pid` holds sockets, and only Unix ones, as `lsof`, a
-/// program of macOS's own, lists them.
+/// program of macOS's own, lists them. It names the kind of each descriptor,
+/// so this names the kinds that aren't sockets.
 #[cfg(target_os = "macos")]
 fn assert_only_unix_sockets(pid: u32) {
-    let lists = |kind: &str| {
-        let output = Command::new("/usr/sbin/lsof")
-            .args(["-nP", "-a", "-p", &pid.to_string(), kind])
-            .output()
-            .unwrap();
-        String::from_utf8(output.stdout).unwrap()
-    };
-    assert!(!lists("-U").is_empty(), "{pid} holds no Unix socket");
-    assert_eq!(lists("-i"), "", "{pid} holds an internet socket");
+    let output = Command::new("/usr/sbin/lsof")
+        .args(["-nP", "-a", "-d", "0-999999", "-p", &pid.to_string(), "-Ft"])
+        .output()
+        .unwrap();
+    let listed = String::from_utf8(output.stdout).unwrap();
+    let kinds: Vec<&str> = listed.lines().filter_map(|l| l.strip_prefix('t')).collect();
+    assert!(kinds.contains(&"unix"), "{pid} holds no Unix socket");
+    let known = ["unix", "REG", "DIR", "CHR", "PIPE", "KQUEUE"];
+    let other: Vec<_> = (kinds.iter())
+        .filter(|kind| !known.contains(kind))
+        .collect();
+    assert!(other.is_empty(), "{pid} holds another kind: {other:?}");
 }
 
 /// Every socket that `pid` holds, by the inode `/proc` names it by.

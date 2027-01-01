@@ -1005,6 +1005,7 @@ fn run_agent(
         .spawn()
         .map_err(fail("can't start the run process"))?;
     runs::pauses_with(process.id());
+    runs::tell_cleanup(&held);
     // The command holds this process's copy of the run process's end of the
     // socket, which must close so that the run's end reads as an end.
     drop(command);

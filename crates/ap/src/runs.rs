@@ -2276,10 +2276,15 @@ fn resume_paused() {
     // Held while it signals, so none of them is reaped meanwhile.
     let paused = PAUSED_WITH.lock().unwrap_or_else(PoisonError::into_inner);
     for pid in paused.iter() {
-        // SAFETY: `kill` takes and returns plain integers. `SIGCONT` does
-        // nothing to a process that runs.
-        unsafe { libc::kill(*pid as libc::pid_t, libc::SIGCONT) };
+        resume(*pid);
     }
+}
+
+/// Resumes the process `pid`, in case it is suspended.
+fn resume(pid: u32) {
+    // SAFETY: `kill` takes and returns plain integers. `SIGCONT` does nothing
+    // to a process that runs.
+    unsafe { libc::kill(pid as libc::pid_t, libc::SIGCONT) };
 }
 
 /// Reads `stream` until its other end hangs up, and calls `resume` first
@@ -2315,6 +2320,14 @@ static PAUSED_WITH: Mutex<Vec<u32>> = Mutex::new(Vec::new());
 pub fn pauses_with(pid: u32) {
     let mut paused = PAUSED_WITH.lock().unwrap_or_else(PoisonError::into_inner);
     paused.push(pid);
+}
+
+/// Tells the run's [`cleanup`] process, which reads `lifeline`, which are the
+/// run's other processes. If this fails, it has gone, and resumes none.
+pub fn tell_cleanup(mut lifeline: &io::PipeWriter) {
+    let paused = PAUSED_WITH.lock().unwrap_or_else(PoisonError::into_inner);
+    let pids: Vec<u8> = paused.iter().flat_map(|pid| pid.to_ne_bytes()).collect();
+    let _ = lifeline.write_all(&pids);
 }
 
 /// Waits for `child`, one of the run's other processes, to exit, and reaps
@@ -2621,12 +2634,15 @@ fn pass_to_exec(input: &Input, id: u32, tag: u8, body: &[u8]) -> Result<(), Erro
 /// write to the pipe, it removes all of them, so a run whose `ap run` was
 /// killed leaves none. It has left the job of `ap run`, so it never lets
 /// through the stops that [`spawn_past_stops`] held back.
+///
+/// The run process ends with its `ap run`, and the others with it. On macOS,
+/// they do so themselves, which they can't while job control suspends them. So
+/// there, this process resumes them once `ap run` has gone.
 pub fn cleanup(args: &[OsString]) -> u8 {
     let [socket, link, directories @ ..] = args else {
         return 2;
     };
-    // What arrives doesn't matter, only that nothing more can.
-    let _ = io::copy(&mut io::stdin(), &mut io::sink());
+    wait_for_end_of_run();
     let gone = |removed: io::Result<()>| match removed {
         Err(error) => error.kind() == io::ErrorKind::NotFound,
         Ok(()) => true,
@@ -2640,6 +2656,43 @@ pub fn cleanup(args: &[OsString]) -> u8 {
     match all {
         true => 0,
         false => 1,
+    }
+}
+
+/// Waits until nothing can write to the lifeline, standard input. What
+/// arrives doesn't matter, only that nothing more can.
+#[cfg(target_os = "linux")]
+fn wait_for_end_of_run() {
+    let _ = io::copy(&mut io::stdin(), &mut io::sink());
+}
+
+/// Waits until nothing can write to the lifeline, standard input. It brings
+/// the ids that [`tell_cleanup`] sends, and once this process's parent, `ap
+/// run`, has gone, this resumes each.
+#[cfg(target_os = "macos")]
+fn wait_for_end_of_run() {
+    // Whether `ap run` has gone, and the ids that came before then.
+    let run = Arc::new(Mutex::new((false, Vec::new())));
+    let watched = Arc::clone(&run);
+    // SAFETY: `getppid` takes nothing, and returns a plain integer.
+    let parent = unsafe { libc::getppid() } as u32;
+    thread::spawn(move || {
+        // An orphan's parent is launchd, which never exits.
+        if parent != 1 {
+            let _ = wait_for_exit(parent, None);
+        }
+        let mut run = watched.lock().unwrap_or_else(PoisonError::into_inner);
+        run.0 = true;
+        run.1.drain(..).for_each(resume);
+    });
+    let mut pid = [0; 4];
+    while io::stdin().read_exact(&mut pid).is_ok() {
+        let pid = u32::from_ne_bytes(pid);
+        let mut run = run.lock().unwrap_or_else(PoisonError::into_inner);
+        match run.0 {
+            true => resume(pid),
+            false => run.1.push(pid),
+        }
     }
 }
 

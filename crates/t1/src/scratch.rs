@@ -257,6 +257,19 @@ pub fn opened_once(opened: &Path, lines: usize, within: Duration) -> String {
     }
 }
 
+/// Fails unless `output` is a success that printed `stdout` and nothing on
+/// standard error.
+#[track_caller]
+pub fn printed(output: &Output, stdout: &str) {
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        stdout,
+        "{output:?}"
+    );
+    assert!(output.stderr.is_empty(), "{output:?}");
+}
+
 /// An `ap run` of the fake harness, once its harness has reported.
 pub struct Run {
     /// The `ap run` process.

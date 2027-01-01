@@ -1302,15 +1302,16 @@ fn waited(error: &io::Error) -> bool {
     matches!(
         error.kind(),
         io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut | io::ErrorKind::Interrupted
-    ) || error.raw_os_error() == Some(libc::ENOBUFS)
+    ) || cfg!(target_os = "macos") && error.raw_os_error() == Some(libc::ENOBUFS)
 }
 
 /// Whether the link's other end has closed. On macOS, only the first call
-/// after that gets a reset, and a write after it has no address to go to.
+/// after that gets a reset, a write after it has no address to go to, and one
+/// that meets the close isn't connected.
 fn hung_up(error: &io::Error) -> bool {
     matches!(
         error.kind(),
-        io::ErrorKind::BrokenPipe | io::ErrorKind::ConnectionReset
+        io::ErrorKind::BrokenPipe | io::ErrorKind::ConnectionReset | io::ErrorKind::NotConnected
     ) || error.raw_os_error() == Some(libc::EDESTADDRREQ)
 }
 

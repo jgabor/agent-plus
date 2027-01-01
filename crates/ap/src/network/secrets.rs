@@ -279,7 +279,10 @@ fn send(socket: BorrowedFd, message: &[u8]) -> io::Result<()> {
         };
         // Linux waits in the call. macOS says that there is no room instead,
         // until there is, or the other end closes.
-        if sent != -1 || io::Error::last_os_error().raw_os_error() != Some(libc::ENOBUFS) {
+        let full = cfg!(target_os = "macos")
+            && sent == -1
+            && io::Error::last_os_error().raw_os_error() == Some(libc::ENOBUFS);
+        if !full {
             break sent;
         }
         #[expect(

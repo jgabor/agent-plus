@@ -27,7 +27,7 @@ use guest::protocol::Size;
 use t1::client::runs_of;
 use t1::remote::Remote;
 use t1::report::{array, seen, sessions, shown, string};
-use t1::scratch::{Run, Scratch, opened_once};
+use t1::scratch::{Run, Scratch, opened_once, printed};
 use t1::started::{Started, Stop, descendants, stopped, wait_until};
 use t1::{guest_binary, os, reserve, running, server, sha256, started, upstream};
 
@@ -4016,18 +4016,6 @@ fn a_run_that_can_t_set_up_your_terminal_records_its_exit_status() {
     };
     wait_until(|| statuses() != ["running"], "the run process didn't end");
     assert_eq!(statuses(), ["exited 125"]);
-}
-
-/// Fails unless `output` is a success that printed `stdout` and nothing on
-/// standard error.
-fn printed(output: &Output, stdout: &str) {
-    assert_eq!(output.status.code(), Some(0), "{output:?}");
-    assert_eq!(
-        String::from_utf8_lossy(&output.stdout),
-        stdout,
-        "{output:?}"
-    );
-    assert!(output.stderr.is_empty(), "{output:?}");
 }
 
 /// Runs `ap exec` in the run `name` with a terminal of this size on both

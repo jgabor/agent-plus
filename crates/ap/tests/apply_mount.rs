@@ -223,7 +223,7 @@ fn nothing_is_applied_in_a_share_at_or_beneath_a_second_name_of_your_git() {
 /// you already have as your `docs`, or only the last commit, because the
 /// agent started from a commit of yours that holds it. With no second name,
 /// or in another directory, `git` lands.
-// spec(SHARE): `ap apply` also refuses the branch import if the root directory of a commit it would import holds a second name of your `.git`, such as `git` on vfat mounted with `nonumtail`, says why, and everything stays pending.
+// spec(SHARE): `ap apply` also refuses the branch import if the root directory of a commit it would import holds a second name of your `.git`, such as `GIT~2` on vfat, or `git` when vfat is mounted with `nonumtail`, says why, and everything stays pending.
 #[test]
 fn a_branch_with_a_second_name_of_your_git_at_its_root_stays_pending() {
     const HOOK: &str = "git/hooks/post-checkout";

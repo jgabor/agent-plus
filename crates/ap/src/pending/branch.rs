@@ -1017,11 +1017,11 @@ fn no_vfat_git(host: &Host, object: &Object) -> Result<(), git::Error> {
 }
 
 /// Fails if one of `roots`, the root trees of the commits in the quarantine
-/// `held`, holds a second name of your `.git`, such as `git` on vfat mounted
-/// with `nonumtail`. One that isn't in `held` is yours already, maybe as a
-/// directory deeper in a commit of yours. One tree's names are mostly the next
-/// one's too, so only those that the last one didn't hold are looked up. That
-/// takes each for a path, so it comes after `git fsck`, which checks them.
+/// `held`, holds a second name of your `.git`, such as `GIT~2` on vfat. One
+/// that isn't in `held` is yours already, maybe as a directory deeper in a
+/// commit of yours. One tree's names are mostly the next one's too, so only
+/// those that the last one didn't hold are looked up. That takes each for a
+/// path, so it comes after `git fsck`, which checks them.
 fn no_second_git(
     host: &Host,
     roots: &BTreeSet<Id>,

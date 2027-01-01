@@ -2796,13 +2796,21 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[track_caller]
     fn an_attach_between(before: &str, after: &str) {
+        an_attach_like(before, before, after);
+    }
+
+    /// As [`an_attach_between`], where `avt` isn't like xterm after `before`,
+    /// and is after `xterm`.
+    #[cfg(target_os = "linux")]
+    #[track_caller]
+    fn an_attach_like(xterm: &str, before: &str, after: &str) {
         let terminal = |shown: &str| {
             let mut terminal = avt::Terminal::new(SIZE.columns.into(), SIZE.rows.into()).unwrap();
             terminal.feed(shown);
             terminal
         };
         let drawn = drawn_after(before);
-        let (mut yours, mut attached) = (terminal(before), terminal(&drawn));
+        let (mut yours, mut attached) = (terminal(xterm), terminal(&drawn));
         assert_eq!(attached.dump(), yours.dump(), "{drawn:?}");
         yours.feed(after);
         attached.feed(after);
@@ -2871,9 +2879,9 @@ mod tests {
         // The cursor waits past the last column, and what comes next wraps.
         let full = "x".repeat(80);
         an_attach_between(&format!("\x1b[5;10r\x1b[10;1H\x1b[31m{full}"), "wrapped");
-        // So it does once that row is blank.
+        // So it does where that row is blank by now, once it is restored.
         an_attach_between(
-            &format!("\x1b[5;10r\x1b7\x1b[10;1H{full}\x1b[2K"),
+            &format!("\x1b[5;10r\x1b[10;1H{full}\x1b7\x1b[2K\x1b8"),
             "wrapped",
         );
         // A region that isn't one changes nothing.
@@ -2884,14 +2892,16 @@ mod tests {
         an_attach_between("\x1b[5;10r\x1b[?6h\x1bcnew", "\x1b[24;1H\nmore");
     }
 
-    /// The cursor waits past the last column of a line that was erased, which
-    /// shows no underline there, and isn't inverse.
+    /// The cursor waits past the last column of a line that was erased since
+    /// it was saved, which shows no underline there, and isn't inverse.
     // spec(ap attach): When `ap attach` attaches to an interactive run, its terminal shows the harness's whole screen at once, as `ap run`'s terminal shows it.
     #[cfg(target_os = "linux")]
     #[test]
     fn an_attach_shows_no_underline_in_the_last_column_of_an_erased_line() {
         let full = "x".repeat(80);
-        let drawn = drawn_after(&format!("\x1b[5;10r\x1b[10;1H\x1b[4;7;41m{full}\x1b[2K"));
+        let drawn = drawn_after(&format!(
+            "\x1b[5;10r\x1b[10;1H\x1b[4;7;41m{full}\x1b7\x1b[2K\x1b8"
+        ));
         let mut terminal = vt100::Parser::default();
         terminal.process(drawn.as_bytes());
         let screen = terminal.screen();
@@ -2909,7 +2919,7 @@ mod tests {
     #[test]
     fn an_attach_shows_later_text_in_the_default_colors_after_a_soft_reset() {
         let full = "x".repeat(80);
-        for erased in ["", "\x1b[2K"] {
+        for erased in ["", "\x1b7\x1b[2K\x1b8"] {
             let drawn = drawn_after(&format!("\x1b[31;4;7m{full}{erased}\x1b[!p"));
             let mut terminal = avt::Terminal::new(SIZE.columns.into(), SIZE.rows.into()).unwrap();
             terminal.feed(&drawn);
@@ -3085,13 +3095,6 @@ mod tests {
         ] {
             an_attach_between(&before, &after);
         }
-        // What comes next is done in the last column, and not past it.
-        for next in [
-            "\x08", "\x1b[D", "\x1b[A", "\x1b[B", "\x1bM", "\x1b[K", "\x1b[J", "\x1b[X", "\x1b[P",
-            "\x1b[@",
-        ] {
-            an_attach_between(&format!("\x1b[?7l\x1b[5;1H{long}{next}"), "y");
-        }
         // A wide character has no room in the last column, so xterm draws
         // none, and an emoji stays narrow there.
         let edge = "\x1b[?7l\x1b[1;80H";
@@ -3103,6 +3106,66 @@ mod tests {
         );
         let drawn = drawn_after(&format!("{edge}\u{2764}\u{fe0f}"));
         assert_eq!(drawn, drawn_after(&format!("{edge}\u{2764}")));
+    }
+
+    /// After a full line, the cursor is still in the last column until the next
+    /// character wraps, as in xterm. `avt` keeps the wrap for some of these, so
+    /// it gets the cursor put where xterm has it.
+    // spec(ap attach): When `ap attach` attaches to an interactive run, its terminal shows the harness's whole screen at once, as `ap run`'s terminal shows it.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_attach_moves_and_erases_from_the_last_column_after_a_full_line() {
+        let full = "x".repeat(80);
+        for mode in ["", "\x1b[?7l"] {
+            let line = format!("{mode}\x1b[4;1Habove\x1b[6;1Hbelow\x1b[5;1H{full}");
+            for next in [
+                "\x08", "\x1bM", "\x1b[@", "\x1b[A", "\x1b[B", "\x1b[C", "\x1b[D", "\x1b[J",
+                "\x1b[1J", "\x1b[2J", "\x1b[K", "\x1b[1K", "\x1b[2K", "\x1b[?J", "\x1b[?K",
+                "\x1b[P", "\x1b[X", "\x1b[d",
+            ] {
+                // `avt` doesn't know the erases with a `?`.
+                let xterm = format!("{line}\x1b[80G{}", next.replace('?', ""));
+                an_attach_like(&xterm, &format!("{line}{next}"), "yz");
+            }
+            // These go to the first column, but do nothing outside the scroll
+            // region.
+            for next in ["\x1b[L", "\x1b[2M"] {
+                let xterm = format!("{line}\r{next}");
+                an_attach_like(&xterm, &format!("{line}{next}"), "yz");
+                an_attach_like(&xterm, &format!("{line}\x1b[9G{next}"), "yz");
+                let outside = format!("\x1b[8;9r{line}");
+                an_attach_like(&outside, &format!("{outside}{next}"), "yz");
+            }
+            // Half of a wide character doesn't stay.
+            let wide = format!("{mode}{}中", "x".repeat(78));
+            an_attach_like(
+                &format!("{wide}\x1b[79G\x1b[2X\x1b[80G"),
+                &format!("{wide}\x1b[@"),
+                "yz",
+            );
+            let drawn = "\x1b[4;7m";
+            an_attach_like(
+                &format!("{mode}   a\x1b[2G{drawn}"),
+                &format!("{mode}\x1b[41m中\x1b[ma\x1b[2G{drawn}\x1b[@"),
+                "yz",
+            );
+            // Clearing the alternate screen erases too.
+            an_attach_like(
+                &format!("{line}\x1b[?1049h\x1b[80G"),
+                &format!("{line}\x1b[?1049h"),
+                "y\x1b[?1049lz",
+            );
+            an_attach_like(
+                &format!("{line}\x1b[?1047h\x1b[?1047l\x1b[80G"),
+                &format!("{line}\x1b[?1047h\x1b[?1047l"),
+                "yz",
+            );
+            // The next character still wraps after a tab, or an erase that
+            // xterm doesn't know.
+            for next in ["\t", "\x1b[2I", "\x1b[3J", "\x1b[3K"] {
+                an_attach_like(&line, &format!("{line}{next}"), "yz");
+            }
+        }
     }
 
     // spec(ap attach): Its terminal also takes the tab stops, autowrap, insert mode, mouse encoding, alternate scroll, and color scheme reports that the harness has set.
@@ -3196,10 +3259,10 @@ mod tests {
         // Past the last column.
         let full = "x".repeat(80);
         an_attach_between(&format!("\x1b[4;1H{full}\x1b7\x1b[H"), "\x1b8wrapped");
-        // Drawing the screen can save a cursor that the harness didn't.
-        let drawn = drawn_after(&format!("\x1b[10;1H{full}\x1b[2K"));
-        let last = drawn.rfind("\x1b7").unwrap();
-        assert!(drawn[..last].ends_with("\x1b[1;1H\x1b[m"), "{drawn:?}");
+        // Drawing a cursor that waits where nothing was drawn saves none, and
+        // leaves what is before it.
+        let short = "y".repeat(79);
+        an_attach_between(&format!("\x1b[2H{short}\x1b[H{full}\x1b[S"), "\x1b8home");
     }
 
     #[cfg(target_os = "linux")]

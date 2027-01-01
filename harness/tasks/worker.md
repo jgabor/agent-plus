@@ -82,22 +82,23 @@ search to load any T3 Code tool below that isn't already available.
    `review` and `mode` set to `async`, omitting `timeoutMs` (because `wait`
    mode is capped at 45 seconds). Follow the returned `next` instruction
    without polling `task_status`, sleeping, or calling `t3_background_wait`,
-   and never count a still-running or timed-out review as a failed target. Ask
-   it to confirm that no decision a user could observe is left only in the PR
-   body, and that the PR moves no deciding code out of the files that
-   HARNESS.md's "What waits for the owner" lists, and adds none to the rest of
-   `xtask/src/`. If the PR needs a `Hill: none, <reason>` line, give the
-   reviewer the line, and ask it to confirm that the reason is true, which
-   means that the PR can't raise a count. A line that you add or change after
-   the review needs the same confirmation, even when a Mac's review stands.
+   and never count a still-running or timed-out review as a failed target. A
+   review that T3 Code never starts isn't running, and the check below finds it.
+   Ask the reviewer to confirm that no decision a user could observe is left
+   only in the PR body, and that the PR moves no deciding code out of the files
+   that HARNESS.md's "What waits for the owner" lists, and adds none to the rest
+   of `xtask/src/`. If the PR needs a `Hill: none, <reason>` line, give the
+   reviewer the line, and ask it to confirm that the reason is true, which means
+   that the PR can't raise a count. A line that you add or change after the
+   review needs the same confirmation, even when a Mac's review stands.
 
    Pick the first `target` from the list for your own provider that isn't
    blocked and works, and say in the PR which one ran. On the Linux host,
    `antigravity_jg` uses `to11y` profile `t3-4ffd12`, and `antigravity` uses
    `t3-ac0a3d`. Profile names are host-specific and validated per host: if
-   `to11y` exits 1 because a profile isn't configured on this host, do not
-   treat the target as blocked; try the target directly as below, and never
-   copy profile lists or raw `to11y` errors into the PR. On macOS, Antigravity
+   `to11y` exits 1 because a profile isn't configured on this host, that alone
+   doesn't say that the target is blocked; go on as below, and never copy
+   profile lists or raw `to11y` errors into the PR. On macOS, Antigravity
    profiles share one Keychain account, so separate `--profile` names on a Mac
    read the same account rather than independent quotas (a confirmed block on
    one Antigravity profile applies to the other too).
@@ -182,20 +183,49 @@ search to load any T3 Code tool below that isn't already available.
      whose `scope` is the target's has `"blocked": true` and a
      `depleted_until` that is still in the future.
 
-   Otherwise, including when `to11y` isn't on `PATH`, exits with any other
-   status (such as exit 1 for a profile not configured on this host), or gives
-   any other stale result, ask the target as you would without it, and go on to
-   the next only if `delegate_task` fails or the finished review returns an
-   error (never while a review is still running or timed out). Any other stale
-   result is an old reading whose `blocked` may have ended or changed. If no
-   target is left, because each was blocked or failed, update your status
-   comment and stop, as for a usage limit. Say in the PR which targets you
-   skipped as blocked, and which you couldn't check because a stale result
-   didn't confirm a block, and nothing else from `to11y`'s output. When a stale
-   result didn't confirm a block, never say in the PR that the target was
-   blocked, even when it then fails. No usage figure, plan, reset time, profile
-   list, or raw `to11y` error goes into an issue, a PR, or a status comment,
-   and that holds for a harness's error too.
+   When `to11y` isn't on `PATH`, exits with any other status (such as exit 1
+   for a profile not configured on this host), or gives any other stale result,
+   it can't say whether the target is blocked now. T3 Code may know, from the
+   last thread that failed there:
+
+   1. Call `t3_thread_list` with `statuses` set to `["failed"]`,
+      `includeSubagents` set to `true`, and `limit` set to 20. One call serves
+      every target.
+   2. Of the threads in it whose `providerInstanceId` and `model` are the
+      target's, take the one with the latest `createdAt`, and call
+      `t3_thread_read` on it with `limit` set to 1.
+   3. Skip the target as blocked when that thread's `lastErrorClass` is
+      `usage_limit` and its `usageLimitResetAt` is in the future.
+
+   Ask every other target, including one with no such thread. Go on to the next
+   only if `delegate_task` fails, the finished review returns an error, or T3
+   Code never starts the review. At a limit, T3 Code can hold a review at
+   `starting` until the limit resets, and it gives no error and doesn't wake
+   you. So check each review once, without polling:
+
+   1. Right after `delegate_task`, call `schedule_task` with
+      `bindToCurrentThread` set to `true`, `schedule` set to `{"type": "once",
+      "runAt": "<the UTC time in 5 minutes, as 2026-11-09T14:00:00Z>"}`, and a
+      `prompt` that gives the review's `taskId` and `childThreadId` and says to
+      do the next step of this list. Then follow `next`.
+   2. When that prompt wakes you, call `t3_thread_read` once on the
+      `childThreadId`, with `limit` set to 1. If the run in `recentRuns` has no
+      `startedAt`, call `task_cancel` on the `taskId` and go on to the next
+      target. If it has a `completedAt`, the review ended, so read its result
+      with `task_status` now. Otherwise it is running, so end your turn and wait
+      for it, however long it takes.
+   3. If the review ends before that, call `delete_scheduled_task` on the
+      check's `scheduledTaskId`.
+
+   If no target is left, because each was blocked, failed, or never started,
+   update your status comment and stop, as for a usage limit. Say in the PR
+   which targets you skipped as blocked, which never started, and which you
+   couldn't check because nothing confirmed a block, and nothing else from
+   `to11y` or T3 Code about a limit. When nothing confirmed a block, never say
+   in the PR that the target was blocked, even when it then fails or never
+   starts. No usage figure, plan, reset time, profile list, or raw `to11y` error
+   goes into an issue, a PR, or a status comment, and that holds for a harness's
+   error too.
 
    If T3 Code rejects a target's options, call `orchestrator_capabilities` with
    `search` set to that target's model. Try the same target once more, and keep

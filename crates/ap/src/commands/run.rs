@@ -2566,6 +2566,11 @@ impl<O: Write, E: Write> Asking<O, E> {
         open
     }
 
+    /// What of `bytes`, which [`Self::answer`] took last, goes to the harness.
+    fn passes(&self, bytes: &[u8]) -> Vec<u8> {
+        bytes.to_vec()
+    }
+
     /// Whether a question is open, and what your terminal sent last can be a
     /// key or the start of a reply.
     fn may_have_key(&self) -> bool {
@@ -6593,6 +6598,89 @@ mod tests {
             asking.ask_called(called_question(&run));
             assert!(asking.answer(&pressed[at..]));
             assert_eq!(run.answered().as_deref(), Some("reject_once"), "{at}");
+        }
+    }
+
+    // spec(Run): The first key you type answers it, and reaches nothing else.
+    #[test]
+    fn the_repeat_and_release_of_the_key_that_answers_reach_nothing() {
+        // What you typed before the question, and the answer after it.
+        let answered = |before: &[u8], answer: &[u8]| {
+            let asking = Asking::new(Sent::default(), Sent::default(), None, || (SIZE, 0));
+            let run = Arc::default();
+            assert!(!asking.answer(before));
+            assert_eq!(asking.passes(before), before);
+            asking.ask_called(called_question(&run));
+            assert!(asking.answer(answer));
+            if asking.may_have_key() {
+                asking.answer_no();
+            }
+            assert!(run.answered().is_some(), "{answer:?}");
+            asking
+        };
+        let passes = |asking: &Asking<Sent, Sent>, read: &[u8]| {
+            assert!(!asking.answer(read));
+            asking.passes(read)
+        };
+        // Each press, and what its key sends after it.
+        let keys: [(&[u8], &[u8], &[u8]); 13] = [
+            (b"\x1b[121u", b"\x1b[121;1:2u", b"\x1b[121;1:3u"),
+            (b"\x1b[121;1:1;121u", b"\x1b[121;1:2;121u", b"\x1b[121;1:3u"),
+            // `Y`, with Shift released first.
+            (b"\x1b[121:89;2u", b"\x1b[121:89;2:2u", b"\x1b[121;1:3u"),
+            // `n`, Enter, Esc, an arrow in both forms, and Delete.
+            (b"\x1b[110u", b"\x1b[110;1:2u", b"\x1b[110;1:3u"),
+            (b"\x1b[13u", b"\x1b[13;1:2u", b"\x1b[13;1:3u"),
+            (b"\x1b[27u", b"\x1b[27;1:2u", b"\x1b[27;1:3u"),
+            (b"\x1b[A", b"\x1b[1;1:2A", b"\x1b[1;1:3A"),
+            (b"\x1b[1;1:1A", b"\x1b[1;1:2A", b"\x1b[1;1:3A"),
+            (b"\x1b[3~", b"\x1b[3;1:2~", b"\x1b[3;1:3~"),
+            // Keys that send a character, and only their release as a
+            // sequence, which needn't name that character.
+            (b"y", b"", b"\x1b[121;1:3u"),
+            (b"Y", b"", b"\x1b[121;2:3u"),
+            (b"?", b"", b"\x1b[47;2:3u"),
+            (b"\x1b", b"", b"\x1b[27;1:3u"),
+        ];
+        for (press, repeat, release) in keys {
+            let asking = answered(b"", press);
+            assert_eq!(passes(&asking, repeat), b"", "{press:?}");
+            assert_eq!(passes(&asking, repeat), b"", "{press:?}");
+            assert_eq!(passes(&asking, release), b"", "{press:?}");
+            // The same key, pressed again, goes to the harness.
+            for typed in [press, repeat, release] {
+                assert_eq!(passes(&asking, typed), typed, "{press:?}");
+            }
+
+            // All in one read, among other keys.
+            let asking = answered(b"", press);
+            let read = [b"\x1b[97u", repeat, repeat, b"\x1b[97;1:3u", release].concat();
+            let others: &[u8] = b"\x1b[97u\x1b[97;1:3u";
+            if !repeat.is_empty() {
+                assert_eq!(passes(&asking, &read), others, "{press:?}");
+                assert_eq!(passes(&asking, release), release, "{press:?}");
+            }
+
+            // Released in the read that answers, so what is next isn't its.
+            let asking = answered(b"", &[press, release].concat());
+            assert_eq!(passes(&asking, release), release, "{press:?}");
+        }
+
+        // Keys that you pressed before the question go on, as do their
+        // releases, whether or not the answer's came by then.
+        for answer in [&b"\x1b[121u"[..], b"y"] {
+            let asking = answered(b"\x1b[13u\x1b[1;1:1A", answer);
+            for release in [&b"\x1b[13;1:3u"[..], b"\x1b[1;1:3A"] {
+                assert_eq!(passes(&asking, release), release);
+            }
+            assert_eq!(passes(&asking, b"\x1b[121;1:3u"), b"");
+        }
+
+        // A terminal that reports no releases leaves the next keys alone.
+        for answer in [&b"y"[..], b"?", b"\x1b[27;1;121~"] {
+            let asking = answered(b"", answer);
+            let typed = b"yes\r\x1b[A\x1b[121u\x1b[121;1:3u";
+            assert_eq!(passes(&asking, typed), typed, "{answer:?}");
         }
     }
 

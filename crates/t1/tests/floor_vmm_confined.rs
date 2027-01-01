@@ -20,8 +20,10 @@ use std::env;
 use std::ffi::c_char;
 use std::ffi::c_int;
 use std::fs::{self, File};
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::net::{TcpListener, TcpStream};
+use std::os::fd::OwnedFd;
+use std::os::unix::net::UnixStream;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
 use std::process::{self, Command, ExitStatus, Stdio};
@@ -295,7 +297,22 @@ fn confined(pid: u32) -> bool {
     .all(|operation| unsafe { sandbox_check(pid as c_int, operation.as_ptr(), 0) } == 1)
 }
 
-/// Runs a real `ap boot`, and looks at how it is confined while it runs.
+/// An output that has no room, and its reader. A program that writes to it
+/// waits until the reader takes what fills it, which is all zeros.
+fn full_output() -> (UnixStream, OwnedFd) {
+    let (reader, mut output) = UnixStream::pair().unwrap();
+    output.set_nonblocking(true).unwrap();
+    for piece in [&[0; 4096][..], &[0]] {
+        while output.write(piece).is_ok() {}
+    }
+    output.set_nonblocking(false).unwrap();
+    (reader, output.into())
+}
+
+/// Runs a real `ap boot`, and looks at how it is confined while it runs. A
+/// process that is exiting can look confined when it isn't, so its output has
+/// no room until a look finds it confined. What it prints after that says that
+/// it was still running then.
 fn check_ap_boot() -> Result<(), String> {
     let home = scratch("ap-boot");
     let store = Store::new(home.join(".local/share/ap"));
@@ -306,34 +323,34 @@ fn check_ap_boot() -> Result<(), String> {
         )
         .unwrap();
 
+    let (mut reader, output) = full_output();
     let mut ap = Command::new(guest_binary::host_ap())
         .args(["boot", "--timeout", "30"])
         .env_clear()
         .env("HOME", &home)
         .stdin(Stdio::null())
-        .stdout(Stdio::null())
+        .stdout(output)
         .stderr(Stdio::null())
         .spawn()
         .unwrap();
-    let mut was_confined = false;
-    let exit = loop {
-        was_confined |= confined(ap.id());
-        if let Some(exit) = ap.try_wait().unwrap() {
-            break exit;
-        }
+    // It gives up on its output at its own timeout, which ends this too.
+    while !confined(ap.id()) && ap.try_wait().unwrap().is_none() {
         #[expect(
             clippy::disallowed_methods,
             reason = "polls for the condition it waits for"
         )]
         std::thread::sleep(Duration::from_millis(1));
-    };
+    }
+    let mut printed = Vec::new();
+    reader.read_to_end(&mut printed).unwrap();
+    let exit = ap.wait().unwrap();
     let _ = fs::remove_dir_all(&home);
-    match (exit.success(), was_confined) {
-        (true, true) => Ok(()),
-        (false, _) => Err(format!("ap boot failed: {exit:?}")),
-        (true, false) => {
-            Err("ap boot ran its guest without confining every thread of its own".to_owned())
-        }
+    printed.retain(|byte| *byte != 0);
+    match exit.success() && !printed.is_empty() {
+        true => Ok(()),
+        false => Err(format!(
+            "ap boot never confined every thread of its own, or failed: {exit:?}"
+        )),
     }
 }
 

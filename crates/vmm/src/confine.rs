@@ -634,7 +634,8 @@ const PROFILE: &std::ffi::CStr = c"(version 1)(deny default)";
 /// Confines every thread of this process, for the rest of its life. Call it
 /// once the VM is set up, because no file can be opened after. macOS's sandbox
 /// doesn't check a read of a descriptor that is already open, so this can't
-/// hold the process to `_readable`, as Linux does.
+/// hold the process to `_readable`, as Linux does. A process that is in a
+/// sandbox already can't enter another, so this fails there.
 #[cfg(target_os = "macos")]
 pub fn confine(_readable: &[RawFd]) -> io::Result<()> {
     let mut error = std::ptr::null_mut();
@@ -648,7 +649,9 @@ pub fn confine(_readable: &[RawFd]) -> io::Result<()> {
             return Err(io::Error::last_os_error());
         }
         let said = std::ffi::CStr::from_ptr(error).to_string_lossy();
-        let said = io::Error::other(format!("macOS's sandbox refused the profile: {said}"));
+        let said = io::Error::other(format!(
+            "macOS's sandbox said: {said}. If ap runs inside another sandbox, run it outside"
+        ));
         sandbox_free_error(error);
         Err(said)
     }

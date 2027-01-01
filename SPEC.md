@@ -6251,6 +6251,9 @@ one, has the `com.apple.security.hypervisor` entitlement. Without it, a command
 that starts a VM fails, and the error names the entitlement, and `codesign` as
 the program that adds it.
 
+On macOS, a command that starts a VM fails inside another sandbox, such as one
+that `sandbox-exec` starts, because `ap` can't confine itself there.
+
 On Linux, a run with a share or persisted state needs Linux 5.19 or newer
 with Landlock on. Without it, the run fails before the harness starts, and the
 error says what it needs.

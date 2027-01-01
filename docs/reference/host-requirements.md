@@ -67,6 +67,11 @@ entitlements of the `ap` on your `PATH`:
 codesign --display --entitlements - "$(command -v ap)"
 ```
 
+`ap` confines the process that runs a VM with macOS's sandbox, and a process
+can enter only one. So a command that starts a VM fails inside another
+sandbox, such as one that `sandbox-exec` starts, or one that a coding agent
+runs its commands in. Run `ap` outside it.
+
 When a Mac sleeps, its runs pause, and they go on when it wakes. `ap` doesn't
 keep a Mac awake. To keep yours from idling to sleep during a long run, start
 the run with macOS's own `caffeinate`:

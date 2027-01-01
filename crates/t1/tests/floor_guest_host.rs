@@ -1217,7 +1217,7 @@ impl Code {
     }
 
     /// Makes `access` at each dword from `start` up to `end`. A write writes
-    /// 0xa5a5a5a5, or what was read last.
+    /// 0xa5a5a5a5.
     /// `mov ecx, start; L: op; add ecx, 4; cmp ecx, end; jne L`
     fn every_dword(&mut self, access: Access, start: u32, end: u32) -> &mut Self {
         self.bytes(&[0xb8, 0xa5, 0xa5, 0xa5, 0xa5, 0xb9]);
@@ -2575,7 +2575,8 @@ fn observe(
 }
 
 /// Waits for the owner. The watchdog in the VMM can only interrupt the vCPU,
-/// so a device stuck in a loop of its own has to be stopped from here.
+/// so a device stuck in a loop of its own has to be stopped from here, with a
+/// signal that isn't [`FORBIDDEN`].
 fn wait_or_kill(mut owner: Child) -> ExitStatus {
     let deadline = Instant::now() + OWNER_LIMIT;
     loop {
@@ -2583,7 +2584,9 @@ fn wait_or_kill(mut owner: Child) -> ExitStatus {
             return status;
         }
         if Instant::now() >= deadline {
-            owner.kill().unwrap();
+            // SAFETY: the call takes no pointers, and the owner is this
+            // process's child, which nothing has waited for.
+            assert_eq!(unsafe { libc::kill(owner.id() as c_int, libc::SIGTERM) }, 0);
             return owner.wait().unwrap();
         }
         #[expect(

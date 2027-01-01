@@ -242,6 +242,24 @@ fn an_ap_without_the_entitlement_says_what_adds_it() {
     }
 }
 
+// spec(Host requirements): On macOS, a command that starts a VM fails inside another sandbox, such as one that `sandbox-exec` starts, because `ap` can't confine itself there.
+#[cfg(target_os = "macos")]
+#[test]
+fn an_ap_inside_another_sandbox_starts_no_vm_and_says_why() {
+    let output = command(Path::new("/usr/bin/sandbox-exec"))
+        .args(["-p", "(version 1)(allow default)"])
+        .arg(env!("CARGO_BIN_EXE_ap"))
+        .args(["boot", "--timeout", "60"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(125), "{output:?}");
+    assert!(output.stdout.is_empty(), "{output:?}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    for part in ["can't confine ap", "inside another sandbox"] {
+        assert!(stderr.contains(part), "{stderr}");
+    }
+}
+
 /// The guest's own `ap api` waits for a client that never comes.
 #[cfg(target_os = "macos")]
 #[test]

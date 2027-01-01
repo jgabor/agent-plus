@@ -9,7 +9,7 @@
 use std::collections::BTreeMap;
 use std::env;
 use std::ffi::OsStr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Mutex, PoisonError};
 
@@ -52,15 +52,9 @@ pub fn host_ap() -> PathBuf {
     }
     once("ap", "the host's ap", || {
         let target_directory = target::directory().join("t1-host");
-        let built = Command::new(env::var_os("CARGO").unwrap_or_else(|| "cargo".into()))
-            .current_dir(target::workspace())
-            .args(["build", "--quiet", "--package", "ap", "--bin", "ap"])
-            .arg("--target-dir")
-            .arg(&target_directory)
-            .env("AP_GUEST", guest)
-            .status()
-            .expect("cargo should run");
-        assert!(built.success(), "cargo couldn't build ap for this host");
+        cargo("ap", "ap", &target_directory, |cargo| {
+            cargo.env("AP_GUEST", guest);
+        });
         let program = target_directory.join("debug/ap");
         // This signs the program, and then starts it.
         let signed = Command::new(target::workspace().join("harness/sign-macos.sh"))
@@ -131,21 +125,28 @@ fn once(package: &str, name: &str, build: impl FnOnce() -> PathBuf) -> PathBuf {
 
 fn cargo_build(package: &str, name: &str, target: &str) -> PathBuf {
     let target_directory = target::directory().join("t1-guest");
-    let status = Command::new(env::var_os("CARGO").unwrap_or_else(|| "cargo".into()))
+    cargo(package, name, &target_directory, |cargo| {
+        cargo.args(["--target", target]);
+    });
+    target_directory.join(target).join("debug").join(name)
+}
+
+/// Builds `name` of `package` in `directory`, with what `set` adds.
+fn cargo(package: &str, name: &str, directory: &Path, set: impl FnOnce(&mut Command)) {
+    let mut cargo = Command::new(env::var_os("CARGO").unwrap_or_else(|| "cargo".into()));
+    cargo
         .current_dir(target::workspace())
         .args(["build", "--quiet", "--package", package, "--bin", name])
-        .args(["--target", target, "--target-dir"])
-        .arg(&target_directory)
-        .status()
-        .expect("cargo should run");
-    assert!(status.success(), "cargo couldn't build {name} for {target}");
-    target_directory.join(target).join("debug").join(name)
+        .arg("--target-dir")
+        .arg(directory);
+    set(&mut cargo);
+    let status = cargo.status().expect("cargo should run");
+    assert!(status.success(), "{cargo:?} couldn't build {name}");
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::Path;
 
     #[test]
     fn a_program_that_the_gate_built_is_found_by_its_whole_name() {

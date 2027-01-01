@@ -4171,6 +4171,33 @@ fn ap_exec_runs_a_command_beside_the_harness_as_the_harness_does() {
     let ended = "until test -s /tmp/ended; do sleep 0.1; done; cat /tmp/ended";
     printed(&exec_within(&scratch, &name, &["sh", "-c", ended]), "141\n");
 
+    // So does one that waits between its writes, at the first of them after
+    // `ap exec` has gone. `ap exec` goes at the second write. `tail` writes
+    // nothing, and ends once nothing can read its output any more.
+    let writes = "echo first; read -r _; echo second; tail -f /dev/null; echo third; exit 3";
+    let script = format!("sh -c '{writes}'; echo $? >/tmp/waited");
+    let mut waiting = Started(
+        scratch
+            .exec_command(&name, &["sh", "-c", &script])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let mut first = String::new();
+    BufReader::new(waiting.0.stdout.take().unwrap())
+        .read_line(&mut first)
+        .unwrap();
+    assert_eq!(first, "first\n");
+    // The input stays open, so its end isn't what ends the command.
+    let mut input = waiting.0.stdin.take().unwrap();
+    input.write_all(b"go on\n").unwrap();
+    let status = wait_within(&mut waiting, ANSWERED_WITHIN);
+    assert_eq!(status.code(), Some(141), "{status:?}");
+    let ended = "until test -s /tmp/waited; do sleep 0.1; done; cat /tmp/waited";
+    printed(&exec_within(&scratch, &name, &["sh", "-c", ended]), "141\n");
+    drop(input);
+
     // The run ends while a command runs.
     let mut sleeper = Started(
         scratch

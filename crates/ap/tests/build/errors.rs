@@ -91,6 +91,18 @@ fn a_text_path_to_no_regular_file_is_an_error() {
     }
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn an_exact_version_that_is_not_supported_is_refused_before_approval() {
+    let scratch = Scratch::new("version-before-approval");
+    let dir = scratch.project("notes", "AGENT codex:0.1.0\nOS minimal\n");
+    refuses_before_approval(
+        &scratch,
+        &dir,
+        "Agentfile:1: Codex 0.1.0 is older than 0.137.0, the oldest version `ap` configures",
+    );
+}
+
 // spec(Build): `ap build` and `ap update` refuse an `Agentfile.lock` that is, or links to, something other than a regular file.
 #[cfg(target_os = "linux")]
 #[test]

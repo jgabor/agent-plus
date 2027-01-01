@@ -702,9 +702,8 @@ pub fn read(
     let mut texts_harness = None;
     let mut texts_version = None;
     if let Ok(settings) = Settings::read(&instructions) {
-        let exact = |v: &str| v.starts_with(|c: char| c.is_ascii_digit());
         texts_harness = Some(settings.agent.harness);
-        texts_version = if exact(&settings.agent.version) {
+        texts_version = if lock::is_exact(&settings.agent.version) {
             Some(settings.agent.version.clone())
         } else {
             lock.harness
@@ -1868,6 +1867,7 @@ impl Lines {
         let settings = take(&mut errors, Settings::read(instructions));
         // This gives the errors of the sources and the files too.
         let guest = take(&mut errors, GuestPath::read(instructions, dir_name));
+        errors.extend(unsupported_version(instructions));
         errors.extend(level_conflict(instructions));
         let (sources, _) = Sources::read_each(instructions);
         let (files, _) = Files::read_each(instructions);
@@ -3388,6 +3388,19 @@ fn settle_sources(
         source.credentials = approving.needs(&source.repository);
     }
     Ok(settled)
+}
+
+/// The error for an `AGENT` whose exact version `ap` doesn't support, on its
+/// line. An error in any other line doesn't hide it. A channel's version is
+/// known only once the lock is settled.
+fn unsupported_version(instructions: &[Instruction]) -> Option<Error> {
+    let first = instructions.iter().find(|it| it.name == "AGENT")?;
+    let agent = Settings::read(std::slice::from_ref(first)).ok()?.agent;
+    if !lock::is_exact(&agent.version) {
+        return None;
+    }
+    let error = ap::adapter::unsupported(agent.harness, &agent.version)?;
+    Some(Error::new(first.line, error))
 }
 
 /// The error for an `EFFORT` that isn't the level that the name in `MODEL`

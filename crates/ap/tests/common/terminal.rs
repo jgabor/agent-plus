@@ -16,6 +16,8 @@ pub fn terminal() -> (File, File) {
         let fd = libc::posix_openpt(libc::O_RDWR | libc::O_NOCTTY);
         assert!(fd >= 0, "posix_openpt failed");
         let master = File::from_raw_fd(fd);
+        // No command inherits it, or closing it wouldn't hang up.
+        assert_eq!(libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC), 0);
         assert_eq!(libc::grantpt(fd), 0, "grantpt failed");
         assert_eq!(libc::unlockpt(fd), 0, "unlockpt failed");
         let name = {

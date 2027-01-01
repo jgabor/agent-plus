@@ -2635,14 +2635,17 @@ fn pass_to_exec(input: &Input, id: u32, tag: u8, body: &[u8]) -> Result<(), Erro
 /// killed leaves none. It has left the job of `ap run`, so it never lets
 /// through the stops that [`spawn_past_stops`] held back.
 ///
-/// The run process ends with its `ap run`, and the others with it. On macOS,
-/// they do so themselves, which they can't while job control suspends them. So
-/// there, this process resumes them once `ap run` has gone.
+/// On macOS, the run process ends itself once its `ap run` has gone, which it
+/// can't do while job control suspends it. So there, this process resumes the
+/// run's other processes then, and exits only after that.
 pub fn cleanup(args: &[OsString]) -> u8 {
     let [socket, link, directories @ ..] = args else {
         return 2;
     };
-    wait_for_end_of_run();
+    #[cfg(target_os = "macos")]
+    let resuming = resume_after_ap_run();
+    // What arrives doesn't matter, only that nothing more can.
+    let _ = io::copy(&mut io::stdin(), &mut io::sink());
     let gone = |removed: io::Result<()>| match removed {
         Err(error) => error.kind() == io::ErrorKind::NotFound,
         Ok(()) => true,
@@ -2653,47 +2656,35 @@ pub fn cleanup(args: &[OsString]) -> u8 {
     for directory in directories {
         all &= gone(::store::remove_tree(directory));
     }
+    #[cfg(target_os = "macos")]
+    if let Ok(resuming) = resuming {
+        let _ = resuming.join();
+    }
     match all {
         true => 0,
         false => 1,
     }
 }
 
-/// Waits until nothing can write to the lifeline, standard input. What
-/// arrives doesn't matter, only that nothing more can.
-#[cfg(target_os = "linux")]
-fn wait_for_end_of_run() {
-    let _ = io::copy(&mut io::stdin(), &mut io::sink());
-}
-
-/// Waits until nothing can write to the lifeline, standard input. It brings
-/// the ids that [`tell_cleanup`] sends, and once this process's parent, `ap
-/// run`, has gone, this resumes each.
+/// Takes the ids that [`tell_cleanup`] sends on standard input, in one write,
+/// and starts a thread that resumes each once this process's parent, `ap run`,
+/// has gone.
 #[cfg(target_os = "macos")]
-fn wait_for_end_of_run() {
-    // Whether `ap run` has gone, and the ids that came before then.
-    let run = Arc::new(Mutex::new((false, Vec::new())));
-    let watched = Arc::clone(&run);
+fn resume_after_ap_run() -> io::Result<thread::JoinHandle<()>> {
+    // Room for far more processes than a run has.
+    let mut ids = [0; 1024];
+    let read = io::stdin().read(&mut ids)?;
     // SAFETY: `getppid` takes nothing, and returns a plain integer.
     let parent = unsafe { libc::getppid() } as u32;
-    thread::spawn(move || {
+    thread::Builder::new().spawn(move || {
         // An orphan's parent is launchd, which never exits.
         if parent != 1 {
             let _ = wait_for_exit(parent, None);
         }
-        let mut run = watched.lock().unwrap_or_else(PoisonError::into_inner);
-        run.0 = true;
-        run.1.drain(..).for_each(resume);
-    });
-    let mut pid = [0; 4];
-    while io::stdin().read_exact(&mut pid).is_ok() {
-        let pid = u32::from_ne_bytes(pid);
-        let mut run = run.lock().unwrap_or_else(PoisonError::into_inner);
-        match run.0 {
-            true => resume(pid),
-            false => run.1.push(pid),
+        for id in ids[..read].as_chunks().0 {
+            resume(u32::from_ne_bytes(*id));
         }
-    }
+    })
 }
 
 pub(crate) fn push_frame(message: &mut Vec<u8>, tag: u8, body: &[u8]) {

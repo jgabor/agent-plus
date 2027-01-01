@@ -30,6 +30,7 @@ pub mod output;
 pub mod paths;
 pub mod pending;
 pub mod runs;
+pub mod seal;
 pub mod session;
 pub mod source;
 pub mod store;

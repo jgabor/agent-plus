@@ -33,15 +33,20 @@ SEAL AWS_SECRET_ACCESS_KEY visible
 
 - `ap build` reads the value from where a run reads a `SECRET`'s: your
   environment variable `<name>`, or else the command that `ap secret set`
-  kept for it.
+  kept for it. It reads nothing before you approve the grants.
 - It encrypts the value with [age](https://age-encryption.org), and keeps
   the ciphertext in a layer of its own. The layer's key is the ciphertext,
   never the value.
 - The recipients are the SSH public keys in `~/.config/ap/recipients`, one
-  on each line. Without that file, `ap build` asks for a passphrase.
+  on each line. Blank lines and lines that start with `#` are skipped.
+- Without that file, `ap build` asks for a passphrase, twice, and never
+  shows it. One passphrase seals every `SEAL` of an image.
 - A rebuild reuses the ciphertext while the value and the recipients stay
-  the same, so the layer stays cached. `ap` checks this against a keyed
-  hash it keeps on your host.
+  the same, so the layer stays cached, and `ap build` asks for no
+  passphrase. `ap` checks this against a keyed hash it keeps on your host.
+- When a value that a passphrase seals changes, `ap build` asks for a
+  passphrase and seals every `SEAL` of the image again. `ap update` always
+  does, which is how you change the passphrase.
 
 ## How a run opens it
 
@@ -68,8 +73,13 @@ for `SECRET` have them for `SEAL` too.
   `SECRET`
 - each error that `SECRET` has for bound hosts, such as a hidden seal with
   no `@<host>` and no default hosts
+- a secret with no value, which fails the build, and the error names the
+  secret
+- a line in the recipients file that isn't a key that works, or a file with
+  no key
 - no recipients file, and no terminal to ask for a passphrase on, which
   fails the build
+- an empty passphrase, or two that differ
 - a run that can't decrypt the value, which fails, and the error names the
   secret
 

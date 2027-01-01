@@ -303,6 +303,7 @@ fn a_run_never_takes_an_agent_s_name() {
                 directory_id: None,
                 agentfile: "/work/k3x9q2mf/Agentfile".to_owned(),
                 layers: Vec::new(),
+                sealed: Vec::new(),
                 kinds: Vec::new(),
                 declared: vec![store::Declared {
                     name: "AGENT".to_owned(),

@@ -6,6 +6,8 @@
 mod common;
 #[path = "../common/outputs.rs"]
 mod outputs;
+#[path = "../common/terminal.rs"]
+mod terminal;
 
 mod antigravity_plugins;
 mod command;
@@ -23,6 +25,7 @@ mod permissions;
 mod plugins;
 mod remote_plugins;
 mod repo;
+mod seal;
 mod secrets;
 mod skills;
 mod tools;

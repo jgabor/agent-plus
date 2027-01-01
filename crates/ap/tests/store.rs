@@ -75,6 +75,7 @@ fn agent(directory: &str, lines: &str) -> ::store::Agent {
             layer("os", "OS minimal"),
             layer("harness", "AGENT claude:2.1.3"),
         ],
+        sealed: Vec::new(),
         kinds: kinds.collect(),
         declared: (instructions.into_iter())
             .map(|instruction| ::store::Declared {

@@ -3229,6 +3229,16 @@ SEAL AWS_SECRET_ACCESS_KEY visible
   ciphertext in its own layer. The recipients are the SSH public keys in
   `~/.config/ap/recipients`, one per line. Without that file, `ap build`
   asks for a passphrase, and fails if there is no terminal to ask on.
+- `ap build` reads no value, and runs no command that `ap secret` keeps, before
+  you approve the grants. A `SEAL` whose value is missing fails the build, and
+  the error names the secret.
+- In the recipients file, blank lines and lines that start with `#` are
+  skipped. Any other line that isn't a key that works fails the build, and the
+  error names the file and the line. So does a file with no key, whose error
+  names the file.
+- `ap build` asks for the passphrase twice, never shows it, and fails if it is
+  empty or the two differ. One passphrase seals every `SEAL` of an image, so
+  a build that seals one again asks for it, and seals each of them again.
 - The SSH keys that work are `ssh-ed25519` ones, and `ssh-rsa` ones of 2048 to
   8192 bits. For another kind of key, the error names it and the kinds that
   work, and for an `ssh-rsa` key of another size, the size that it needs.
@@ -3241,7 +3251,9 @@ SEAL AWS_SECRET_ACCESS_KEY visible
 - The layer is keyed by the ciphertext, never by the plaintext.
 - A rebuild reuses the stored ciphertext while the value and the recipients
   are unchanged, checked against a keyed hash that `ap` keeps on the host,
-  so the layer stays cached.
+  so the layer stays cached. A rebuild that seals nothing asks for no
+  passphrase, so it needs no terminal. `ap update` seals each value again,
+  which is how you change the passphrase.
 - The host decrypts it at run time, with the matching private key from
   `~/.ssh` or by asking for the passphrase. A run that can't decrypt it
   fails, and the error names the secret.

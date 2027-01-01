@@ -3198,6 +3198,12 @@ fn start_image(
     // of the secret's name, or else from its command, once for each name,
     // and a built agent's run without one fails before it asks anything.
     let secrets = Secrets::read(&instructions).map_err(unreadable)?;
+    if let Some(seal) = secrets.seals.first() {
+        return Err(fail(format!(
+            "{agent} can't run: opening `SEAL {}` is not built yet",
+            seal.name
+        )));
+    }
     let mut given = Vec::new();
     let mut hidden = Vec::new();
     for secret in &secrets.secrets {
@@ -5061,6 +5067,7 @@ mod tests {
                     digest,
                     instruction: "AGENT claude:2.1.3".to_owned(),
                 }],
+                sealed: Vec::new(),
                 kinds: (instructions.iter())
                     .filter(|instruction| instruction.name == "SHARE")
                     .map(|instruction| ::store::Kind {
@@ -7040,6 +7047,7 @@ mod tests {
             directory_id: None,
             agentfile: "/work/notes/Agentfile".to_owned(),
             layers: Vec::new(),
+            sealed: Vec::new(),
             kinds: Vec::new(),
             declared: Vec::new(),
         };

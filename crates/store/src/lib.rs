@@ -19,7 +19,7 @@ mod repositories;
 mod runs;
 
 pub use agents::{
-    Agent, AgentLock, Agents, DEFAULT_EDITION, Declared, Kind, Layer, Listed, Unreadable,
+    Agent, AgentLock, Agents, DEFAULT_EDITION, Declared, Kind, Layer, Listed, Sealed, Unreadable,
     names_image, valid_name,
 };
 pub use approvals::{Approvals, Subject};

@@ -1566,6 +1566,7 @@ mod tests {
             directory_id: None,
             agentfile: "/Agentfile".to_owned(),
             layers,
+            sealed: Vec::new(),
             kinds: Vec::new(),
             declared: Vec::new(),
         };

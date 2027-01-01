@@ -11,8 +11,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 
 use store::{
-    Agent, Agents, DEFAULT_EDITION, Declared, Kind, Layer, Layers, Repositories, sha256, state,
-    valid_name,
+    Agent, Agents, DEFAULT_EDITION, Declared, Kind, Layer, Layers, Repositories, Sealed, sha256,
+    state, valid_name,
 };
 
 /// A fresh directory for one test, with `HOME` and the store root inside it.
@@ -54,6 +54,7 @@ fn agent(name: &str, directory: &str, layers: Vec<Layer>) -> Agent {
         directory_id: None,
         agentfile: format!("{directory}/Agentfile"),
         layers,
+        sealed: Vec::new(),
         kinds: Vec::new(),
         declared: vec![declared("AGENT", &["claude"])],
     }
@@ -152,6 +153,15 @@ fn a_record_is_written_in_the_agentfile_line_syntax() {
         digest: Layers::new(&root).put(b"src", 3).unwrap(),
         instruction: "ADD ./src /work".to_string(),
     }];
+    let hash = "e".repeat(64);
+    recorded.sealed = vec![Sealed {
+        layer: Layer {
+            key: "key sealed".to_string(),
+            digest: Layers::new(&root).put(b"sealed", 3).unwrap(),
+            instruction: "SEAL TOKEN visible".to_string(),
+        },
+        hash: hash.clone(),
+    }];
     recorded.kinds = vec![Kind {
         source: "./out".to_string(),
         directory: true,
@@ -165,6 +175,7 @@ fn a_record_is_written_in_the_agentfile_line_syntax() {
     agents.record(&recorded, false).unwrap();
 
     let digest = &recorded.layers[0].digest;
+    let sealed = &recorded.sealed[0].layer.digest;
     assert_eq!(
         fs::read_to_string(root.join("agents/notes")).unwrap(),
         format!(
@@ -172,6 +183,7 @@ fn a_record_is_written_in_the_agentfile_line_syntax() {
              DIRECTORY \"/home/me/my notes\" 7:1798572471.5\n\
              AGENTFILE \"/home/me/my notes/Agentfile\"\n\
              LAYER \"key src\" {digest} \"ADD ./src /work\"\n\
+             SEALED \"key sealed\" {sealed} \"SEAL TOKEN visible\" {hash}\n\
              KIND ./out directory\n\
              AGENT claude\n\
              SHARE ./out /work/out rw\n\
@@ -200,6 +212,9 @@ fn a_record_that_is_not_in_the_syntax_is_an_error() {
         format!("{head}LAYER key {digest}\n"),
         format!("{head}LAYER key {digest} \"\"\n"),
         format!("{head}LAYER key {digest} ADD x\n"),
+        format!("{head}SEALED key {digest} \"SEAL X visible\"\n"),
+        format!("{head}SEALED key {digest} \"SEAL X visible\" not-a-hash\n"),
+        format!("{head}SEALED \"\" {digest} \"SEAL X visible\" {digest}\n"),
         format!("{head}BOGUS word\n"),
         format!("{head}KIND ./out\n"),
         format!("{head}KIND ./out folder\n"),
@@ -236,6 +251,7 @@ fn recording_a_declaration_that_is_not_an_instruction_is_refused() {
         "EDITION",
         "DIRECTORY",
         "LAYER",
+        "SEALED",
         "share",
         "BOGUS",
         "",
@@ -313,6 +329,41 @@ fn recording_a_layer_the_store_does_not_have_is_not_found() {
 
     assert_eq!(error.kind(), ErrorKind::NotFound);
     assert_eq!(agents.get("notes").unwrap(), None);
+}
+
+/// A sealed layer is kept, found by its key, and freed as any other layer is,
+/// and its hash is no part of the image.
+#[test]
+fn a_sealed_layer_is_kept_until_no_agent_has_it() {
+    let root = store_root("sealed");
+    let agents = Agents::new(&root);
+    let sealed = |content: &str| Sealed {
+        layer: layers(&root, &[content]).remove(0),
+        hash: "e".repeat(64),
+    };
+    let mut first = agent("first", "/work/first", layers(&root, &["a"]));
+    first.sealed = vec![sealed("token")];
+    agents.record(&first, false).unwrap();
+    let mut second = agent("second", "/work/second", layers(&root, &["a"]));
+    second.sealed = vec![sealed("token")];
+    second.sealed[0].hash = "f".repeat(64);
+    agents.record(&second, false).unwrap();
+    assert_eq!(first.image_text().unwrap(), second.image_text().unwrap());
+
+    let digest = first.sealed[0].layer.digest.clone();
+    assert!(first.image_text().unwrap().contains(&digest));
+    assert_eq!(agents.layer("key token").unwrap(), Some(digest.clone()));
+    assert!(agents.hold_layers("first", &[&digest]).unwrap().is_some());
+
+    second.sealed = vec![sealed("other")];
+    agents.record(&second, false).unwrap();
+    assert!(has_layer(&root, &digest));
+    agents.remove("first").unwrap();
+    assert!(!has_layer(&root, &digest));
+
+    second.sealed[0].layer.digest = digest;
+    let error = agents.record(&second, false).unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::NotFound);
 }
 
 // spec(Build): The store remembers which directory each name was built from, and building a different directory under an existing name is an error.

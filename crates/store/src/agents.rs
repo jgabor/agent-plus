@@ -10,6 +10,7 @@
 //! DIRECTORY /home/me/notes 1835021:1798572471.086059590
 //! AGENTFILE /home/me/notes/Agentfile
 //! LAYER 0b1f63c4… 9829b1f2… "ADD ./src /work"
+//! SEALED 51c0a9d7… 77be04f1… "SEAL TOKEN @example.com" e3b27a60…
 //! KIND ./out directory
 //! AGENT claude
 //! SHARE ./out /work/out rw
@@ -23,7 +24,9 @@
 //! approval. Each `KIND` holds a `SHARE` source, as written, and whether it
 //! was a `file` or a `directory` at build time. Each `LAYER` holds
 //! a layer's key and its digest, shortened here, and the instruction that
-//! made it, in the agent's order. Every other line is an instruction the Agentfile declared,
+//! made it, in the agent's order. Each `SEALED` holds the same of a layer that
+//! a run opens on the host, and the keyed hash of what it was sealed from.
+//! Every other line is an instruction the Agentfile declared,
 //! with its arguments.
 //!
 //! A record appears under its name complete and synced, or not at all.
@@ -77,8 +80,10 @@ pub struct Agent {
     /// The canonical path of the Agentfile the build read. Its approval is
     /// kept with this path.
     pub agentfile: String,
-    /// The agent's layers, in order.
+    /// The agent's layers, in order, which a run shows the guest.
     pub layers: Vec<Layer>,
+    /// The layer of each `SEAL`, in order, which no guest sees.
+    pub sealed: Vec<Sealed>,
     /// What each `SHARE` source was at build time.
     pub kinds: Vec<Kind>,
     /// The instructions the Agentfile declared, in order.
@@ -115,6 +120,16 @@ pub struct Layer {
     /// The instruction that made the layer, as `ap build` reports it, such
     /// as `ADD ./src /work` or `harness configuration`.
     pub instruction: String,
+}
+
+/// The layer that holds the ciphertext of a `SEAL` line's value.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Sealed {
+    pub layer: Layer,
+    /// The keyed hash of the value and its recipients, which tells a build
+    /// whether the ciphertext is still good. It is about this host alone, so
+    /// it is no part of the agent's image.
+    pub hash: String,
 }
 
 /// Whether a `SHARE` source was a file or a directory when the agent was
@@ -167,8 +182,16 @@ impl Agent {
         for layer in &self.layers {
             text.line("LAYER", &[&layer.digest, &layer.instruction]);
         }
+        for Sealed { layer, .. } in &self.sealed {
+            text.line("SEALED", &[&layer.digest, &layer.instruction]);
+        }
         text.declared(self)?;
         Ok(text.0)
+    }
+
+    /// Every layer that the store keeps for the agent, the sealed ones last.
+    pub fn stored_layers(&self) -> impl Iterator<Item = &Layer> {
+        (self.layers.iter()).chain(self.sealed.iter().map(|sealed| &sealed.layer))
     }
 }
 
@@ -245,7 +268,7 @@ impl Agents {
                 ),
             ));
         }
-        for layer in &agent.layers {
+        for layer in agent.stored_layers() {
             if !self.layers.path(&layer.digest).try_exists()? {
                 return Err(io::Error::new(
                     io::ErrorKind::NotFound,
@@ -253,7 +276,7 @@ impl Agents {
                 ));
             }
         }
-        if !agent.layers.is_empty() {
+        if agent.stored_layers().next().is_some() {
             self.layers.sync()?;
         }
         let unused = match old {
@@ -261,7 +284,7 @@ impl Agents {
                 if old.directory != agent.directory {
                     before(Some(Path::new(&old.directory)))?;
                 }
-                digests(old.layers).collect()
+                digests(&old).collect()
             }
             None => {
                 let needed = self.home_layers(&agent.name);
@@ -362,7 +385,7 @@ impl Agents {
             File::open(&self.dir)?.sync_all()?;
         }
         let removed = agent.is_some();
-        let layers = digests(agent.into_iter().flat_map(|agent| agent.layers));
+        let layers = agent.iter().flat_map(digests);
         let done = self.freeing_kept(name, layers, then)?;
         Ok((removed, done))
     }
@@ -451,7 +474,7 @@ impl Agents {
             let Some(agent) = self.read(name)? else {
                 return Ok(None);
             };
-            let named = |digest: &&str| agent.layers.iter().any(|layer| layer.digest == *digest);
+            let named = |digest: &&str| agent.stored_layers().any(|layer| layer.digest == *digest);
             if !digests.iter().all(named) {
                 return Ok(None);
             }
@@ -471,10 +494,10 @@ impl Agents {
         Ok(self
             .list()?
             .agents
-            .into_iter()
-            .flat_map(|agent| agent.layers)
+            .iter()
+            .flat_map(Agent::stored_layers)
             .find(|layer| layer.key == key)
-            .map(|layer| layer.digest))
+            .map(|layer| layer.digest.clone()))
     }
 
     /// Frees these layers as [`Agents::free_unused`] does, then removes what
@@ -500,8 +523,8 @@ impl Agents {
         let Ok(kept) = self.kept_layers() else {
             return Ok(false);
         };
-        let used: HashSet<String> = (listed.agents.into_iter())
-            .flat_map(|agent| digests(agent.layers))
+        let used: HashSet<String> = (listed.agents.iter())
+            .flat_map(digests)
             .chain(kept)
             .collect();
         let (_lock, stored) = self.layers.unheld()?.unzip();
@@ -591,9 +614,9 @@ impl Agents {
     }
 }
 
-/// The digest of each of `layers`.
-fn digests(layers: impl IntoIterator<Item = Layer>) -> impl Iterator<Item = String> {
-    layers.into_iter().map(|layer| layer.digest)
+/// The digest of each layer that the store keeps for `agent`.
+fn digests(agent: &Agent) -> impl Iterator<Item = String> {
+    agent.stored_layers().map(|layer| layer.digest.clone())
 }
 
 fn check_name(name: &str) -> io::Result<()> {
@@ -652,14 +675,25 @@ fn record_text(agent: &Agent) -> io::Result<String> {
         .collect();
     text.line("DIRECTORY", &directory);
     text.line("AGENTFILE", &[&agent.agentfile]);
-    for layer in &agent.layers {
+    for layer in agent.stored_layers() {
         if layer.key.is_empty() || layer.instruction.is_empty() {
             return invalid("a layer's key and instruction can't be empty".to_string());
         }
         if !is_digest(&layer.digest) {
             return invalid(format!("{:?} isn't a SHA-256 digest", layer.digest));
         }
+    }
+    for layer in &agent.layers {
         text.line("LAYER", &[&layer.key, &layer.digest, &layer.instruction]);
+    }
+    for Sealed { layer, hash } in &agent.sealed {
+        if !is_digest(hash) {
+            return invalid(format!("{hash:?} isn't a keyed SHA-256 hash"));
+        }
+        text.line(
+            "SEALED",
+            &[&layer.key, &layer.digest, &layer.instruction, hash],
+        );
     }
     text.declared(agent)?;
     Ok(text.0)
@@ -706,6 +740,7 @@ fn read_record(name: &str, text: &str) -> Result<Agent, String> {
     let mut directory_id = None;
     let mut agentfile = None;
     let mut layers = Vec::new();
+    let mut sealed = Vec::new();
     let mut kinds = Vec::new();
     let mut raw_declared = Vec::new();
     for (index, content) in text.split('\n').enumerate() {
@@ -746,21 +781,27 @@ fn read_record(name: &str, text: &str) -> Result<Agent, String> {
                 _ => return Err(fail("`AGENTFILE` takes a canonical path".to_string())),
             },
             "LAYER" => match arguments.as_slice() {
-                [key, digest, instruction]
-                    if !key.is_empty() && is_digest(digest) && !instruction.is_empty() =>
-                {
-                    let instruction = arguments.pop().unwrap_or_default();
-                    let digest = arguments.pop().unwrap_or_default();
-                    let key = arguments.pop().unwrap_or_default();
-                    layers.push(Layer {
-                        key,
-                        digest,
-                        instruction,
-                    });
+                [key, digest, instruction] if is_layer(key, digest, instruction) => {
+                    layers.push(pop_layer(&mut arguments));
                 }
                 _ => {
                     return Err(fail(
                         "`LAYER` takes a key, a SHA-256 digest, and an instruction".to_string(),
+                    ));
+                }
+            },
+            "SEALED" => match arguments.as_slice() {
+                [key, digest, instruction, hash]
+                    if is_layer(key, digest, instruction) && is_digest(hash) =>
+                {
+                    let hash = arguments.pop().unwrap_or_default();
+                    let layer = pop_layer(&mut arguments);
+                    sealed.push(Sealed { layer, hash });
+                }
+                _ => {
+                    return Err(fail(
+                        "`SEALED` takes a key, a SHA-256 digest, an instruction, and a keyed hash"
+                            .to_string(),
                     ));
                 }
             },
@@ -806,9 +847,27 @@ fn read_record(name: &str, text: &str) -> Result<Agent, String> {
         directory_id,
         agentfile,
         layers,
+        sealed,
         kinds,
         declared,
     })
+}
+
+/// Whether a record's line can hold these of a layer.
+fn is_layer(key: &str, digest: &str, instruction: &str) -> bool {
+    !key.is_empty() && is_digest(digest) && !instruction.is_empty()
+}
+
+/// Takes the layer whose key, digest, and instruction end `arguments`.
+fn pop_layer(arguments: &mut Vec<String>) -> Layer {
+    let instruction = arguments.pop().unwrap_or_default();
+    let digest = arguments.pop().unwrap_or_default();
+    let key = arguments.pop().unwrap_or_default();
+    Layer {
+        key,
+        digest,
+        instruction,
+    }
 }
 
 /// Whether `value` is a positive base-10 integer without leading zeros.

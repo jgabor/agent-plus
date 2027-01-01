@@ -2761,13 +2761,13 @@ tests = "pass"
 boot_ms = 141.2
 ```
 
-`ended` is when the run ended, in seconds since 1970. `tests`, and each step,
-is `pass`, `fail`, or `skip`. `Record` in `xtask/src/mac.rs` both writes and
-reads it. A record counts only when the owner's account posted both the status
-and the comment, because anyone can comment on a commit. The newest record is
-the one on the newest commit that has one, among the last 500 on `main`, which
-is about a week of them. A record that can't be read, or that names another
-commit, is an error, and no older one takes its place.
+`ended` is when the run ended, in seconds since 1970. `tests` is `pass` or
+`fail`, and a step can also be `skip`. `Record` in `xtask/src/mac.rs` both
+writes and reads it. A record counts only when the owner's account posted both
+the status and the comment, because anyone can comment on a commit. The newest
+record is the one on the newest commit that has one, among the last 500 on
+`main`, which is about a week of them. A record that can't be read, or that
+names another commit, is an error, and no older one takes its place.
 
 The command has one limit for the whole run, and keeps the report's share of
 it. A step with a limit of its own stops at that limit, or at the time the run

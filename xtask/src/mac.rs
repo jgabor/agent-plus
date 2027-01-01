@@ -48,14 +48,14 @@ impl Record {
         Ok(Record {
             commit: table.str("commit").ok_or("it has no `commit`")?.to_string(),
             ended: table.int("ended").ok_or("it has no integer `ended`")?,
-            tested: state("tests", table.get("tests"))? == PASS,
+            tested: state("tests", table.get("tests"), &[PASS, FAIL])? == PASS,
             steps: steps
                 .entries()
                 .map(|(step, value)| {
                     let id = step
                         .parse()
                         .map_err(|_| format!("`{step}` isn't a step's id"))?;
-                    Ok((id, state(step, Some(value))?))
+                    Ok((id, state(step, Some(value), &[PASS, FAIL, SKIP])?))
                 })
                 .collect::<Result<_, String>>()?,
             budgets: ledger::read_values(&table, "budgets")?,
@@ -63,12 +63,17 @@ impl Record {
     }
 }
 
-/// The state that `value` names, which `key` has.
-fn state(key: &str, value: Option<&Value>) -> Result<&'static str, String> {
-    [PASS, FAIL, SKIP]
-        .into_iter()
-        .find(|state| matches!(value, Some(Value::Str(text)) if text == state))
-        .ok_or_else(|| format!("`{key}` isn't \"{PASS}\", \"{FAIL}\", or \"{SKIP}\""))
+/// The one of `states` that `value` names, which `key` has.
+fn state(
+    key: &str,
+    value: Option<&Value>,
+    states: &[&'static str],
+) -> Result<&'static str, String> {
+    states
+        .iter()
+        .find(|state| matches!(value, Some(Value::Str(text)) if text == *state))
+        .copied()
+        .ok_or_else(|| format!("`{key}` isn't one of {}", states.join(", ")))
 }
 
 /// The record on the newest commit that has one, from `head` back, or `None`
@@ -134,7 +139,7 @@ mod tests {
         for (part, instead) in [
             ("commit = \"c\"\n", ""),
             ("ended = 5", "ended = \"5\""),
-            ("tests = \"pass\"", "tests = \"passed\""),
+            ("tests = \"pass\"", "tests = \"skip\""),
             ("[steps]\n1 = \"pass\"\n", ""),
             ("1 = \"pass\"", "one = \"pass\""),
             ("1 = \"pass\"", "1 = true"),

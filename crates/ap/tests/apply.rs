@@ -1164,9 +1164,8 @@ fn a_name_that_vfat_could_open_as_git_s_stays_pending_where_you_can_t_look() {
         };
 
         let within = "it is in a directory that you can't list or search";
-        let mut skipped = format!(
-            "skipped \"Shut/.g\\335t/config\": {within}\nskipped Shut/x/H EAD: {within}\n"
-        );
+        let mut skipped =
+            format!("skipped \"Shut/.g\\335t/config\": {within}\nskipped Shut/x/H EAD: {within}\n");
         if vfat {
             let bare = "it is in a bare repository";
             skipped +=

@@ -1103,7 +1103,7 @@ impl Host {
 
     /// Whether what is made in the directory `dir` is on vfat. The agent can
     /// have made the directory too, and then it lands on the filesystem of
-    /// the nearest one of yours above it.
+    /// the nearest one of yours above it that opens.
     fn on_vfat(&self, dir: &[u8]) -> bool {
         let known = |dir| self.vfat.borrow().get(dir).copied();
         if let Some(vfat) = known(dir) {
@@ -1116,10 +1116,9 @@ impl Host {
             }
             match self.dir(above, DIR_SEARCH) {
                 Ok(Some(yours)) => break on_vfat(yours.as_fd()),
-                Ok(None) if above.is_empty() => break false,
-                Ok(None) => {}
-                // One that can't be opened could be on vfat.
-                Err(_) => break true,
+                // Nothing lands in one that can't be opened.
+                _ if above.is_empty() => break false,
+                _ => {}
             }
             above = split(above).0;
         };

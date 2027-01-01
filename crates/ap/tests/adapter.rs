@@ -3088,6 +3088,27 @@ fn only_a_replay_of_opencode_has_policies() {
     assert_eq!(opencode::REPLAY_CONFIG, "/etc/opencode/opencode.jsonc");
 }
 
+// spec(Run under OpenCode): **Shell commands.** In a headless run and in a session, OpenCode starts each shell command itself, and not through its `opencode-pty` helper, because OpenCode fails a command when that helper takes 5 seconds to answer, as it can on a busy machine.
+// spec(Run under OpenCode): An interactive run keeps the helper, because OpenCode opens your terminals through it.
+// spec(Guest environment under OpenCode): | `OPENCODE_PTY_BIN` | A headless run or a session of `opencode` |
+#[test]
+fn only_an_interactive_opencode_keeps_its_helper() {
+    let instructions = agentfile::parse("AGENT opencode\n").unwrap();
+    let settings = agentfile::Settings::read(&instructions).unwrap();
+    // OpenCode starts the program that the variable names, and this is none.
+    // Real OpenCode proves what follows from that in T2.
+    let none = vec![("OPENCODE_PTY_BIN".to_owned(), "/dev/null".to_owned())];
+    for (taking, expected) in [
+        (Taking::Interactive, Vec::new()),
+        (Taking::Headless, none.clone()),
+        (Taking::Session, none),
+    ] {
+        let context = run_context(&settings, "2.5.1", taking);
+        let prepared = adapter::prepare_run(&context, None).unwrap();
+        assert_eq!(prepared.env, expected, "{taking:?}");
+    }
+}
+
 // spec(MCP under Claude Code): When `--mcp-config` gives Claude Code no server, the adapter sets `CLAUDE_CODE_MCP_STARTUP_WAIT_MS` to `15000` in a headless run and in a session, so the first prompt waits for the servers that Claude Code finds on its own, such as a plugin's.
 // spec(MCP under Claude Code): When it gives one, Claude Code waits longer than that for every server, so the adapter leaves the variable out.
 // spec(MCP under Claude Code): Unlike the other variables that the adapter sets, `CLAUDE_CODE_MCP_STARTUP_WAIT_MS` can be an `ENV` key, and then its value stands.
@@ -4608,7 +4629,7 @@ fn opencode_sets_and_reserves_its_variables() {
             "{model:?}"
         );
     }
-    for name in [updates, free, opencode::REPLAY_POLICIES] {
+    for name in [updates, free, "OPENCODE_PTY_BIN", opencode::REPLAY_POLICIES] {
         for line in [
             format!("ENV {name} 0"),
             format!("SECRET {name} @example.com"),

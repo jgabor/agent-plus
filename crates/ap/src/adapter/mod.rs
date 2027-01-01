@@ -77,7 +77,10 @@ pub fn guest_env(
         }
         Harness::Codex => codex::environment(),
         Harness::Antigravity => antigravity::environment(),
-        Harness::OpenCode => opencode::environment(settings.provider()),
+        Harness::OpenCode => {
+            vars.push(opencode::HELPER.to_owned());
+            opencode::environment(settings.provider())
+        }
     };
     vars.extend(harness_env.into_iter().map(|(name, _)| name));
     let kept = |state: agentfile::State| persist.iter().any(|p| p.state == state);
@@ -2670,6 +2673,7 @@ mod tests {
         let oc_vars = guest_env(&opencode, Some(Auth::Key), &[], None, false);
         assert!(has(&oc_vars, "OPENCODE_DISABLE_AUTOUPDATE"));
         assert!(has(&oc_vars, "OPENCODE_DISABLE_FREE_MODELS"));
+        assert!(has(&oc_vars, "OPENCODE_PTY_BIN"));
         assert!(has(&oc_vars, "ANTHROPIC_API_KEY"));
 
         let agy = settings(Harness::Antigravity, "1.5.30", Os::Minimal);

@@ -339,9 +339,23 @@ pub const DISABLE_FREE_MODELS: &str = "OPENCODE_DISABLE_FREE_MODELS";
 /// The providers whose free models [`DISABLE_FREE_MODELS`] turns off.
 const FREE_PROVIDERS: [&str; 2] = ["opencode", "opencode-go"];
 
+/// The variable that names the program of OpenCode's helper, `opencode-pty`,
+/// which starts shell commands and holds terminals. OpenCode 2.5.1 fails a
+/// command when the helper has its request and doesn't answer within 5 seconds.
+/// It starts the command itself when the helper can't start.
+pub const HELPER: &str = "OPENCODE_PTY_BIN";
+
+/// A path for [`HELPER`] that can't start, because it is no program.
+const NO_HELPER: &str = "/dev/null";
+
 /// The variables the adapter sets, in a run or its replay, besides the
 /// certificate variables.
-pub const SET: &[&str] = &[DISABLE_AUTOUPDATE, DISABLE_FREE_MODELS, REPLAY_POLICIES];
+pub const SET: &[&str] = &[
+    DISABLE_AUTOUPDATE,
+    DISABLE_FREE_MODELS,
+    HELPER,
+    REPLAY_POLICIES,
+];
 
 /// A provider whose key `AUTH key` knows, from SPEC.md's table of them.
 pub struct Provider {
@@ -923,7 +937,7 @@ fn typed(prompt: &[u8]) -> Vec<u8> {
 /// [`first_prompt`] for another one with `MODEL`, [`keep_alive`] for any other
 /// interactive run, or [`held_prompt`] otherwise), and takes over an
 /// interactive run's prompt so the guest doesn't append it as a positional
-/// argument.
+/// argument. Any other run gets [`NO_HELPER`].
 pub(super) fn prepare_run(
     context: &RunContext<'_>,
     mut prompt: Option<Vec<u8>>,
@@ -951,6 +965,9 @@ pub(super) fn prepare_run(
         _ if context.taking == Taking::Interactive => keep_alive(),
         _ => held_prompt(),
     };
+    // Only an interactive OpenCode has terminals, which need the helper.
+    let helper =
+        (context.taking != Taking::Interactive).then(|| (HELPER.to_owned(), NO_HELPER.to_owned()));
     let image = (context.configured)(CONFIG)?;
     let guest_env = context.guest_env();
     let files = vec![
@@ -970,7 +987,7 @@ pub(super) fn prepare_run(
     ];
     Ok(PreparedRun {
         files,
-        env: Vec::new(),
+        env: helper.into_iter().collect(),
         prompt,
         adapter_prompt: option,
     })

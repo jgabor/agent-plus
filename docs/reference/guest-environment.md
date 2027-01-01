@@ -152,7 +152,8 @@ headless run or a session with no server from `MCP` and none of `ap`'s own, it
 also sets `CLAUDE_CODE_MCP_STARTUP_WAIT_MS` (see [`MCP`](agentfile/mcp.md)),
 unless an `ENV` line does. For OpenCode, it sets `OPENCODE_DISABLE_AUTOUPDATE`,
 and `OPENCODE_DISABLE_FREE_MODELS` with a `MODEL` of any provider but
-`opencode` and `opencode-go`.
+`opencode` and `opencode-go`. In a headless run or a session, it also sets
+`OPENCODE_PTY_BIN`, so OpenCode starts each shell command itself.
 An `ENV`, `SECRET`, or `SEAL` line can't set any other variable that `ap` or
 the adapter sets. The
 [Agentfile reference](agentfile/_index.md) entries for `ENV`, `SECRET`,

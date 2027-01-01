@@ -5272,6 +5272,12 @@ session starts `opencode acp` (see
 first-launch state for OpenCode (see
 [PERSIST across harnesses](#persist-across-harnesses)).
 
+**Shell commands.** In a headless run and in a session, OpenCode starts each
+shell command itself, and not through its `opencode-pty` helper, because
+OpenCode fails a command when that helper takes 5 seconds to answer, as it can
+on a busy machine. An interactive run keeps the helper, because OpenCode opens
+your terminals through it.
+
 **Sending your prompt.** An interactive run sends its prompt once OpenCode has a
 model, which can be after you sign in, even a prompt that opens a menu in
 OpenCode's own input, such as a slash command, or one that ends OpenCode there,
@@ -5641,6 +5647,7 @@ provider, not their hosts.
 |---|---|
 | `OPENCODE_DISABLE_AUTOUPDATE` | Every run of `opencode` |
 | `OPENCODE_DISABLE_FREE_MODELS` | A run of `opencode` with a `MODEL` of any provider but `opencode` and `opencode-go` |
+| `OPENCODE_PTY_BIN` | A headless run or a session of `opencode` |
 | `AP_REPLAY_POLICIES` | A replay of an `opencode` run for its [transcript](#ap-trace) |
 | The variable of `MODEL`'s provider (see [AUTH under OpenCode](#auth-under-opencode)) | A run of `opencode` with `AUTH key` |
 

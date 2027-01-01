@@ -1514,6 +1514,66 @@ mod tests {
         }
     }
 
+    // spec(ap logs): Where the rules would allow a connection to an address in the resolver's pool that no name has, the rule is the resolver's pool (see [`NETWORK`](#network)).
+    // spec(Run): It leaves out a connection to an address in the resolver's pool that no name has.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_pool_address_that_no_name_has_is_logged_and_is_no_blocked_host() {
+        let pool = "the resolver's pool, where no name has this address";
+        let denied = [&["+"][..], &super::super::tests::PRIVATE_BLOCKS_DENIED].concat();
+        for (rules, rule) in [
+            (&["+"][..], pool),
+            (&["-", "+example.com"], "the default"),
+            // The proxy of a run that can reach nothing.
+            (&["-"], "the default"),
+            (&denied, "NETWORK -198.18.0.0/15"),
+        ] {
+            let (network, harness) = read_rules(rules);
+            let resolver = super::super::resolver_for(&network, &harness, None).unwrap();
+            // A host rule moves no pool, so this is an address of the pool,
+            // which this resolver gave no name.
+            let (open, _) = read_rules(&[rules, &["+example.com"]].concat());
+            let mut naming = super::super::resolver_for(&open, &harness, None).unwrap();
+            let address = super::super::tests::example_com(&mut naming);
+            assert!(resolver.owns(address), "{rules:?} {address}");
+
+            let (reports, theirs) = super::super::link().unwrap();
+            let reporter = Reporter::new(theirs.as_raw_fd(), network.clone(), harness.clone());
+            let (_ap_run, lookups) = super::super::link().unwrap();
+            let proxy = match super::super::reaches_nothing(&network, &harness) {
+                true => Proxy::refusing(),
+                false => Proxy::new(network, harness, UnixDatagram::from(lookups)),
+            };
+            let mut proxy = proxy.reporting(Rc::new(reporter));
+            let source = SocketAddr::from((guest::net::IPV4, 49152));
+            let destination = SocketAddr::from((address, 443));
+            let tcp = Flow::Tcp {
+                source,
+                destination,
+            };
+            let udp = Flow::Udp {
+                source,
+                destination,
+            };
+            for flow in [tcp, udp] {
+                let verdict = proxy.decide(&flow, &resolver, Instant::now());
+                assert!(matches!(verdict, Verdict::Refuse), "{rules:?}");
+            }
+            drop((proxy, theirs));
+
+            let (mut keeper, log) = super::super::decisions::tests::keeper(rules);
+            let reports = UnixDatagram::from(reports);
+            let mut message = [0; 512];
+            while let Ok(len @ 1..) = reports.recv(&mut message) {
+                // Each report is a decision, and none is a blocked host.
+                assert!(keeper.take(&message[..len]), "{rules:?}");
+            }
+            let line = format!("deny   {destination}  {rule}");
+            let lines = super::super::decisions::tests::lines(log);
+            assert_eq!(lines, [line.clone(), line], "{rules:?}");
+        }
+    }
+
     // spec(NETWORK): It tries them in the order your host's resolver gives, but with IPv6 and IPv4 addresses in turn.
     #[test]
     fn a_name_s_addresses_are_tried_with_the_families_in_turn() {

@@ -826,11 +826,12 @@ directory) and writes an image into the local store.
   adds a rule itself. It lists each host once, and at most 100 hosts, and then
   says that it left others out. It leaves out what a host's URL rules refuse
   because it isn't HTTP, UDP included. It leaves out a connection to a name that
-  gets no address. Where no rule for a host alone would allow what it blocked,
-  such as a request that a `-` URL rule denies, it says so. Where a host or URL
-  rule, or a harness host, would allow a connection to cloud metadata or a local
-  address that the default `-` denies, it gives the same reason as `ap logs`,
-  cloud metadata or a local address.
+  gets no address. It leaves out a connection to an address in the resolver's
+  pool that no name has. Where no rule for a host alone would allow what it
+  blocked, such as a request that a `-` URL rule denies, it says so. Where a
+  host or URL rule, or a harness host, would allow a connection to cloud
+  metadata or a local address that the default `-` denies, it gives the same
+  reason as `ap logs`, cloud metadata or a local address.
 - **Desktop.** With `OS desktop`, `ap run --gui <agent>` opens the agent's
   desktop in a native window. On Linux, the window needs a Wayland session, and
   `ap` draws it through Wayland alone. On a session with no Wayland socket,
@@ -1426,6 +1427,9 @@ decisions. <!-- waived: pointer -->[Grants](#grants) says what it escapes.
 - A connection to a name that gets no address is denied, and its rule says
   that your host's resolver gave none. A TCP connection whose lookup takes
   longer than 15 seconds counts as one.
+- Where the rules would allow a connection to an address in the resolver's
+  pool that no name has, the rule is the resolver's pool (see
+  [`NETWORK`](#network)).
 
 ### ap trace
 

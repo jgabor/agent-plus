@@ -1912,6 +1912,62 @@ fn an_interactive_run_shows_all_of_the_grant_that_a_called_run_asks_for() {
     assert_eq!(run.exit_status().code(), Some(STATUS));
 }
 
+// spec(Agents calling agents): When your terminal changes size while a question is open, the question is drawn again for the new size, or denied if it no longer fits, and a key that comes before that denies it.
+#[test]
+fn a_called_run_s_question_follows_the_size_of_an_interactive_run_s_terminal() {
+    let scratch = scratch("called-resized");
+    scratch.build("boss", &fake("POLICY +helper\n"));
+    scratch.build("helper", &fake("MODE ask\n"));
+    let (wide, narrow) = (size(24, 80), size(10, 40));
+    let mut run = Interactive::start(&scratch, &["boss"], wide);
+    run.wait_for_report();
+    let boss = only_run(&scratch);
+
+    let title = "may I share the directory /home/me/a-private-one?";
+    let prompt = format!("ask {title}");
+    // The trace of `helper`'s run, which says how its question was answered.
+    let start = || {
+        let (called, _) = start_helper(&scratch, &boss, &prompt);
+        let traced = scratch.ap(&["trace", "--json", &called]);
+        String::from_utf8(traced.stdout).unwrap()
+    };
+    // Whether a terminal of `size` shows all of the question in `shown`.
+    let asks = |shown: &str, size: Size| {
+        cells(shown, size)
+            .split_once("ap: approve for agent helper, run ")
+            .is_some_and(|(_, rest)| rest.contains(&format!("? [y/N] {prompt}")))
+    };
+    let warning = "or start the agent yourself with `ap run helper`";
+    thread::scope(|scope| {
+        // The smaller terminal shows all of the question again, on the lines
+        // it needs there, so a yes approves it.
+        let first = scope.spawn(start);
+        run.wait_until("all of it on 24x80", |shown| asks(shown, wide));
+        let before = run.screen().len();
+        resize(run.controller.as_fd(), narrow).unwrap();
+        run.wait_until("all of it on 10x40", |shown| asks(&shown[before..], narrow));
+        run.controller.write_all(b"y").unwrap();
+        let traced = first.join().unwrap();
+        assert!(traced.contains(&format!("allowed {title}")), "{traced:?}");
+
+        // Two lines have no room for it, so it is denied without a key.
+        let before = run.screen().len();
+        let second = scope.spawn(start);
+        run.wait_until("all of it on 10x40", |shown| asks(&shown[before..], narrow));
+        resize(run.controller.as_fd(), size(2, 40)).unwrap();
+        let traced = second.join().unwrap();
+        assert!(traced.contains(&format!("rejected {title}")), "{traced:?}");
+    });
+
+    // `ap` says how to approve it only once the run has ended.
+    run.type_line("after");
+    let screen = run.wait_for("typed after");
+    assert!(!screen.contains(warning), "{screen:?}");
+    run.type_line("exit");
+    assert_eq!(run.exit_status().code(), Some(STATUS));
+    run.wait_for(warning);
+}
+
 // spec(Run): On a terminal, it first ends any sequence that the guest left open, such as a title, and resets the text's color and style.
 #[test]
 fn what_the_guest_left_open_hides_no_blocked_host_on_a_terminal() {

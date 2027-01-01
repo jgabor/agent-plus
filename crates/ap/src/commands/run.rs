@@ -1857,7 +1857,10 @@ impl Keys {
     fn decode(&mut self, byte: u8, at: usize) {
         let first = match (self.character.take(), byte) {
             (Some((0xc2, _)), 0x80..=0x9f) if self.takes_controls() => {
-                return self.control(byte, at);
+                self.control(byte, at);
+                // It starts at the byte before, if that came in this read.
+                self.start = at.checked_sub(1);
+                return;
             }
             (Some((first, more @ 2..)), 0x80..=0xbf) => {
                 self.character = Some((first, more - 1));
@@ -1987,11 +1990,14 @@ impl Keys {
                 if key.is_leave() {
                     self.typed.leave.get_or_insert(self.start.unwrap_or(0));
                 }
-                if key.is_press() {
+                if key.is_modifier() {
+                    return;
+                }
+                if key.event == Event::Press {
                     // One that started before the question can't say yes.
                     let yes = key.types_y() && !self.before_asked;
                     self.key(if yes { b'y' } else { ESC }, key.pressed);
-                } else if key.event != Event::Press && self.has_answered(key.pressed) {
+                } else if self.has_answered(key.pressed) {
                     (self.typed.answered).extend(self.start.map(|start| start..at + 1));
                     if key.event == Event::Release {
                         self.answered = None;
@@ -2158,10 +2164,10 @@ impl SentKey {
         key == Some(b']'.into()) && self.held == Some(Self::CTRL) && self.event != Event::Release
     }
 
-    /// Whether you pressed it just now, and it isn't a modifier or a lock
-    /// key, which the kitty keyboard protocol has these numbers for.
-    fn is_press(&self) -> bool {
-        self.event == Event::Press && !matches!(self.key, Some(57358..=57360 | 57441..=57454))
+    /// Whether it is a modifier or a lock key, which the kitty keyboard
+    /// protocol has these numbers for.
+    fn is_modifier(&self) -> bool {
+        matches!(self.key, Some(57358..=57360 | 57441..=57454))
     }
 
     /// Whether it types `y` or `Y`.
@@ -6703,7 +6709,7 @@ mod tests {
             asking.passes(read)
         };
         // Each press, and what its key sends after it.
-        let keys: [(&[u8], &[u8], &[u8]); 13] = [
+        let keys: [(&[u8], &[u8], &[u8]); 14] = [
             (b"\x1b[121u", b"\x1b[121;1:2u", b"\x1b[121;1:3u"),
             (b"\x1b[121;1:1;121u", b"\x1b[121;1:2;121u", b"\x1b[121;1:3u"),
             // `Y`, with Shift released first.
@@ -6715,6 +6721,8 @@ mod tests {
             (b"\x1b[A", b"\x1b[1;1:2A", b"\x1b[1;1:3A"),
             (b"\x1b[1;1:1A", b"\x1b[1;1:2A", b"\x1b[1;1:3A"),
             (b"\x1b[3~", b"\x1b[3;1:2~", b"\x1b[3;1:3~"),
+            // With an 8-bit control, in UTF-8.
+            (b"\xc2\x9b121u", b"\xc2\x9b121;1:2u", b"\xc2\x9b121;1:3u"),
             // Keys that send a character, and only their release as a
             // sequence, which needn't name that character.
             (b"y", b"", b"\x1b[121;1:3u"),
@@ -6745,6 +6753,21 @@ mod tests {
             let asking = answered(b"", &[press, release].concat());
             assert_eq!(passes(&asking, release), release, "{press:?}");
         }
+
+        // One whose start has gone on goes on whole.
+        for release in [&b"\x1b[121;1:3u"[..], b"\xc2\x9b121;1:3u"] {
+            for at in 1..release.len() {
+                let asking = answered(b"", b"\x1b[121u");
+                let read = [&release[..at], &release[at..]].map(|read| passes(&asking, read));
+                assert_eq!(read.concat(), release, "{release:?} {at}");
+            }
+        }
+
+        // The release of Shift, which you held for `?`, isn't that key's.
+        let asking = answered(b"", b"?");
+        let shift = b"\x1b[57441;1:3u";
+        assert_eq!(passes(&asking, shift), shift);
+        assert_eq!(passes(&asking, b"\x1b[47;1:3u"), b"");
 
         // Keys that you pressed before the question go on, as do their
         // releases, whether or not the answer's came by then.

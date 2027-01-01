@@ -1327,7 +1327,9 @@ session's log from then on, as `ap logs` prints it, and sends no input.
   harness in the form it expects.
 - Its terminal also takes the scroll region, origin mode, G0 and G1 character
   sets, and saved cursor that the harness has set, so that later output draws
-  there as it does in `ap run`'s terminal.
+  there as it does in `ap run`'s terminal. While the cursor is above the scroll
+  region in origin mode, and only the other screen has saved one there, the
+  screen in use takes the cursor itself as its saved one.
 - Its terminal also takes the tab stops, autowrap, insert mode, mouse encoding,
   alternate scroll, and color scheme reports that the harness has set.
 - A sequence that the harness has begun and not ended, such as a title or an

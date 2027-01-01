@@ -3,7 +3,7 @@ title: ap update
 description: Resolve an agent's versions and sources again, and rebuild it.
 weight: 4
 params:
-  spec: [sources, grants, build, ap-update, agent, os, model]
+  spec: [sources, grants, build, ap-update, agent, os, model, seal]
 ---
 
 `ap update` builds an agent as [`ap build`](build.md) does, but resolves
@@ -49,6 +49,8 @@ harness version, OS image, and source commits from one build to the next.
   security fixes in the OS, including Chromium's, reach an agent when you
   update it to an image that has them.
 - Every ref in a source, such as a branch, resolves to its commit now.
+- Each [`SEAL`](../agentfile/seal.md) value is sealed again. With no
+  recipients file, `ap update` asks for a passphrase, so it needs a terminal.
 
 It then writes the new resolutions into `Agentfile.lock`, and rebuilds the
 agent. It also drops the lockfile's `MODEL` line, which records the model a

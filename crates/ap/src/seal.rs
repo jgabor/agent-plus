@@ -9,9 +9,8 @@
 //! holds either.
 
 use std::collections::BTreeMap;
-use std::fs::{self, OpenOptions};
+use std::fs;
 use std::io::{self, Read, Seek, Write};
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
 use ::seal::{PublicKey, seal_to_keys, seal_to_passphrase};
@@ -124,8 +123,7 @@ fn hash(key: &[u8], name: &str, value: &[u8], recipients: &Recipients) -> String
             field(name.as_bytes());
         }
     }
-    let hash = hash.finish();
-    hash.as_ref().iter().map(|b| format!("{b:02x}")).collect()
+    ::store::hex(hash.finish())
 }
 
 /// The key of the store's hashes, which only you can read: random bytes that
@@ -133,13 +131,7 @@ fn hash(key: &[u8], name: &str, value: &[u8], recipients: &Recipients) -> String
 /// the same ones. A file that a killed build left short is made again.
 fn hash_key(root: &Path) -> io::Result<[u8; KEY_BYTES]> {
     ::store::create_private_dir(root)?;
-    let mut file = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .mode(0o600)
-        .open(root.join("seal-key"))?;
+    let mut file = ::store::open_lock(&root.join("seal-key"))?;
     file.lock()?;
     let mut found = Vec::new();
     file.read_to_end(&mut found)?;

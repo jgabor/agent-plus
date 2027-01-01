@@ -393,7 +393,7 @@ pub(crate) fn lock_named(path: &Path, lock: impl Fn(&File) -> io::Result<()>) ->
 /// read and to write, because NFSv4 refuses a shared lock on a file that
 /// isn't open to read, and an exclusive one on a file that isn't open to
 /// write.
-pub(crate) fn open_lock(path: &Path) -> io::Result<File> {
+pub fn open_lock(path: &Path) -> io::Result<File> {
     OpenOptions::new()
         .read(true)
         .write(true)
@@ -685,8 +685,8 @@ pub fn sha256(data: &[u8]) -> String {
 }
 
 /// A SHA-256 digest in lowercase hex.
-pub fn hex(digest: [u8; 32]) -> String {
-    digest.iter().map(|b| format!("{b:02x}")).collect()
+pub fn hex(digest: impl AsRef<[u8]>) -> String {
+    digest.as_ref().iter().map(|b| format!("{b:02x}")).collect()
 }
 
 #[cfg(test)]

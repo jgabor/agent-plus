@@ -33,7 +33,7 @@ SEAL AWS_SECRET_ACCESS_KEY visible
 
 - `ap build` reads the value from where a run reads a `SECRET`'s: your
   environment variable `<name>`, or else the command that `ap secret set`
-  kept for it. It reads nothing before you approve the grants.
+  kept for it. It reads nothing before you approve the `SEAL`.
 - It encrypts the value with [age](https://age-encryption.org), and keeps
   the ciphertext in a layer of its own. The layer's key is the ciphertext,
   never the value.

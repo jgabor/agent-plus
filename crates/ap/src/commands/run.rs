@@ -98,8 +98,8 @@
 //! decided, as [`ap::network`] says. A flag in [`FLAGS_NOT_BUILT`] fails
 //! with 125 and says so, before any VM starts. So does `--gui` on a Linux
 //! session with no Wayland socket, as [`ap::window::find_socket`] looks for
-//! one, and with an agent whose tier isn't `desktop`. `ap build` refuses each
-//! instruction that isn't built yet, so no agent in the store has one.
+//! one, with an agent whose tier isn't `desktop`, and with one that has a
+//! `SEAL`, which a run can't open yet.
 //!
 //! An agent with `OS desktop` runs with a desktop, as [`ap::boot::Desktop`]
 //! says. On Linux, its screen is shared from the start, with any number of

@@ -2,7 +2,10 @@
 
 use std::fs::File;
 use std::io::{Read, Write};
+use std::mem::MaybeUninit;
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::PermissionsExt;
+use std::os::unix::process::ExitStatusExt;
 use std::process::Stdio;
 
 use ::seal::{PrivateKey, open_with_key, open_with_passphrase};
@@ -250,7 +253,7 @@ fn the_key_of_the_hash_is_random_and_yours_alone() {
 }
 
 // spec(Grants): | Secrets, their bound hosts, and their visibility | `SECRET`, `SEAL`, `AUTH key`, `AUTH token` |
-// spec(SEAL): `ap build` reads no value, and runs no command that `ap secret` keeps, before you approve the grants.
+// spec(SEAL): `ap build` reads no value, and runs no command that `ap secret` keeps, before you approve its `SEAL`.
 #[test]
 fn nothing_reads_a_value_before_you_approve() {
     let scratch = Scratch::new("seal-approval");
@@ -382,6 +385,45 @@ fn a_passphrase_is_asked_for_twice_and_never_shown() {
     }
     let sealed = &scratch.ciphertexts("notes")[0];
     assert_eq!(opened_by(sealed, "hunter-2").as_deref(), Some(VALUE));
+}
+
+// The modes are read from the end that the build had, which stays open, so
+// that its closing resets nothing.
+//
+// spec(SEAL): A signal that ends `ap build` while it asks leaves your terminal's modes as they were.
+#[test]
+fn a_signal_at_the_passphrase_prompt_puts_the_terminal_back() {
+    let scratch = Scratch::new("seal-signal");
+    let dir = scratch.project("notes", ONE);
+    let (mut master, slave) = terminal::terminal();
+    let before = modes(&slave);
+    let mut command = scratch.command(&dir, &["build"], &[], "");
+    command
+        .env("TOKEN", VALUE)
+        .stdin(slave.try_clone().unwrap())
+        .stderr(slave.try_clone().unwrap());
+    let mut child = command.spawn().unwrap();
+    let mut screen = String::new();
+    while !screen.contains(FIRST) {
+        assert!(read_more(&mut master, &mut screen), "{screen}");
+    }
+    assert_ne!(modes(&slave), before);
+    // SAFETY: the child isn't waited for yet, so its process id is its own.
+    let sent = unsafe { libc::kill(child.id() as libc::pid_t, libc::SIGTERM) };
+    assert_eq!(sent, 0);
+    assert_eq!(child.wait().unwrap().signal(), Some(libc::SIGTERM));
+    assert_eq!(modes(&slave), before);
+}
+
+/// The input, output, and local modes of `terminal`.
+fn modes(terminal: &File) -> [libc::tcflag_t; 3] {
+    let mut modes = MaybeUninit::uninit();
+    // SAFETY: `tcgetattr` fills the whole struct when it returns 0.
+    let modes = unsafe {
+        assert_eq!(libc::tcgetattr(terminal.as_raw_fd(), modes.as_mut_ptr()), 0);
+        modes.assume_init()
+    };
+    [modes.c_iflag, modes.c_oflag, modes.c_lflag]
 }
 
 // spec(SEAL): One passphrase seals every `SEAL` of an image, so a build that seals one again asks for it, and seals each of them again.

@@ -3,7 +3,6 @@
 //! and for `ap apply`.
 
 use agentfile::ignorable;
-use caseless::Caseless;
 #[cfg(target_os = "linux")]
 use std::collections::BTreeSet;
 use std::ffi::{CStr, CString, OsStr};
@@ -11,6 +10,7 @@ use std::io;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Component, Path, PathBuf};
+use unicase::UniCase;
 use unicode_normalization::UnicodeNormalization;
 #[cfg(not(target_os = "macos"))]
 use unicode_normalization::char::decompose_canonical;
@@ -630,23 +630,20 @@ fn fold_str(name: &str, out: &mut Vec<u8>) {
         out.extend(name.bytes().map(|byte| byte.to_ascii_lowercase()));
         return;
     }
-    let mut utf8 = [0; 4];
-    let push = |c: char| out.extend_from_slice(c.encode_utf8(&mut utf8).as_bytes());
+    let mut letters = String::with_capacity(name.len());
     #[cfg(target_os = "macos")]
-    name.chars()
-        .nfd()
-        .default_case_fold()
-        .filter(|&c| !ignorable(c))
-        .nfd()
-        .for_each(push);
+    letters.extend(name.nfd());
     #[cfg(not(target_os = "macos"))]
-    {
-        let mut letters = String::with_capacity(name.len());
-        for c in name.chars().filter(|&c| !ignorable(c)) {
-            decompose_canonical(c, |c| letters.push(c));
-        }
-        letters.chars().default_case_fold().nfd().for_each(push);
+    for c in name.chars().filter(|&c| !ignorable(c)) {
+        decompose_canonical(c, |c| letters.push(c));
     }
+    let folded = UniCase::unicode(letters).to_folded_case();
+    #[cfg(target_os = "macos")]
+    let folded = folded.chars().filter(|&c| !ignorable(c));
+    let mut utf8 = [0; 4];
+    folded
+        .nfd()
+        .for_each(|c| out.extend_from_slice(c.encode_utf8(&mut utf8).as_bytes()));
 }
 
 /// `name` folded for case-insensitive comparison, keeping any non-UTF-8
@@ -724,6 +721,10 @@ mod tests {
             (b"\xffX/A.b.", b"\xffx/a.b/"),
             ("Caf\u{e9}".as_bytes(), "cafe\u{301}/".as_bytes()),
             ("\u{b5}/\u{149}".as_bytes(), "\u{3bc}/\u{2bc}n/".as_bytes()),
+            (
+                "\u{a7ce}/\u{16ea0}".as_bytes(),
+                "\u{a7cf}/\u{16ebb}/".as_bytes(),
+            ),
             #[cfg(target_os = "macos")]
             (
                 "\u{3b1}\u{345}\u{301}".as_bytes(),

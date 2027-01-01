@@ -350,3 +350,27 @@ fn every_combining_mark_paired_with_ypogegrammeni_folds_alike_on_apfs() {
         "no precomposed character decomposed to U+0345"
     );
 }
+
+#[test]
+fn every_letter_with_case_folds_as_apfs_folds_it() {
+    let temp = TempDir::new("case");
+    let mut matched = 0usize;
+    for c in (1..=u32::from(char::MAX)).filter_map(char::from_u32) {
+        let names = [
+            format!("x{c}"),
+            format!("x{}", c.to_lowercase()),
+            format!("x{}", c.to_uppercase()),
+        ];
+        if names[0] == names[1] && names[0] == names[2] {
+            continue;
+        }
+        // An older macOS rejects a letter that a later Unicode added.
+        if let Some(inos) = inodes_and_check(&temp.0, &names.each_ref().map(String::as_str)) {
+            matched += usize::from(inos.iter().all(|&ino| ino == inos[0]));
+        }
+    }
+    assert!(
+        matched > 2000,
+        "too few letters opened as one file in both cases: {matched}"
+    );
+}

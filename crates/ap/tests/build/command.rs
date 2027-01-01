@@ -83,6 +83,7 @@ fn an_invalid_t_name_fails() {
     assert!(scratch.agents().list().unwrap().agents.is_empty());
 }
 
+// spec(ap build): An empty `<path>`, or a second `--exe`, is bad usage.
 #[test]
 fn bad_usage_exits_2() {
     let scratch = Scratch::new("usage");
@@ -93,6 +94,10 @@ fn bad_usage_exits_2() {
         &["build", "a", "b"],
         &["build", "--strict", "--strict"],
         &["build", "--replace", "--replace"],
+        &["build", "--exe="],
+        &["build", "--exe", "--exe"],
+        &["build", "--exe", "--exe=notes.run"],
+        &["update", "--exe"],
     ] {
         let output = scratch.ap(&dir, args);
         assert_eq!(output.status.code(), Some(2), "{args:?}");
@@ -106,8 +111,9 @@ fn the_usage_message_lists_build() {
     let output = scratch.ap(&scratch.root, &[]);
     assert_eq!(output.status.code(), Some(2));
     assert!(
-        stderr(&output)
-            .contains("ap build [--strict] [--replace] [--approve=file] [-t name] [dir]"),
+        stderr(&output).contains(
+            "ap build [--strict] [--replace] [--approve=file] [--exe[=path]] [-t name] [dir]"
+        ),
         "{}",
         stderr(&output)
     );

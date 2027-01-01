@@ -270,7 +270,7 @@ struct Frame<'f> {
 impl Read for Frame<'_> {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
         let len = self.part.size.min(buffer.len() as u64) as usize;
-        let read = self.file.read_at(&mut buffer[..len], self.part.at)?;
+        let read = FileExt::read_at(self.file, &mut buffer[..len], self.part.at)?;
         self.part.at += read as u64;
         self.part.size -= read as u64;
         Ok(read)
@@ -409,8 +409,11 @@ fn write_to(
     frames: &mut [(&str, File)],
     record: &str,
 ) -> io::Result<()> {
-    let mut found = marks(&ap).filter(|(_, mark)| **mark == unmarked());
-    let (Some((at, _)), None) = (found.next(), found.next()) else {
+    let places: Vec<usize> = (marks(&ap))
+        .filter(|(_, mark)| **mark == unmarked())
+        .map(|(at, _)| at)
+        .collect();
+    let [at] = places[..] else {
         return Err(io::Error::other("this `ap` has no one place for its mark"));
     };
     let mut index = format!(
@@ -455,4 +458,178 @@ fn handed_on(agent: &Agent) -> Agent {
         layer.key.clone_from(&layer.digest);
     }
     handed_on
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    use super::*;
+
+    const LAYER: &[u8] = b"a layer, more or less";
+
+    /// Something like an `ap`: a program with one mark, and its magic where no
+    /// mark starts too.
+    fn program() -> Vec<u8> {
+        let mut ap = b"\x7fELF".to_vec();
+        ap.extend((0..997_u32).map(|at| at as u8));
+        ap.extend(MAGIC);
+        ap.resize(2000, 7);
+        ap.extend(unmarked());
+        ap.extend((0..501_u32).map(|at| at as u8));
+        ap
+    }
+
+    fn record() -> Agent {
+        let layer = |key: &str| ::store::Layer {
+            key: key.to_owned(),
+            digest: ::store::sha256(LAYER),
+            instruction: "ADD ./notes /srv/notes".to_owned(),
+        };
+        Agent {
+            name: "notes".to_owned(),
+            edition: 1,
+            directory: "/home/builder/work/notes".to_owned(),
+            directory_id: None,
+            agentfile: "/home/builder/work/notes/Agentfile".to_owned(),
+            layers: vec![layer("/home/builder/one"), layer("/home/builder/two")],
+            sealed: Vec::new(),
+            kinds: Vec::new(),
+            declared: Vec::new(),
+        }
+    }
+
+    /// A file that holds `bytes`, and that nothing names once this returns.
+    fn file(bytes: &[u8]) -> File {
+        static MADE: AtomicU32 = AtomicU32::new(0);
+        let id = MADE.fetch_add(1, Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!("ap-export-{}-{id}", std::process::id()));
+        fs::write(&path, bytes).unwrap();
+        let file = File::options().read(true).write(true).open(&path).unwrap();
+        fs::remove_file(&path).unwrap();
+        file
+    }
+
+    /// An export of [`program`], whose kernel is `kernel`.
+    fn export(kernel: &[u8]) -> Vec<u8> {
+        let mut out = file(b"");
+        let text = ::store::record_text(&handed_on(&record())).unwrap();
+        let digest = ::store::sha256(LAYER);
+        let mut frames = [(&*digest, file(&::store::compress(LAYER, 3)))];
+        write_to(&mut out, program(), file(kernel), &mut frames, &text).unwrap();
+        out.rewind().unwrap();
+        let mut bytes = Vec::new();
+        out.read_to_end(&mut bytes).unwrap();
+        bytes
+    }
+
+    /// Reads an export as its process does, which has its mark in memory.
+    fn open(bytes: &[u8]) -> io::Result<Export> {
+        let mark = marks(bytes).find_map(|(_, mark)| Mark::read(mark));
+        Export::read(file(bytes), mark.unwrap())
+    }
+
+    #[test]
+    fn an_export_reads_back_as_what_was_written() {
+        let bytes = export(b"the kernel");
+        let export = open(&bytes).unwrap();
+
+        export.check().unwrap();
+        assert_eq!(::store::sha256(&program()), export.ap);
+        // Read in pieces that start and end at each place in and around the
+        // mark, the `ap` has the mark that it had.
+        let ap = export.ap().unwrap();
+        assert_eq!(ap.size().unwrap(), program().len() as u64);
+        for start in 1980..2120 {
+            for len in [1, 15, 72, 200] {
+                let mut piece = vec![0; len];
+                ap.read_at(&mut piece, start as u64).unwrap();
+                assert_eq!(piece, program()[start..start + len], "{len} at {start}");
+            }
+        }
+        // Two layers with one digest have one frame.
+        let [(digest, part)] = &export.frames[..] else {
+            panic!("{:?}", export.frames)
+        };
+        assert_eq!(*digest, ::store::sha256(LAYER));
+        let mut frame = Vec::new();
+        let file = &export.file;
+        let mut part = Frame { file, part: *part };
+        part.read_to_end(&mut frame).unwrap();
+        assert_eq!(::store::decompress(&frame).unwrap(), LAYER);
+    }
+
+    #[test]
+    fn an_export_holds_nothing_of_where_it_was_built_but_a_name() {
+        let bytes = export(b"the kernel");
+        let text = String::from_utf8_lossy(&bytes);
+        assert!(!text.contains("/home/builder"), "{text}");
+
+        let agent = open(&bytes).unwrap().agent;
+        assert_eq!(agent.directory, "/notes");
+        assert_eq!(
+            store::image_digest(&agent).unwrap(),
+            store::image_digest(&record()).unwrap()
+        );
+    }
+
+    #[test]
+    fn an_export_that_was_cut_short_or_grew_is_damaged() {
+        let whole = export(b"the kernel");
+        for len in program().len()..whole.len() {
+            let error = open(&whole[..len]).err().expect("a cut export opened");
+            assert!(error.to_string().contains("damaged"), "{len}: {error}");
+        }
+        let grown = [&whole[..], b"x"].concat();
+        assert!(open(&grown).is_err());
+    }
+
+    #[test]
+    fn a_changed_byte_is_damage_wherever_it_is() {
+        let whole = export(b"the kernel");
+        let index = open(&whole).unwrap().mark.index as usize;
+        let ap = program().len();
+        let change = |at: usize| {
+            let mut changed = whole.clone();
+            changed[at] ^= 1;
+            changed
+        };
+        for at in ap..ap + index {
+            assert!(open(&change(at)).is_err(), "at {at}");
+        }
+        for at in [0, 1000, 1999, 2000 + MARK_LEN, ap - 1] {
+            let error = open(&change(at)).unwrap().check().unwrap_err();
+            assert!(error.to_string().contains("damaged"), "{at}: {error}");
+        }
+        // Only the pinned kernel boots.
+        let error = open(&whole).unwrap().kernel().unwrap_err();
+        assert!(error.to_string().contains("damaged"), "{error}");
+    }
+
+    #[test]
+    fn only_an_export_holds_a_filled_mark() {
+        let holds = |bytes: &[u8]| holds_mark(&mut file(bytes)).unwrap();
+        let export = export(b"the kernel");
+        assert!(holds(&export));
+        assert!(!holds(&program()));
+        assert!(!holds(b""));
+        assert!(!holds(b"\x7fEL"));
+        // What only quotes an export isn't one.
+        let quoted = [b"\x7fELF0123456789ab", &export[..]].concat();
+        assert!(!holds(&quoted));
+        assert!(!holds(&export[16..]));
+        // A mark on both sides of where one piece of the file ends.
+        for at in [(1 << 20) - 16, 1 << 20, (1 << 20) + 16] {
+            let mut large = b"\x7fELF".to_vec();
+            large.resize(at, 0);
+            let mark = Mark {
+                at: at as u64,
+                ap: 1,
+                index: 1,
+                digest: [1; 32],
+            };
+            large.extend(mark.bytes());
+            assert!(holds(&large), "at {at}");
+        }
+    }
 }

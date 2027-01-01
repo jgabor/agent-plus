@@ -81,6 +81,20 @@ fn make_casefold_dir(path: &Path) {
     assert_eq!(set, 0, "{}", std::io::Error::last_os_error());
 }
 
+/// Limits this process to `most` open files, which it can raise again.
+fn limit_descriptors(most: libc::rlim_t) {
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: both calls read or write only `limit`.
+    unsafe {
+        assert_eq!(libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit), 0);
+        limit.rlim_cur = most;
+        assert_eq!(libc::setrlimit(libc::RLIMIT_NOFILE, &limit), 0);
+    }
+}
+
 fn run_casefold(args: String) -> u8 {
     let (mode, mount) = args.split_once('\n').unwrap();
     let mount = Path::new(mount);
@@ -270,6 +284,32 @@ fn check_casefold_shares(mount: &Path) {
             assert_eq!(guest.rename(1, b"other", free, b"new", 0), 0);
         }
     }
+
+    // However few descriptors the server has left, a rule still covers each
+    // spelling of its path. This process runs no other test, so it can lower
+    // its own limit.
+    let scarce = mount.join("scarce");
+    make_casefold_dir(&scarce);
+    fs::create_dir(scarce.join("secrets")).unwrap();
+    fs::write(scarce.join("secrets/key"), "key").unwrap();
+    fs::write(scarce.join("other"), "other").unwrap();
+    let rules = [("-read:3", "secrets"), ("-write:3", "secrets")];
+    let mut guest = ruled(direct(&scarce, Mode::ReadWrite), &rules);
+    let secrets = guest.walk("SECRETS").unwrap();
+    let key = guest.walk("SECRETS/KEY").unwrap();
+    let other = guest.walk("other").unwrap();
+    limit_descriptors(256);
+    let mut held: Vec<_> = std::iter::from_fn(|| File::open("/dev/null").ok()).collect();
+    for left in 0..8 {
+        assert!(guest.open(key, 0).is_err(), "{left} left");
+        assert!(guest.opendir(secrets).is_err(), "{left} left");
+        let moved = guest.rename(1, b"SECRETS", 1, b"public", 0);
+        assert_ne!(moved, 0, "{left} left");
+        held.pop();
+    }
+    assert!(guest.open(other, 0).is_ok());
+    drop((guest, held));
+    share::raise_descriptor_limit();
 
     // A rule for a path that isn't there covers each spelling the filesystem
     // would open it by: composed or decomposed, with its marks in any order,

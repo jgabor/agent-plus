@@ -1613,10 +1613,13 @@ fn device_cases() -> Vec<Case> {
         .every_dword(Access::Write, DEVICE, DEVICE_END);
     cases.push(kernel_case("every-device-register", code.stop(), STOPPED));
 
+    // Memory would give back what the case wrote there, and not all ones, so
+    // the guest spins if it owns `PAST_RAM`.
     let mut code = Code::default();
     code.every_dword(Access::Write, DEVICE_END, DEVICE_END + 0x1000)
         .every_dword(Access::Read, DEVICE_END, DEVICE_END + 0x1000)
         .every_dword(Access::Write, PAST_RAM, PAST_RAM + 0x1000)
+        .spin_unless(PAST_RAM, u32::MAX)
         .every_dword(Access::Read, PAST_RAM, PAST_RAM + 0x1000)
         .every_dword(Access::Write, HIGH_HOLE, HIGH_HOLE + 0x1000)
         .every_dword(Access::Read, HIGH_HOLE, HIGH_HOLE + 0x1000);

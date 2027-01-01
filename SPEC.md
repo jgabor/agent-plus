@@ -2607,8 +2607,9 @@ REPO https://codeberg.org/forgejo/forgejo ~/src/forgejo
   `REPO` is new when the agent's last run didn't have it. A new one shows
   beneath a directory that the agent made, and where the agent deleted what the
   image had. Whatever else that build's image has there stays hidden, such as a
-  file that the agent deleted. A directory that the agent made, and that has a
-  `.git` in it, still hides a new repository beneath it.
+  file that the agent deleted. When a rebuild removes that `REPO`, the
+  directories above it can stay, empty. A directory that the agent made, and
+  that has a `.git` in it, can still hide a new repository beneath it.
 - When `ap` checks a repository for work, it also has limits of its own,
   beside the ones in [SHARE](#share):
 

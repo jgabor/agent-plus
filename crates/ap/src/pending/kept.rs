@@ -1531,7 +1531,7 @@ mod tests {
     // spec(REPO): A `REPO` is new when the agent's last run didn't have it.
     // spec(REPO): A new one shows beneath a directory that the agent made, and where the agent deleted what the image had.
     // spec(REPO): Whatever else that build's image has there stays hidden, such as a file that the agent deleted.
-    // spec(REPO): A directory that the agent made, and that has a `.git` in it, still hides a new repository beneath it.
+    // spec(REPO): A directory that the agent made, and that has a `.git` in it, can still hide a new repository beneath it.
     // spec(REPO): Files that the agent itself made at a new `REPO`'s path stay in the repository's place.
     #[test]
     fn a_new_repository_shows_where_the_home_hides_the_image() {

@@ -5460,6 +5460,7 @@ fn a_new_repo_shows_where_the_agent_s_directory_held_only_a_file_share() {
 // that the image never had. Overlayfs makes both opaque.
 // spec(REPO): A new one shows beneath a directory that the agent made, and where the agent deleted what the image had.
 // spec(REPO): Whatever else that build's image has there stays hidden, such as a file that the agent deleted.
+// spec(REPO): When a rebuild removes that `REPO`, the directories above it can stay, empty.
 #[test]
 fn a_new_repo_shows_beneath_a_directory_that_the_agent_made() {
     let scratch = scratch("repo-beneath");

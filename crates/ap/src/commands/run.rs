@@ -4660,14 +4660,55 @@ fn format_rule(rule: &Rule) -> String {
     format!("`PERMISSIONS {}`", agentfile::print_argument(&written))
 }
 
+/// Whether the guest path of `rule` resolves against the working directory.
+fn is_relative(rule: &Rule) -> bool {
+    let path = &rule.path;
+    !(path.starts_with('/') || path == "~" || path.starts_with("~/"))
+}
+
 /// The guest path of `rule`, against `directory` when it is relative.
 fn rule_path(rule: &Rule, directory: &str) -> PathBuf {
     let path = &rule.path;
-    let relative = !(path.starts_with('/') || path == "~" || path.starts_with("~/"));
-    PathBuf::from(match relative {
+    PathBuf::from(match is_relative(rule) {
         true => GuestPath::absolute(&format!("{directory}/{path}")),
         false => GuestPath::absolute(path),
     })
+}
+
+/// The error of each of `rules` that covers none of the guest paths
+/// `covered`, even if each one is a directory. A relative rule has none
+/// without `directory`, the working directory.
+pub(super) fn outside_rules(
+    rules: &[Rule],
+    directory: Option<&str>,
+    covered: &[&str],
+) -> Vec<agentfile::Error> {
+    let mounts: Vec<Mount> = (covered.iter())
+        .map(|path| Mount {
+            path,
+            directory: true,
+            shows: None,
+        })
+        .collect();
+    (rules.iter())
+        .filter(|rule| directory.is_some() || !is_relative(rule))
+        .filter_map(|rule| outside(rule, &[rule_path(rule, directory.unwrap_or(HOME))], &mounts))
+        .collect()
+}
+
+/// The error of `rule`, which names the first of `paths`, its guest paths, if
+/// none of `mounts` is at, above, or beneath any of them.
+fn outside(rule: &Rule, paths: &[PathBuf], mounts: &[Mount]) -> Option<agentfile::Error> {
+    (paths.iter())
+        .all(|path| covering(path, mounts).is_empty())
+        .then(|| {
+            let message = format!(
+                "{}: `{}` is outside every share and persisted state",
+                format_rule(rule),
+                paths[0].display()
+            );
+            agentfile::Error::new(rule.line, message)
+        })
 }
 
 /// Gives each mount that `rule` covers the rule, as [`place_rules`] says.
@@ -4691,11 +4732,8 @@ fn place_rule(
             paths.push(path);
         }
     }
-    if (paths.iter()).all(|path| covering(path, mounts).is_empty()) {
-        return Err(error(format!(
-            "`{}` is outside every share and persisted state",
-            paths[0].display()
-        )));
+    if let Some(outside) = outside(rule, &paths, mounts) {
+        return Err(outside);
     }
     let write = rule.access == agentfile::Access::Write;
     let mut place = |path: &Path, rank: usize| {

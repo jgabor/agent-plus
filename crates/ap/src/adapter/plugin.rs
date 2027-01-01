@@ -926,9 +926,7 @@ pub fn translate(harness: Harness, plugin: &Plugin) -> Result<Rendering, String>
     if changes_form {
         for (event, _) in &events {
             let (own, cant) = match *event {
-                "SessionStart" if harness == Harness::Antigravity => {
-                    ("answer", "give the model context")
-                }
+                "SessionStart" => ("answer", "give the model context"),
                 event if plugin::ANTIGRAVITY_GROUPED.contains(&event) => {
                     ("tool call and answer", "read or deny the call")
                 }

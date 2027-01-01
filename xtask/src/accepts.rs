@@ -1473,7 +1473,7 @@ const BENCHED: [&str; 20] = [
     "vmm",
 ];
 /// The packages under `crates/` that neither is built from.
-const NOT_BENCHED: [&str; 8] = [
+const NOT_BENCHED: [&str; 9] = [
     "compositor",
     "counting-alloc",
     "fake-client",
@@ -1482,6 +1482,7 @@ const NOT_BENCHED: [&str; 8] = [
     "fuzz",
     "t1",
     "t2",
+    "window",
 ];
 
 /// Whether a change to `path` can move a budget: the product's code, what it

@@ -346,11 +346,12 @@ fn check_ap_boot() -> Result<(), String> {
     let exit = ap.wait().unwrap();
     let _ = fs::remove_dir_all(&home);
     printed.retain(|byte| *byte != 0);
-    match exit.success() && !printed.is_empty() {
-        true => Ok(()),
-        false => Err(format!(
-            "ap boot never confined every thread of its own, or failed: {exit:?}"
-        )),
+    match (exit.success(), printed.is_empty()) {
+        (true, false) => Ok(()),
+        (false, _) => Err(format!("ap boot failed: {exit:?}")),
+        (true, true) => {
+            Err("ap boot ran its guest without confining every thread of its own".to_owned())
+        }
     }
 }
 

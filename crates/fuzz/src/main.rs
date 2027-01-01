@@ -8314,7 +8314,7 @@ fn damage_input(input: &str) -> bool {
     let Some((&piece, stream)) = bytes.split_first() else {
         return false;
     };
-    let mut reader = ap::window::Damage::default();
+    let mut reader = ap::damage::Damage::default();
     let mut read = Ok(None);
     for piece in stream.chunks(usize::from(piece.max(1))) {
         let rect = reader.read(piece);
@@ -8391,10 +8391,10 @@ fn screens_input(input: &str) -> bool {
     let mut vmm = sharing.damage;
     let _ = vmm.write_all(&bytes);
     drop(vmm);
-    let whole = ap::window::Damage::default().read(&bytes);
+    let whole = ap::damage::Damage::default().read(&bytes);
     let mut before: Option<Rect> = None;
     for message in bytes.as_chunks::<DAMAGE>().0 {
-        match ap::window::Damage::default().read(message) {
+        match ap::damage::Damage::default().read(message) {
             Ok(Some(rect)) => before = Some(before.map_or(rect, |before| before.union(rect))),
             _ => break,
         }
@@ -8404,7 +8404,7 @@ fn screens_input(input: &str) -> bool {
         let [_, damage] = <[OwnedFd; 2]>::from(screen);
         let mut heard = Vec::new();
         UnixStream::from(damage).read_to_end(&mut heard).unwrap();
-        let heard = ap::window::Damage::default().read(&heard);
+        let heard = ap::damage::Damage::default().read(&heard);
         let heard = heard.unwrap_or_else(|reason| panic!("{input:?}: {reason}"));
         match &whole {
             Ok(whole) => assert_eq!(heard, *whole, "{input:?}"),

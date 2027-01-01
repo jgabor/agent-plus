@@ -1,7 +1,6 @@
-//! `ap boot` itself: a static `ap`, run as a program on the host, boots the
-//! pinned kernel with itself as the guest's init.
-
-#![cfg(target_os = "linux")]
+//! `ap boot` itself: the host's `ap`, run as a program, boots the pinned
+//! kernel. On Linux it is static, and is the guest's init too. On a Mac it has
+//! the guest's inside.
 
 use std::fs::{self, File};
 use std::path::PathBuf;
@@ -35,7 +34,7 @@ fn home(test: &str) -> PathBuf {
 
 /// Runs `ap boot` with these arguments.
 fn ap_boot(test: &str, args: &[&str]) -> Output {
-    let output = Command::new(guest_binary::ap())
+    let output = Command::new(guest_binary::host_ap())
         .arg("boot")
         .args(args)
         .env_clear()
@@ -52,10 +51,8 @@ fn text(bytes: &[u8]) -> &str {
 }
 
 fn host_release() -> String {
-    fs::read_to_string("/proc/sys/kernel/osrelease")
-        .unwrap()
-        .trim()
-        .to_owned()
+    let uname = Command::new("uname").arg("-r").output().unwrap();
+    text(&uname.stdout).trim().to_owned()
 }
 
 // spec(ap boot): `ap boot [--timeout N] [-- COMMAND...]` boots a bare machine with no agent.
@@ -95,7 +92,7 @@ fn ap_boot_without_a_command_prints_the_release_and_powers_off() {
 fn ap_boot_with_a_command_runs_it_in_the_machine_and_exits_with_its_status() {
     let version = ap_boot("version", &["--timeout", "30", "--", "ap", "--version"]);
     assert_eq!(version.status.code(), Some(0), "{version:?}");
-    let host = Command::new(guest_binary::ap())
+    let host = Command::new(guest_binary::host_ap())
         .arg("--version")
         .output()
         .unwrap();
@@ -108,10 +105,11 @@ fn ap_boot_with_a_command_runs_it_in_the_machine_and_exits_with_its_status() {
     assert_eq!(bad_flag.status.code(), Some(USAGE), "{bad_flag:?}");
     assert!(text(&bad_flag.stderr).contains("usage"), "{bad_flag:?}");
 
-    // The host has /dev/kvm, and the machine doesn't, so this ran inside it.
+    // The host can run a guest, and the machine can't, so this ran inside it.
+    let reason = match cfg!(target_os = "macos") {
+        true => "ap can't run a guest on this host yet",
+        false => "can't open /dev/kvm",
+    };
     let nested = ap_boot("nested", &["--timeout", "30", "--", "ap", "boot"]);
-    assert!(
-        text(&nested.stderr).contains("can't open /dev/kvm"),
-        "{nested:?}"
-    );
+    assert!(text(&nested.stderr).contains(reason), "{nested:?}");
 }

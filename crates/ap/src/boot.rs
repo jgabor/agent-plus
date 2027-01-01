@@ -1225,8 +1225,7 @@ fn boot_machine(
         let waker = Arc::clone(&waker);
         thread::spawn(move || receiver.run(|| waker.wake()));
     }
-    // macOS confines a process in its own way, which the VMM doesn't use yet.
-    if guest.confine && cfg!(target_os = "linux") {
+    if guest.confine {
         let input = guest.input.into_iter().flat_map(|input| input.sources);
         let share_servers = machine.relays.iter().map(ShareRelay::descriptor);
         let link = machine.net.as_ref().map(|(device, _)| device.descriptor());
@@ -1251,8 +1250,8 @@ fn boot_machine(
 
 /// Confines this process as [`vmm::confine::confine`] does. A panic after
 /// that prints no backtrace, even when the user's environment asks Rust for
-/// one, because a backtrace makes calls that the filter kills the process
-/// for, such as one that opens this program's file.
+/// one, because a backtrace makes calls that the process may no longer make,
+/// such as one that opens this program's file, and Linux kills it for them.
 fn confine(readable: &[RawFd]) -> io::Result<()> {
     std::panic::set_hook(Box::new(|info| {
         let thread = thread::current();

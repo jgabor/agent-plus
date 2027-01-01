@@ -18,6 +18,10 @@ Every run boots a new Linux microVM, with its own kernel, filesystem, and
 network. In it, the harness runs as `agent`, a user without root, whose
 home is `/home/agent`.
 
+The process on your host that runs the VM is confined too. While the guest
+runs, that process can't start a program, open a file, or use your host's
+network itself, so breaking out of the VM isn't enough to reach them.
+
 The VM starts from the agent's image. `ap build` puts into the image what
 the build instructions name: the OS, the harness, the files that `ADD`
 copies, the repositories that `REPO` clones, and the harness's

@@ -661,6 +661,9 @@ directory) and writes an image into the local store.
   [PERSIST](#persist)), unapplied copy-on-write changes in shares (see
   [SHARE](#share)), the run's log (see [`ap logs`](#ap-logs)), and its
   transcript (see [`ap trace`](#ap-trace)).
+- **Confined.** While a guest runs, the process on your host that runs its VM
+  can't start a process or a program, open a file, connect to the network, or
+  listen on it.
 - **User.** The agent runs as the non-root user `agent`, with
   `HOME=/home/agent`. Everything the image puts in `/home/agent` belongs to
   `agent`.
@@ -6247,6 +6250,9 @@ macOS lets `ap` start a VM only when its code signature, which can be an ad hoc
 one, has the `com.apple.security.hypervisor` entitlement. Without it, a command
 that starts a VM fails, and the error names the entitlement, and `codesign` as
 the program that adds it.
+
+On macOS, a command that starts a VM fails inside another sandbox, such as one
+that `sandbox-exec` starts, because `ap` can't confine itself there.
 
 On Linux, a run with a share or persisted state needs Linux 5.19 or newer
 with Landlock on. Without it, the run fails before the harness starts, and the

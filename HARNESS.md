@@ -386,7 +386,7 @@ A failing floor blocks a merge regardless of scores.
 | A closed network stays closed | `floor_closed_network` |
 | A share can't reach outside its root | `floor_share_root` |
 | The guest can't run anything on the host | `floor_guest_host` |
-| On Linux, the process that runs a guest can't start a process or a program, or open a host file | `floor_vmm_confined` |
+| The process that runs a guest can't start a process or a program, reach the network, or open a host file | `floor_vmm_confined` |
 | No check is removed while the sentence it quoted is still a promise | Comparison with the base |
 | `main` builds and passes the gate | Nightly job |
 

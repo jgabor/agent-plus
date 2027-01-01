@@ -1237,10 +1237,10 @@ mod tests {
         }
     }
 
-    // spec(ap trace under Claude Code): Until a run of `ap run --resume` adds its first turn, turns that another run adds to the session can be in the transcript too.
-    // spec(ap trace under Codex): Until a run of `ap run --resume` adds its first turn, turns that another run adds to the session can be in the transcript too.
+    // spec(ap trace under Claude Code): In the session that `ap run --resume` resumes, turns that another run adds can be in the transcript too.
+    // spec(ap trace under Codex): In the session that `ap run --resume` resumes, turns that another run adds can be in the transcript too.
     #[test]
-    fn what_another_run_adds_to_a_resumed_session_first_is_read_too() {
+    fn what_another_run_adds_to_a_resumed_session_is_read_too() {
         for format in [SessionFormat::Claude, SessionFormat::Codex] {
             let ((sessions, _home), mut follower, name) = resumed("resumes-late", format);
             another_run_adds(&sessions, &mut follower, &name, SAID);

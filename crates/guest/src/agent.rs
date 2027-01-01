@@ -4174,8 +4174,8 @@ mod tests {
             &argv.map(|argument| argument.as_bytes().to_vec()),
         );
         // The harness reads the session, and adds to it before the guest looks.
-        // The kernel doesn't tell of a write through a name elsewhere, as it
-        // can still have to when the guest looks.
+        // The write goes through a link elsewhere, which hides it from the
+        // watch, as if the kernel had yet to tell of it.
         fs::read(&session).unwrap();
         let elsewhere = root.join("elsewhere/session");
         fs::hard_link(&session, &elsewhere).unwrap();
@@ -4186,7 +4186,8 @@ mod tests {
         let (sent, received) = std::sync::mpsc::channel();
         (follower.unwrap()).follow(ended, move |message| sent.send(message).is_ok());
         let acp = |text: &str| ToHost::Acp(said(text).into_bytes());
-        // By then the guest has acted on that read too.
+        // By then the guest has acted on that read too, unless the kernel told
+        // of it late, which a program that another test starts can cause.
         assert_eq!(received.recv().unwrap(), acp("looked"));
         add(&session, "second");
         drop(running);

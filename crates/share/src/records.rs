@@ -12,7 +12,7 @@ use std::os::fd::AsFd;
 use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{FileExt, MetadataExt};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// Adds a space, then `bytes` quoted, with `\"`, `\\`, and `\xNN` for a
 /// control character or a byte that isn't UTF-8.
@@ -323,19 +323,53 @@ fn read_held(mut records: &File, state: &Path) -> io::Result<Vec<u8>> {
 /// the tree first, because a power loss can keep the records and lose a
 /// copy.
 pub fn add(state: &Path, path: &[u8], lines: &[Vec<u8>]) -> io::Result<()> {
+    add_group(state, path, path, lines)
+}
+
+/// As [`add`] does, puts a directory at `path`, where a whiteout is, and adds
+/// `lines`, which say so. The tree holds the directory at `from`, where no
+/// record names it, with every copy that they name. They count once it is at
+/// `path`, and the whiteout is there until then.
+pub fn replace_whiteout(
+    state: &Path,
+    path: &[u8],
+    from: &[u8],
+    lines: &[Vec<u8>],
+) -> io::Result<()> {
+    add_group(state, path, from, lines)
+}
+
+/// Adds `lines` as [`add`] does, and moves the copy that is at `from` in the
+/// tree to `path`, if that is another path.
+fn add_group(state: &Path, path: &[u8], from: &[u8], lines: &[Vec<u8>]) -> io::Result<()> {
     let tree = state.join("tree");
-    let ino = fs::symlink_metadata(tree.join(OsStr::from_bytes(path)))?.ino();
+    let at = |path: &[u8]| tree.join(OsStr::from_bytes(path));
+    let ino = fs::symlink_metadata(at(from))?.ino();
     let (records, text) = hold(state)?;
     if sync_filesystem(&records).is_err() {
         // It also fails when the disk lost what another program wrote, so
         // the copies themselves say whether this may go on.
-        sync_copies(&tree, lines)?;
+        sync_copies(lines, |named| match named.strip_prefix(path) {
+            Some(rest) if rest.is_empty() || rest[0] == b'/' => at(&[from, rest].concat()),
+            _ => at(named),
+        })?;
         sync_moves(&tree, &text)?;
     }
     let mut group = b"MOVE".to_vec();
     quote(&mut group, path);
     group.extend(format!(" {ino} {}\n", lines.len()).bytes());
     group.extend(lines.iter().flatten());
+    if from != path {
+        records.write_all_at(&group, text.len() as u64)?;
+        records.sync_data()?;
+        // The next server makes the whiteout's file again if this stops here.
+        match fs::remove_file(at(path)) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            removed => removed?,
+        }
+        fs::rename(at(from), at(path))?;
+        File::open(at(path).parent().expect("it is in the tree"))?.sync_all()?;
+    }
     group.extend(b"MOVED");
     quote(&mut group, path);
     group.push(b'\n');
@@ -343,16 +377,16 @@ pub fn add(state: &Path, path: &[u8], lines: &[Vec<u8>]) -> io::Result<()> {
     records.sync_data()
 }
 
-/// Syncs each copy in the directory `tree` that `lines`, whole records, name,
+/// Syncs each copy that `lines`, whole records, name, which is where `at` says,
 /// and the directory that names it. A `DELETE` names none.
-fn sync_copies(tree: &Path, lines: &[Vec<u8>]) -> io::Result<()> {
+fn sync_copies(lines: &[Vec<u8>], at: impl Fn(&[u8]) -> PathBuf) -> io::Result<()> {
     let mut copies = BTreeSet::new();
     for line in lines {
         let mut words = Words::new(line.strip_suffix(b"\n").unwrap_or(line));
         if words.bare() != Some(b"DELETE")
             && let Some(path) = words.quoted()
         {
-            let copy = tree.join(OsStr::from_bytes(&path));
+            let copy = at(&path);
             copies.extend(copy.parent().map(Path::to_owned));
             copies.insert(copy);
         }
@@ -511,6 +545,46 @@ mod tests {
         }
         // Only a last group may be one whose move didn't happen.
         assert!(!asked.get());
+    }
+
+    #[test]
+    fn a_directory_counts_once_it_has_the_whiteouts_place() {
+        let state = std::env::temp_dir().join(format!("ap-records-place-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&state);
+        let (new, top) = (state.join("tree/new"), state.join("tree/a/top"));
+        fs::create_dir_all(new.join("in")).unwrap();
+        // It can't replace this, so it stops once the group is written.
+        fs::create_dir_all(top.join("other")).unwrap();
+        let before = b"DIR \"a\" 755\nCHAR \"a/top\" 0 0 0\n".to_vec();
+        fs::write(state.join("records"), &before).unwrap();
+        let lines = [
+            "DELETE \"a/top\"\n",
+            "DIR \"a/top\" 755\n",
+            "DIR \"a/top/in\" 755\n",
+        ];
+        let replace = || {
+            let lines = lines.map(|line| line.as_bytes().to_vec());
+            replace_whiteout(&state, b"a/top", b"new", &lines)
+        };
+        replace().unwrap_err();
+        assert!(fs::read(state.join("records")).unwrap().len() > before.len());
+        assert_eq!(read(&state).unwrap(), before);
+
+        // With the whiteout's file there, or lost, it does.
+        for file in [true, false] {
+            fs::create_dir_all(new.join("in")).unwrap();
+            fs::remove_dir_all(&top).unwrap();
+            fs::write(state.join("records"), &before).unwrap();
+            if file {
+                fs::write(&top, "").unwrap();
+            }
+            replace().unwrap();
+            assert!(top.join("in").is_dir() && !new.exists());
+            let after = String::from_utf8(read(&state).unwrap()).unwrap();
+            assert!(after.contains(&lines.concat()), "{after}");
+            assert!(after.ends_with("MOVED \"a/top\"\n"), "{after}");
+        }
+        fs::remove_dir_all(&state).unwrap();
     }
 
     // A share server reaches a path one name at a time, so the agent can move

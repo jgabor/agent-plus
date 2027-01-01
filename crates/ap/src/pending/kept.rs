@@ -36,6 +36,9 @@ use crate::paths;
 
 /// The attribute that makes an upper directory hide the lower ones.
 const OPAQUE: &[u8] = b"trusted.overlay.opaque";
+/// Where the home's tree has a directory that is to replace a whiteout. No
+/// record names it, so the next server removes one that is left there.
+const OPENING: &[u8] = b"opening";
 /// How long the home's [`MADE`] may be. Each run starts it again, with a few
 /// paths for each share.
 const MAX_MADE: usize = 4 << 20;
@@ -308,42 +311,49 @@ impl Opening<'_> {
     /// group of records shows it all, so wherever this is killed, `top` hides
     /// the image as it did, or is done.
     fn write(&self, home: &Path, top: &[u8]) -> io::Result<()> {
-        let above = split(top).0;
         let delete = |path: &[u8]| line(path, &Entry::Deleted);
-        let is_dir = matches!(self.records.entries.get(top), Some(Entry::Dir { .. }));
-        let mut lines: Vec<_> = self.stale.iter().map(|path| delete(path)).collect();
-        // The guest can have made something over the whiteout. A whiteout
-        // hides the image whatever the tree has there.
-        if !is_dir {
-            lines.extend([delete(top), line(top, &whiteout())]);
-        }
-        if !lines.is_empty() {
-            records::add(home, above, &lines)?;
-            step()?;
-        }
-        if !is_dir {
-            remove(home, top)?;
-        }
-        // One can be there that no record names, as in `Copy::take`.
-        let made = self.made.iter().map(|(path, _)| path);
-        for path in self.stale.iter().chain(made) {
-            remove(home, path)?;
-        }
-        for (path, entry) in &self.made {
-            let to = home.join("tree").join(bytes_path(path));
-            match entry {
-                Entry::Dir { .. } => fs::DirBuilder::new().mode(0o700).create(to)?,
-                _ => drop(new_file(&to)?),
-            }
-            step()?;
-        }
         let mut lines = Vec::new();
-        if !is_dir {
+        if !matches!(self.records.entries.get(top), Some(Entry::Dir { .. })) {
             lines.push(delete(top));
+            if self.made.is_empty() {
+                records::add(home, split(top).0, &lines)?;
+                step()?;
+                return remove(home, top);
+            }
         }
         lines.extend(self.made.iter().map(|(path, entry)| line(path, entry)));
         lines.extend(self.attributes.iter().cloned());
-        records::add(home, above, &lines)?;
+
+        // A directory in the tree hides the image until the group, and so
+        // does a whiteout, which a directory made elsewhere then replaces.
+        let tree = home.join("tree");
+        let is_dir =
+            fs::symlink_metadata(tree.join(bytes_path(top))).is_ok_and(|there| there.is_dir());
+        let base = if is_dir { top } else { OPENING };
+        if !self.stale.is_empty() {
+            let stale = self.stale.iter().map(|path| delete(path));
+            records::add(home, base, &stale.collect::<Vec<_>>())?;
+            step()?;
+        }
+        let made = self.made.iter().map(|(path, entry)| (path, Some(entry)));
+        let made = made.filter(|(path, _)| !(is_dir && path.as_slice() == top));
+        let stale = self.stale.iter().map(|path| (path, None));
+        for (path, entry) in stale.chain(made) {
+            let path = [base, &path[top.len()..]].concat();
+            // One can be there that no record names, as in `Copy::take`.
+            remove(home, &path)?;
+            let to = tree.join(bytes_path(&path));
+            match entry {
+                Some(Entry::Dir { .. }) => fs::DirBuilder::new().mode(0o700).create(to)?,
+                Some(_) => drop(new_file(&to)?),
+                None => {}
+            }
+            step()?;
+        }
+        match is_dir {
+            true => records::add(home, top, &lines)?,
+            false => records::replace_whiteout(home, top, OPENING, &lines)?,
+        }
         step()
     }
 }
@@ -1559,8 +1569,8 @@ mod tests {
 
         // The home of an agent with `src/own` in `~/git`, and `more`, each a
         // file, a directory if it ends in `/`, or a whiteout if it ends in
-        // `!`. The guest made `made/cfg` there for a share.
-        let start = |before: &str, more: &[&str]| {
+        // `!`. The guest made `made/cfg` and `guest_made` there for shares.
+        let start = |before: &str, more: &[&str], guest_made: &str| {
             fs::remove_dir_all(store::state(&root, AGENT)).unwrap();
             crate::store::home(&root, AGENT).unwrap();
             fs::create_dir_all(&git).unwrap();
@@ -1579,7 +1589,9 @@ mod tests {
                 }
             }
             fs::write(git.join("src/own"), "own").unwrap();
-            fs::write(&made, "/home/agent/git/made/cfg\0/home/agent/git/made\0").unwrap();
+            let names =
+                ["made/cfg", "made", "guest"].map(|name| format!("/home/agent/git/{name}\0"));
+            fs::write(&made, names.concat().replace("guest", guest_made)).unwrap();
             fs::write(home.join("records"), records + "FILE \"made\" 644\n").unwrap();
         };
         let opaque = |path: &str| format!("XATTR \"{path}\" \"trusted.overlay.opaque\" \"y\"\n");
@@ -1587,11 +1599,15 @@ mod tests {
         let lost = "DIR \"upper/git/deep\" 700\nXATTR \"upper/git/deep\" \"user.note\" \"y\"\n";
         let all = opaque("upper/git") + lost;
         // The agent deleted `made` too, before the guest made it.
-        let some = ["src", "made"].map(|name| {
-            let path = format!("upper/git/{name}");
-            format!("DIR \"{path}\" 755\n{}", opaque(&path))
-        });
-        let some = some.concat();
+        let made_opaque = |names: &[&str]| -> String {
+            let paths = names.iter().map(|name| format!("upper/git/{name}"));
+            paths
+                .map(|path| format!("DIR \"{path}\" 755\n{}", opaque(&path)))
+                .collect()
+        };
+        let some = made_opaque(&["src", "made"]);
+        // And `deep`.
+        let more_made = made_opaque(&["src", "made", "deep"]);
         // What the next run's agent sees of the image in `~/git`.
         let image = || -> Vec<&str> {
             let (records, _) = read_home(&home).unwrap();
@@ -1607,9 +1623,13 @@ mod tests {
 
         // Wherever it stops, nothing else of the image shows.
         let whiteouts = ["old!", "deep!", "tools!"];
-        for (before, more) in [(&all, &[][..]), (&some, &whiteouts)] {
+        for (before, more, guest_made) in [
+            (&all, &[][..], "none"),
+            (&some, &whiteouts, "none"),
+            (&more_made, &["old!", "deep/", "tools!"], "deep"),
+        ] {
             for steps in 0.. {
-                start(before, more);
+                start(before, more, guest_made);
                 STEPS.set(steps);
                 let stopped = settle(&root, AGENT, new.clone());
                 STEPS.set(usize::MAX);
@@ -1618,11 +1638,19 @@ mod tests {
                     let seen = image();
                     let is_new = |path: &&str| repositories.iter().any(|new| new == path);
                     assert!(seen.iter().all(is_new), "{steps} {seen:?}");
+                    // The next server can go on with the tree.
+                    for (path, entry) in &read_home(&home).unwrap().0.entries {
+                        let there = fs::symlink_metadata(home.join("tree").join(bytes_path(path)));
+                        let is_dir = there.is_ok_and(|there| there.is_dir());
+                        let named = matches!(entry, Entry::Dir { .. });
+                        assert_eq!(is_dir, named, "{steps} {}", path.escape_ascii());
+                    }
                     settle(&root, AGENT, new.clone()).unwrap();
                 }
                 assert_eq!(image(), repositories, "{steps}");
                 // The next guest would remove a repository's file here.
-                assert_eq!(fs::read(&made).unwrap(), b"", "{steps}");
+                let left = fs::read_to_string(&made).unwrap();
+                assert!(!left.contains("made"), "{steps} {left}");
                 let (held, _) = read_home(&home).unwrap();
                 assert!(
                     !held.entries.contains_key(&b"upper/git/made"[..]),
@@ -1631,7 +1659,7 @@ mod tests {
                 // What the records said of the directory before is gone.
                 let records = String::from_utf8(records::read(&home).unwrap()).unwrap();
                 let deleted = records.find("DELETE \"upper/git/deep\"\n");
-                let again = records.find("DIR \"upper/git/deep\" 755\n");
+                let again = records.rfind("DIR \"upper/git/deep\" 755\n");
                 assert!(deleted.is_some() && deleted < again, "{steps} {records}");
                 if stopped.is_ok() {
                     assert!(steps > 5, "{steps}");
@@ -1651,7 +1679,7 @@ mod tests {
             (&["deep"], &[guest_s, tools]),
             (&[".git/"], &[]),
         ] {
-            start(&all, more);
+            start(&all, more, "none");
             settle(&root, AGENT, new.clone()).unwrap();
             assert_eq!(image(), shows, "{more:?}");
             let own = more.iter().filter(|path| path.ends_with("own"));
@@ -1661,7 +1689,7 @@ mod tests {
         }
 
         // One that the last run had isn't new, so it stays deleted.
-        start(&some, &whiteouts);
+        start(&some, &whiteouts, "none");
         let last = Repositories {
             shown: BTreeMap::from([(PATH.to_owned(), digest)]),
             left: BTreeSet::new(),
@@ -1736,9 +1764,10 @@ mod tests {
             .arg(&trace)
             .arg(std::env::current_exe().unwrap())
             .args(["--exact", "--nocapture"])
-            .arg(
+            .args([
                 "pending::kept::tests::a_repository_is_whole_wherever_the_move_into_the_home_stops",
-            )
+                "pending::kept::tests::a_new_repository_shows_where_the_home_hides_the_image",
+            ])
             .output()
             .expect("this test runs another under strace, which must be on PATH");
         let traced = fs::read_to_string(&trace);
@@ -1746,7 +1775,7 @@ mod tests {
         let said = [output.stdout, output.stderr].concat();
         let said = String::from_utf8_lossy(&said);
         assert!(output.status.success(), "{said}");
-        assert!(said.contains("1 passed"), "{said}");
+        assert!(said.contains("2 passed"), "{said}");
         let traced = traced.unwrap();
         assert!(traced.contains("EIO"), "{traced}");
     }

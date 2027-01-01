@@ -115,6 +115,8 @@ bx_left agent-plus-build stopped 2026-12-06T03:00:00.000Z
 bx_other something-else stopped 2026-12-08T10:00:00.000Z
 ";
 
+/// The fake `gh`. Its pages of a commit's history hold one commit each, so that
+/// a test with two commits reads two pages.
 const GH: &str = r#"printf '%s\n' "$*" >> "$(dirname "$0")/calls"
 case "$1 $2" in
   "issue list")
@@ -137,6 +139,23 @@ case "$1 $2" in
     cat "$(dirname "$0")/mcp-$(basename "${2%%\?*}")" 2>/dev/null && exit
     if [ -e "$(dirname "$0")/mcp-releases" ]; then echo "gh: Not Found (HTTP 404)" >&2; else echo "error connecting to api.github.com" >&2; fi
     exit 1 ;;
+  "api repos/{owner}/{repo}/comments/"*)
+    cat "$(dirname "$0")/commit-comment-$(basename "$2")" 2>/dev/null && exit
+    echo "gh: Not Found (HTTP 404)" >&2
+    exit 1 ;;
+  "api graphql")
+    d="$(dirname "$0")"
+    if [ -e "$d/no-history" ]; then echo "gh: HTTP 502" >&2; exit 1; fi
+    commit= after=0
+    for a do
+      case "$a" in commit=*) commit="${a#commit=}" ;; after=*) after="${a#after=}" ;; esac
+    done
+    at="$(git rev-list --skip="$after" --max-count=1 "$commit")"
+    next=false
+    if [ "$(git rev-list --count "$commit")" -gt $((after + 1)) ]; then next=true; fi
+    status="$(cat "$d/mac-status-$at" 2>/dev/null || echo null)"
+    printf '{"data":{"repository":{"object":{"history":{"pageInfo":{"hasNextPage":%s,"endCursor":"%s"},"nodes":[{"oid":"%s","status":%s}]}}}}}' \
+      "$next" "$((after + 1))" "$at" "$status" ;;
   "api repos/"*)
     if grep -qx "$(echo "$2" | cut -d/ -f5)" "$(dirname "$0")/passing" 2>/dev/null; then
       echo '{"statuses":[{"context":"xtask/nightly","state":"success"}]}'
@@ -215,6 +234,14 @@ const KEY_SCRIPT: &str = "#!/bin/sh\nprintf '%s %s %s' \"${ANTHROPIC_API_KEY-non
 /// Step 1 spends nothing, step 2 spends on Anthropic, which a step that
 /// names no provider spends on, step 3 on OpenAI, and step 4 on Google.
 const THREE_KEYS: &str = "[[milestone]]\nname = \"m\"\nsummary = \"s\"\ncommands = []\n\n[[step]]\nid = 1\nname = \"free\"\nmilestone = \"m\"\nneeds = []\nscript = \"harness/journey/ok.sh\"\n\n[[step]]\nid = 2\nname = \"claude\"\nmilestone = \"m\"\nneeds = [1]\nscript = \"harness/journey/ok.sh\"\nspend = true\n\n[[step]]\nid = 3\nname = \"codex\"\nmilestone = \"m\"\nneeds = [2]\nscript = \"harness/journey/ok.sh\"\nspend = true\nprovider = \"openai\"\n\n[[step]]\nid = 4\nname = \"antigravity\"\nmilestone = \"m\"\nneeds = [2]\nscript = \"harness/journey/ok.sh\"\nspend = true\nprovider = \"google\"\n";
+
+/// A journey whose step 30 judges the Mac's record with the repository's own
+/// script. Steps 1 and 2 come before Release, and step 29 is Release's own.
+const HOSTS: &str = "[[milestone]]\nname = \"m\"\nsummary = \"s\"\ncommands = []\n\n[[milestone]]\nname = \"Release\"\nsummary = \"s\"\ncommands = []\n\n[[step]]\nid = 1\nname = \"first\"\nmilestone = \"m\"\nneeds = []\nscript = \"harness/journey/ok.sh\"\n\n[[step]]\nid = 2\nname = \"second\"\nmilestone = \"m\"\nneeds = [1]\nscript = \"harness/journey/ok.sh\"\n\n[[step]]\nid = 29\nname = \"release\"\nmilestone = \"Release\"\nneeds = [1]\nscript = \"harness/journey/ok.sh\"\n\n[[step]]\nid = 30\nname = \"hosts\"\nmilestone = \"Release\"\nneeds = [1, 2, 29]\nscript = \"harness/journey/30-hosts.sh\"\n";
+
+/// A journey step that records the Mac's record it was given, and passes.
+const RECORD_SCRIPT: &str =
+    "#!/bin/sh\nprintf '%s' \"${MAC_RECORD-none}\" > \"$HOME/../record\"\n";
 
 const CLEAN: Recorded = Recorded {
     issue: 5,
@@ -374,6 +401,24 @@ impl Repo {
     /// OpenAI key, and the Google key.
     fn key_seen(&self, step: u32) -> String {
         fs::read_to_string(self.root.join(format!("target/journey/step-{step}/key"))).unwrap()
+    }
+
+    /// Posts a Mac's record on `commit`, as a status by `author` that links to
+    /// a comment there by `commenter`.
+    fn post_mac_record(&self, commit: &str, author: &str, commenter: &str, record: &str) {
+        let id = self.git(&["rev-list", "--count", commit]);
+        fs::write(
+            self.bin.join(format!("mac-status-{commit}")),
+            format!(
+                "{{\"context\":{{\"creator\":{{\"login\":\"{author}\"}},\"targetUrl\":\"https://github.com/o/r/commit/{commit}#commitcomment-{id}\"}}}}"
+            ),
+        )
+        .unwrap();
+        fs::write(
+            self.bin.join(format!("commit-comment-{id}")),
+            format!("{{\"user\":{{\"login\":\"{commenter}\"}},\"body\":{record:?}}}"),
+        )
+        .unwrap();
     }
 
     fn write(&self, path: &str, content: &str) {
@@ -1596,6 +1641,89 @@ fn skips_without_its_own_key(missing: &str, step: u32, key: Option<&str>) {
         "{}",
         repo.comment()
     );
+}
+
+/// A Mac's record of `commit` that ended `hours` ago, in which steps 1 and 2
+/// passed.
+fn mac_record(commit: &str, hours: u64) -> String {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    format!(
+        "commit = \"{commit}\"\nended = {}\ntests = \"pass\"\n\n[steps]\n1 = \"pass\"\n2 = \"pass\"\n\n[budgets]\nversion_ms = 12.5\n",
+        now.as_secs() - hours * 3600
+    )
+}
+
+/// One repository serves each case, so only the first builds `ap`.
+#[cfg(target_os = "linux")]
+#[test]
+fn step_30_passes_or_fails_by_the_newest_record_of_a_mac_on_main() {
+    let script = fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../harness/journey/30-hosts.sh"),
+    )
+    .unwrap();
+    let repo = Repo::with(
+        "mac-record",
+        "fn main() {}\n",
+        &[
+            ("harness/journey.toml", HOSTS),
+            ("harness/journey/ok.sh", RECORD_SCRIPT),
+            ("harness/journey/30-hosts.sh", &script),
+        ],
+    );
+    let tested = repo.git(&["rev-parse", "HEAD"]);
+    repo.commit("Off main", 2);
+    let off_main = repo.git(&["rev-parse", "HEAD"]);
+    repo.git(&["reset", "-q", "--hard", &tested]);
+    repo.commit("Newest", 1);
+    repo.sync();
+    let newest = repo.git(&["rev-parse", "HEAD"]);
+    // Runs the night, and checks step 30's state and what it says.
+    let judged = |case: &str, state: &str, said: &[&str]| {
+        let output = repo.xtask(&["nightly"]);
+        let log = stderr(&output);
+        assert_eq!(output.status.code(), Some(0), "{case}: {log}");
+        assert!(log.contains(&format!("{state} step 30\n")), "{case}: {log}");
+        for words in said {
+            assert!(log.contains(words), "{case}: no `{words}` in: {log}");
+        }
+        assert!(repo.comment().starts_with("# Nightly report"), "{case}");
+        log
+    };
+    let good = mac_record(&tested, 35);
+
+    let none = "found no record of a Mac's run on main\n";
+    judged("none", "fail", &[none]);
+    repo.post_mac_record(&off_main, "o", "o", &mac_record(&off_main, 1));
+    judged("off main", "fail", &[none]);
+
+    // The newest commit has no record of its own.
+    repo.post_mac_record(&tested, "o", "o", &good);
+    judged("good", "pass", &[]);
+    for step in [1, 2, 29] {
+        let path = format!("target/journey/step-{step}/record");
+        assert_eq!(fs::read_to_string(repo.root.join(path)).unwrap(), "none");
+    }
+
+    // One that someone else posted, in either half, hides no record of the
+    // owner's.
+    let bad = mac_record(&newest, 1).replace("2 = \"pass\"", "2 = \"fail\"");
+    repo.post_mac_record(&newest, "mallory", "o", &bad);
+    judged("someone else's status", "pass", &[]);
+    repo.post_mac_record(&newest, "o", "mallory", &bad);
+    judged("someone else's comment", "pass", &[]);
+    repo.post_mac_record(&newest, "o", "o", &bad);
+    judged("a failed step", "fail", &["step 2 didn't pass on the Mac: fail"]);
+    repo.post_mac_record(&newest, "o", "o", &good);
+    let of_another = judged("another commit's record", "fail", &["couldn't read the Mac's record"]);
+    assert!(!of_another.contains(none), "{of_another}");
+
+    fs::write(repo.bin.join("no-history"), "").unwrap();
+    let unread = judged(
+        "no answer",
+        "fail",
+        &["couldn't read the Mac's record", "HTTP 502"],
+    );
+    assert!(!unread.contains(none), "{unread}");
 }
 
 /// The ledger counts no step that spends, so a passing one can't hide a step

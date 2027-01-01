@@ -590,7 +590,7 @@ fn a_provider_whose_key_is_in_another_variable_widens() {
     );
 }
 
-// spec(Grants under OpenCode): So does a change of `AGENT` from the one you approved, to or from OpenCode, that makes `AUTH key` read another variable, and the build names that variable.
+// spec(Grants): changing `AGENT` so that `AUTH key` reads another variable, because the agent can then send data to the first key's hosts with a key it brought itself
 #[test]
 fn a_change_from_opencode_to_a_harness_with_another_key_widens() {
     for default in ["+", "-"] {

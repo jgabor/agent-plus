@@ -5252,9 +5252,7 @@ because an interactive Codex and `codex app-server` don't read
 #### Grants under OpenCode
 
 - With `AUTH key` under OpenCode, a `MODEL` whose provider's key is in another
-  variable widens a grant. So does a change of `AGENT` from the one you
-  approved, to or from OpenCode, that makes `AUTH key` read another variable,
-  and the build names that variable.
+  variable widens a grant.
 - With `AUTH key` under OpenCode, the grants name the provider that `MODEL`
   names, beside the harness.
 

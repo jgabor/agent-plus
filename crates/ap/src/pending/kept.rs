@@ -1497,6 +1497,146 @@ mod tests {
         fs::remove_dir_all(&scratch).unwrap();
     }
 
+    // spec(REPO): A new `REPO` shows beneath a directory that the agent made.
+    // spec(REPO): Whatever else that build's image has in the directory stays hidden, such as a file that the agent deleted.
+    // spec(REPO): Files that the agent itself made at a new `REPO`'s path stay in the repository's place.
+    // spec(REPO): A repository that the agent keeps hides a new one beneath it.
+    #[test]
+    fn a_new_repository_shows_beneath_the_agent_s_opaque_directory() {
+        let scratch = std::env::temp_dir().join(format!("ap-kept-beneath-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&scratch);
+        let (root, files) = (scratch.join("store"), scratch.join("files"));
+        let at = ["deep/tools", "made", "tools"];
+        // What the image has in `~/git`, in two layers.
+        let others = ["deep/old", "old", "src/own", "src/theirs"];
+        let repositories = at.map(|at| format!("{at}/README"));
+        let mut layers = Vec::new();
+        for (name, held) in [
+            ("others", others.map(str::to_owned).to_vec()),
+            ("repositories", repositories.to_vec()),
+        ] {
+            let dir = files.join(name);
+            for path in held {
+                fs::create_dir_all(dir.join(&path).parent().unwrap()).unwrap();
+                fs::write(dir.join(&path), "image").unwrap();
+            }
+            layers.push(store::Layer {
+                digest: layer(&root, &dir, "/home/agent/git"),
+                instruction: name.to_owned(),
+                key: name.to_owned(),
+            });
+        }
+        let digest = layers[1].digest.clone();
+        let agent = store::Agent {
+            name: AGENT.to_owned(),
+            edition: store::DEFAULT_EDITION,
+            directory: "/".to_owned(),
+            directory_id: None,
+            agentfile: "/Agentfile".to_owned(),
+            layers,
+            kinds: Vec::new(),
+            declared: Vec::new(),
+        };
+        Agents::new(&root).record(&agent, false).unwrap();
+        let new: BTreeMap<String, String> = (at.iter())
+            .map(|at| (format!("/home/agent/git/{at}"), digest.clone()))
+            .collect();
+        let home = crate::store::home(&root, AGENT).unwrap();
+        let (git, made) = (home.join("tree/upper/git"), home.join("tree/made"));
+
+        // The home of an agent that made `~/git`, with `src/own` in it, and
+        // `more`, each a file, or a directory if it ends in `/`. The guest
+        // made `made/cfg` for a share, and the tree lost `deep`.
+        let start = |more: &[&str]| {
+            fs::remove_dir_all(store::state(&root, AGENT)).unwrap();
+            crate::store::home(&root, AGENT).unwrap();
+            let mut records = "DIR \"upper\" 755\nDIR \"upper/git\" 755\n\
+                               XATTR \"upper/git\" \"trusted.overlay.opaque\" \"y\"\n\
+                               DIR \"upper/git/deep\" 700\n\
+                               XATTR \"upper/git/deep\" \"user.note\" \"y\"\n"
+                .to_owned();
+            fs::create_dir_all(&git).unwrap();
+            for path in ["src/", "src/own", "made/", "made/cfg"].iter().chain(more) {
+                let name = path.trim_end_matches('/');
+                records += &match name == *path {
+                    true => format!("FILE \"upper/git/{name}\" 644\n"),
+                    false => format!("DIR \"upper/git/{name}\" 755\n"),
+                };
+                match name == *path {
+                    true => fs::write(git.join(name), "").unwrap(),
+                    false => fs::create_dir(git.join(name)).unwrap(),
+                }
+            }
+            fs::write(git.join("src/own"), "own").unwrap();
+            fs::write(&made, "/home/agent/git/made/cfg\0/home/agent/git/made\0").unwrap();
+            fs::write(home.join("records"), records + "FILE \"made\" 644\n").unwrap();
+        };
+        // What the next run's agent sees of the image in `~/git`.
+        let image = || -> Vec<&str> {
+            let (records, _) = read_home(&home).unwrap();
+            assert!(records.written(b"upper/git/src/own"));
+            (others.into_iter())
+                .chain(repositories.iter().map(String::as_str))
+                .filter(|path| {
+                    let path = [b"upper/git/", path.as_bytes()].concat();
+                    matches!(view(&records, &path).0, View::Yours)
+                })
+                .collect()
+        };
+
+        // Wherever it stops, they all show, or the image is still hidden.
+        for steps in 0.. {
+            start(&[]);
+            STEPS.set(steps);
+            let stopped = settle(&root, AGENT, new.clone());
+            STEPS.set(usize::MAX);
+            if let Err(error) = &stopped {
+                assert_eq!(error.kind(), io::ErrorKind::Interrupted, "{error}");
+                let seen = image();
+                assert!(seen.is_empty() || seen == repositories, "{steps} {seen:?}");
+                settle(&root, AGENT, new.clone()).unwrap();
+            }
+            assert_eq!(image(), repositories, "{steps}");
+            // The next guest would remove a repository's file here.
+            assert_eq!(fs::read(&made).unwrap(), b"", "{steps}");
+            let (held, _) = read_home(&home).unwrap();
+            assert!(
+                !held.entries.contains_key(&b"upper/git/made"[..]),
+                "{steps}"
+            );
+            // What the records said of the directory that was lost is gone.
+            let records = String::from_utf8(records::read(&home).unwrap()).unwrap();
+            let deleted = records.find("DELETE \"upper/git/deep\"\n");
+            let again = records.find("DIR \"upper/git/deep\" 755\n");
+            assert!(deleted.is_some() && deleted < again, "{steps} {records}");
+            if stopped.is_ok() {
+                assert!(steps > 5, "{steps}");
+                break;
+            }
+        }
+
+        // What the agent has in the way of each.
+        let [deep, guest_s, tools] = repositories.each_ref().map(String::as_str);
+        for (more, shows) in [
+            (&["tools/", "tools/empty/"][..], &[deep, guest_s, tools][..]),
+            (&["tools/", "tools/own"], &[deep, guest_s]),
+            (&["tools"], &[deep, guest_s]),
+            (&["deep/", "deep/own"], &[deep, guest_s, tools]),
+            (&["deep/", "deep/.git/"], &[guest_s, tools]),
+            (&["deep"], &[guest_s, tools]),
+            (&[".git/"], &[]),
+        ] {
+            start(more);
+            settle(&root, AGENT, new.clone()).unwrap();
+            assert_eq!(image(), shows, "{more:?}");
+            let own = more.iter().filter(|path| path.ends_with("own"));
+            for path in own {
+                assert!(git.join(path).exists(), "{path}");
+            }
+        }
+        fs::remove_dir_all(&scratch).unwrap();
+    }
+
     /// Not a check of its own: the next test runs it, with a limit of 256
     /// open files.
     #[test]

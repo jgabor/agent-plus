@@ -1789,17 +1789,33 @@ fn check_rules(
     if files.permissions.is_empty() {
         return Ok(Vec::new());
     }
-    // A directory covers all that a file does, and more.
-    let mut covered = persisted_paths(instructions, files);
-    covered.extend(failed);
+    let persisted = persisted_paths(instructions, files);
+    let placed: Vec<(&str, bool)> = (shares.iter())
+        .map(|(path, directory, _, _)| (path.as_str(), *directory))
+        .collect();
     let directory_with = |failed: Option<&str>| {
         super::run::working_directory(
             files.workdir.as_ref(),
-            (shares.iter())
-                .map(|(path, directory, _, _)| (path.as_str(), *directory))
+            (placed.iter().copied())
                 .chain(repos.iter().copied().chain(failed).map(|path| (path, true))),
         )
     };
+    let directory = directory_with(None);
+    if !failed.is_empty() {
+        // One that is a directory covers all that it would as a file, and
+        // moves the working directory, unless `WORKDIR` or two other
+        // directories settle it.
+        let mut directories = vec![directory];
+        directories.extend(failed.iter().map(|path| directory_with(Some(path))));
+        directories.dedup();
+        let directories: Vec<&str> = directories.iter().map(String::as_str).collect();
+        let whole = persisted.iter().chain(failed).map(|path| (*path, true));
+        return Err(super::run::outside_rules(
+            &files.permissions,
+            &directories,
+            placed.iter().copied().chain(whole),
+        ));
+    }
     let share_targets: Vec<ShareTarget> = shares
         .iter()
         .map(|(path, directory, mode, host)| ShareTarget {
@@ -1809,13 +1825,7 @@ fn check_rules(
             host,
         })
         .collect();
-    // A failed share moves the working directory if it is a directory, unless
-    // `WORKDIR` or two other directories settle it.
-    let mut directories = vec![directory_with(None)];
-    directories.extend(failed.iter().map(|path| directory_with(Some(path))));
-    directories.dedup();
-    let directories: Vec<&str> = directories.iter().map(String::as_str).collect();
-    super::run::check_permissions(&files.permissions, &directories, &share_targets, &covered)
+    super::run::check_permissions(&files.permissions, &directory, &share_targets, &persisted)
 }
 
 /// The guest path of each persisted state that `instructions`, which hold
@@ -1884,7 +1894,11 @@ fn outside_rules(instructions: &[Instruction], files: &Files, dir_name: &str) ->
     });
     let mut covered = persisted_paths(instructions, files);
     covered.extend(shares.iter().map(String::as_str));
-    super::run::outside_rules(&files.permissions, directory.as_deref(), &covered)
+    super::run::outside_rules(
+        &files.permissions,
+        directory.as_deref().as_slice(),
+        covered.into_iter().map(|path| (path, true)),
+    )
 }
 
 /// What the lockfile pins, and the download cache that holds it.

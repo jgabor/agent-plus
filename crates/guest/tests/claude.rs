@@ -518,7 +518,7 @@ fn a_turn_of_claude_codes_own_answers_no_prompt_unless_one_joins_it() {
 // prompt open, and one that is cancelled with a prompt behind it. Its other
 // cancels come while no turn runs, or after one that stopped the turn.
 // spec(ap acp under Claude Code): A `session/cancel` stops such a turn when no `session/prompt` is open, too.
-// spec(ap acp under Claude Code): A `session/cancel` while Claude Code runs no turn stops nothing, neither the agents that it left in the background nor the next `session/prompt`.
+// spec(ap acp under Claude Code): While Claude Code runs no turn and no `session/prompt` is open, a `session/cancel` stops nothing, neither the agents that Claude Code left in the background nor the next `session/prompt`.
 #[test]
 fn a_cancel_with_no_prompt_open_stops_only_a_turn_of_claude_codes_own() {
     assert_eq!(

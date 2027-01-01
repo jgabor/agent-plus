@@ -18,9 +18,9 @@
 //! prompt that hasn't started to run later, so a cancel withdraws it first. A
 //! prompt that Claude Code drops before it starts gets no `result`, and ends
 //! as cancelled.
-//! A turn runs from its `system/init` to its `result`, so a cancel with no
-//! prompt open interrupts only between those. When no turn runs, an interrupt
-//! would end the agents that Claude Code left in the background.
+//! An interrupt also ends the agents that Claude Code left in the background,
+//! so a cancel with no prompt open sends one only while a turn runs, which is
+//! from its `system/init` to its `result`.
 //! 2.1.217 writes these lines, and 2.1.190 doesn't. The `result` of a version
 //! that never wrote one answers the prompt that waits, even if it ends a turn
 //! of Claude Code's own.

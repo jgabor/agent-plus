@@ -16,6 +16,10 @@
 //! harness has read it, until the harness writes there, and reads on from
 //! there.
 //!
+//! The session that `ap run --resume` resumes needs no such note, which could
+//! come after the harness's first write. No other run was active there when the
+//! host chose it, so all that comes in its file is taken as this run's.
+//!
 //! Claude Code can copy a session into a new one, and only an entry's time and
 //! `uuid` say that it is a copy. The clock that gave the time can have been
 //! ahead of this run's. So once the run makes a session, the guest reads what
@@ -284,8 +288,8 @@ struct Followed {
     too_long: bool,
     /// Whether the run wrote in it.
     written: bool,
-    /// Whether all that comes in it is the run's, which made it or wrote in it
-    /// already.
+    /// Whether all that comes in it is the run's, which made it, wrote in it
+    /// already, or was started to resume it.
     ours: bool,
     /// What translates its lines, unless they are messages already.
     reader: Option<Box<dyn Reader>>,
@@ -354,6 +358,20 @@ impl Follower {
     /// [`Follower::before_run`], and holds the session that the run resumes.
     pub fn also_beside(&mut self, name: &OsStr) -> io::Result<()> {
         self.start_in(Path::new("..").join(name))
+    }
+
+    /// Takes all that comes from now on in a session whose ID is in `argv`, the
+    /// harness's command line, as the run's. The host puts the ID of the session
+    /// that `ap run --resume` resumes there.
+    pub fn resumes(&mut self, argv: &[Vec<u8>]) {
+        for (path, file) in &mut self.files {
+            let id = match self.format {
+                SessionFormat::PassThrough => None,
+                SessionFormat::Claude => claude_trace::session_id(name_of(path)),
+                SessionFormat::Codex => codex_trace::session_id(name_of(path)),
+            };
+            file.ours |= id.is_some_and(|id| argv.iter().any(|argument| argument == id));
+        }
     }
 
     /// Watches the directory at `path` before the harness starts, so that each
@@ -1181,6 +1199,56 @@ mod tests {
                 assert_eq!(sent_of(&mut follower, changes), [], "{name}, {told}");
                 assert_eq!(sent(&mut follower), [acp(ANSWER)], "{name}, {told}");
             }
+        }
+    }
+
+    /// What [`Sessions::of_codex`] makes for the test `test`, what follows a run
+    /// whose command line resumes a session of `format` there, and the path of
+    /// that session's file.
+    fn resumed(test: &str, format: SessionFormat) -> ((Sessions, Sessions), Follower, String) {
+        let (sessions, home) = Sessions::of_codex(test);
+        fs::create_dir_all(sessions.0.join("2026/12/22")).unwrap();
+        let (name, command) = match format {
+            SessionFormat::Codex => (format!("2026/12/22/{OTHER}"), "resume"),
+            _ => (SESSION.to_owned(), "--resume"),
+        };
+        sessions.add(&name, format!("{PROMPT}\n"));
+        let mut follower = Follower::before_run(&sessions.0, format).unwrap();
+        let id = match format {
+            SessionFormat::Codex => &OTHER["rollout-2026-12-22T11-42-46-".len()..][..36],
+            _ => &SESSION[..36],
+        };
+        follower.resumes(&[command, id].map(|argument| argument.as_bytes().to_vec()));
+        ((sessions, home), follower, name)
+    }
+
+    // spec(ap trace): A resumed run's transcript holds only the turns that the run added (see [PERSIST](#persist)).
+    #[test]
+    fn what_a_resumed_run_writes_before_the_guest_looks_is_read() {
+        for format in [SessionFormat::Claude, SessionFormat::Codex] {
+            let ((sessions, _home), mut follower, name) = resumed("resumes", format);
+            // The harness reads the session, and adds to it before the guest
+            // acts on that.
+            fs::read(sessions.0.join(&name)).unwrap();
+            let changes = closed(&mut follower, &[name.rsplit('/').next().unwrap()]);
+            sessions.add(&name, format!("{SAID}\n"));
+            assert_eq!(sent_of(&mut follower, changes), [], "{name}");
+            assert_eq!(sent(&mut follower), [acp(SAID)], "{name}");
+        }
+    }
+
+    // spec(ap trace under Claude Code): In the session that `ap run --resume` resumes, turns that another run adds can be in the transcript too.
+    // spec(ap trace under Codex): In the session that `ap run --resume` resumes, turns that another run adds can be in the transcript too.
+    #[test]
+    fn what_another_run_adds_to_a_resumed_session_is_read_too() {
+        for format in [SessionFormat::Claude, SessionFormat::Codex] {
+            let ((sessions, _home), mut follower, name) = resumed("resumes-late", format);
+            another_run_adds(&sessions, &mut follower, &name, SAID);
+            fs::read(sessions.0.join(&name)).unwrap();
+            let changes = closed(&mut follower, &[name.rsplit('/').next().unwrap()]);
+            assert_eq!(sent_of(&mut follower, changes), [], "{name}");
+            sessions.add(&name, format!("{ANSWER}\n"));
+            assert_eq!(sent(&mut follower), [acp(SAID), acp(ANSWER)], "{name}");
         }
     }
 

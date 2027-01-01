@@ -91,6 +91,11 @@ pub fn is_session_file(name: &OsStr) -> bool {
     name.as_bytes().strip_suffix(b".jsonl").is_some_and(is_uuid)
 }
 
+/// The ID of the session in the file named `name`, if it starts with one.
+pub fn session_id(name: &OsStr) -> Option<&[u8]> {
+    name.as_bytes().get(..36).filter(|id| is_uuid(id))
+}
+
 /// The types of the entries that Claude Code keeps for itself, which hold no
 /// part of a turn: each one that Claude Code 2.1.323 lists for its session
 /// files and that [`Reader`] doesn't read.

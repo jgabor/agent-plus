@@ -389,24 +389,7 @@ pub fn serve(
         // The run goes on without a transcript of its turns.
         let follower = (start.session_files.as_ref())
             .filter(|_| started.is_ok())
-            .and_then(|session_files| {
-                let (path, resumed) = resolve_session_files(session_files, &start.directory);
-                let failed = |path: &Path, error: &io::Error| {
-                    eprintln!(
-                        "ap: can't follow the sessions in {}: {error}",
-                        path.display()
-                    );
-                };
-                let mut follower = Follower::before_run(&path, session_files.format)
-                    .inspect_err(|error| failed(&path, error))
-                    .ok()?;
-                if let Some(folder) = resumed
-                    && let Err(error) = follower.also_beside(&folder)
-                {
-                    failed(&path.with_file_name(folder), &error);
-                }
-                Some(follower)
-            });
+            .and_then(|files| session_follower(files, &start.directory, &start.argv));
         // Start listening for `ap stop` before any pre-run replay snapshot so
         // `ap stop` ends a stalled snapshot promptly as well as the harness
         // and post-exit replay.
@@ -2022,6 +2005,33 @@ fn resolve_session_files(
     let [dir, real] = [dir, real].map(claude_trace::session_directory);
     let resumed = (named != dir.as_str() && named != real.as_str()).then(|| named.to_owned());
     (above.join(real), resumed)
+}
+
+/// Follows the session files of a harness that hasn't started, whose command
+/// line will be `argv` and working directory `directory`. Says why on standard
+/// error if it can't.
+fn session_follower(
+    session_files: &SessionFiles,
+    directory: &[u8],
+    argv: &[Vec<u8>],
+) -> Option<Follower> {
+    let (path, resumed) = resolve_session_files(session_files, directory);
+    let failed = |path: &Path, error: &io::Error| {
+        eprintln!(
+            "ap: can't follow the sessions in {}: {error}",
+            path.display()
+        );
+    };
+    let mut follower = Follower::before_run(&path, session_files.format)
+        .inspect_err(|error| failed(&path, error))
+        .ok()?;
+    if let Some(folder) = resumed
+        && let Err(error) = follower.also_beside(&folder)
+    {
+        failed(&path.with_file_name(folder), &error);
+    }
+    follower.resumes(argv);
+    Some(follower)
 }
 
 /// Passes the turns that `follower` reads to `updates`, until the program
@@ -4122,6 +4132,67 @@ mod tests {
         assert_eq!(resolved(folder(&link), passed, &link), only(folder(&link)));
         let gone = root.join("gone");
         assert_eq!(resolved(folder(&gone), claude, &gone), only(folder(&gone)));
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    // spec(ap trace): A resumed run's transcript holds only the turns that the run added (see [PERSIST](#persist)).
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_session_resumed_in_another_folder_keeps_what_comes_before_the_guest_looks() {
+        const ID: &str = "6fcfb75c-1296-44b4-819a-93aed013361c";
+        let said = |text: &str| {
+            format!(
+                r#"{{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":"s","update":{{"sessionUpdate":"agent_message_chunk","content":{{"type":"text","text":"{text}"}}}}}}}}"#
+            )
+        };
+        let root = std::env::temp_dir().join(format!("ap-resumed-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        for directory in ["work", "projects/former", "elsewhere"] {
+            fs::create_dir_all(root.join(directory)).unwrap();
+        }
+        let work = fs::canonicalize(root.join("work")).unwrap();
+        let folder = claude_trace::session_directory(work.to_str().unwrap());
+        fs::create_dir(root.join("projects").join(folder)).unwrap();
+        let add = |path: &Path, text: &str| {
+            let mut file = (File::options().append(true).create(true))
+                .open(path)
+                .unwrap();
+            file.write_all(format!("{}\n", said(text)).as_bytes())
+                .unwrap();
+        };
+        let former = root.join("projects/former");
+        let session = former.join(format!("{ID}.acp.jsonl"));
+        add(&session, "before");
+        let files = SessionFiles {
+            directory: former.as_os_str().as_bytes().to_vec(),
+            format: SessionFormat::Claude,
+        };
+        let argv = ["claude", "-p", "--resume", ID, "--", "Go."];
+        let follower = session_follower(
+            &files,
+            work.as_os_str().as_bytes(),
+            &argv.map(|argument| argument.as_bytes().to_vec()),
+        );
+        // The harness reads the session, and adds to it before the guest looks.
+        // The write goes through a link elsewhere, which hides it from the
+        // watch, as if the kernel had yet to tell of it.
+        fs::read(&session).unwrap();
+        let elsewhere = root.join("elsewhere/session");
+        fs::hard_link(&session, &elsewhere).unwrap();
+        add(&elsewhere, "first");
+        let other = "7fcfb75c-1296-44b4-819a-93aed013361c.acp.jsonl";
+        add(&former.join(other), "looked");
+        let (ended, running) = io::pipe().unwrap();
+        let (sent, received) = std::sync::mpsc::channel();
+        (follower.unwrap()).follow(ended, move |message| sent.send(message).is_ok());
+        let acp = |text: &str| ToHost::Acp(said(text).into_bytes());
+        // By then the guest has acted on that read too, unless the kernel told
+        // of it late, which a program that another test starts can cause.
+        assert_eq!(received.recv().unwrap(), acp("looked"));
+        add(&session, "second");
+        drop(running);
+        let rest: Vec<ToHost> = received.iter().collect();
+        assert_eq!(rest, [acp("first"), acp("second")]);
         fs::remove_dir_all(&root).unwrap();
     }
 }

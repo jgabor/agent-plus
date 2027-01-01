@@ -4928,6 +4928,9 @@ goes through a symlink.
   the background ends. Such a turn answers no `session/prompt`, except one that
   Claude Code lets join it, which ends with it.
 - A `session/cancel` for a prompt that waits behind such a turn stops both.
+- A `session/cancel` stops such a turn when no `session/prompt` is open, too.
+- A `session/cancel` while Claude Code runs no turn stops nothing, neither the
+  agents that it left in the background nor the next `session/prompt`.
 - A run's cost includes such a turn, even when no `session/prompt` follows it.
 - With a version of Claude Code that doesn't say when it starts a prompt, such
   as 2.1.190, the end of such a turn answers the `session/prompt` that waits.

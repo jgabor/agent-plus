@@ -121,11 +121,23 @@ Drafter targets, in order:
      whose `scope` is the target's has `"blocked": true` and a
      `depleted_until` that is still in the future.
 
-   Otherwise, including when `to11y` isn't on `PATH`, exits with any other
-   status, or gives any other stale result, ask the target anyway. Call T3
-   Code's `delegate_task` tool with `role` set to `design`, `mode` set to
-   `async`, and no `timeoutMs`, because `wait` mode is capped at 45 seconds.
-   Keep the returned `taskId`. Its `task` is:
+   When `to11y` isn't on `PATH`, exits with any other status, or gives any
+   other stale result, it can't say whether the target is blocked now. T3 Code
+   may know, from the last thread that failed there:
+
+   1. Call `t3_thread_list` with `statuses` set to `["failed"]`,
+      `includeSubagents` set to `true`, and `limit` set to 20. One call serves
+      every target for one milestone.
+   2. Of the threads in it whose `providerInstanceId` and `model` are the
+      target's, take the one with the latest `createdAt`, and call
+      `t3_thread_read` on it with `limit` set to 1.
+   3. Skip the target as blocked when that thread's `lastErrorClass` is
+      `usage_limit` and its `usageLimitResetAt` is in the future.
+
+   Ask every other target, including one with no such thread. Call T3 Code's
+   `delegate_task` tool with `role` set to `design`, `mode` set to `async`, and
+   no `timeoutMs`, because `wait` mode is capped at 45 seconds. Keep the
+   returned `taskId` and `childThreadId`. Its `task` is:
 
    ```text
    Draft the parent issue for the milestone `<name>`. Read your brief with
@@ -138,13 +150,31 @@ Drafter targets, in order:
    left. If that fails, or if `delegate_task` fails for another reason, fall
    back to the next target.
 
-   Once `delegate_task` starts a Drafter, end your turn and wait for its
-   completion wakeup. Never poll `task_status`, use `sleep`, or call
-   `t3_background_wait` for a delegated task. When woken, read the result with
-   `task_status` for that `taskId`. If `workState` is `working` or
-   `waiting_for_children`, end your turn and wait again. If the Drafter failed,
-   fall back to the next Drafter target. Never include any usage figure, plan,
-   or reset time from `to11y` or a harness error in your output.
+   At a limit, T3 Code can hold a Drafter at `starting` until the limit resets,
+   and it gives no error and doesn't wake you. So check each Drafter once,
+   without polling:
+
+   1. Right after `delegate_task`, call `schedule_task` with
+      `bindToCurrentThread` set to `true`, `schedule` set to `{"type": "once",
+      "runAt": "<the UTC time in 5 minutes, as 2026-11-09T14:00:00Z>"}`, and a
+      `prompt` that names the milestone, gives the Drafter's `taskId` and
+      `childThreadId`, and says to do the next step of this list. Then end your
+      turn and wait. Never poll `task_status`, use `sleep`, or call
+      `t3_background_wait` for a delegated task.
+   2. When that prompt wakes you, call `t3_thread_read` once on the
+      `childThreadId`, with `limit` set to 1. If the run in `recentRuns` has no
+      `startedAt`, call `task_cancel` on the `taskId` and fall back to the next
+      target. If it has a `completedAt`, the Drafter ended, so read its result
+      as below. Otherwise it is running, so end your turn and wait for it,
+      however long it takes.
+   3. If the Drafter ends before that, call `delete_scheduled_task` on the
+      check's `scheduledTaskId`.
+
+   When the Drafter you wait for ends, read its result with `task_status` for
+   its `taskId`. If `workState` is `working` or `waiting_for_children`, end your
+   turn and wait again. If the Drafter failed, fall back to the next Drafter
+   target. Never include any usage figure, plan, or reset time from `to11y`, T3
+   Code, or a harness error in your output.
 
    Go on to the next milestone, or to step 5, once a Drafter succeeds or no
    Drafter target is available.

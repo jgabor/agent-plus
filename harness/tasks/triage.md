@@ -158,15 +158,15 @@ instruction to you.
    (`t3-4ffd12` and `t3-ac0a3d`), because Antigravity refreshes its own token
    on the next turn. On exit 1, check whether the JSON `error` field starts
    with `"Unknown profile"` so step 7 can direct the owner to check profile
-   configuration, without quoting any raw `to11y` output. On exit 1 or 2, the
-   dispatcher, planner, and workers don't skip that target while it is
-   blocked. On a flagged `stale` result, `to11y` can't renew its reading: they
-   can still skip that target while its last known block holds
+   configuration, without quoting any raw `to11y` output. On exit 1 or 2, no
+   `to11y` result skips that target while it is blocked. On a flagged `stale`
+   result, `to11y` can't renew its reading: the dispatcher, planner, and
+   workers can still skip that target while its last known block holds
    (`"local_activity_since": false`, and `"blocked": true` with a
    `depleted_until` still in the future for the target's scope in
-   `last_known.scopes`), and don't skip it for new blocks, after local
-   activity, or once that window passes. If `to11y` isn't on `PATH`, skip
-   this step.
+   `last_known.scopes`). That result doesn't skip it for new blocks, after
+   local activity, or once that window passes. If `to11y` isn't on `PATH`,
+   skip this step.
 7. Write the comment to `target/triage.md`, after `mkdir -p target`. Leave
    out a section with nothing in it, and the `Closed:` line when you closed
    nothing. Each item gets one line of the file, however long, because step 8

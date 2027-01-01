@@ -317,6 +317,7 @@ fn an_exported_agent_runs_with_no_ap_no_store_and_no_network() {
     let changed = said("diff", second);
     assert!(changed.contains("pending"), "{changed}");
     assert!(!typed.join("pending").exists());
+    said("discard", second);
 
     // Nothing is left but the store, and what the run wrote to the share.
     let none: [PathBuf; 0] = [];
@@ -519,7 +520,7 @@ fn an_export_is_replaced_whole_or_not_at_all() {
         assert!(name.starts_with(".notes.run."), "{name}");
         let agents = Agents::new(scratch.home.join(".local/share/ap"));
         let built = agents.get("notes").unwrap().unwrap();
-        let added = |declared: &store::Declared| declared.arguments == ["ADDED", "later"];
+        let added = |declared: &store::Declared| declared.arguments == ["ADDED later"];
         assert!(built.declared.iter().any(added), "{:?}", built.declared);
     }
 

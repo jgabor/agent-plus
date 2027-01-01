@@ -914,7 +914,7 @@ fn set_searchable(directory: &Path, searchable: bool) {
     fs::set_permissions(directory, fs::Permissions::from_mode(mode)).unwrap();
 }
 
-// spec(PERMISSIONS): Access to a file in a share also fails while `ap` can't tell whether it is one that a rule names, such as once your user can't go through its directory.
+// spec(PERMISSIONS): In a directory whose names don't match byte for byte, access to a file also fails while `ap` can't tell whether a rule names it, such as once your user can't go through that directory.
 #[test]
 fn a_directory_that_can_t_be_searched_refuses_only_what_is_in_it() {
     let tree = Tree::new("permissions-unsearchable");
@@ -983,6 +983,7 @@ fn a_directory_that_can_t_be_searched_refuses_only_what_is_in_it() {
 }
 
 // spec(PERMISSIONS): In a directory that your user can't go through when the run starts, a `-` rule for a path in ASCII also covers a new name, or a file with more than one hard link, that could open as that path on another filesystem, such as `.ENV` for `.env`.
+// spec(PERMISSIONS): There, a `+` rule covers a new name only as its path spells it.
 #[test]
 fn a_rule_covers_each_case_of_a_new_name_in_a_directory_closed_at_the_start() {
     for closed in [false, true] {

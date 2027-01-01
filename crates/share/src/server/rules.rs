@@ -90,7 +90,7 @@ enum Match {
 /// How names match in a directory that the server can't search when it
 /// starts. The agent could open it later, so a rule that denies its path also
 /// covers each name that could open as it on any filesystem, and one that
-/// allows its path covers no other name.
+/// allows its path covers no other new name.
 const UNKNOWN: Match = Match::Vfat { folds: false };
 
 /// What a name is in a directory whose names don't match byte for byte. Two
@@ -177,8 +177,9 @@ impl Tree {
 #[derive(Clone, Copy)]
 struct Covers<'a> {
     tree: &'a Tree,
-    /// Whether it is for a path that this one could only open as, on vfat. So
-    /// its rules can deny this one, and allow nothing more.
+    /// Whether it is for a path that this one could only open as, on vfat or
+    /// in an [`UNKNOWN`] directory. So its rules can deny this one, and allow
+    /// nothing more.
     maybe: bool,
 }
 
@@ -542,8 +543,8 @@ impl Rules {
             });
         }
         // In a directory that can't be searched, each name is taken for one that
-        // is missing. That hides no denial, because a rule that denies one name
-        // does so whether or not it is taken for the same entry as another.
+        // is missing. That hides no denial, because names that are taken apart
+        // can only be refused more often.
         let part = |name| match part(at.matching, &at.dir, name) {
             Err(libc::EACCES) => part(at.matching, &Ok(None), name),
             part => part,

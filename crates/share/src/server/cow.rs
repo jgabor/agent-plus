@@ -3957,7 +3957,7 @@ mod tests {
         let without = start();
         let tree = base.join("tree");
         let mut dir: OwnedFd = std::fs::File::open(&tree).unwrap().into();
-        let [deeper, beside] = [b'd', b'e'].map(|name| CString::new([name; 255]).unwrap());
+        let [deeper, beside] = (*b"de").map(|name| CString::new([name; 255]).unwrap());
         for _ in 0..LEVELS {
             let [next, other] = [&deeper, &beside].map(|name| {
                 sys::mkdirat(dir.as_fd(), name, DIR_MODE).unwrap();

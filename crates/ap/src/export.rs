@@ -108,7 +108,7 @@ impl Mark {
 
 /// The offset of each mark in `file`, with the mark.
 fn marks(file: &[u8]) -> impl Iterator<Item = (usize, &[u8; MARK_LEN])> {
-    (file.chunks_exact(ALIGN).enumerate())
+    (file.as_chunks::<ALIGN>().0.iter().enumerate())
         .filter(|(_, chunk)| *chunk == MAGIC)
         .filter_map(|(index, _)| {
             let at = index * ALIGN;

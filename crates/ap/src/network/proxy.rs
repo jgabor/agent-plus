@@ -541,13 +541,20 @@ impl Proxy {
             } => (source, destination, false),
         };
         let reporter = self.reporter.as_deref();
-        let Some((network, harness, asker)) = &mut self.policy else {
-            // A connection to the pool's address is to no host, since the
-            // resolver answers no name.
-            let pooled = matches!(destination.ip(), IpAddr::V4(v4) if resolver.owns(v4));
-            if !pooled {
-                report(reporter, None, destination.ip(), destination.port());
+        let name = match destination.ip() {
+            IpAddr::V4(v4) if resolver.owns(v4) => {
+                let Some(name) = resolver.name_of(v4) else {
+                    if let Some(reporter) = reporter {
+                        reporter.unnamed(destination);
+                    }
+                    return Verdict::Refuse;
+                };
+                Some(name)
             }
+            _ => None,
+        };
+        let Some((network, harness, asker)) = &mut self.policy else {
+            report(reporter, name, destination.ip(), destination.port());
             return Verdict::Refuse;
         };
         if !tcp {
@@ -563,17 +570,13 @@ impl Proxy {
                 return Verdict::Take;
             }
         }
-        let target = match destination.ip() {
-            IpAddr::V4(v4) if resolver.owns(v4) => match resolver.name_of(v4) {
-                Some(name) if name == YOUR_HOST => Target::Addresses(
-                    Some(name.to_owned()),
-                    vec![Ipv4Addr::LOCALHOST.into(), Ipv6Addr::LOCALHOST.into()],
-                ),
-                Some(name) => Target::Name(name.to_owned()),
-                // An address the resolver never handed out.
-                None => return Verdict::Refuse,
-            },
-            address => Target::Addresses(None, vec![address]),
+        let target = match name {
+            Some(name) if name == YOUR_HOST => Target::Addresses(
+                Some(name.to_owned()),
+                vec![Ipv4Addr::LOCALHOST.into(), Ipv6Addr::LOCALHOST.into()],
+            ),
+            Some(name) => Target::Name(name.to_owned()),
+            None => Target::Addresses(None, vec![destination.ip()]),
         };
         let hosts: Vec<&str> = harness.iter().map(String::as_str).collect();
         let (name, step) = match target {

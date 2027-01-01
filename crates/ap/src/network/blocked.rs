@@ -16,7 +16,7 @@ use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::fmt::Write;
 use std::io;
-use std::net::IpAddr;
+use std::net::{IpAddr, SocketAddr};
 
 use agentfile::Network;
 use net::Blocked;
@@ -199,6 +199,25 @@ impl Reporter {
     /// connected to.
     pub(super) fn refused(&self, rule: &Rule, connection: &net::Connection) {
         self.send_decision(false, rule, connection);
+    }
+
+    /// Reports a connection to `destination`, an address in the resolver's
+    /// pool that no name has, which the proxy refuses whatever the rules
+    /// say. The rule is theirs where they deny it too. It is no host, so it
+    /// isn't noted as one.
+    pub(super) fn unnamed(&self, destination: SocketAddr) {
+        let harness: Vec<&str> = self.harness.iter().map(String::as_str).collect();
+        let connection = net::Connection {
+            name: None,
+            address: destination.ip(),
+            port: destination.port(),
+            request: None,
+            on_your_host: false,
+        };
+        match net::proxied(&self.network, &harness, &connection).allows() {
+            true => self.refused(&Rule::Pool, &connection),
+            false => self.decided(false, &connection),
+        }
     }
 
     fn send_decision(&self, allow: bool, rule: &Rule, connection: &net::Connection) {

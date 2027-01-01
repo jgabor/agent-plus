@@ -2320,6 +2320,55 @@ fn a_resumed_opencode_session_takes_the_model_and_the_mode_of_a_rebuild() {
     stop(&scratch, &name);
 }
 
+// spec(PERSIST under OpenCode): Under OpenCode, `ap run --resume` also finds a session from when the same host directory had another path in the guest, such as before you renamed it and ran `ap build --replace`, and moves that session to the new path.
+// spec(PERSIST under OpenCode): It passes over an earlier path at which another host directory has appeared too, because OpenCode's database doesn't say which of the two a session ran in.
+// spec(ap trace): A resumed run's transcript holds only the turns that the run added (see [PERSIST](#persist)).
+#[test]
+fn opencode_resumes_a_session_from_before_its_directory_was_renamed() {
+    let scratch = Scratch::new("opencode-renamed");
+    let upstream = scratch.root.join("upstream");
+    let (_upstream, port) = start_upstream(&upstream);
+    let lines = format!("AUTH login\nPERSIST sessions\n{}", whole_replay());
+    build_with_provider(&scratch, port, "anthropic", &lines);
+    let shared = |directory: &str| scratch.root.join(directory).to_str().unwrap().to_owned();
+    let run = |directory: &str, args: &[&str]| {
+        headless_with(
+            &scratch,
+            &upstream,
+            &[&["--share", &shared(directory)], args].concat(),
+        );
+    };
+    run("opencode", &["-p", "words before"]);
+    let mut seen = Vec::new();
+    next_run(&scratch, "opencode", &mut seen);
+
+    // OpenCode goes on in the directory's new name, and tells its model so.
+    scratch.rename("opencode", "renamed");
+    for (prompt, earlier) in [("words after", "words before"), ("the last", "words after")] {
+        run("renamed", &["--resume", "-p", prompt]);
+        assert!(!turns(&upstream, prompt, earlier).is_empty(), "{prompt}");
+        assert!(!turns(&upstream, prompt, "/home/agent/renamed").is_empty());
+        let resumed = next_run(&scratch, "opencode", &mut seen);
+        let updates = traced(&scratch, &resumed, prompt, "anthropic/other");
+        let answer = Content::Text(ANSWER.to_owned());
+        assert_eq!(updates, [SessionUpdate::AgentMessage(answer)]);
+    }
+
+    // Another directory has the name that this one had before.
+    fs::create_dir_all(scratch.root.join("another/renamed")).unwrap();
+    run("another/renamed", &["-p", "words elsewhere"]);
+    scratch.rename("renamed", "third");
+    let third = shared("third");
+    let args = ["run", "--resume", "opencode", "--share", &third, "-p", "hi"];
+    let ran = reaching(scratch.ap_command(&args), &upstream)
+        .output()
+        .unwrap();
+    assert_eq!(ran.status.code(), Some(125), "{ran:?}");
+    let error = String::from_utf8_lossy(&ran.stderr);
+    let says = "ap: agent opencode has no session in /home/agent/third to resume";
+    assert!(error.contains(says), "{ran:?}");
+}
+
 /// Where [`WAIT_PLUGIN`] looks for the file that lets OpenCode's configuration
 /// plugins, and so the model from `opencode.json`, finish loading.
 const LIST_MODEL: &str = "/tmp/list-model";

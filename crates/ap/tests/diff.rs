@@ -3075,6 +3075,7 @@ fn a_directory_of_yours_past_the_longest_path_doesn_t_stop_the_diff() {
 // spec(SHARE): `ap diff` and `ap apply` skip each such change, and say why.
 // spec(SHARE): As an exception, where the share's root holds a `.git` directory, the changes land on the branch, and `ap diff` shows them after a line that says why it can't show yours.
 // spec(SHARE): A git-ignored directory that you can't list or search counts as one git-ignored file.
+// spec(SHARE): One in a directory that you can't search counts as one that isn't there.
 #[test]
 fn a_change_in_a_directory_you_can_t_reach_doesn_t_stop_the_diff() {
     let is = "you have a directory there that you can't list or search";
@@ -3088,17 +3089,18 @@ fn a_change_in_a_directory_you_can_t_reach_doesn_t_stop_the_diff() {
     };
     let pipe = "skipped pipe: it is a fifo, and special files are never applied\n";
     let plain = format!(
-        "skipped conf: {is}\nskipped data/gone: {within}\nskipped data/x: {within}\nskipped fresh: {is}\nskipped fresh/f: {within}\nskipped fresh/link: {within}\nskipped half/sub: {is}\nskipped half/sub/g: {within}\n{change}skipped old/pgdata: {is}\nskipped pgdata: {is}\n{pipe}skipped 1 git-ignored file\n"
+        "skipped conf: {is}\nskipped data/gone: {within}\nskipped data/tmp: {within}\nskipped data/x: {within}\nskipped fresh: {is}\nskipped fresh/f: {within}\nskipped fresh/link: {within}\nskipped half/sub: {is}\nskipped half/sub/g: {within}\n{change}skipped old/pgdata: {is}\nskipped pgdata: {is}\n{pipe}skipped 1 git-ignored file\n"
     );
-    let [conf, x, f, g] = [
+    let [conf, tmp, x, f, g] = [
         ("conf", "conf"),
+        ("data/tmp", "tmp"),
         ("data/x", "x"),
         ("fresh/f", "f"),
         ("half/sub/g", "g"),
     ]
     .map(|(path, text)| new(path, text));
     let branch = format!(
-        "unreadable conf: {is}\n{conf}unreadable data/gone: {within}\nunreadable data/x: {within}\n{x}unreadable fresh: {is}\nunreadable fresh/f: {within}\n{f}skipped fresh/link: it is a symlink whose target goes through a directory you can't search\nunreadable half/sub: {is}\nunreadable half/sub/g: {within}\n{g}{change}unreadable old/pgdata: {is}\nunreadable pgdata: {is}\n{pipe}skipped 1 git-ignored file\n"
+        "unreadable conf: {is}\n{conf}unreadable data/gone: {within}\nunreadable data/tmp: {within}\n{tmp}unreadable data/x: {within}\n{x}unreadable fresh: {is}\nunreadable fresh/f: {within}\n{f}skipped fresh/link: it is a symlink whose target goes through a directory you can't search\nunreadable half/sub: {is}\nunreadable half/sub/g: {within}\n{g}{change}unreadable old/pgdata: {is}\nunreadable pgdata: {is}\n{pipe}skipped 1 git-ignored file\n"
     );
     for (repository, mode) in [
         (false, 0o000),

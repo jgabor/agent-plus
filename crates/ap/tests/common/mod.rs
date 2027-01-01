@@ -627,6 +627,7 @@ pub fn open(share: &Path) {
         fs::create_dir_all(share.join(dir)).unwrap();
     }
     fs::write(share.join(".gitignore"), "cache/\npipe/\n").unwrap();
+    fs::write(share.join("data/.gitignore"), "tmp\n").unwrap();
     for file in ["data/gone", "half/sub/old", "main.rs"] {
         fs::write(share.join(file), "one\n").unwrap();
         let mode = fs::Permissions::from_mode(0o644);
@@ -638,9 +639,9 @@ pub fn open(share: &Path) {
 /// `main.rs`, and something in each directory that [`open`] made. It replaced
 /// `half` with a directory that holds a `sub` too, and `pipe` with a fifo.
 /// Then gives each of those that it removed or replaced `mode`, but only `sub`
-/// of `half`, and `data`, which it didn't, a mode that lets you do nothing. You added a file to two of them
-/// first. `base` is the record of your file at a path. [`reopen`] lets you
-/// into all of them again.
+/// of `half`, and `data`, which it didn't, a mode that lets you do nothing.
+/// You added a file to two of them first. `base` is the record of your file at
+/// a path. [`reopen`] lets you into all of them again.
 pub fn close(share: &Path, pending: &Path, base: fn(&Path, &str) -> String, mode: u32) {
     let mut records = String::new();
     for path in [
@@ -663,6 +664,7 @@ pub fn close(share: &Path, pending: &Path, base: fn(&Path, &str) -> String, mode
     let tree = pending.join("tree");
     for (path, text) in [
         ("conf", "conf\n"),
+        ("data/tmp", "tmp\n"),
         ("data/x", "x\n"),
         ("fresh/f", "f\n"),
         ("half/sub/g", "g\n"),

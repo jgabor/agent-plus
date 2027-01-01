@@ -6188,12 +6188,13 @@ fn a_directory_you_can_t_list_doesn_t_stop_the_apply() {
 // spec(SHARE): `ap diff` and `ap apply` skip each such change, and say why.
 // spec(SHARE): It stays pending, with all that the agent wrote in a directory it replaced.
 // spec(SHARE): A git-ignored directory that you can't list or search counts as one git-ignored file.
+// spec(SHARE): One in a directory that you can't search counts as one that isn't there.
 #[test]
 fn a_change_in_a_directory_you_can_t_reach_stays_pending() {
     let is = "you have a directory there that you can't list or search";
     let within = "it is in a directory that you can't list or search";
     let skipped = format!(
-        "skipped conf: {is}\nskipped data/gone: {within}\nskipped data/x: {within}\nskipped fresh: {is}\nskipped fresh/f: {within}\nskipped fresh/link: {within}\nskipped half/sub: {is}\nskipped half/sub/g: {within}\nskipped old/pgdata: {is}\nskipped pgdata: {is}\n"
+        "skipped conf: {is}\nskipped data/gone: {within}\nskipped data/tmp: {within}\nskipped data/x: {within}\nskipped fresh: {is}\nskipped fresh/f: {within}\nskipped fresh/link: {within}\nskipped half/sub: {is}\nskipped half/sub/g: {within}\nskipped old/pgdata: {is}\nskipped pgdata: {is}\n"
     );
     let pipe = "skipped pipe: it is a fifo, and special files are never applied\n";
     for mode in [0o000, 0o444, 0o311] {
@@ -6217,7 +6218,8 @@ fn a_change_in_a_directory_you_can_t_reach_stays_pending() {
         assert_eq!(stdout(&output), skipped, "{mode:o}");
 
         common::reopen(share);
-        for _ in 0..2 {
+        // You can read `data/.gitignore` by now, and it names `tmp`.
+        for ignored in ["skipped 1 git-ignored file\n", ""] {
             let output = scratch.ap(&["apply", &run]);
 
             let changed = "it changed on your side after the agent first changed it";
@@ -6226,10 +6228,11 @@ fn a_change_in_a_directory_you_can_t_reach_stays_pending() {
                 stdout(&output),
                 ["conf", "fresh/z", "pgdata/y"]
                     .map(|path| format!("skipped {path}: {changed}\n"))
-                    .concat(),
+                    .concat()
+                    + ignored,
                 "{mode:o}"
             );
-            assert_eq!(scratch.names("data"), ["x"]);
+            assert_eq!(scratch.names("data"), [".gitignore", "x"]);
             assert_eq!(scratch.names("fresh"), ["f", "link", "z"]);
             assert_eq!(scratch.names("half/sub"), ["g"]);
             assert_eq!(scratch.names("old"), ["pgdata"]);
@@ -6242,6 +6245,7 @@ fn a_change_in_a_directory_you_can_t_reach_stays_pending() {
 /// branch, so it holds what the agent did in directories that you can't
 /// reach.
 // spec(SHARE): As an exception, where the share's root holds a `.git` directory, the changes land on the branch, and `ap diff` shows them after a line that says why it can't show yours.
+// spec(SHARE): One in a directory that you can't search counts as one that isn't there.
 #[test]
 fn a_change_in_a_directory_you_can_t_reach_lands_on_the_branch() {
     let before = |share: &Path| {
@@ -6269,7 +6273,7 @@ fn a_change_in_a_directory_you_can_t_reach_lands_on_the_branch() {
     let names = repo::run(share, &["ls-tree", "-r", "--name-only", &branch]);
     assert_eq!(
         names,
-        ".gitignore\nREADME\nconf\ndata/x\nfresh/f\nhalf/sub/g\nmain.rs"
+        ".gitignore\nREADME\nconf\ndata/.gitignore\ndata/tmp\ndata/x\nfresh/f\nhalf/sub/g\nmain.rs"
     );
     let main = repo::run(share, &["show", &format!("{branch}:main.rs")]);
     assert_eq!(main, "two");

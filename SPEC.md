@@ -3646,7 +3646,8 @@ those can run commands.
     pending, when the agent changed anything in its directory, at any depth
     and outside the share's own `.git`, or removed or replaced that directory
     or one above it.
-    Otherwise, both go on without it, and neither mentions it.
+    Otherwise, both go on without it, and neither mentions it. One in a
+    directory that you can't search counts as one that isn't there.
   - A directory in the share, outside `.git`, that you can't list or search
     stops neither `ap diff` nor `ap apply`. Neither mentions it, unless the
     agent removed or replaced it or a directory above it, or changed

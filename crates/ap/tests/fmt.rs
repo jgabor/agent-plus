@@ -205,6 +205,8 @@ fn a_file_with_errors_that_build_finds_in_it_is_not_changed() {
         ("agent claude\nMCP ap https://example.com/mcp\n", &[2]),
         ("agent codex:0.1.0\n", &[1]),
         ("agent codex:0.1.0\nMODE never\n", &[1, 2]),
+        // The second line is a repeat, and it has no argument.
+        ("agent codex:0.1.0\nAGENT\n", &[1, 2, 2]),
         (
             "agent antigravity\nMODEL gemini-3.8-flash-low\nEFFORT high\n",
             &[3],

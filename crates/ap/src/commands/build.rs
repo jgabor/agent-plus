@@ -3391,19 +3391,16 @@ fn settle_sources(
 }
 
 /// The error for an `AGENT` whose exact version `ap` doesn't support, on its
-/// line. An error in any other setting doesn't hide it. A channel's version
-/// is known only once the lock is settled.
+/// line. An error in any other line doesn't hide it. A channel's version is
+/// known only once the lock is settled.
 fn unsupported_version(instructions: &[Instruction]) -> Option<Error> {
-    let named: Vec<Instruction> = (instructions.iter())
-        .filter(|it| it.name == "AGENT")
-        .cloned()
-        .collect();
-    let agent = Settings::read(&named).ok()?.agent;
+    let first = instructions.iter().find(|it| it.name == "AGENT")?;
+    let agent = Settings::read(std::slice::from_ref(first)).ok()?.agent;
     if !lock::is_exact(&agent.version) {
         return None;
     }
     let error = ap::adapter::unsupported(agent.harness, &agent.version)?;
-    Some(Error::new(agent_line(instructions), error))
+    Some(Error::new(first.line, error))
 }
 
 /// The error for an `EFFORT` that isn't the level that the name in `MODEL`

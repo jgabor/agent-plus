@@ -28,7 +28,7 @@ use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
 use objc2_app_kit::{
-    NSApplication, NSApplicationActivationPolicy, NSBackingStoreType, NSColorSpace, NSEvent,
+    NSApplication, NSApplicationActivationPolicy, NSBackingStoreType, NSEvent,
     NSEventModifierFlags, NSEventType, NSGraphicsContext, NSView, NSWindow, NSWindowDelegate,
     NSWindowStyleMask,
 };
@@ -122,9 +122,6 @@ impl Window {
         // SAFETY: `Window` holds the window, so closing it must not free it.
         unsafe { window.setReleasedWhenClosed(false) };
         window.setTitle(&NSString::from_str(title));
-        // The display's color space is a matter of the display, so a screen's
-        // colors change once, on the way to it, and not in each drawing too.
-        window.setColorSpace(Some(&NSColorSpace::sRGBColorSpace()));
         window.setContentView(Some(&view));
         window.setDelegate(Some(ProtocolObject::from_ref(&*view)));
         OPEN.with_borrow_mut(|open| open.insert(view.ivars().number, view.clone()));

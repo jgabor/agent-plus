@@ -1,5 +1,7 @@
 //! A window that no display shows, whose picture AppKit gives back. AppKit
 //! draws the picture, and the test works out on its own what has to be in it.
+//! The window also gets events that the test makes, as AppKit gives it yours,
+//! and the test reads what reaches the desktop.
 
 #[cfg(not(target_os = "macos"))]
 fn main() {}
@@ -25,6 +27,7 @@ fn main() {
 mod mac {
     use std::cell::{Cell, RefCell};
     use std::io;
+    use std::rc::Rc;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
     use std::thread;
@@ -37,16 +40,25 @@ mod mac {
     use objc2::{AllocAnyThread, MainThreadMarker, MainThreadOnly, sel};
     use objc2_app_kit::{
         NSApplication, NSBitmapFormat, NSBitmapImageRep, NSColorSpace, NSDeviceRGBColorSpace,
-        NSEventMask, NSView, NSWindow,
+        NSEvent, NSEventMask, NSEventModifierFlags, NSEventType, NSView, NSWindow,
+        NSWindowDidBecomeKeyNotification, NSWindowDidResignKeyNotification,
     };
-    use objc2_core_foundation::{CFRunLoop, kCFRunLoopDefaultMode};
-    use objc2_foundation::{NSDefaultRunLoopMode, NSRect, NSSize};
-    use window::{Pixels, Window};
+    use objc2_core_foundation::{CFRunLoop, CGPoint, kCFRunLoopDefaultMode};
+    use objc2_core_graphics::{
+        CGEvent, CGEventField, CGEventType, CGMouseButton, CGScrollEventUnit,
+    };
+    use objc2_foundation::{
+        NSDefaultRunLoopMode, NSDistributedNotificationCenter, NSNotificationCenter,
+        NSNotificationName, NSPoint, NSRect, NSSize, NSString,
+    };
+    use vmm::input::{Event, Kind, Layout};
+    use window::keymap::CHARACTERS;
+    use window::{Desktop, Pixels, Window};
 
     type Check = fn(&str);
 
     /// Each check, and its name, which is its window's title.
-    pub const CHECKS: [(&str, Check); 8] = [
+    pub const CHECKS: [(&str, Check); 15] = [
         ("a screen that its memory doesn't hold is refused", refused),
         ("the picture is the screen, at its size and scaled", picture),
         ("a change draws its own part again", change),
@@ -55,6 +67,16 @@ mod mac {
         ("a close ends a loop that waits for an event", close_wakes),
         ("quit closes the window, and not the process", quit),
         ("a dropped window lets go of the screen", dropped),
+        ("the pointer is where the screen has it", pointer),
+        ("each of three buttons is pressed and released", buttons),
+        ("the wheel and a trackpad scroll in steps", scroll),
+        ("a key goes by its place, once", keys),
+        ("no key stays held under Command", command),
+        ("a window without your keyboard holds nothing", blur),
+        (
+            "the desktop gets the keyboard layout that the Mac has",
+            layout,
+        ),
     ];
 
     const WIDTH: u32 = 320;
@@ -118,7 +140,11 @@ mod mac {
 
     /// Opens a window, and finds AppKit's own of the same title.
     fn open(title: &str, memory: &Arc<Memory>) -> (Window, Retained<NSWindow>) {
-        let window = Window::open(title, (WIDTH, HEIGHT), memory.clone()).unwrap();
+        open_on(title, memory, Heard::default())
+    }
+
+    fn open_on(title: &str, memory: &Arc<Memory>, heard: Heard) -> (Window, Retained<NSWindow>) {
+        let window = Window::open(title, (WIDTH, HEIGHT), memory.clone(), heard).unwrap();
         let appkits = titled(title);
         assert!(!appkits.isVisible(), "a display shows the window");
         // AppKit draws into a layer. It gives the view one when a display
@@ -203,7 +229,7 @@ mod mac {
                 (0, 0) => Arc::new(Memory(Vec::new())),
                 _ => Memory::placed(),
             };
-            let refused = Window::open(name, size, memory).err();
+            let refused = Window::open(name, size, memory, Heard::default()).err();
             let kind = refused.map(|error| error.kind());
             assert_eq!(kind, Some(io::ErrorKind::InvalidInput), "{size:?}");
         }
@@ -371,5 +397,426 @@ mod mac {
         handle.changed([0, 0, WIDTH, HEIGHT]);
         handle.close();
         hear();
+    }
+
+    /// What reached the desktop, in order.
+    #[derive(Clone, Default)]
+    struct Heard(Rc<RefCell<Vec<Sent>>>);
+
+    #[derive(Clone, Debug, PartialEq)]
+    enum Sent {
+        /// The pointer's place on the screen.
+        At(i32, i32),
+        Button(u16, i32),
+        /// The wheel's steps, as `REL_WHEEL` or `REL_HWHEEL`.
+        Wheel(u16, i32),
+        Key(u16, i32),
+        Keymap(String),
+        Told(String),
+    }
+    use Sent::{At, Button, Key, Keymap, Told, Wheel};
+
+    impl Desktop for Heard {
+        fn send(&self, device: Kind, events: &[Event]) {
+            let fields: Vec<_> = (events.iter())
+                .map(|event| (event.kind, event.code, event.value))
+                .collect();
+            // evdev's numbers, as Linux's `input-event-codes.h` has them.
+            let sent = match (device, &fields[..]) {
+                (Kind::Pointer, &[(3, 0, x), (3, 1, y)]) => At(x, y),
+                (Kind::Pointer, &[(1, code, value)]) => Button(code, value),
+                (Kind::Pointer, &[(2, code, value)]) => Wheel(code, value),
+                (Kind::Keyboard, &[(1, code, value)]) => Key(code, value),
+                _ => panic!("{device:?} {events:?}"),
+            };
+            self.0.borrow_mut().push(sent);
+        }
+
+        fn keymap(&self, keymap: &[u8]) {
+            let keymap = String::from_utf8(keymap.to_vec()).unwrap();
+            self.0.borrow_mut().push(Keymap(keymap));
+        }
+
+        fn tell(&self, message: &str) {
+            self.0.borrow_mut().push(Told(message.to_owned()));
+        }
+    }
+
+    impl Heard {
+        fn take(&self) -> Vec<Sent> {
+            self.0.take()
+        }
+
+        /// Takes what came, which has to be one keymap.
+        fn take_keymap(&self) -> String {
+            match &self.take()[..] {
+                [Keymap(keymap)] => keymap.clone(),
+                other => panic!("{other:?}"),
+            }
+        }
+    }
+
+    /// A window whose desktop's news so far is taken.
+    fn heard(name: &str) -> (Window, Retained<NSWindow>, Heard) {
+        let heard = Heard::default();
+        let (window, appkits) = open_on(name, &Memory::placed(), heard.clone());
+        heard.take_keymap();
+        (window, appkits, heard)
+    }
+
+    /// Has AppKit give `window` a mouse event at `(x, y)`, from the top left
+    /// corner of its content. AppKit keeps every click from a window that no
+    /// display shows, so the view gets those from here.
+    fn mouse(window: &NSWindow, kind: NSEventType, (x, y): (f64, f64)) {
+        let height = window.contentView().unwrap().bounds().size.height;
+        let event = NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
+            kind,
+            NSPoint::new(x, height - y),
+            NSEventModifierFlags::empty(),
+            0.0,
+            window.windowNumber(),
+            None,
+            0,
+            1,
+            1.0,
+        );
+        let (view, event) = (window.contentView().unwrap(), event.unwrap());
+        match kind {
+            NSEventType::LeftMouseDown => {
+                assert!(view.acceptsFirstMouse(Some(&event)));
+                view.mouseDown(&event);
+            }
+            NSEventType::LeftMouseDragged => view.mouseDragged(&event),
+            NSEventType::LeftMouseUp => view.mouseUp(&event),
+            NSEventType::RightMouseDown => view.rightMouseDown(&event),
+            NSEventType::RightMouseDragged => view.rightMouseDragged(&event),
+            NSEventType::RightMouseUp => view.rightMouseUp(&event),
+            _ => window.sendEvent(&event),
+        }
+    }
+
+    fn pointer(name: &str) {
+        let (_window, appkits, heard) = heard(name);
+        for (size, at, screen) in [
+            ((WIDTH, HEIGHT), (20.0, 30.0), (20, 30)),
+            ((WIDTH * 2, HEIGHT * 2), (41.0, 61.5), (20, 30)),
+            ((WIDTH / 2, HEIGHT * 3), (159.5, 599.0), (319, 199)),
+            ((WIDTH * 2, HEIGHT), (0.0, 0.0), (0, 0)),
+        ] {
+            appkits.setContentSize(NSSize::new(size.0.into(), size.1.into()));
+            mouse(&appkits, NSEventType::MouseMoved, at);
+            assert_eq!(heard.take(), [At(screen.0, screen.1)], "{at:?} of {size:?}");
+        }
+        appkits.setContentSize(NSSize::new(WIDTH.into(), HEIGHT.into()));
+        // The title bar is above the screen, and no part of it.
+        mouse(&appkits, NSEventType::MouseMoved, (20.0, -10.0));
+        assert_eq!(heard.take(), []);
+        // A drag goes on past the edge, along it.
+        mouse(&appkits, NSEventType::LeftMouseDown, (50.0, 60.0));
+        assert_eq!(heard.take()[1..], [At(50, 60), Button(0x110, 1)]);
+        for (kind, at, screen) in [
+            (NSEventType::LeftMouseDragged, (7.0, 8.0), (7, 8)),
+            (NSEventType::LeftMouseDragged, (-50.0, 8.0), (0, 8)),
+            (NSEventType::LeftMouseDragged, (1000.0, 900.0), (319, 199)),
+        ] {
+            mouse(&appkits, kind, at);
+            assert_eq!(heard.take(), [At(screen.0, screen.1)], "{at:?}");
+        }
+    }
+
+    fn buttons(name: &str) {
+        let (_window, appkits, heard) = heard(name);
+        let view = appkits.contentView().unwrap();
+        for (down, dragged, up, code) in [
+            (
+                NSEventType::LeftMouseDown,
+                NSEventType::LeftMouseDragged,
+                NSEventType::LeftMouseUp,
+                0x110,
+            ),
+            (
+                NSEventType::RightMouseDown,
+                NSEventType::RightMouseDragged,
+                NSEventType::RightMouseUp,
+                0x111,
+            ),
+        ] {
+            mouse(&appkits, down, (30.0, 40.0));
+            let sent = heard.take();
+            assert!(matches!(sent[0], Keymap(_)), "{sent:?}");
+            assert_eq!(sent[1..], [At(30, 40), Button(code, 1)]);
+            mouse(&appkits, dragged, (5.0, 6.0));
+            mouse(&appkits, up, (7.0, 8.0));
+            assert_eq!(heard.take(), [At(5, 6), At(7, 8), Button(code, 0)]);
+        }
+        // Only Core Graphics makes an event with a button's number. It has no
+        // window, so the view gets it from here.
+        let other = |kind, number| {
+            let event = CGEvent::new_mouse_event(None, kind, CGPoint::new(0.0, 0.0), number);
+            NSEvent::eventWithCGEvent(&event.unwrap()).unwrap()
+        };
+        for (number, presses) in [(2, true), (3, false)] {
+            view.otherMouseDown(&other(CGEventType::OtherMouseDown, CGMouseButton(number)));
+            view.otherMouseUp(&other(CGEventType::OtherMouseUp, CGMouseButton(number)));
+            let mut sent = heard.take();
+            sent.retain(|sent| matches!(sent, Button(..)));
+            let expected = [Button(0x112, 1), Button(0x112, 0)];
+            assert_eq!(sent, expected[..if presses { 2 } else { 0 }]);
+        }
+    }
+
+    fn scroll(name: &str) {
+        let (_window, appkits, heard) = heard(name);
+        let view = appkits.contentView().unwrap();
+        let turn = |unit, up, left| {
+            let event = CGEvent::new_scroll_wheel_event2(None, unit, 2, up, left, 0);
+            let event = NSEvent::eventWithCGEvent(&event.unwrap()).unwrap();
+            let smooth = unit == CGScrollEventUnit::Pixel;
+            assert_eq!(event.hasPreciseScrollingDeltas(), smooth);
+            view.scrollWheel(&event);
+        };
+        let (vertical, horizontal) = (8, 6);
+        for (up, left, steps) in [
+            (1, 0, vec![Wheel(vertical, 1)]),
+            (-3, 0, vec![Wheel(vertical, -3)]),
+            (0, 1, vec![Wheel(horizontal, -1)]),
+            (0, -2, vec![Wheel(horizontal, 2)]),
+            (2, 2, vec![Wheel(vertical, 2), Wheel(horizontal, -2)]),
+        ] {
+            turn(CGScrollEventUnit::Line, up, left);
+            assert_eq!(heard.take(), steps, "{up} up and {left} left");
+        }
+        // macOS gives a slow turn of the wheel as a part of a line.
+        let slow = CGEvent::new_scroll_wheel_event2(None, CGScrollEventUnit::Line, 1, 1, 0, 0);
+        let tenth = CGEventField::ScrollWheelEventFixedPtDeltaAxis1;
+        CGEvent::set_double_value_field(slow.as_deref(), tenth, 0.1);
+        let slow = NSEvent::eventWithCGEvent(&slow.unwrap()).unwrap();
+        assert!((0.05..0.15).contains(&slow.scrollingDeltaY()));
+        view.scrollWheel(&slow);
+        assert_eq!(heard.take(), [Wheel(vertical, 1)]);
+        // A step is 15 points, and what is left over counts for the next.
+        for (up, left, steps) in [
+            (10, 0, vec![]),
+            (10, 0, vec![Wheel(vertical, 1)]),
+            (10, 0, vec![Wheel(vertical, 1)]),
+            (-40, 0, vec![Wheel(vertical, -2)]),
+            (10, 31, vec![Wheel(horizontal, -2)]),
+        ] {
+            turn(CGScrollEventUnit::Pixel, up, left);
+            assert_eq!(heard.take(), steps, "{up} up and {left} left");
+        }
+    }
+
+    fn key_event(
+        window: &NSWindow,
+        kind: NSEventType,
+        code: u16,
+        flags: usize,
+        repeat: bool,
+    ) -> Retained<NSEvent> {
+        let none = NSString::new();
+        NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
+            kind,
+            NSPoint::new(0.0, 0.0),
+            NSEventModifierFlags(flags),
+            0.0,
+            window.windowNumber(),
+            None,
+            &none,
+            &none,
+            repeat,
+            code,
+        )
+        .unwrap()
+    }
+
+    const DOWN: NSEventType = NSEventType::KeyDown;
+    const UP: NSEventType = NSEventType::KeyUp;
+    const FLAGS: NSEventType = NSEventType::FlagsChanged;
+    /// The flags of an event while the left Command key is held.
+    const COMMAND: usize = NSEventModifierFlags::Command.0 | 0x8;
+
+    fn keys(name: &str) {
+        let (_window, appkits, heard) = heard(name);
+        let send = |kind, code, flags, repeat| {
+            appkits.sendEvent(&key_event(&appkits, kind, code, flags, repeat));
+        };
+        // `kVK_ANSI_A`, `kVK_ISO_Section`, `kVK_LeftArrow`, and `kVK_F20`, and
+        // Linux's `KEY_A`, `KEY_102ND`, `KEY_LEFT`, and `KEY_F20`.
+        for (key, code) in [(0x00, 30), (0x0a, 86), (0x7b, 105), (0x5a, 190)] {
+            send(DOWN, key, 0, false);
+            send(DOWN, key, 0, true);
+            send(UP, key, 0, false);
+            assert_eq!(heard.take(), [Key(code, 1), Key(code, 0)], "{key:#x}");
+        }
+        // A key that another window saw go down, and one that has no place.
+        send(UP, 0x00, 0, false);
+        send(DOWN, 0x3f, 0, false);
+        assert_eq!(heard.take(), []);
+        // Each modifier, by its place, and its bits in AppKit's flags and in
+        // `IOLLEvent.h`'s.
+        let (shift, control) = (1 << 17, 1 << 18);
+        let (option, command) = (1 << 19, 1 << 20);
+        for (key, code, flag, bit) in [
+            (0x38, 42, shift, 0x2),
+            (0x3c, 54, shift, 0x4),
+            (0x3b, 29, control, 0x1),
+            (0x3e, 97, control, 0x2000),
+            (0x3a, 56, option, 0x20),
+            (0x3d, 100, option, 0x40),
+            (0x37, 125, command, 0x8),
+            (0x36, 126, command, 0x10),
+        ] {
+            send(FLAGS, key, flag | bit, false);
+            assert_eq!(heard.take(), [Key(code, 1)], "{key:#x}");
+            send(FLAGS, key, 0, false);
+            assert_eq!(heard.take(), [Key(code, 0)], "{key:#x}");
+        }
+        // The left one goes up while the right one holds the flag.
+        send(FLAGS, 0x38, shift | 0x2, false);
+        send(FLAGS, 0x3c, shift | 0x6, false);
+        send(FLAGS, 0x38, shift | 0x4, false);
+        send(FLAGS, 0x3c, 0, false);
+        let sent = [Key(42, 1), Key(54, 1), Key(42, 0), Key(54, 0)];
+        assert_eq!(heard.take(), sent);
+        // Caps Lock goes on, and off again.
+        for flags in [1 << 16, 0] {
+            send(FLAGS, 0x39, flags, false);
+            assert_eq!(heard.take(), [Key(58, 1), Key(58, 0)]);
+        }
+    }
+
+    /// AppKit gives a window no `keyUp:` while Command is held.
+    fn command(name: &str) {
+        let (_window, appkits, heard) = heard(name);
+        let send = |kind, code, flags| {
+            appkits.sendEvent(&key_event(&appkits, kind, code, flags, false));
+        };
+        send(FLAGS, 0x38, 1 << 17 | 0x2);
+        send(DOWN, 0x00, 1 << 17 | 0x2);
+        heard.take();
+        send(FLAGS, 0x37, 1 << 17 | 0x2 | COMMAND);
+        assert_eq!(heard.take(), [Key(30, 0), Key(125, 1)]);
+        send(DOWN, 0x08, 1 << 17 | 0x2 | COMMAND);
+        assert_eq!(heard.take(), [Key(46, 1), Key(46, 0)]);
+        send(FLAGS, 0x37, 1 << 17 | 0x2);
+        send(FLAGS, 0x38, 0);
+        assert_eq!(heard.take(), [Key(125, 0), Key(42, 0)]);
+    }
+
+    /// What AppKit says when `window` gets or loses your keyboard.
+    fn say(window: &NSWindow, what: &NSNotificationName) {
+        // SAFETY: the object is a window, as the notification's has to be.
+        unsafe {
+            NSNotificationCenter::defaultCenter().postNotificationName_object(what, Some(window));
+        }
+    }
+
+    fn blur(name: &str) {
+        // SAFETY: the name is a constant of AppKit.
+        let resigned = unsafe { NSWindowDidResignKeyNotification };
+        let blurred: fn(&NSWindow, &NSNotificationName) = say;
+        let closed: fn(&NSWindow, &NSNotificationName) = |window, _| window.close();
+        for (how, lose) in [("blurred", blurred), ("closed", closed)] {
+            let (_window, appkits, heard) = heard(&format!("{name}: {how}"));
+            let hold = |kind, code, flags| {
+                appkits.sendEvent(&key_event(&appkits, kind, code, flags, false));
+            };
+            hold(FLAGS, 0x3c, 1 << 17 | 0x4);
+            hold(DOWN, 0x00, 1 << 17 | 0x4);
+            mouse(&appkits, NSEventType::LeftMouseDown, (30.0, 40.0));
+            heard.take();
+            lose(&appkits, resigned);
+            assert_eq!(heard.take(), [Button(0x110, 0), Key(30, 0), Key(54, 0)]);
+            lose(&appkits, resigned);
+            assert_eq!(heard.take(), []);
+        }
+    }
+
+    unsafe extern "C" {
+        static kTISNotifySelectedKeyboardInputSourceChanged: &'static NSNotificationName;
+    }
+
+    fn layout(name: &str) {
+        let heard = Heard::default();
+        let (_window, appkits) = open_on(name, &Memory::placed(), heard.clone());
+        let keymap = heard.take_keymap();
+        // `ap` finds the keys that an agent's tools press in it too.
+        assert!(Layout::from_keymap(&keymap, 0).is_some(), "{keymap}");
+
+        // AppKit says what each key types in the layout that you use, and the
+        // accent of a dead key. Each is at most one character in most layouts.
+        let (shift, option) = (NSEventModifierFlags::Shift, NSEventModifierFlags::Option);
+        let (mut typed, mut dead) = (0, 0);
+        for (key, code) in CHARACTERS {
+            let event = key_event(&appkits, DOWN, key, 0, false);
+            let keysyms = keysyms(&keymap, code);
+            let held = [NSEventModifierFlags::empty(), shift, option, shift | option];
+            for (at, held) in held.into_iter().enumerate() {
+                let text = event.charactersByApplyingModifiers(held).unwrap();
+                let text = text.to_string();
+                let mut characters = text.chars().filter(|c| !c.is_control());
+                let expected = match (characters.next(), characters.next()) {
+                    (Some(character), None) => format!("U{:04X}", u32::from(character)),
+                    _ => "NoSymbol".to_owned(),
+                };
+                let keysym = keysyms.get(at).copied().unwrap_or("NoSymbol");
+                if keysym.starts_with("dead_") {
+                    assert!(!text.is_empty(), "{key:#x} at {at} is {keysym}");
+                    dead += 1;
+                } else {
+                    assert_eq!(keysym, expected, "{key:#x} at {at} types {text:?}");
+                    typed += usize::from(keysym != "NoSymbol");
+                }
+            }
+        }
+        assert!(typed > dead, "{typed} characters, and {dead} dead keys");
+
+        // SAFETY: the names are constants of AppKit and Carbon.
+        let (gained, lost, selected) = unsafe {
+            (
+                NSWindowDidBecomeKeyNotification,
+                NSWindowDidResignKeyNotification,
+                kTISNotifySelectedKeyboardInputSourceChanged,
+            )
+        };
+        // Each time, because another window may have sent its own.
+        say(&appkits, gained);
+        assert_eq!(heard.take_keymap(), keymap);
+        say(&appkits, lost);
+        assert_eq!(heard.take(), []);
+        mouse(&appkits, NSEventType::LeftMouseDown, (30.0, 40.0));
+        assert_eq!(heard.take()[0], Keymap(keymap.clone()));
+
+        // Only the window with your keyboard passes on a change of layout.
+        // The test says what macOS says then, and selects no other layout,
+        // because that changes it for the whole Mac.
+        let focused = Heard::default();
+        let other = format!("{name}: the other");
+        let (_other, appkits) = open_on(&other, &Memory::placed(), focused.clone());
+        say(&appkits, gained);
+        focused.take();
+        // SAFETY: the notification has no more than its name.
+        unsafe {
+            NSDistributedNotificationCenter::defaultCenter()
+                .postNotificationName_object_userInfo_deliverImmediately(
+                    selected, None, None, true,
+                );
+        }
+        // One notice reaches both windows before the loop goes on.
+        while focused.0.borrow().is_empty() {
+            hear();
+        }
+        assert_eq!(focused.take_keymap(), keymap);
+        assert_eq!(heard.take(), []);
+    }
+
+    /// The keysyms that `keymap` gives the key with the evdev code `code`.
+    fn keysyms(keymap: &str, code: u16) -> Vec<&str> {
+        let start = format!("key <K{code}> {{ [ ");
+        let line = keymap.lines().find_map(|line| line.strip_prefix(&start));
+        let list = line.map(|line| line.strip_suffix(" ] };").unwrap());
+        list.map(|list| list.split(", ").collect())
+            .unwrap_or_default()
     }
 }

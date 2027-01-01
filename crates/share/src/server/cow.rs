@@ -1506,9 +1506,11 @@ fn copy_tree(
         within => within,
     };
     if within == Within::Git {
-        // They are live even when one is a symlink, or isn't there.
-        let live = OBJECTS.iter().map(|objects| join(path, objects));
-        copied.live.extend(live);
+        // Each is live even when it is a symlink, or isn't there, but the
+        // guest reaches one only through directories that it sees.
+        copied
+            .live
+            .extend(OBJECTS.map(|objects| join(path, objects)));
     }
     for (name, _, _) in listed {
         let inner = join(path, &name);

@@ -914,7 +914,7 @@ fn set_searchable(directory: &Path, searchable: bool) {
     fs::set_permissions(directory, fs::Permissions::from_mode(mode)).unwrap();
 }
 
-// spec(PERMISSIONS): A rule covers its path and everything under it.
+// spec(PERMISSIONS): Access to a file in a share also fails while `ap` can't tell whether it is one that a rule names, such as once your user can't go through its directory.
 #[test]
 fn a_directory_that_can_t_be_searched_refuses_only_what_is_in_it() {
     let tree = Tree::new("permissions-unsearchable");
@@ -982,16 +982,20 @@ fn a_directory_that_can_t_be_searched_refuses_only_what_is_in_it() {
     }
 }
 
-// spec(PERMISSIONS): In a directory that your user can't go through when the run starts, a `-` rule also covers a new name that could open as its path on another filesystem, such as `.ENV` for `.env`.
+// spec(PERMISSIONS): In a directory that your user can't go through when the run starts, a `-` rule for a path in ASCII also covers a new name, or a file with more than one hard link, that could open as that path on another filesystem, such as `.ENV` for `.env`.
 #[test]
 fn a_rule_covers_each_case_of_a_new_name_in_a_directory_closed_at_the_start() {
     for closed in [false, true] {
         let tree = Tree::new(&format!("permissions-closed-{closed}"));
         let outer = tree.root.join("outer");
-        fs::create_dir_all(outer.join("in")).unwrap();
-        for file in ["kept", "KEPT"] {
+        for dir in ["in", "only"] {
+            fs::create_dir_all(outer.join(dir)).unwrap();
+        }
+        for file in ["kept", "KEPT", "linked", "only-LINKED"] {
             fs::write(outer.join(file), file).unwrap();
         }
+        fs::hard_link(outer.join("linked"), outer.join("other")).unwrap();
+        fs::hard_link(outer.join("only-LINKED"), outer.join("LINKED")).unwrap();
         set_searchable(&outer, !closed);
         let rules = [
             ("-write:4", "outer/.env"),
@@ -999,6 +1003,9 @@ fn a_rule_covers_each_case_of_a_new_name_in_a_directory_closed_at_the_start() {
             ("-write:4", "outer/secret"),
             ("-write:5", "outer/in/.env"),
             ("-write:5", "outer/in/secret"),
+            ("-read:4", "outer/linked"),
+            ("-write:4", "outer/only"),
+            ("+write:5", "outer/only/free"),
         ];
         let mut guest = ruled(direct(&tree.root, Mode::ReadWrite), &rules);
         set_searchable(&outer, true);
@@ -1011,7 +1018,14 @@ fn a_rule_covers_each_case_of_a_new_name_in_a_directory_closed_at_the_start() {
             assert_eq!(made(b".ENV"), refused, "{step}");
             assert_eq!(made(b"se cret"), refused, "{step}");
         }
-        // Files that are both there are never one.
+        // A `+` rule is for its own spelling alone.
+        let only = guest.walk("outer/only").unwrap();
+        assert_eq!(guest.create(only, b"FREE", 0).map(drop), Err(EACCES));
+        assert_eq!(guest.create(only, b"free", 0).map(drop), Ok(()));
+        // The server can't tell which names a file with hard links has.
+        assert_eq!(guest.read_file("outer/linked"), Err(EACCES));
+        assert_eq!(guest.read_file("outer/LINKED").map(drop), refused);
+        // Two files with one name each are never one.
         assert_eq!(guest.overwrite("outer/kept", b"new"), Err(EACCES));
         assert_eq!(guest.overwrite("outer/KEPT", b"new"), Ok(()));
     }

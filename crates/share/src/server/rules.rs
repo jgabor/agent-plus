@@ -88,9 +88,10 @@ enum Match {
 }
 
 /// How names match in a directory that the server can't search when it
-/// starts. The agent could open it later, so its rules cover every name that
-/// any filesystem would open as their paths.
-const UNKNOWN: Match = Match::Vfat { folds: true };
+/// starts. The agent could open it later, so a rule that denies its path also
+/// covers each name that could open as it on any filesystem, and one that
+/// allows its path covers no other name.
+const UNKNOWN: Match = Match::Vfat { folds: false };
 
 /// What a name is in a directory whose names don't match byte for byte. Two
 /// names that are the same `Part` there are one entry's.

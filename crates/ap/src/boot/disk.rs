@@ -46,7 +46,7 @@ impl InitDisk {
                     path,
                     mode,
                     contents,
-                } => (path, crate::source::file(mode as u16, contents.to_vec())),
+                } => (path, crate::source::file(mode as u16, Vec::from(contents))),
                 Entry::Symlink { path, target } => {
                     let link = erofs::Symlink {
                         mode: 0o777,
@@ -149,4 +149,74 @@ fn taken(path: &str) -> io::Error {
         io::ErrorKind::AlreadyExists,
         format!("the init's disk would hold {path:?} twice"),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Cursor;
+
+    /// The disk's bytes, read `step` at a time.
+    fn read(disk: &InitDisk, step: usize) -> Vec<u8> {
+        let mut bytes = vec![0xff; disk.size().unwrap() as usize];
+        for (index, piece) in bytes.chunks_mut(step).enumerate() {
+            disk.read_at(piece, (index * step) as u64).unwrap();
+        }
+        bytes
+    }
+
+    #[test]
+    fn the_disk_holds_the_init_each_file_and_what_the_init_mounts_on() {
+        let init: Vec<u8> = (0..10_000_u32).map(|at| at as u8).collect();
+        let files = [
+            Entry::File {
+                path: "a/before",
+                mode: 0o600,
+                contents: b"one",
+            },
+            Entry::File {
+                path: "z",
+                mode: 0o644,
+                contents: b"two",
+            },
+            Entry::Symlink {
+                path: "usr/bin/ap",
+                target: INIT_PATH,
+            },
+        ];
+        let disk = InitDisk::new(Box::new(init.clone()), &files).unwrap();
+        let whole = read(&disk, 1 << 20);
+        for step in [512, 1000, 4096] {
+            assert!(read(&disk, step) == whole, "{step} bytes at a time");
+        }
+
+        let image = || Cursor::new(whole.as_slice());
+        let file = |path: &str| erofs::read_file(&mut image(), path.as_bytes()).unwrap();
+        assert!(file("init") == Some(init));
+        assert_eq!(file("a/before"), Some(b"one".to_vec()));
+        assert_eq!(file("z"), Some(b"two".to_vec()));
+        let directory = |path: &str| erofs::read_dir(&mut image(), path.as_bytes()).unwrap();
+        assert_eq!(directory("usr/bin"), Some(vec![b"ap".to_vec()]));
+        for path in ["proc", "sys", "dev", "tmp", "upper"] {
+            assert!(directory(path).is_some(), "{path}");
+        }
+    }
+
+    #[test]
+    fn an_empty_init_and_a_path_given_twice_are_refused() {
+        let refused = |init: &[u8], files: &[Entry]| {
+            let disk = InitDisk::new(Box::new(init.to_vec()), files);
+            disk.err().unwrap().to_string()
+        };
+        let file = |path| Entry::File {
+            path,
+            mode: 0o644,
+            contents: b"file",
+        };
+        assert_eq!(refused(b"", &[]), "the init is empty");
+        for path in ["init", "/init", "init/below", "tmp"] {
+            let error = refused(b"init", &[file(path)]);
+            assert!(error.contains("twice"), "{path}: {error}");
+        }
+    }
 }

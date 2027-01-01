@@ -1,7 +1,7 @@
 //! The compositor on a real guest's display, keyboard, and pointer. No tier
 //! has a desktop yet, so the machine gets its devices from
 //! `boot::boot_desktop`, and the compositor, as `t1::desktop` gives it, and
-//! a test client come in the initramfs.
+//! a test client come on the init's disk.
 
 #![cfg(target_os = "linux")]
 

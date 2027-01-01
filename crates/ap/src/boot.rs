@@ -2662,23 +2662,24 @@ mod tests {
         }
     }
 
-    /// The devices at the first `count` slots, each with its address and
-    /// line written out.
+    /// The init's disk, and then the devices at the first `count` slots, each
+    /// with its address and line written out.
     fn slots(count: usize) -> Vec<loader::Device> {
         [
+            (0xcfff_f000, 3),
             (0xd000_0000, 5),
             (0xd000_1000, 6),
             (0xd000_2000, 7),
             (0xd000_3000, 8),
             (0xd000_4000, 9),
-        ][..count]
+        ][..=count]
             .iter()
             .map(|&(address, line)| loader::Device { address, line })
             .collect()
     }
 
     #[test]
-    fn a_machine_without_layers_has_only_the_vsock_device() {
+    fn a_machine_without_layers_has_only_its_init_s_disk_and_the_vsock_device() {
         assert_eq!(
             kernel_arguments(&[], 0, false, false, false).unwrap(),
             (ARGUMENTS.to_owned(), slots(1))
@@ -2686,15 +2687,16 @@ mod tests {
     }
 
     #[test]
-    fn the_kernel_unpacks_the_initramfs_before_it_probes_devices() {
+    fn the_kernel_starts_the_init_from_its_first_disk() {
         for desktop in [false, true] {
-            let (arguments, _) = kernel_arguments(&[], 0, true, desktop, false).unwrap();
-            assert!(
-                arguments
-                    .split(' ')
-                    .any(|parameter| parameter == "initramfs_async=0"),
-                "{arguments}"
-            );
+            let layers = [layer("a1")];
+            let (arguments, devices) = kernel_arguments(&layers, 0, true, desktop, false).unwrap();
+            let words: Vec<&str> = arguments.split(' ').collect();
+            let init = format!("init={INIT_PATH}");
+            for word in ["root=/dev/vda", "rootfstype=erofs", &init] {
+                assert!(words.contains(&word), "{arguments}");
+            }
+            assert_eq!(devices[0], INIT_DEVICE);
         }
     }
 
@@ -2719,7 +2721,7 @@ mod tests {
         };
         let (arguments, devices) = kernel_arguments(&most, 0, false, false, false).unwrap();
         assert_eq!(arguments, format!("{ARGUMENTS} ap.layers={}", stack(18)));
-        assert_eq!((devices.len(), devices.last()), (19, Some(&last)));
+        assert_eq!((devices.len(), devices.last()), (20, Some(&last)));
         let too_many: Vec<Layer> = (0..=MAX_DEVICES).map(|_| layer("ab")).collect();
         let error = kernel_arguments(&too_many, 0, false, false, false)
             .unwrap_err()
@@ -2739,7 +2741,7 @@ mod tests {
         );
         let (arguments, devices) = kernel_arguments(&most[1..], 0, true, false, false).unwrap();
         assert_eq!(arguments, format!("{ARGUMENTS} ap.layers={}", stack(17)));
-        assert_eq!((devices.len(), devices.last()), (19, Some(&last)));
+        assert_eq!((devices.len(), devices.last()), (20, Some(&last)));
         // So do the desktop's devices, after the network device: three on
         // x86_64, plus virtio-mem on arm64.
         let desktop_most = if cfg!(target_arch = "aarch64") {
@@ -2764,7 +2766,7 @@ mod tests {
                 stack(desktop_most)
             )
         );
-        assert_eq!((devices.len(), devices.last()), (19, Some(&last)));
+        assert_eq!((devices.len(), devices.last()), (20, Some(&last)));
     }
 
     #[test]
@@ -2814,6 +2816,10 @@ mod tests {
             None
         );
         assert_eq!(device_offset(DEVICE_ADDRESS - 1), None);
+        assert_eq!(init_offset(DEVICE_ADDRESS), None);
+        assert_eq!(init_offset(DEVICE_ADDRESS - 1), Some(0xfff));
+        assert_eq!(init_offset(INIT_DEVICE.address), Some(0));
+        assert_eq!(init_offset(INIT_DEVICE.address - 1), None);
     }
 
     #[test]
@@ -4334,6 +4340,7 @@ mod tests {
         };
         let mut driver = Driver::new(&memory, parts, None, None);
         let machine = &driver.machine;
+        assert_eq!(machine.init.1.0, 3);
         assert_eq!(machine.interrupt.0, LINE);
         fn lines<D>(devices: &[(D, TestLine)]) -> Vec<u32> {
             devices.iter().map(|(_, line)| line.0).collect()
@@ -4346,6 +4353,12 @@ mod tests {
         assert_eq!(machine.display.as_ref().map(|(_, line)| line.0), Some(12));
         assert_eq!(lines(&machine.inputs), [13, 14]);
         assert_eq!(machine.mem.as_ref().map(|(_, line)| line.0), Some(15));
+
+        // The init's disk has one sector.
+        let mut sectors = [0; 4];
+        let config = INIT_DEVICE.address + 0x100;
+        driver.machine.mmio_read(config, &mut sectors);
+        assert_eq!(u32::from_le_bytes(sectors), 1);
 
         // Each slot reads and writes its own device.
         let ids: Vec<u32> = (0..12).map(|slot| driver.get_in(slot, DEVICE_ID)).collect();

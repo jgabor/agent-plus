@@ -1,6 +1,6 @@
 //! `ap run --gui`'s window on a real guest. The machine comes from
 //! `boot::boot_desktop`, with `ap`'s own init, the compositor as
-//! `t1::desktop` gives it, and a test client in the initramfs, which no OS
+//! `t1::desktop` gives it, and a test client on the init's disk, which no OS
 //! layer holds. The harness is `desktop-probe`, which says what it does.
 //! The window opens on our compositor, which runs headless on the host, and
 //! finds it through the environment, as it will in `ap run`, so each test
@@ -142,7 +142,7 @@ fn host_compositor() -> Headless {
 }
 
 /// What a machine needs that every check gives it the same way: the
-/// kernel, `ap`'s init, and the initramfs's files.
+/// kernel, `ap`'s init, and the files on its disk.
 struct Machine {
     image: Vec<u8>,
     init: Vec<u8>,

@@ -1,6 +1,6 @@
 //! A desktop's lazy start, on a real guest. No tier has a desktop yet, so
 //! the machine comes from `boot::boot_desktop`, with `ap`'s own init and a
-//! test client in the initramfs, and the compositor as `t1::desktop` gives
+//! test client on the init's disk, and the compositor as `t1::desktop` gives
 //! it, unless a check leaves it out or puts the probe in its place. The
 //! harness is `desktop-probe`, which says what it does.
 

@@ -105,9 +105,10 @@ pub trait System {
     /// interrupts, so the console's terminal never drains, and once a page
     /// has gone there in all, the next write waits for good.
     fn leave_console(&mut self) -> io::Result<()>;
-    /// Makes the agent's layers the root, if the host attached any, and moves
-    /// the filesystems in [`MOUNTS`] into it, except `/dev/shm` and `/tmp`,
-    /// which it makes in the same memory as the root's writable layer.
+    /// Makes the agent's layers the root, under a writable layer, or the first
+    /// root if the host attached none. It moves the filesystems in [`MOUNTS`]
+    /// into it, except `/dev/shm` and `/tmp`, which it makes in the same
+    /// memory as the writable layer.
     fn stack_layers(&mut self) -> io::Result<()>;
     /// Brings the loopback up. If the host attached a network device, it
     /// also sets up the link, as [`net`] says, and names `ap` as the only

@@ -1,4 +1,4 @@
-//! The compositor, for a guest whose initramfs is its root. It links
+//! The compositor, for a guest whose init's disk is its root. It links
 //! libxkbcommon, and it starts XWayland, which runs `xkbcomp` through
 //! `/bin/sh`, so the guest gets the host's: the host's XWayland, `xkbcomp`,
 //! and `/bin/sh`, the dynamic loader
@@ -26,7 +26,7 @@ const XWAYLAND: [&str; 3] = ["/usr/bin/Xwayland", "/usr/bin/xkbcomp", "/bin/sh"]
 /// without libEGL, even when it uses no GPU, as in the guest.
 const LOADED: [&str; 1] = ["libEGL.so.1"];
 
-/// A file of the initramfs, before it borrows its path and contents.
+/// A file of the init's disk, before it borrows its path and contents.
 pub struct File {
     path: String,
     mode: u32,

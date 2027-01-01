@@ -2049,3 +2049,40 @@ fn difference(a: &Tree, b: &Tree) -> Option<String> {
         Some(format!("/{}{below}", String::from_utf8_lossy(name)))
     })
 }
+
+#[test]
+fn an_image_written_without_a_file_has_a_gap_where_its_blocks_go() {
+    let big = vec![7; 2 * 4096 + 1];
+    let tree = Tree::Dir(
+        0o755,
+        BTreeMap::from([
+            (b"a".to_vec(), Tree::File(0o644, b"before".to_vec())),
+            (b"b".to_vec(), Tree::File(0o755, big.clone())),
+            (b"c".to_vec(), Tree::File(0o644, b"after".to_vec())),
+            (b"empty".to_vec(), Tree::File(0o644, Vec::new())),
+        ]),
+    );
+    let whole = image(&tree);
+    let without = |path: &[u8]| {
+        let Node::Dir(root) = to_node(&tree) else {
+            panic!("the root is a directory");
+        };
+        let mut out = Vec::new();
+        let gap = erofs::write_without(root, path, &mut out).unwrap();
+        (out, gap)
+    };
+
+    let (mut out, gap) = without(b"b");
+    let gap = gap.unwrap();
+    assert_eq!(gap.end - gap.start, 3 * 4096);
+    assert_eq!(out.len() as u64 + 3 * 4096, whole.len() as u64);
+    let mut blocks = big;
+    blocks.resize(3 * 4096, 0);
+    let start = gap.start as usize;
+    out.splice(start..start, blocks);
+    assert!(out == whole, "the image with its gap filled isn't the same");
+
+    for path in [&b"empty"[..], b"absent"] {
+        assert_eq!(without(path), (whole.clone(), None));
+    }
+}

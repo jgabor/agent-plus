@@ -70,8 +70,8 @@ use std::rc::Rc;
 
 use super::run::ShareTarget;
 use agentfile::{
-    Auth, Error, Files, Grants, GuestPath, Harness, Instruction, Mcp, Network, Policy, Secrets,
-    Settings, ShareMode, Source, Sources, State, Text,
+    Agent, Auth, Error, Files, Grants, GuestPath, Harness, Instruction, Mcp, Network, Policy,
+    Secrets, Settings, ShareMode, Source, Sources, State, Text,
 };
 use ap::adapter::plugin::{AGENT_PLUGINS_VARIABLES, CLAUDE_VARIABLES, replaced};
 use ap::add;
@@ -1753,7 +1753,6 @@ fn fetched<'a>(
 /// of its `repos` too.
 fn check_rules(
     instructions: &[Instruction],
-    settings: &Settings,
     files: &Files,
     shares: &[(String, bool, ShareMode, PathBuf)],
     repos: &[&str],
@@ -1761,11 +1760,7 @@ fn check_rules(
     if files.permissions.is_empty() {
         return Ok(Vec::new());
     }
-    let kept = |state: State| (files.persist.iter()).any(|persist| persist.state == state);
-    let login = Secrets::read(instructions).is_ok_and(|secrets| secrets.auth == Some(Auth::Login));
-    let harness = settings.agent.harness;
-    let (persisted, _) =
-        ap::adapter::persisted(harness, login, kept(State::Sessions), kept(State::Home));
+    let persisted = persisted_paths(instructions, files);
     let directory = super::run::working_directory(
         files.workdir.as_ref(),
         (shares.iter())
@@ -1781,13 +1776,67 @@ fn check_rules(
             host,
         })
         .collect();
-    let persisted_paths: Vec<&str> = persisted.iter().map(|kept| kept.path).collect();
-    super::run::check_permissions(
-        &files.permissions,
-        &directory,
-        &share_targets,
-        &persisted_paths,
-    )
+    super::run::check_permissions(&files.permissions, &directory, &share_targets, &persisted)
+}
+
+/// The guest path of each persisted state that `instructions`, which hold
+/// `files`, can ask for. An `AGENT`, a `PERSIST`, or an `AUTH` that can't be
+/// read may be meant as any.
+fn persisted_paths(instructions: &[Instruction], files: &Files) -> Vec<&'static str> {
+    let any_state = lines_of(instructions, "PERSIST").count() > files.persist.len();
+    let kept =
+        |state: State| any_state || (files.persist.iter()).any(|persist| persist.state == state);
+    let login = lines_of(instructions, "AUTH").any(|auth| {
+        Secrets::read(std::slice::from_ref(auth))
+            .map_or(true, |secrets| secrets.auth == Some(Auth::Login))
+    });
+    let harnesses = match agent(instructions) {
+        Some(agent) => vec![agent.harness],
+        None => Harness::ALL.to_vec(),
+    };
+    (harnesses.into_iter())
+        .flat_map(|harness| {
+            ap::adapter::persisted(harness, login, kept(State::Sessions), kept(State::Home)).0
+        })
+        .map(|kept| kept.path)
+        .collect()
+}
+
+/// The error of each `PERMISSIONS` rule that is outside every share and
+/// persisted state, whatever each share is on the host, and whatever a line
+/// that can't be read is meant to say. [`check_rules`] checks the others.
+fn outside_rules(instructions: &[Instruction], files: &Files, dir_name: &str) -> Vec<Error> {
+    if files.permissions.is_empty() {
+        return Vec::new();
+    }
+    // Each line is read alone, so that one that overlaps another has a path.
+    let placed = |name| -> Option<Vec<String>> {
+        lines_of(instructions, name)
+            .map(|line| {
+                let paths = GuestPath::read(std::slice::from_ref(line), dir_name).ok()?;
+                paths.into_iter().next().map(|placed| placed.path)
+            })
+            .collect()
+    };
+    let Some(shares) = placed("SHARE") else {
+        return Vec::new();
+    };
+    // A share may be a file, so without `WORKDIR`, which directory is the only
+    // one is known when there is no share, or more than one `REPO`.
+    let repos = match lines_of(instructions, "WORKDIR").count() {
+        0 => placed("REPO").filter(|repos| shares.is_empty() || repos.len() > 1),
+        1 if files.workdir.is_some() => Some(Vec::new()),
+        _ => None,
+    };
+    let directory = repos.map(|repos| {
+        super::run::working_directory(
+            files.workdir.as_ref(),
+            repos.iter().map(|repo| (repo.as_str(), true)),
+        )
+    });
+    let mut covered = persisted_paths(instructions, files);
+    covered.extend(shares.iter().map(String::as_str));
+    super::run::outside_rules(&files.permissions, directory.as_deref(), &covered)
 }
 
 /// What the lockfile pins, and the download cache that holds it.
@@ -1871,6 +1920,7 @@ impl Lines {
         errors.extend(level_conflict(instructions));
         let (sources, _) = Sources::read_each(instructions);
         let (files, _) = Files::read_each(instructions);
+        errors.extend(outside_rules(instructions, &files, dir_name));
         for repo in &sources.repo {
             if let Source::Remote(remote) = &repo.source
                 && remote.subdirectory.is_some()
@@ -1900,8 +1950,8 @@ impl Lines {
 /// Every error in the text of the Agentfile `source`, from the directory
 /// `context`, in line order: those that `ap build` finds without reading
 /// another file. A `SEAL` isn't one, because `ap` is what lacks it. A
-/// `PERMISSIONS` rule outside every share is left to [`plan`], which knows
-/// whether each share is a directory.
+/// `PERMISSIONS` rule that a share covers only if it is a directory is left to
+/// [`plan`], which reads the host.
 pub fn text_errors(source: &str, context: &Path) -> Vec<Error> {
     let (instructions, errors) = agentfile::parse_lines(source, ap::adapter::reserved);
     with_line_errors(&instructions, errors, &directory_name(context))
@@ -2781,9 +2831,16 @@ fn plan(
             .filter(|path| (sources.repo.iter()).any(|repo| repo.line == path.line))
             .map(|path| path.path.as_str())
             .collect();
-        match check_rules(instructions, &settings, &files, &shares, &repos) {
+        match check_rules(instructions, &files, &shares, &repos) {
             Ok(rule_warnings) => warnings.extend(rule_warnings),
-            Err(rule_errors) => errors.extend(rule_errors),
+            // `Lines::read` has those that don't depend on the host.
+            Err(rule_errors) => {
+                for error in rule_errors {
+                    if !errors.contains(&error) {
+                        errors.push(error);
+                    }
+                }
+            }
         }
     }
     if !errors.is_empty() {
@@ -3394,13 +3451,18 @@ fn settle_sources(
 /// line. An error in any other line doesn't hide it. A channel's version is
 /// known only once the lock is settled.
 fn unsupported_version(instructions: &[Instruction]) -> Option<Error> {
-    let first = instructions.iter().find(|it| it.name == "AGENT")?;
-    let agent = Settings::read(std::slice::from_ref(first)).ok()?.agent;
+    let agent = agent(instructions)?;
     if !lock::is_exact(&agent.version) {
         return None;
     }
     let error = ap::adapter::unsupported(agent.harness, &agent.version)?;
-    Some(Error::new(first.line, error))
+    Some(Error::new(agent_line(instructions), error))
+}
+
+/// What the first `AGENT` names, whatever errors the other lines have.
+fn agent(instructions: &[Instruction]) -> Option<Agent> {
+    let first = lines_of(instructions, "AGENT").next()?;
+    Some(Settings::read(std::slice::from_ref(first)).ok()?.agent)
 }
 
 /// The error for an `EFFORT` that isn't the level that the name in `MODEL`
@@ -3481,8 +3543,15 @@ fn agent_line(instructions: &[Instruction]) -> usize {
 
 /// The line of the first instruction named `name`, if there is one.
 fn line_of(instructions: &[Instruction], name: &str) -> Option<usize> {
-    let found = instructions.iter().find(|found| found.name == name)?;
-    Some(found.line)
+    Some(lines_of(instructions, name).next()?.line)
+}
+
+/// Each instruction named `name`.
+fn lines_of<'a>(
+    instructions: &'a [Instruction],
+    name: &'a str,
+) -> impl Iterator<Item = &'a Instruction> {
+    (instructions.iter()).filter(move |found| found.name == name)
 }
 
 /// The value of `result`, or `None` after adding its errors to `errors`.

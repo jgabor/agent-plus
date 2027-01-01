@@ -297,7 +297,8 @@ fn an_exported_agent_runs_with_no_ap_no_store_and_no_network() {
     // from the command line needs no approval.
     let typed = machine.ap.root.join("typed");
     fs::create_dir(&typed).unwrap();
-    let steps = "await kept\nawait typed";
+    fs::write(typed.join("here"), "").unwrap();
+    let steps = "await kept\nawait typed/here";
     machine.ran(&["--share", typed.to_str().unwrap(), "--prompt", steps]);
     assert_eq!(machine.layers(), layers);
 

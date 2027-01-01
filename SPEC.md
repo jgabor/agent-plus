@@ -2603,7 +2603,13 @@ REPO https://codeberg.org/forgejo/forgejo ~/src/forgejo
   the error names it. When a rebuild removes a `REPO`, its repository leaves the
   persisted home too, unless the agent left work in it. Files that the agent
   itself made at a new `REPO`'s path stay in the repository's place. A directory
-  there with none of the agent's files in it gives way to the repository.
+  there with none of the agent's files in it gives way to the repository. A
+  `REPO` is new when the agent's last run didn't have it. A new one shows
+  beneath a directory that the agent made, and where the agent deleted what the
+  image had. Whatever else that build's image has there stays hidden, such as a
+  file that the agent deleted. When a rebuild removes that `REPO`, the
+  directories above it can stay, empty. A directory that the agent made, and
+  that has a `.git` in it, can still hide a new repository beneath it.
 - When `ap` checks a repository for work, it also has limits of its own,
   beside the ones in [SHARE](#share):
 

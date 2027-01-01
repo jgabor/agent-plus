@@ -106,8 +106,8 @@
 //! tree gets one then, and any other path with a record that the tree lacks,
 //! as after a power loss, gets a `DELETE`. The other server removes a copy
 //! that a server left in the tree after its `DELETE`. While no server serves
-//! it, `ap` adds records of its own, with [`records::forget`] and
-//! [`records::add`].
+//! it, `ap` adds records of its own, with [`records::forget`],
+//! [`records::add`], and [`records::replace_whiteout`].
 //!
 //! A share of kept state can keep only the names it lists at its root,
 //! each with everything beneath it. Its directory then holds those alone,

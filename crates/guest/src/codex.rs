@@ -60,7 +60,8 @@
 //! line the driver reads only the members in [`OUTLINED`]: a call ends with
 //! its status alone, and one starts without its content and its input, such as
 //! a patch without its `diff`s. A question about such a call is declined,
-//! because the client couldn't see what it would allow.
+//! because the client couldn't see what it would allow, and so is a question
+//! that is that long itself.
 
 use crate::session::{
     Closing, Drive, Lines, Out, answer, answer_with_usage, ask, call_update, chosen,
@@ -85,8 +86,9 @@ pub const SHOWN: usize = 4 << 10;
 const INITIALIZE: i64 = 0;
 const THREAD_START: i64 = 1;
 
-/// What the driver reads of a line that is too long for a message: how a tool
-/// call ended, which tool it called, and which files a patch changes.
+/// What the driver reads of a line that is too long for a message: which
+/// request it is, or how a tool call ended, which tool it called, and which
+/// files a patch changes.
 const OUTLINED: [&str; 14] = [
     "method",
     "params",
@@ -248,6 +250,8 @@ impl Drive for Codex {
         let lines = self.lines.split_checked(output).into_iter();
         let sent = lines
             .flat_map(|line| match line {
+                // Nothing passes once the thread couldn't start.
+                _ if matches!(self.stage, Stage::Failed) => Vec::new(),
                 Ok(line) => self.line(&line),
                 Err(outline) => self.long_line(&outline),
             })
@@ -373,13 +377,9 @@ impl Codex {
         request(self.sent, "turn/interrupt", params)
     }
 
-    /// What one line of Codex's sends: nothing, once the thread couldn't
-    /// start, or for a line that names a member twice, as ACP's reader takes
-    /// no such message.
+    /// What one line of Codex's sends: nothing for a line that names a member
+    /// twice, as ACP's reader takes no such message.
     fn line(&mut self, line: &[u8]) -> Vec<Out> {
-        if let Stage::Failed = self.stage {
-            return Vec::new();
-        }
         let message = json::object(line, MAX_MESSAGE);
         let Some(message) = message.ok().filter(|message| message.repeated().is_none()) else {
             return Vec::new();
@@ -388,7 +388,7 @@ impl Codex {
         // A line whose `method` isn't a string is neither a request nor an
         // answer.
         match (message.get("method"), message.get("id")) {
-            (Some(Value::String(method)), Some(id)) => self.asks(id, method, &params),
+            (Some(Value::String(method)), Some(id)) => self.asks(id, method, Some(&params)),
             (Some(Value::String(method)), None) => self.notified(method, &params),
             (None, Some(Value::Number(id))) => {
                 let result = match (message.get("result"), message.get("error")) {
@@ -406,15 +406,21 @@ impl Codex {
     }
 
     /// What a line of Codex's that is too long for a message sends, from its
-    /// `outline`: a tool call's start, or how one ended. If a list of skills
-    /// is too long, the host keeps those it has.
+    /// `outline`: a tool call's start, how one ended, or the answer to a
+    /// request. If a list of skills is too long, the host keeps those it has.
     fn long_line(&mut self, outline: &[u8]) -> Vec<Out> {
         let Some(message) = outlined(outline) else {
             return Vec::new();
         };
         match (message.get("method"), message.get("id")) {
             (None, Some(Value::Number(id))) if self.lists(id.parse().ok()) => self.listed(None),
-            _ => self.long_item(&message).into_iter().collect(),
+            // An ID that is too long itself is an array here, and gets no
+            // answer.
+            (Some(Value::String(method)), Some(id @ (Value::Number(_) | Value::String(_)))) => {
+                self.asks(id, method, None)
+            }
+            (_, None) => self.long_item(&message).into_iter().collect(),
+            _ => Vec::new(),
         }
     }
 
@@ -788,14 +794,16 @@ impl Codex {
         running.then(|| progress(&call.started.id, &call.output))?
     }
 
-    /// What a request of Codex's sends.
-    fn asks(&mut self, request: &Value, method: &str, params: &Value) -> Vec<Out> {
+    /// What a request of Codex's sends. The host isn't asked one that is too
+    /// long, which has no `params` here.
+    fn asks(&mut self, request: &Value, method: &str, params: Option<&Value>) -> Vec<Out> {
         let response = match method {
             "item/commandExecution/requestApproval"
             | "item/fileChange/requestApproval"
-            | "item/permissions/requestApproval" => {
-                return self.question(request, method, params);
-            }
+            | "item/permissions/requestApproval" => match params {
+                Some(params) => return self.question(request, method, params),
+                None => Ok(refusal(method)),
+            },
             "item/tool/requestUserInput" => {
                 Ok(object(vec![("answers", Value::Object(Vec::new()))]))
             }

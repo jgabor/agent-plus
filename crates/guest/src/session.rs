@@ -818,9 +818,8 @@ impl PassThrough {
             Stage::SettingMode { id, .. } => (*id, Method::SetMode),
             Stage::SettingOption { id, .. } => (*id, Method::SetConfigOption),
             Stage::Open(_) => {
-                let why = format!("the answer is longer than {MAX_MESSAGE} bytes");
                 let asked = self.take_prompt(&id);
-                let sent = asked.then(|| to_host(&refusal(id, Error::INTERNAL, &why)));
+                let sent = asked.then(|| to_host(&answer_too_long(id)));
                 return sent.flatten().into_iter().collect();
             }
             Stage::Starting { .. } | Stage::SignedOut { .. } | Stage::Failed => return Vec::new(),
@@ -1376,7 +1375,8 @@ impl Lines {
         ]))
     }
 
-    /// Lines whose outlines hold the members that `names` has, at any depth.
+    /// Lines whose outlines hold the members that `names` has, down to
+    /// [`MAX_OUTLINE_DEPTH`].
     pub(crate) fn outlining(names: &'static [&'static str]) -> Lines {
         Lines::holding(Outlined::Anywhere(names))
     }
@@ -1424,6 +1424,10 @@ impl Lines {
 /// as the longest path that Linux takes, in its quotes.
 const MAX_OUTLINED: usize = (4 << 10) + 2;
 
+/// How deep the objects and arrays in an outline may nest, which is deeper than
+/// any member that a driver names, and never too deep to read.
+const MAX_OUTLINE_DEPTH: usize = 16;
+
 /// How long an outline may be: an ID as long as a message, and as much again.
 const MAX_OUTLINE: usize = 2 * MAX_MESSAGE;
 
@@ -1431,7 +1435,7 @@ const MAX_OUTLINE: usize = 2 * MAX_MESSAGE;
 /// those members hold.
 #[derive(Clone, Copy)]
 enum Outlined {
-    /// Those with these names, at any depth.
+    /// Those with these names, down to [`MAX_OUTLINE_DEPTH`].
     Anywhere(&'static [&'static str]),
     /// Those with these names in the line's own object, then in the objects
     /// that those hold, and so on. It holds no array and nothing deeper, so
@@ -1542,7 +1546,7 @@ impl Outline {
     /// starts.
     fn enters(&self, byte: u8) -> bool {
         match self.outlined {
-            Outlined::Anywhere(_) => true,
+            Outlined::Anywhere(_) => self.open.len() < MAX_OUTLINE_DEPTH,
             Outlined::Levels(levels) => byte == b'{' && self.open.len() < levels.len(),
         }
     }
@@ -1550,7 +1554,7 @@ impl Outline {
     /// Adds `byte` to the token, unless the outline leaves out what it is in.
     fn hold(&mut self, byte: u8) {
         let max = match self.member {
-            Some("id") => MAX_MESSAGE,
+            Some("id" | "request_id") => MAX_MESSAGE,
             _ => MAX_OUTLINED,
         };
         if self.left_out == 0
@@ -1640,6 +1644,12 @@ pub(crate) fn refusal(id: Id, code: i32, why: &str) -> Message {
         id,
         result: Err(error),
     }
+}
+
+/// What answers the host's request `id` in place of an answer that is too long.
+fn answer_too_long(id: Id) -> Message {
+    let why = format!("the answer is longer than {MAX_MESSAGE} bytes");
+    refusal(id, Error::INTERNAL, &why)
 }
 
 /// The message from the harness that is too long to read, and whose
@@ -1784,7 +1794,8 @@ pub(crate) fn answer(id: Id, stopped: Result<StopReason, Error>) -> Option<Out> 
 }
 
 /// The answer to the prompt `id`, carrying `usage` under `_meta["ap/usage"]`
-/// when `stopped` is `Ok` and `usage` has at least one token count.
+/// when `stopped` is `Ok` and `usage` has at least one token count. An error
+/// that is too long to write is one that says so instead.
 pub(crate) fn answer_with_usage(
     id: Id,
     stopped: Result<StopReason, Error>,
@@ -1804,7 +1815,8 @@ pub(crate) fn answer_with_usage(
         }
         Err(error) => Err(error),
     };
-    to_host(&Message::Response { id, result })
+    let short = result.is_err().then(|| answer_too_long(id.clone()));
+    to_host(&Message::Response { id, result }).or_else(|| to_host(&short?))
 }
 
 /// A session's update, for the host.

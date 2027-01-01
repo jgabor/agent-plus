@@ -16,6 +16,10 @@
 //! harness has read it, until the harness writes there, and reads on from
 //! there.
 //!
+//! The session that `ap run --resume` resumes needs no such note, which could
+//! come after the harness's first write. No other run was active there when the
+//! host chose it, so all that comes in its file is taken as this run's.
+//!
 //! Claude Code can copy a session into a new one, and only an entry's time and
 //! `uuid` say that it is a copy. The clock that gave the time can have been
 //! ahead of this run's. So once the run makes a session, the guest reads what
@@ -284,8 +288,8 @@ struct Followed {
     too_long: bool,
     /// Whether the run wrote in it.
     written: bool,
-    /// Whether all that comes in it is the run's, which made it or wrote in it
-    /// already.
+    /// Whether all that comes in it is the run's, which made it, wrote in it
+    /// already, or was started to resume it.
     ours: bool,
     /// What translates its lines, unless they are messages already.
     reader: Option<Box<dyn Reader>>,
@@ -356,11 +360,18 @@ impl Follower {
         self.start_in(Path::new("..").join(name))
     }
 
-    /// Takes all that comes from now on in the session that the harness's
-    /// command line, `argv`, resumes as the run's. The host gives the ID there,
-    /// and no other run was active in the session's directory when it chose it.
+    /// Takes all that comes from now on in a session whose ID is in `argv`, the
+    /// harness's command line, as the run's. The host puts the ID of the session
+    /// that `ap run --resume` resumes there.
     pub fn resumes(&mut self, argv: &[Vec<u8>]) {
-        let _ = argv;
+        for (path, file) in &mut self.files {
+            let id = match self.format {
+                SessionFormat::PassThrough => None,
+                SessionFormat::Claude => claude_trace::session_id(name_of(path)),
+                SessionFormat::Codex => codex_trace::session_id(name_of(path)),
+            };
+            file.ours |= id.is_some_and(|id| argv.iter().any(|argument| argument == id));
+        }
     }
 
     /// Watches the directory at `path` before the harness starts, so that each

@@ -2030,6 +2030,7 @@ fn session_follower(
     {
         failed(&path.with_file_name(folder), &error);
     }
+    follower.resumes(argv);
     Some(follower)
 }
 

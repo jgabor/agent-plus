@@ -158,7 +158,7 @@ impl Api {
         // holds, so the client connects through the directory, open.
         let dir = File::open(self.socket.parent().unwrap()).unwrap();
         let name = self.socket.file_name().unwrap().to_str().unwrap();
-        let stream = UnixStream::connect(ap::runs::short_path(&dir, name)).unwrap();
+        let stream = UnixStream::connect(ap::runs::short_path(&dir, name).unwrap()).unwrap();
         let lines = BufReader::new(stream.try_clone().unwrap());
         let mut client = Client {
             stream,
@@ -363,7 +363,7 @@ fn an_ap_api_out_of_descriptors_pauses_between_accepts_and_still_ends_at_a_signa
     // An accept that already waits has its descriptor, so a client ends it.
     // Every later one fails at once.
     let dir = File::open(api.socket.parent().unwrap()).unwrap();
-    let _client = UnixStream::connect(ap::runs::short_path(&dir, "ap-api.sock")).unwrap();
+    let _client = UnixStream::connect(ap::runs::short_path(&dir, "ap-api.sock").unwrap()).unwrap();
 
     // The thread that accepts sleeps in each pause, and never in a spin.
     // Taking the client is at most a few sleeps, so ten more are pauses.

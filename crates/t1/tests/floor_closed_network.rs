@@ -318,10 +318,10 @@ const OPENCODE_HOSTS: [&str; 7] = [
     "models.opencode.ai",
 ];
 
-// spec(NETWORK under OpenCode): OpenCode's hosts are the bound host and the sign-in hosts of that provider's row in the table under [AUTH under OpenCode](#auth-under-opencode).
-// spec(NETWORK under OpenCode): With no `MODEL`, or with a provider outside that table, OpenCode has no harness host, so under `NETWORK -`, the agent can lose its own model.
 // Two of its agents have an open host, and on macOS, no network process
 // connects out yet.
+// spec(NETWORK under OpenCode): OpenCode's hosts are the bound host and the sign-in hosts of that provider's row in the table under [AUTH under OpenCode](#auth-under-opencode).
+// spec(NETWORK under OpenCode): With no `MODEL`, or with a provider outside that table, OpenCode has no harness host, so under `NETWORK -`, the agent can lose its own model.
 #[cfg(target_os = "linux")]
 #[test]
 fn floor_closed_network_opencode_opens_only_its_provider_s_hosts() {

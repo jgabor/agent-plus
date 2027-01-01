@@ -58,7 +58,7 @@ use std::process::{Child, Command, Stdio};
 
 pub use namespace::spawn as spawn_read_write;
 pub use root::{Mode, Names, Root, Rule, bare, bare_entry, fold_dir, is_dot_git};
-pub use server::Server;
+pub use server::{Server, on_vfat, vfat_name};
 #[doc(hidden)]
 pub use server::{
     serve_as_vfat, when_a_copy_moves, when_a_descriptor_syncs, when_a_move_steps,

@@ -12,7 +12,7 @@ use std::ffi::{CStr, CString};
 use std::fmt;
 use std::fs::{self, File};
 use std::io::{self, Write};
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
@@ -20,7 +20,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use share::records::{self, Words, mode, number, valid_path};
-use share::{bare, bare_entry, fold_dir, is_dot_git};
+use share::{bare, bare_entry, fold_dir, is_dot_git, on_vfat, vfat_name};
 
 use crate::gitignore::Gitignore;
 use crate::output::chosen;
@@ -382,9 +382,9 @@ pub(crate) fn join(path: &mut Vec<u8>, name: &[u8]) {
 /// Finds the directories of a share that are bare repositories, as git
 /// finds one: a directory that holds `HEAD`, and either `commondir` or both
 /// `objects` and `refs`. It counts each of yours, and each entry the agent
-/// made, matched folded as the share server matches it, so that nothing the
-/// agent wrote completes one. It also says whether the share's root is in a
-/// `.git` directory.
+/// made, matched folded and as vfat could open it, as the share server
+/// matches it, so that nothing the agent wrote completes one. It also says
+/// whether the share's root is in a `.git` directory.
 struct Bare {
     /// The entries git finds a bare repository by that the agent made in
     /// each directory, by its folded path, with each directory its records
@@ -400,16 +400,16 @@ struct Bare {
 }
 
 impl Bare {
-    fn new(root: &Path, records: &Records) -> Bare {
+    fn new(root: &Path, host: &Host, records: &Records) -> Bare {
         let mut made: BTreeMap<_, BTreeSet<_>> = BTreeMap::new();
         for (path, entry) in &records.entries {
             if let Entry::Deleted = entry {
                 continue;
             }
             for made_here in parents(path).chain([path.as_slice()]) {
-                let (dir, name) = split(made_here);
-                if let Some(entry) = bare_entry(name) {
-                    made.entry(fold_dir(dir)).or_default().insert(entry);
+                if let Some(entry) = bare_entry(host.made_as(made_here)) {
+                    let dir = fold_dir(split(made_here).0);
+                    made.entry(dir).or_default().insert(entry);
                 }
             }
         }
@@ -1034,6 +1034,9 @@ struct Host {
     /// `.git`. That holds while `ap apply` changes your files, because
     /// nothing it applies becomes one.
     git: std::cell::RefCell<BTreeMap<Vec<u8>, bool>>,
+    /// Each directory that [`Host::on_vfat`] looked at, and whether what is
+    /// made in it is on vfat.
+    vfat: std::cell::RefCell<BTreeMap<Vec<u8>, bool>>,
 }
 
 impl Host {
@@ -1091,15 +1094,52 @@ impl Host {
         }
     }
 
-    /// Whether the entry at `path` is a `.git`, by a name that matches it
-    /// folded, or by a second name that your filesystem gives yours, as vfat
-    /// gives it `GIT~1`. Both stay open while they are compared on Linux,
-    /// because vfat can number a file anew once nothing holds it.
-    fn is_git(&self, path: &[u8]) -> io::Result<bool> {
+    /// Whether what is made in the directory `dir` is on vfat. The agent can
+    /// have made the directory too, and then it lands on the filesystem of
+    /// the nearest one of yours above it.
+    fn on_vfat(&self, dir: &[u8]) -> bool {
+        let known = |dir| self.vfat.borrow().get(dir).copied();
+        if let Some(vfat) = known(dir) {
+            return vfat;
+        }
+        let mut above = dir;
+        let vfat = loop {
+            if let Some(vfat) = known(above) {
+                break vfat;
+            }
+            if let Ok(Some(yours)) = self.dir(above, DIR_SEARCH) {
+                break on_vfat(yours.as_fd());
+            }
+            if above.is_empty() {
+                break false;
+            }
+            above = split(above).0;
+        };
+        self.vfat.borrow_mut().insert(dir.to_vec(), vfat);
+        vfat
+    }
+
+    /// The name that the entry at `path` counts as. On vfat, a new one counts
+    /// as the protected name that it can open as, as in the share server.
+    fn made_as<'a>(&self, path: &'a [u8]) -> &'a [u8] {
         let (dir, name) = split(path);
-        if is_dot_git(name) {
+        // Only vfat pays for reading a name as vfat does.
+        match self.on_vfat(dir).then(|| vfat_name(name)).flatten() {
+            Some(opens) if !matches!(self.stat(path), Ok(Some(_))) => opens.as_bytes(),
+            _ => name,
+        }
+    }
+
+    /// Whether the entry at `path` is a `.git`, by a name that matches it
+    /// folded, or that vfat could open as it if the entry is new, or by a
+    /// second name that your filesystem gives yours, as vfat gives it
+    /// `GIT~1`. Both stay open while they are compared on Linux, because vfat
+    /// can number a file anew once nothing holds it.
+    fn is_git(&self, path: &[u8]) -> io::Result<bool> {
+        if is_dot_git(self.made_as(path)) {
             return Ok(true);
         }
+        let (dir, name) = split(path);
         let Some(dir) = self.dir(dir, DIR_SEARCH)? else {
             return Ok(false);
         };
@@ -2000,7 +2040,7 @@ impl Share<'_> {
         let landing = match &replacing {
             Some(replacing) => Landing::Branch(replacing),
             None => {
-                bare = Bare::new(directory, &records);
+                bare = Bare::new(directory, &host, &records);
                 Landing::Files(&bare, &landed)
             }
         };
@@ -2126,7 +2166,7 @@ impl Share<'_> {
         // Each path that stays pending, and the `BASE` record it keeps.
         let mut kept = BTreeMap::new();
         let mut changes = Vec::new();
-        let bare = Bare::new(directory, &records);
+        let bare = Bare::new(directory, &host, &records);
         let Changed {
             paths,
             dirs,

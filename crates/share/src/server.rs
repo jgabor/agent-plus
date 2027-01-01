@@ -31,7 +31,8 @@ use std::rc::Rc;
 use vmm::confine::Changes;
 
 use crate::namespace;
-use crate::root::{HOLDERS, Place, VfatName, bare, bare_entry, fold_bytes, is_dot_git, vfat_name};
+pub use crate::root::vfat_name;
+use crate::root::{HOLDERS, Place, VfatName, bare, bare_entry, fold_bytes, is_dot_git};
 use crate::sys;
 use crate::{Mode, Root};
 use landlock::Access;
@@ -251,7 +252,7 @@ fn is_on(directory: BorrowedFd, magic: u32) -> bool {
 }
 
 /// Whether `directory` is on vfat, or on msdos.
-fn on_vfat(directory: BorrowedFd) -> bool {
+pub fn on_vfat(directory: BorrowedFd) -> bool {
     AS_VFAT.get() || is_on(directory, MSDOS_SUPER_MAGIC)
 }
 

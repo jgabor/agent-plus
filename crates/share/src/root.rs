@@ -604,7 +604,7 @@ fn vfat_cuts(long: &str, short: &str, room: usize) -> bool {
 /// The protected entry that a new entry `name` can open as on vfat, as git
 /// and `ap` spell it.
 #[cfg(target_os = "linux")]
-pub(crate) fn vfat_name(name: &[u8]) -> Option<&'static str> {
+pub fn vfat_name(name: &[u8]) -> Option<&'static str> {
     let new = VfatName::new(name);
     // A bare repository protects every name that any place does.
     Place::Bare.names().find(|name| new.opens(name.as_bytes()))

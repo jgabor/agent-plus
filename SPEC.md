@@ -3642,6 +3642,9 @@ those can run commands.
     entries match the same way, and however their accented letters are
     encoded, so what the agent made in `x` and in `X.` counts as in one
     directory.
+  - On vfat, a new name that could open as `.git` or as one of those entries
+    counts as it, as in an `rw` share, such as `H EAD`, which opens as `HEAD`
+    too when vfat is mounted with `nonumtail`.
   - Where your filesystem takes two other names for one directory, as vfat
     does a long name and its short one, `ap apply` counts what already landed
     there under either name, so it completes no bare repository. As an

@@ -258,7 +258,9 @@ fn type_twice() -> Result<String, String> {
     let (first, again) = {
         let _raw =
             RawMode::start().map_err(|error| format!("can't set up your terminal: {error}"))?;
-        // After raw mode starts, so a signal finds the modes to put back.
+        // After raw mode starts, so a signal finds the modes to put back. The
+        // thread stays, and would take a resize from a run in this process,
+        // which no run of an agent with a `SEAL` gets to yet.
         take_signals(Vec::new(), || {});
         // What you typed before the question, your terminal already showed.
         // SAFETY: a plain call on a descriptor that is always there.

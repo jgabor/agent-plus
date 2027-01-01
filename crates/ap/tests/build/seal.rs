@@ -2,8 +2,7 @@
 
 use std::fs::File;
 use std::io::{Read, Write};
-use std::mem::MaybeUninit;
-use std::os::fd::AsRawFd;
+use std::os::fd::AsFd;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::ExitStatusExt;
 use std::process::Stdio;
@@ -11,6 +10,7 @@ use std::process::Stdio;
 use ::seal::{PrivateKey, open_with_key, open_with_passphrase};
 
 use super::*;
+use crate::modes::modes;
 
 /// The `seal` crate's test keys, which nothing trusts.
 const ED25519: &str = include_str!("../../../seal/tests/keys/ed25519");
@@ -387,43 +387,36 @@ fn a_passphrase_is_asked_for_twice_and_never_shown() {
     assert_eq!(opened_by(sealed, "hunter-2").as_deref(), Some(VALUE));
 }
 
-// The modes are read from the end that the build had, which stays open, so
-// that its closing resets nothing.
-//
 // spec(SEAL): A signal that ends `ap build` while it asks leaves your terminal's modes as they were.
 #[test]
 fn a_signal_at_the_passphrase_prompt_puts_the_terminal_back() {
     let scratch = Scratch::new("seal-signal");
     let dir = scratch.project("notes", ONE);
     let (mut master, slave) = terminal::terminal();
-    let before = modes(&slave);
+    let before = modes(slave.as_fd());
     let mut command = scratch.command(&dir, &["build"], &[], "");
     command
         .env("TOKEN", VALUE)
         .stdin(slave.try_clone().unwrap())
         .stderr(slave.try_clone().unwrap());
     let mut child = command.spawn().unwrap();
+    drop(command);
+    let build = child.id() as libc::pid_t;
+    // It holds the build's end open until it has read the modes there, so the
+    // end closing resets nothing. A build that ends early closes it too, and
+    // then no read below waits.
+    let ended = std::thread::spawn(move || {
+        let status = child.wait().unwrap();
+        (status.signal(), modes(slave.as_fd()))
+    });
     let mut screen = String::new();
     while !screen.contains(FIRST) {
         assert!(read_more(&mut master, &mut screen), "{screen}");
     }
-    assert_ne!(modes(&slave), before);
-    // SAFETY: the child isn't waited for yet, so its process id is its own.
-    let sent = unsafe { libc::kill(child.id() as libc::pid_t, libc::SIGTERM) };
-    assert_eq!(sent, 0);
-    assert_eq!(child.wait().unwrap().signal(), Some(libc::SIGTERM));
-    assert_eq!(modes(&slave), before);
-}
-
-/// The input, output, and local modes of `terminal`.
-fn modes(terminal: &File) -> [libc::tcflag_t; 3] {
-    let mut modes = MaybeUninit::uninit();
-    // SAFETY: `tcgetattr` fills the whole struct when it returns 0.
-    let modes = unsafe {
-        assert_eq!(libc::tcgetattr(terminal.as_raw_fd(), modes.as_mut_ptr()), 0);
-        modes.assume_init()
-    };
-    [modes.c_iflag, modes.c_oflag, modes.c_lflag]
+    assert_ne!(modes(master.as_fd()), before);
+    // SAFETY: the build waits at its prompt, so its process id is its own.
+    assert_eq!(unsafe { libc::kill(build, libc::SIGTERM) }, 0, "{screen}");
+    assert_eq!(ended.join().unwrap(), (Some(libc::SIGTERM), before));
 }
 
 // spec(SEAL): One passphrase seals every `SEAL` of an image, so a build that seals one again asks for it, and seals each of them again.

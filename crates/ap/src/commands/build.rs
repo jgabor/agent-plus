@@ -45,7 +45,7 @@
 //! fail. A `REPO` with a local source reads its `HEAD` on every build, and
 //! `ap::source` clones the commit into its layer without `git`. Each `SEAL` is
 //! a layer that holds its value's ciphertext, as `ap::seal` says, which no
-//! guest sees. The values are read once you approved the grants. The build
+//! guest sees. The values are read once you approved the `SEAL` lines. The build
 //! lists the hosts in the URLs of the servers the harness registers, each with
 //! a rule for it if `NETWORK` denies it.
 //!

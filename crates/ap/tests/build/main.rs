@@ -4,6 +4,8 @@
 
 #[path = "../common/mod.rs"]
 mod common;
+#[path = "../common/modes.rs"]
+mod modes;
 #[path = "../common/outputs.rs"]
 mod outputs;
 #[path = "../common/terminal.rs"]

@@ -1450,23 +1450,28 @@ fn replay_marks_left_out_on_unparseable_and_oversized_updates_and_preserves_file
 
 #[test]
 fn only_a_test_that_asks_gets_a_longer_limit() {
-    let limit = |key: &str, value: &str| replay::limit(&[(key.into(), value.into())]);
-    assert_eq!(replay::limit(&[]), replay::TIMEOUT);
-    assert_eq!(limit("SECONDS", "600"), replay::TIMEOUT);
-    assert_eq!(limit(replay::TEST_SECONDS, "soon"), replay::TIMEOUT);
-    // Users run a release build, which gives no run a longer one.
-    let given = if cfg!(debug_assertions) {
-        Duration::from_secs(600)
-    } else {
-        replay::TIMEOUT
-    };
-    assert_eq!(limit(replay::TEST_SECONDS, "600"), given);
+    for usual in [replay::BEFORE_RUN, replay::AFTER_RUN] {
+        let limit = |key: &str, value: &str| replay::limit(usual, &[(key.into(), value.into())]);
+        assert_eq!(replay::limit(usual, &[]), usual);
+        assert_eq!(limit("SECONDS", "600"), usual);
+        assert_eq!(limit(replay::TEST_SECONDS, "soon"), usual);
+        // Users run a release build, which gives no run a longer one.
+        let given = if cfg!(debug_assertions) {
+            Duration::from_secs(600)
+        } else {
+            usual
+        };
+        assert_eq!(limit(replay::TEST_SECONDS, "600"), given);
+    }
 }
 
-// spec(ap trace across harnesses): A transcript replayed through a harness's ACP server gives each replay pass at most 8 seconds and ends early on `ap stop`, so a stalled server can't hang the run.
+// spec(ap trace across harnesses): After the harness ends, the replay of the run's sessions gets at most 60 seconds, so a stalled server can't hang the run.
+// spec(ap trace across harnesses): Before the harness starts, the replay of sessions from earlier runs gets at most 8 seconds, because you wait for it.
+// spec(ap trace across harnesses): `ap stop` ends a replay early.
 #[test]
 fn replay_enforces_time_limit_aborts_on_stop_handles_early_exit_and_kills_child_processes() {
-    assert_eq!(replay::TIMEOUT, Duration::from_secs(8));
+    assert_eq!(replay::AFTER_RUN, Duration::from_secs(60));
+    assert_eq!(replay::BEFORE_RUN, Duration::from_secs(8));
 
     let (_turn, harness) = turn();
     let dir = temp_dir("faults");

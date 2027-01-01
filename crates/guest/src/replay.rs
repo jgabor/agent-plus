@@ -3,14 +3,15 @@
 //! turning replayed `user_message_chunk` updates into `session/prompt` turn
 //! boundaries for the host's run transcript.
 //!
-//! Each replay pass runs inside a bounded time limit ([`TIMEOUT`]) and ends
-//! early on a stop signal so a stalled or crashing ACP server can never hang a
-//! run's exit. Whenever the guest may hold prior sessions (`PERSIST sessions`,
-//! `PERSIST home`, or `--resume`), [`snapshot`] records pre-run session IDs,
-//! timestamps, and (for `--resume`) what the session replays, so [`run`] emits
-//! only sessions and turns created or added by the current run. Where only the
-//! harness knows which session a run resumes, [`find_session`] asks it first.
-//! What OpenCode copied into a fork of a session is known by its ID, and left out.
+//! Each replay pass runs inside a bounded time limit ([`BEFORE_RUN`] or
+//! [`AFTER_RUN`]) and ends early on a stop signal so a stalled or crashing ACP
+//! server can never hang a run's start or exit. Whenever the guest may hold
+//! prior sessions (`PERSIST sessions`, `PERSIST home`, or `--resume`),
+//! [`snapshot`] records pre-run session IDs, timestamps, and (for `--resume`)
+//! what the session replays, so [`run`] emits only sessions and turns created
+//! or added by the current run. Where only the harness knows which session a
+//! run resumes, [`find_session`] asks it first. What OpenCode copied into a
+//! fork of a session is known by its ID, and left out.
 
 use crate::agent;
 use crate::linux;
@@ -35,26 +36,30 @@ use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-/// How long one replay pass (`initialize` through `session/load`) may run
-/// before the guest stops the ACP server and finishes cleanly. Kept strictly
-/// below the host's 10-second `ap stop` grace window.
-pub const TIMEOUT: Duration = Duration::from_secs(8);
+/// How long the guest may replay earlier runs' sessions before it starts the
+/// harness, which the user waits for.
+pub const BEFORE_RUN: Duration = Duration::from_secs(8);
+
+/// How long the guest may replay the run's sessions once the harness has
+/// ended. On a busy machine, a harness's ACP server can take longer than
+/// [`BEFORE_RUN`] only to start.
+pub const AFTER_RUN: Duration = Duration::from_secs(60);
 
 /// The variable of a run's environment that gives each of its replay passes
-/// this many seconds in place of [`TIMEOUT`], as [`limit`] says.
+/// this many seconds in place of its own limit, as [`limit`] says.
 pub const TEST_SECONDS: &str = "AP_TEST_REPLAY_SECONDS";
 
-/// How long each replay pass of a run with `env` may take, which is
-/// [`TIMEOUT`]. On a busy machine, a harness's ACP server can take longer than
-/// that to start, so a debug build of `ap`, which only tests run, reads
-/// [`TEST_SECONDS`] too. A release build ignores it.
-pub fn limit(env: &[(Vec<u8>, Vec<u8>)]) -> Duration {
+/// How long a replay pass of a run with `env` may take, which is `usual`:
+/// [`BEFORE_RUN`] or [`AFTER_RUN`]. The tests run many VMs beside each other,
+/// so a debug build of `ap`, which only tests run, reads [`TEST_SECONDS`] too.
+/// A release build ignores it.
+pub fn limit(usual: Duration, env: &[(Vec<u8>, Vec<u8>)]) -> Duration {
     if !cfg!(debug_assertions) {
-        return TIMEOUT;
+        return usual;
     }
     (env.iter().find(|(key, _)| key == TEST_SECONDS.as_bytes()))
         .and_then(|(_, seconds)| str::from_utf8(seconds).ok()?.parse().ok())
-        .map_or(TIMEOUT, Duration::from_secs)
+        .map_or(usual, Duration::from_secs)
 }
 
 /// Maximum `poll` slice inside a replay loop so a stop signal aborts the

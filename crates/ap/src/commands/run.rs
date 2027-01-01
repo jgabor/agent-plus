@@ -3401,10 +3401,11 @@ fn start_image(
         .collect::<Result<_, _>>()?;
     let merged = agentfile::with_typed_network(&instructions, &rules).map_err(unreadable)?;
     Network::read(&merged).map_err(unreadable)?;
-    // The build checked the rules against the harness's own hosts, and so
-    // does the run, with the rules it adds.
+    // The build checked the rules against the harness's own hosts and the
+    // resolver's pool, and so does the run, with the rules it adds.
     let reserved = ap::adapter::reserved(harness, settings.provider());
-    let errors = agentfile::reserved(&merged, &reserved);
+    let mut errors = agentfile::reserved(&merged, &reserved);
+    errors.extend(ap::network::no_pool(&merged));
     if !errors.is_empty() {
         return Err(unreadable(errors));
     }

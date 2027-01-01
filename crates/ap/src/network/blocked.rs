@@ -302,7 +302,7 @@ pub fn report(args: &[OsString], reports: &Reports) -> Option<String> {
     if reports.blocked.is_empty() {
         return None;
     }
-    let (network, harness) = super::rules(args).ok()?;
+    let (network, harness) = super::rules(args)?;
     let harness: Vec<&str> = harness.iter().map(String::as_str).collect();
     let hosts: Vec<String> = reports.blocked.iter().map(Blocked::host).collect();
     let width = hosts.iter().map(String::len).max().unwrap_or(0);

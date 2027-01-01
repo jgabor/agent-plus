@@ -1106,6 +1106,7 @@ fn a_remote_plugin_that_names_many_nested_folders_is_read_within_a_bound() {
 /// limit is far above what a build that looks each event up once takes, and far
 /// below what comparing each event with every one before it does.
 // spec(PLUGIN): A component with no equivalent in that harness, such as a command or a subagent for Codex, or a hook on an event the harness never fires, produces a build warning that names it.
+// spec(PLUGIN): A plugin in the harness's own format gets the same warning for a component that the harness wouldn't load or run as written, and keeps the component, because `ap` installs such a plugin as it is.
 // spec(PLUGIN): The hooks on an event in the entry replace the plugin's own on that event.
 #[cfg(target_os = "linux")]
 #[test]

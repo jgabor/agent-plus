@@ -1020,6 +1020,89 @@ fn nothing_is_applied_under_git() {
     assert!(!scratch.store().join("pending").join(&run).exists());
 }
 
+// spec(SHARE): Nothing is ever applied under a path component that matches `.git` case-insensitively, in any repository, including nested ones.
+// spec(SHARE): On vfat, a new name that could open as `.git` or as one of those entries counts as it, as in an `rw` share, such as `H EAD`, which opens as `HEAD` too when vfat is mounted with `nonumtail`.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_new_name_that_vfat_could_open_as_git_s_is_not_applied_there() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    use share::records::quote;
+
+    // Mounting vfat takes root, so this thread takes every filesystem for it.
+    for vfat in [true, false] {
+        let scratch = Scratch::new(&format!("vfat-{vfat}"));
+        let share = &scratch.share;
+        for dir in ["bare/objects", "bare/refs", "headed", "yours/.g\u{131}t"] {
+            fs::create_dir_all(share.join(dir)).unwrap();
+        }
+        fs::write(share.join("headed/HEAD"), "ref: refs/heads/main\n").unwrap();
+        let (_, pending) = scratch.run("notes", 1);
+        let git = "it is under .git";
+        let bare = "it is in a bare repository";
+        // Each new file, and why it is skipped on vfat, if it is.
+        let files = [
+            (&b"bare/H EAD"[..], Some(bare)),
+            (b"bare/config", Some(bare)),
+            (b"headed/commond\xddr", Some(bare)),
+            (b"new/c/HE AD", Some(bare)),
+            (b"new/c/o bjects/a", Some(bare)),
+            (b"new/c/re fs/a", Some(bare)),
+            // 0xDD is a dotted capital `I` in `iso8859-9`, and an `i` in
+            // lowercase.
+            (b".g\xddt/config", Some(git)),
+            (b"new/a/.G\xddT./config", Some(git)),
+            ("new/b/.g\u{130}t".as_bytes(), Some(git)),
+            (b"new/d/:002egit/config", Some(git)),
+            // One file completes no bare repository, and these names open as
+            // none of git's.
+            (b"new/HE AD", None),
+            (b"new/g it/config", None),
+            (b"new/common dir", None),
+            // Your directory has a name of its own.
+            ("yours/.g\u{131}t/file".as_bytes(), None),
+        ];
+        let mut expected = Vec::new();
+        for (path, why) in files {
+            let file = pending.join("tree").join(OsStr::from_bytes(path));
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(&file, "the agent's\n").unwrap();
+            let mut quoted = Vec::new();
+            quote(&mut quoted, path);
+            let quoted = String::from_utf8(quoted).unwrap();
+            record(&pending, &format!("FILE{quoted} 644"));
+            if let Some(why) = why.filter(|_| vfat) {
+                let mut line = b"skipped ".to_vec();
+                ap::pending::quote(&mut line, b"", path);
+                line.extend(format!(": {why}\n").bytes());
+                expected.push((path, line));
+            }
+        }
+        expected.sort();
+        let expected: Vec<u8> = expected.into_iter().flat_map(|(_, line)| line).collect();
+
+        share::serve_as_vfat(vfat);
+        let applied = ap::pending::Share {
+            root: share,
+            dir: &pending,
+        }
+        .apply()
+        .unwrap();
+
+        assert_eq!(
+            String::from_utf8_lossy(&applied.text),
+            String::from_utf8_lossy(&expected),
+            "vfat: {vfat}"
+        );
+        assert_eq!(applied.pending, 0);
+        for (path, why) in files {
+            let landed = share.join(OsStr::from_bytes(path)).exists();
+            assert_eq!(landed, !vfat || why.is_none(), "{}", path.escape_ascii());
+        }
+    }
+}
+
 // spec(SHARE): Nothing is applied to your files at or beneath a directory that holds `HEAD`, and either `commondir` or both `objects` and `refs`, because that is how git finds a bare repository.
 // spec(SHARE): That counts what you have there and what the agent made there, with the agent's names matched case-insensitively, so nothing the agent wrote becomes a bare repository.
 // spec(SHARE): As in an `rw` share, a name matches `.git` or one of those entries without its trailing dots, and without the code points that macOS filesystems ignore.

@@ -215,7 +215,8 @@ fn confined_owner_process() {
     let init = fs::read(env::var_os(INIT_VARIABLE).unwrap()).unwrap();
     let target = PathBuf::from(env::var_os(TARGET_VARIABLE).unwrap());
     let server = env::var(SERVER_VARIABLE).unwrap();
-    // Opened before the process is confined, which allows writes to what is already open.
+    // Opened first, because a confined process may still write to what is
+    // already open.
     let mut log = File::create(log).unwrap();
     let guest = Guest {
         kernel: (&kernel).into(),

@@ -46,6 +46,7 @@ fn a_permissions_rule_outside_every_share_fails_the_build() {
     assert_eq!(stderr(&output), expected);
 }
 
+// spec(PERMISSIONS): A rule for a guest path outside every share and persisted state is an error that names the path, at build time and at run time.
 // spec(Overview): `ap build` reports every error it can find in the Agentfile itself.
 #[test]
 fn a_missing_share_causes_no_error_on_a_rule_it_could_cover() {

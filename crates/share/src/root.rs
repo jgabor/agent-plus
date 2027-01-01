@@ -658,7 +658,7 @@ pub(crate) fn fold_bytes(name: &[u8]) -> Vec<u8> {
 }
 
 /// `name`, folded, without trailing dots, which vfat and exFAT ignore.
-fn fold_undotted(name: &[u8]) -> Vec<u8> {
+pub(crate) fn fold_undotted(name: &[u8]) -> Vec<u8> {
     let mut out = fold_bytes(name);
     while out.last() == Some(&b'.') {
         out.pop();

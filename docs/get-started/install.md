@@ -1,6 +1,6 @@
 ---
 title: Install ap
-description: What your machine needs to run ap, and when you can get it.
+description: How to get ap, and what your machine needs to run it.
 weight: 2
 params:
   spec: [sources, build, agent, harnesses, host-requirements]

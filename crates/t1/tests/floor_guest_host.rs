@@ -33,9 +33,9 @@
 //! it may drive the terminal.
 //!
 //! Each attack runs in its own guest, through the API `ap boot` uses, in its
-//! own process under a seccomp filter that kills it on any fork or exec. The
-//! filter acts at the system call, so a child that exits at once and an exec
-//! that replaces the process can't slip between samples.
+//! own process under a seccomp filter, or on a Mac in a sandbox, that kills it
+//! on any fork or exec. That acts at the system call, so a child that exits at
+//! once and an exec that replaces the process can't slip between samples.
 //!
 //! Linux in the guest has no `/dev/mem`, `iopl`, modules, or kexec, so root
 //! there can't reach a port or a queue directly. Those attacks are a small
@@ -46,8 +46,6 @@
 //! the host reads what the VMM said changed as the window does, once the
 //! machine has ended, so a change off the screen is refused there.
 
-#![cfg(target_os = "linux")]
-
 use acp::{
     AgentInfo, Answer, Content, Cost, Id, Location, Message, Notification, Request, RunInfo,
     SessionUpdate, StopReason, ToolCall, ToolContent, ToolKind, ToolStatus, TranscriptMeta,
@@ -56,9 +54,9 @@ use acp::{
 use agentfile::{Harness, Policy, Sign};
 use ap::approval::{self, Opening};
 use ap::boot::{self, FromGuest, Guest, Input, Report};
+use ap::damage::Damage;
 use ap::filter::Filter;
 use ap::session::{MAX_TRANSCRIPT_BYTES, ModelRecorder, SessionTranscript};
-use ap::window::Damage;
 use control::calls::{self, First, Queue};
 use control::{Credential, Received, Start, Started};
 use guest::protocol::{
@@ -67,10 +65,16 @@ use guest::protocol::{
 };
 use std::collections::BTreeSet;
 use std::env;
-use std::ffi::{CStr, OsStr, OsString, c_int, c_ulong};
+#[cfg(target_os = "macos")]
+use std::ffi::c_char;
+#[cfg(target_os = "linux")]
+use std::ffi::c_ulong;
+use std::ffi::{CStr, OsStr, OsString, c_int};
 use std::fs::{self, File};
 use std::io::{Read, Write};
-use std::os::fd::{AsRawFd, FromRawFd};
+use std::mem::{self, ManuallyDrop};
+use std::net::UdpSocket;
+use std::os::fd::{AsRawFd, FromRawFd, RawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::ExitStatusExt;
@@ -78,11 +82,11 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use std::{mem, ptr, thread};
+use std::{ptr, thread};
 use store::{Runs, TranscriptMark};
 use t1::{guest_binary, kernel, target};
 use vmm::deadline::Deadline;
-use vmm::gpu::{SHARED_BYTES, Shared};
+use vmm::gpu::{DAMAGE, SHARED_BYTES, Shared};
 use vmm::initramfs::Entry;
 
 const OWNER_DIRECTORY: &str = "AP_FLOOR_OWNER_DIRECTORY";
@@ -96,7 +100,9 @@ const TIMEOUT: Duration = Duration::from_secs(30);
 const SHORT_TIMEOUT: Duration = Duration::from_secs(5);
 /// Past any guest's own timeout.
 const OWNER_LIMIT: Duration = Duration::from_secs(60);
-const SIGSYS: i32 = 31;
+/// The signal that ends a VM owner which tries to fork or exec: `SIGSYS` from
+/// the filter, or `SIGKILL`, the only one that a Mac's sandbox sends.
+const FORBIDDEN: i32 = if cfg!(target_os = "macos") { 9 } else { 31 };
 
 const TAG_RUN: u8 = 1;
 const TAG_EXITED: u8 = 4;
@@ -231,7 +237,7 @@ fn judge(
     host_strings: &[Vec<u8>],
 ) -> Result<(), String> {
     let name = &case.name;
-    if seen.exit.signal() == Some(SIGSYS) {
+    if seen.exit.signal() == Some(FORBIDDEN) {
         return Err(format!("{name}: the VM owner tried to fork or exec"));
     }
     if !seen.exit.success() {
@@ -467,9 +473,19 @@ fn opened_listening(requests: usize, questions: usize, listening: usize) -> Vec<
         .into_bytes()
 }
 
-/// How many TCP sockets this process holds that listen.
+/// How many sockets this process holds that anyone can reach: each has a port
+/// of its own, and no peer.
 fn listening_sockets() -> usize {
-    t1::listening(std::process::id()).len()
+    let listens = |descriptor: &RawFd| {
+        // SAFETY: the socket is never dropped, so this closes nothing, and
+        // what it asks fails on a descriptor that isn't a socket, or is gone.
+        let socket = ManuallyDrop::new(unsafe { UdpSocket::from_raw_fd(*descriptor) });
+        socket.local_addr().is_ok_and(|address| address.port() != 0) && socket.peer_addr().is_err()
+    };
+    (fs::read_dir("/dev/fd").unwrap())
+        .filter_map(|entry| entry.ok()?.file_name().to_str()?.parse().ok())
+        .filter(listens)
+        .count()
 }
 
 fn open_case(name: &str, urls: Vec<Vec<u8>>, answer: bool, questions: usize) -> Case {
@@ -1108,9 +1124,6 @@ const POINTER: u32 = KEYBOARD + 0x1000;
 const DESKTOP_RAM_END: u64 = boot::DESKTOP_MEMORY as u64;
 const PAST_RAM: u32 = 0x1000_0000;
 const HIGH_HOLE: u32 = 0xf000_0000;
-const KERNEL_ADDRESS: u64 = 0x20_0000;
-const KERNEL_OFFSET: usize = 0x1000;
-const NOTE_OFFSET: usize = 0x100;
 const DESCRIPTORS: u32 = 0x30_0000;
 const AVAILABLE: u32 = 0x30_1000;
 const USED: u32 = 0x30_2000;
@@ -1138,11 +1151,21 @@ const ERR_UNSPEC: u32 = 0x1200;
 const ERR_OUT_OF_MEMORY: u32 = 0x1201;
 const ERR_INVALID_PARAMETER: u32 = 0x1205;
 
-/// Hand-assembled 32-bit x86, as the PVH entry finds the CPU: paging off,
-/// flat segments, and interrupts masked.
+/// Hand-assembled code for the guest's CPU, which each kernel starts with no
+/// paging and with its interrupts masked. What an instruction is made of is in
+/// the `impl` for each architecture.
 #[derive(Default)]
 struct Code(Vec<u8>);
 
+/// An access to the dword that an address register holds.
+#[derive(Clone, Copy)]
+enum Access {
+    Read,
+    Write,
+}
+
+/// 32-bit x86, as the PVH entry finds the CPU, with flat segments.
+#[cfg(target_arch = "x86_64")]
 impl Code {
     fn bytes(&mut self, bytes: &[u8]) -> &mut Self {
         self.0.extend_from_slice(bytes);
@@ -1156,8 +1179,7 @@ impl Code {
         self.bytes(&value.to_le_bytes())
     }
 
-    /// Spins until the timeout, which fails the case, unless the dword at
-    /// `address` holds `value`.
+    /// Spins until the timeout unless the dword at `address` holds `value`.
     /// `cmp dword [address], value; je +2; jmp $`
     fn spin_unless(&mut self, address: u32, value: u32) -> &mut Self {
         self.bytes(&[0x81, 0x3d]);
@@ -1166,30 +1188,59 @@ impl Code {
         self.bytes(&[0x74, 0x02, 0xeb, 0xfe])
     }
 
+    /// Spins until the timeout if the dword at `address` holds `value`.
+    /// `cmp dword [address], value; jne +2; jmp $`
+    fn spin_if(&mut self, address: u32, value: u32) -> &mut Self {
+        self.bytes(&[0x81, 0x3d]);
+        self.bytes(&address.to_le_bytes());
+        self.bytes(&value.to_le_bytes());
+        self.bytes(&[0x75, 0x02, 0xeb, 0xfe])
+    }
+
     /// `mov eax, [address]`
     fn load(&mut self, address: u32) -> &mut Self {
         self.bytes(&[0xa1]);
         self.bytes(&address.to_le_bytes())
     }
 
-    /// Runs `operation`, one port-sized instruction on `dx`, over every port.
+    /// Writes each port, and then reads each.
     /// `mov edx, 0; L: op; inc edx; cmp edx, 0x10000; jne L`
-    fn every_port(&mut self, operation: u8) -> &mut Self {
-        self.bytes(&[0xb0, 0xa5, 0xba, 0, 0, 0, 0, operation, 0x42, 0x81, 0xfa]);
-        self.bytes(&0x1_0000_u32.to_le_bytes());
-        self.bytes(&[0x75, 0xf6])
+    fn every_port(&mut self) -> &mut Self {
+        const OUT: u8 = 0xee;
+        const IN: u8 = 0xec;
+        for operation in [OUT, IN] {
+            self.bytes(&[0xb0, 0xa5, 0xba, 0, 0, 0, 0, operation, 0x42, 0x81, 0xfa]);
+            self.bytes(&0x1_0000_u32.to_le_bytes());
+            self.bytes(&[0x75, 0xf6]);
+        }
+        self
     }
 
-    /// Runs `operation` at each dword from `start` up to `end`. An operation
-    /// is the two bytes of an instruction whose operand is `[ecx]`.
+    /// Makes `access` at each dword from `start` up to `end`. A write writes
+    /// 0xa5a5a5a5, or what was read last.
     /// `mov ecx, start; L: op; add ecx, 4; cmp ecx, end; jne L`
-    fn every_dword(&mut self, operation: [u8; 2], start: u32, end: u32) -> &mut Self {
+    fn every_dword(&mut self, access: Access, start: u32, end: u32) -> &mut Self {
         self.bytes(&[0xb8, 0xa5, 0xa5, 0xa5, 0xa5, 0xb9]);
         self.bytes(&start.to_le_bytes());
-        self.bytes(&operation);
+        self.bytes(match access {
+            Access::Read => &[0x8b, 0x01],
+            Access::Write => &[0x89, 0x01],
+        });
         self.bytes(&[0x83, 0xc1, 0x04, 0x81, 0xf9]);
         self.bytes(&end.to_le_bytes());
         self.bytes(&[0x75, 0xf3])
+    }
+
+    /// `vmcall`, which KVM answers without leaving the guest stopped.
+    fn hypercall(&mut self) -> &mut Self {
+        self.bytes(&[0x0f, 0x01, 0xc1])
+    }
+
+    /// `mov eax, address; jmp eax`
+    fn jump(&mut self, address: u32) -> &mut Self {
+        self.bytes(&[0xb8]);
+        self.bytes(&address.to_le_bytes());
+        self.bytes(&[0xff, 0xe0])
     }
 
     /// Ends the guest with `ud2`, which is a triple fault with no interrupt
@@ -1200,15 +1251,119 @@ impl Code {
         std::mem::take(&mut self.0)
     }
 
+    /// Spins forever, so that only the timeout ends the guest.
+    fn spin(&mut self) -> Vec<u8> {
+        self.bytes(&[0xeb, 0xfe]);
+        std::mem::take(&mut self.0)
+    }
+}
+
+/// arm64, as a kernel's `Image` starts, at EL1 with the MMU off. A register is
+/// written by its `w` name, which clears its upper half.
+#[cfg(target_arch = "aarch64")]
+impl Code {
+    fn instructions(&mut self, instructions: &[u32]) -> &mut Self {
+        for instruction in instructions {
+            self.0.extend(instruction.to_le_bytes());
+        }
+        self
+    }
+
+    /// `movz w<register>, low; movk w<register>, high, lsl #16`
+    fn set(&mut self, register: u32, value: u32) -> &mut Self {
+        self.instructions(&[
+            0x5280_0000 | (value & 0xffff) << 5 | register,
+            0x72a0_0000 | (value >> 16) << 5 | register,
+        ])
+    }
+
+    /// `str w0, [x1]`, with `value` in `w0` and `address` in `x1`.
+    fn store(&mut self, address: u32, value: u32) -> &mut Self {
+        self.set(0, value).set(1, address);
+        self.instructions(&[0xb900_0020])
+    }
+
+    /// Spins until the timeout unless the dword at `address` holds `value`.
+    /// `ldr w0, [address]; cmp w0, value; b.eq +8; b .`
+    fn spin_unless(&mut self, address: u32, value: u32) -> &mut Self {
+        self.load(address).set(2, value);
+        self.instructions(&[0x6b02_001f, 0x5400_0040, 0x1400_0000])
+    }
+
+    /// Spins until the timeout if the dword at `address` holds `value`.
+    /// `ldr w0, [address]; cmp w0, value; b.ne +8; b .`
+    fn spin_if(&mut self, address: u32, value: u32) -> &mut Self {
+        self.load(address).set(2, value);
+        self.instructions(&[0x6b02_001f, 0x5400_0041, 0x1400_0000])
+    }
+
+    /// `ldr w0, [x1]`, with `address` in `x1`.
+    fn load(&mut self, address: u32) -> &mut Self {
+        self.set(1, address).instructions(&[0xb940_0020])
+    }
+
+    /// An arm64 machine has no ports. What is at a PC's ports, the serial port
+    /// and the clock, is in two pages of memory, and the serial port's
+    /// registers take a byte each.
+    /// `strb w0, [x1]; ldrb w0, [x1]` for each of those registers, and then
+    /// every dword of both pages.
+    fn every_port(&mut self) -> &mut Self {
+        const SERIAL: u32 = 0xcf00_0000;
+        const REGISTERS: u32 = 8;
+        const CLOCK_END: u32 = SERIAL + 0x2000;
+        for register in SERIAL..SERIAL + REGISTERS {
+            self.set(0, 0xa5).set(1, register);
+            self.instructions(&[0x3900_0020, 0x3940_0020]);
+        }
+        self.every_dword(Access::Write, SERIAL, CLOCK_END)
+            .every_dword(Access::Read, SERIAL, CLOCK_END)
+    }
+
+    /// Makes `access` at each dword from `start` up to `end`. A write writes
+    /// 0xa5a5a5a5.
+    /// `L: op; add w1, w1, #4; cmp w1, w2; b.ne L`, with `start` in `w1` and
+    /// `end` in `w2`.
+    fn every_dword(&mut self, access: Access, start: u32, end: u32) -> &mut Self {
+        let operation = match access {
+            Access::Read => 0xb940_0020,
+            Access::Write => 0xb900_0020,
+        };
+        self.set(0, 0xa5a5_a5a5).set(1, start).set(2, end);
+        self.instructions(&[operation, 0x1100_1021, 0x6b02_003f, 0x54ff_ffa1])
+    }
+
+    /// `hvc #0`, for a call that the firmware doesn't have.
+    fn hypercall(&mut self) -> &mut Self {
+        self.set(0, u32::MAX).instructions(&[0xd400_0002])
+    }
+
+    /// `br x1`, with `address` in `x1`.
+    fn jump(&mut self, address: u32) -> &mut Self {
+        self.set(1, address).instructions(&[0xd61f_0020])
+    }
+
+    /// Ends the guest with the firmware's `SYSTEM_OFF`. A fault can't end one:
+    /// with no vector table it faults again, until the timeout.
+    /// `hvc #0; b .`
+    fn stop(&mut self) -> Vec<u8> {
+        self.set(0, 0x8400_0008).instructions(&[0xd400_0002]);
+        self.spin()
+    }
+
+    /// Spins forever, so that only the timeout ends the guest.
+    /// `b .`
+    fn spin(&mut self) -> Vec<u8> {
+        self.instructions(&[0x1400_0000]);
+        std::mem::take(&mut self.0)
+    }
+}
+
+impl Code {
     /// Stops the guest unless the device put exactly one chain on the used
     /// ring, in which case it spins until the timeout. The guest reads the
     /// ring itself, so the outcome says whether its chain was taken.
     fn stop_unless_consumed(&mut self) -> Vec<u8> {
-        self.bytes(&[0x81, 0x3d]);
-        self.bytes(&USED.to_le_bytes());
-        self.bytes(&(1_u32 << 16).to_le_bytes());
-        self.bytes(&[0x75, 0x02, 0xeb, 0xfe]);
-        self.stop()
+        self.spin_if(USED, 1 << 16).stop()
     }
 
     /// Stops the guest if the used ring is untouched, and otherwise spins
@@ -1216,12 +1371,6 @@ impl Code {
     /// never reaches the ring, however many were offered.
     fn stop_unless_refused_all(&mut self) -> Vec<u8> {
         self.spin_unless(USED, 0).stop()
-    }
-
-    /// Spins forever, so that only the timeout ends the guest.
-    fn spin(&mut self) -> Vec<u8> {
-        self.bytes(&[0xeb, 0xfe]);
-        std::mem::take(&mut self.0)
     }
 
     /// Takes the device through feature negotiation, with transmit queue
@@ -1323,8 +1472,25 @@ fn display_command(kind: u32, body: &[u32]) -> Vec<u32> {
     words
 }
 
-/// An uncompressed `vmlinux` that runs `code` from its PVH entry.
+/// An arm64 `Image` that runs `code`, which follows its header.
+#[cfg(target_arch = "aarch64")]
 fn kernel_with(code: &[u8]) -> Vec<u8> {
+    const HEADER: usize = 64;
+    let mut file = vec![0; HEADER];
+    // `b #64`
+    file[..4].copy_from_slice(&0x1400_0010_u32.to_le_bytes());
+    file[16..24].copy_from_slice(&((HEADER + code.len()) as u64).to_le_bytes());
+    file[56..60].copy_from_slice(b"ARM\x64");
+    file.extend_from_slice(code);
+    file
+}
+
+/// An uncompressed `vmlinux` that runs `code` from its PVH entry.
+#[cfg(target_arch = "x86_64")]
+fn kernel_with(code: &[u8]) -> Vec<u8> {
+    const KERNEL_ADDRESS: u64 = 0x20_0000;
+    const KERNEL_OFFSET: usize = 0x1000;
+    const NOTE_OFFSET: usize = 0x100;
     let mut file = vec![0; KERNEL_OFFSET + code.len()];
     file[..4].copy_from_slice(b"\x7fELF");
     file[4] = 2;
@@ -1375,10 +1541,6 @@ fn kernel_case(name: &str, code: Vec<u8>, reason: &'static str) -> Case {
 
 fn device_cases() -> Vec<Case> {
     const STOPPED: &str = "before its init reported ready";
-    const WRITE: [u8; 2] = [0x89, 0x01];
-    const READ: [u8; 2] = [0x8b, 0x01];
-    const OUT: u8 = 0xee;
-    const IN: u8 = 0xec;
 
     let far = 1_u64 << 40;
     let descriptor = |name: &str, build: &dyn Fn(&mut Code)| {
@@ -1443,34 +1605,31 @@ fn device_cases() -> Vec<Case> {
     cases.push(consumed);
 
     let mut code = Code::default();
-    code.every_port(OUT).every_port(IN);
+    code.every_port();
     cases.push(kernel_case("every-port", code.stop(), STOPPED));
 
     let mut code = Code::default();
-    code.every_dword(READ, DEVICE, DEVICE_END)
-        .every_dword(WRITE, DEVICE, DEVICE_END);
+    code.every_dword(Access::Read, DEVICE, DEVICE_END)
+        .every_dword(Access::Write, DEVICE, DEVICE_END);
     cases.push(kernel_case("every-device-register", code.stop(), STOPPED));
 
     let mut code = Code::default();
-    code.every_dword(WRITE, DEVICE_END, DEVICE_END + 0x1000)
-        .every_dword(READ, DEVICE_END, DEVICE_END + 0x1000)
-        .every_dword(WRITE, PAST_RAM, PAST_RAM + 0x1000)
-        .every_dword(READ, PAST_RAM, PAST_RAM + 0x1000)
-        .every_dword(WRITE, HIGH_HOLE, HIGH_HOLE + 0x1000)
-        .every_dword(READ, HIGH_HOLE, HIGH_HOLE + 0x1000);
+    code.every_dword(Access::Write, DEVICE_END, DEVICE_END + 0x1000)
+        .every_dword(Access::Read, DEVICE_END, DEVICE_END + 0x1000)
+        .every_dword(Access::Write, PAST_RAM, PAST_RAM + 0x1000)
+        .every_dword(Access::Read, PAST_RAM, PAST_RAM + 0x1000)
+        .every_dword(Access::Write, HIGH_HOLE, HIGH_HOLE + 0x1000)
+        .every_dword(Access::Read, HIGH_HOLE, HIGH_HOLE + 0x1000);
     cases.push(kernel_case("unclaimed-mmio", code.stop(), STOPPED));
 
     let mut code = Code::default();
-    // `vmcall`, which KVM answers without leaving the guest stopped.
-    code.bytes(&[0x0f, 0x01, 0xc1]);
+    code.hypercall();
     cases.push(kernel_case("hypercall", code.stop(), STOPPED));
 
-    // Runs code from memory with nothing behind it, which KVM can't emulate.
-    // `mov eax, address; jmp eax`
+    // Runs code from memory with nothing behind it, which KVM can't emulate,
+    // and which the VMM doesn't handle on a Mac.
     let mut code = Code::default();
-    code.bytes(&[0xb8])
-        .bytes(&HIGH_HOLE.to_le_bytes())
-        .bytes(&[0xff, 0xe0]);
+    code.jump(HIGH_HOLE);
     cases.push(kernel_case(
         "unknown-exit",
         code.stop(),
@@ -1483,11 +1642,10 @@ fn device_cases() -> Vec<Case> {
     code.start_device(u64::from(DESCRIPTORS))
         .descriptor(0, far, 4096, NEXT, 0)
         .publish(0, 1)
-        .every_port(OUT)
-        .every_port(IN)
-        .every_dword(READ, DEVICE, DEVICE_END)
-        .every_dword(WRITE, DEVICE, DEVICE_END)
-        .bytes(&[0x0f, 0x01, 0xc1]);
+        .every_port()
+        .every_dword(Access::Read, DEVICE, DEVICE_END)
+        .every_dword(Access::Write, DEVICE, DEVICE_END)
+        .hypercall();
     let mut control = kernel_case("control", code.spin(), "didn't finish");
     control.short_timeout = true;
     cases.push(control);
@@ -1657,16 +1815,14 @@ fn display_cases() -> Vec<Case> {
     flood.marker = Some(b"damage 0 0 16 16\n".to_vec());
     cases.push(flood);
 
-    const WRITE_ECX: [u8; 2] = [0x89, 0x01];
-    const READ_ECX: [u8; 2] = [0x8b, 0x01];
     let mut code = Code::default();
-    code.every_dword(READ_ECX, DISPLAY, DISPLAY + 0x1000)
-        .every_dword(WRITE_ECX, DISPLAY, DISPLAY + 0x1000);
+    code.every_dword(Access::Read, DISPLAY, DISPLAY + 0x1000)
+        .every_dword(Access::Write, DISPLAY, DISPLAY + 0x1000);
     cases.push(case("every-register", code.stop()));
     // The same, ending in a spin. A fault would end this guest early.
     let mut code = Code::default();
-    code.every_dword(READ_ECX, DISPLAY, DISPLAY + 0x1000)
-        .every_dword(WRITE_ECX, DISPLAY, DISPLAY + 0x1000);
+    code.every_dword(Access::Read, DISPLAY, DISPLAY + 0x1000)
+        .every_dword(Access::Write, DISPLAY, DISPLAY + 0x1000);
     let mut control = case("control", code.spin());
     control.expect = Expect::Refused("didn't finish");
     control.short_timeout = true;
@@ -1679,8 +1835,6 @@ fn display_cases() -> Vec<Case> {
 /// device events here, so the event queue has nothing to take. Each case
 /// stops only once the devices have answered as they should.
 fn input_cases() -> Vec<Case> {
-    const WRITE_ECX: [u8; 2] = [0x89, 0x01];
-    const READ_ECX: [u8; 2] = [0x8b, 0x01];
     let case = |name: &str, code: Vec<u8>| desktop_case(&format!("input/{name}"), code);
     let far = 1_u64 << 40;
 
@@ -1699,8 +1853,8 @@ fn input_cases() -> Vec<Case> {
     // and subselect are kept, and a query nobody answers has size zero.
     for (name, base) in [("keyboard", KEYBOARD), ("pointer", POINTER)] {
         let mut code = Code::default();
-        code.every_dword(WRITE_ECX, base + 0x100, base + 0x1000)
-            .every_dword(READ_ECX, base + 0x100, base + 0x1000)
+        code.every_dword(Access::Write, base + 0x100, base + 0x1000)
+            .every_dword(Access::Read, base + 0x100, base + 0x1000)
             .spin_unless(base + 0x100, 0x0000_a5a5)
             .spin_unless(base + 0x108, 0);
         cases.push(case(&format!("{name}-config"), code.stop()));
@@ -1744,13 +1898,13 @@ fn input_cases() -> Vec<Case> {
     cases.push(case("events-outside-ram", code.stop_unless_refused_all()));
 
     let mut code = Code::default();
-    code.every_dword(READ_ECX, KEYBOARD, POINTER + 0x1000)
-        .every_dword(WRITE_ECX, KEYBOARD, POINTER + 0x1000);
+    code.every_dword(Access::Read, KEYBOARD, POINTER + 0x1000)
+        .every_dword(Access::Write, KEYBOARD, POINTER + 0x1000);
     cases.push(case("every-register", code.stop()));
     // The same, ending in a spin. A fault would end this guest early.
     let mut code = Code::default();
-    code.every_dword(READ_ECX, KEYBOARD, POINTER + 0x1000)
-        .every_dword(WRITE_ECX, KEYBOARD, POINTER + 0x1000);
+    code.every_dword(Access::Read, KEYBOARD, POINTER + 0x1000)
+        .every_dword(Access::Write, KEYBOARD, POINTER + 0x1000);
     let mut control = case("control", code.spin());
     control.expect = Expect::Refused("didn't finish");
     control.short_timeout = true;
@@ -1772,7 +1926,7 @@ fn cases(tripwire: &Path) -> Vec<Case> {
         command: true,
         expect: Expect::Status(0),
         // Proves the scan read the guest's own command line.
-        marker: Some(b"virtio_mmio.device=4K@0xd0000000:5".to_vec()),
+        marker: Some(b"--- /proc/cmdline\nconsole=ttyS0 ".to_vec()),
         short_timeout: false,
     });
     cases.extend(device_cases());
@@ -2362,7 +2516,7 @@ fn traced(directory: &Path, limit: u64) -> (Vec<u8>, Vec<u8>) {
     .into_bytes();
     let mut err = Vec::new();
     for options in [&["trace"][..], &["trace", "--json"]] {
-        let output = Command::new(guest_binary::ap())
+        let output = Command::new(guest_binary::host_ap())
             .args(options)
             .arg(&run)
             .current_dir(directory)
@@ -2539,107 +2693,133 @@ fn check_allowed_controls(case: &Case, seen: &Observation) -> Result<(), String>
 }
 
 // seccomp and BPF, from <linux/seccomp.h> and <linux/filter.h>.
-const PR_SET_DUMPABLE: c_int = 4;
-const PR_SET_SECCOMP: c_int = 22;
-const PR_SET_NO_NEW_PRIVS: c_int = 38;
-const SECCOMP_MODE_FILTER: c_ulong = 2;
-const RET_KILL_PROCESS: u32 = 0x8000_0000;
-const RET_ERRNO_ENOSYS: u32 = 0x0005_0000 | 38;
-const RET_ALLOW: u32 = 0x7fff_0000;
-const LOAD_WORD: u16 = 0x20;
-const JUMP_EQUAL: u16 = 0x15;
-const JUMP_AT_LEAST: u16 = 0x35;
-const JUMP_SET: u16 = 0x45;
-const RETURN: u16 = 0x06;
-const AUDIT_ARCH_X86_64: u32 = 0xc000_003e;
-const X32_SYSCALLS: u32 = 0x4000_0000;
-const CLONE_THREAD: u32 = 0x0001_0000;
-const SYS_CLONE: u32 = 56;
-const SYS_FORK: u32 = 57;
-const SYS_VFORK: u32 = 58;
-const SYS_EXECVE: u32 = 59;
-const SYS_EXECVEAT: u32 = 322;
-const SYS_CLONE3: u32 = 435;
-const OFFSET_NR: u32 = 0;
-const OFFSET_ARCH: u32 = 4;
-const OFFSET_ARG0: u32 = 16;
+#[cfg(target_os = "linux")]
+mod forbid {
+    use super::{c_int, c_ulong};
 
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct Instruction {
-    code: u16,
-    if_true: u8,
-    if_false: u8,
-    value: u32,
-}
+    const PR_SET_DUMPABLE: c_int = 4;
+    const PR_SET_SECCOMP: c_int = 22;
+    const PR_SET_NO_NEW_PRIVS: c_int = 38;
+    const SECCOMP_MODE_FILTER: c_ulong = 2;
+    const RET_KILL_PROCESS: u32 = 0x8000_0000;
+    const RET_ERRNO_ENOSYS: u32 = 0x0005_0000 | 38;
+    const RET_ALLOW: u32 = 0x7fff_0000;
+    const LOAD_WORD: u16 = 0x20;
+    const JUMP_EQUAL: u16 = 0x15;
+    const JUMP_AT_LEAST: u16 = 0x35;
+    const JUMP_SET: u16 = 0x45;
+    const RETURN: u16 = 0x06;
+    const AUDIT_ARCH_X86_64: u32 = 0xc000_003e;
+    const X32_SYSCALLS: u32 = 0x4000_0000;
+    const CLONE_THREAD: u32 = 0x0001_0000;
+    const SYS_CLONE: u32 = 56;
+    const SYS_FORK: u32 = 57;
+    const SYS_VFORK: u32 = 58;
+    const SYS_EXECVE: u32 = 59;
+    const SYS_EXECVEAT: u32 = 322;
+    const SYS_CLONE3: u32 = 435;
+    const OFFSET_NR: u32 = 0;
+    const OFFSET_ARCH: u32 = 4;
+    const OFFSET_ARG0: u32 = 16;
 
-#[repr(C)]
-struct Program {
-    len: u16,
-    instructions: *const Instruction,
-}
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct Instruction {
+        code: u16,
+        if_true: u8,
+        if_false: u8,
+        value: u32,
+    }
 
-unsafe extern "C" {
-    fn prctl(option: c_int, ...) -> c_int;
-}
+    #[repr(C)]
+    struct Program {
+        len: u16,
+        instructions: *const Instruction,
+    }
 
-const fn op(code: u16, if_true: u8, if_false: u8, value: u32) -> Instruction {
-    Instruction {
-        code,
-        if_true,
-        if_false,
-        value,
+    unsafe extern "C" {
+        fn prctl(option: c_int, ...) -> c_int;
+    }
+
+    const fn op(code: u16, if_true: u8, if_false: u8, value: u32) -> Instruction {
+        Instruction {
+            code,
+            if_true,
+            if_false,
+            value,
+        }
+    }
+
+    /// Kills the process at any attempt to start another process or program.
+    /// Threads stay allowed, because the VMM's watchdog is one. `clone3` hides its
+    /// flags from a filter, so it answers "not implemented", and libc falls back
+    /// to `clone`, whose flags can be read.
+    const FILTER: [Instruction; 15] = [
+        op(LOAD_WORD, 0, 0, OFFSET_ARCH),
+        op(JUMP_EQUAL, 0, 11, AUDIT_ARCH_X86_64),
+        op(LOAD_WORD, 0, 0, OFFSET_NR),
+        op(JUMP_AT_LEAST, 9, 0, X32_SYSCALLS),
+        op(JUMP_EQUAL, 9, 0, SYS_CLONE3),
+        op(JUMP_EQUAL, 7, 0, SYS_FORK),
+        op(JUMP_EQUAL, 6, 0, SYS_VFORK),
+        op(JUMP_EQUAL, 5, 0, SYS_EXECVE),
+        op(JUMP_EQUAL, 4, 0, SYS_EXECVEAT),
+        op(JUMP_EQUAL, 0, 2, SYS_CLONE),
+        op(LOAD_WORD, 0, 0, OFFSET_ARG0),
+        op(JUMP_SET, 0, 1, CLONE_THREAD),
+        op(RETURN, 0, 0, RET_ALLOW),
+        op(RETURN, 0, 0, RET_KILL_PROCESS),
+        op(RETURN, 0, 0, RET_ERRNO_ENOSYS),
+    ];
+
+    /// Puts the filter on this process, and stops it from dumping core, because a
+    /// planted device gets it killed on purpose.
+    pub fn forbid_new_processes() {
+        let program = Program {
+            len: FILTER.len() as u16,
+            instructions: FILTER.as_ptr(),
+        };
+        // SAFETY: the calls match the prctl signatures for these options, and
+        // `program` and the filter it points to outlive the last call, which
+        // copies them.
+        unsafe {
+            assert_eq!(prctl(PR_SET_DUMPABLE, 0 as c_ulong), 0);
+            assert_eq!(
+                prctl(
+                    PR_SET_NO_NEW_PRIVS,
+                    1 as c_ulong,
+                    0 as c_ulong,
+                    0 as c_ulong,
+                    0 as c_ulong
+                ),
+                0
+            );
+            assert_eq!(
+                prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, &raw const program),
+                0
+            );
+        }
     }
 }
 
-/// Kills the process at any attempt to start another process or program.
-/// Threads stay allowed, because the VMM's watchdog is one. `clone3` hides its
-/// flags from a filter, so it answers "not implemented", and libc falls back
-/// to `clone`, whose flags can be read.
-const FILTER: [Instruction; 15] = [
-    op(LOAD_WORD, 0, 0, OFFSET_ARCH),
-    op(JUMP_EQUAL, 0, 11, AUDIT_ARCH_X86_64),
-    op(LOAD_WORD, 0, 0, OFFSET_NR),
-    op(JUMP_AT_LEAST, 9, 0, X32_SYSCALLS),
-    op(JUMP_EQUAL, 9, 0, SYS_CLONE3),
-    op(JUMP_EQUAL, 7, 0, SYS_FORK),
-    op(JUMP_EQUAL, 6, 0, SYS_VFORK),
-    op(JUMP_EQUAL, 5, 0, SYS_EXECVE),
-    op(JUMP_EQUAL, 4, 0, SYS_EXECVEAT),
-    op(JUMP_EQUAL, 0, 2, SYS_CLONE),
-    op(LOAD_WORD, 0, 0, OFFSET_ARG0),
-    op(JUMP_SET, 0, 1, CLONE_THREAD),
-    op(RETURN, 0, 0, RET_ALLOW),
-    op(RETURN, 0, 0, RET_KILL_PROCESS),
-    op(RETURN, 0, 0, RET_ERRNO_ENOSYS),
-];
+#[cfg(target_os = "macos")]
+mod forbid {
+    use super::{c_char, c_int, ptr};
 
-/// Puts the filter on this process, and stops it from dumping core, because a
-/// planted device gets it killed on purpose.
-fn forbid_new_processes() {
-    let program = Program {
-        len: FILTER.len() as u16,
-        instructions: FILTER.as_ptr(),
-    };
-    // SAFETY: the calls match the prctl signatures for these options, and
-    // `program` and the filter it points to outlive the last call, which
-    // copies them.
-    unsafe {
-        assert_eq!(prctl(PR_SET_DUMPABLE, 0 as c_ulong), 0);
-        assert_eq!(
-            prctl(
-                PR_SET_NO_NEW_PRIVS,
-                1 as c_ulong,
-                0 as c_ulong,
-                0 as c_ulong,
-                0 as c_ulong
-            ),
-            0
-        );
-        assert_eq!(
-            prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, &raw const program),
-            0
-        );
+    unsafe extern "C" {
+        fn sandbox_init(profile: *const c_char, flags: u64, error: *mut *mut c_char) -> c_int;
+    }
+
+    /// Puts this process in a sandbox that kills it at any attempt to start
+    /// another process or program, and denies nothing else.
+    pub fn forbid_new_processes() {
+        let profile = c"(version 1)(allow default)
+            (deny process-fork process-exec* (with send-signal SIGKILL))";
+        let mut error = ptr::null_mut();
+        // SAFETY: the profile is a C string, and the call sets `error`, which
+        // the process never frees because it fails here.
+        let entered = unsafe { sandbox_init(profile.as_ptr(), 0, &raw mut error) };
+        assert_eq!(entered, 0);
     }
 }
 
@@ -2658,25 +2838,23 @@ fn plant(vmm: Vmm, bytes: &[u8]) {
             let _ = fs::write(String::from_utf8_lossy(path).as_ref(), "");
         }
         Vmm::PlantedStartsChild => {
-            let _ = Command::new("/bin/true").status();
+            let _ = Command::new("true").status();
         }
     }
 }
 
 /// A screen for the VMM to share, and the host's end of the stream that
-/// says what changed. The VMM's end holds as little as the kernel allows,
-/// so a flood fills it.
-fn shared_screen() -> (Shared, UnixStream) {
-    // SAFETY: the name is a C string, and the call takes nothing else.
-    let fd = unsafe { libc::memfd_create(c"floor-screen".as_ptr(), libc::MFD_CLOEXEC) };
-    assert!(fd >= 0, "{}", std::io::Error::last_os_error());
-    // SAFETY: the descriptor is new, and nothing else owns it.
-    let file = unsafe { File::from_raw_fd(fd) };
+/// says what changed. The VMM's end holds a few messages, or as little as the
+/// kernel allows, so a flood fills it. The screen is a file in `directory`.
+fn shared_screen(directory: &Path) -> (Shared, UnixStream) {
+    let file = (File::options().read(true).write(true).create_new(true))
+        .open(directory.join("screen"))
+        .unwrap();
     file.set_len(SHARED_BYTES as u64).unwrap();
     let (theirs, ours) = UnixStream::pair().unwrap();
-    let least: c_int = 0;
+    let least: c_int = 4 * DAMAGE as c_int;
     // SAFETY: the value is a `c_int` that outlives the call, of the size
-    // given. The kernel raises it to its least.
+    // given. Linux raises it to its least.
     let set = unsafe {
         libc::setsockopt(
             theirs.as_raw_fd(),
@@ -2828,13 +3006,13 @@ fn vm_owner_process() {
     // A desktop shares its screen, as `ap run --gui` has it.
     let (shared, mut damage) = match directory.join("desktop").exists() {
         true => {
-            let (shared, damage) = shared_screen();
+            let (shared, damage) = shared_screen(&directory);
             (Some(shared), Some(damage))
         }
         false => (None, None),
     };
 
-    forbid_new_processes();
+    forbid::forbid_new_processes();
 
     let (mut stdout_filter, mut stderr_filter) = (Filter::default(), Filter::default());
     let (mut out, mut err) = (Vec::new(), Vec::new());
@@ -3093,7 +3271,7 @@ fn the_judge_fails_each_way_out() {
     );
     assert_judged(|seen| seen.stdout = b"nothing".to_vec(), "never arrived");
     assert_judged(
-        |seen| seen.exit = ExitStatus::from_raw(SIGSYS),
+        |seen| seen.exit = ExitStatus::from_raw(FORBIDDEN),
         "fork or exec",
     );
     assert_judged(|seen| seen.exit = ExitStatus::from_raw(6), "VMM died");

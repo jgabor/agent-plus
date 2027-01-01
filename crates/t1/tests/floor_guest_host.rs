@@ -2751,9 +2751,9 @@ mod forbid {
     }
 
     /// Kills the process at any attempt to start another process or program.
-    /// Threads stay allowed, because the VMM's watchdog is one. `clone3` hides its
-    /// flags from a filter, so it answers "not implemented", and libc falls back
-    /// to `clone`, whose flags can be read.
+    /// Threads stay allowed, because the VMM's watchdog is one. `clone3` hides
+    /// its flags from a filter, so it answers "not implemented", and libc
+    /// falls back to `clone`, whose flags can be read.
     const FILTER: [Instruction; 15] = [
         op(LOAD_WORD, 0, 0, OFFSET_ARCH),
         op(JUMP_EQUAL, 0, 11, AUDIT_ARCH_X86_64),
@@ -2772,8 +2772,8 @@ mod forbid {
         op(RETURN, 0, 0, RET_ERRNO_ENOSYS),
     ];
 
-    /// Puts the filter on this process, and stops it from dumping core, because a
-    /// planted device gets it killed on purpose.
+    /// Puts the filter on this process, and stops it from dumping core,
+    /// because a planted device gets it killed on purpose.
     pub fn forbid_new_processes() {
         let program = Program {
             len: FILTER.len() as u16,

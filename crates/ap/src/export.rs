@@ -128,7 +128,10 @@ pub fn running() -> io::Result<Option<Export>> {
     // writes to it.
     let mark = unsafe { std::ptr::read_volatile(&raw const MARK.0) };
     match marked(&mark)? {
-        Some(mark) => Export::read(File::open(SELF)?, mark).map(Some),
+        Some(mark) => File::open(SELF)
+            .and_then(|file| Export::read(file, mark))
+            .map(Some)
+            .map_err(|error| unread("can't read this export", error)),
         None => Ok(None),
     }
 }
@@ -272,10 +275,7 @@ impl Export {
             };
             layers
                 .bring(digest, frame)
-                .map_err(|error| match error.kind() {
-                    io::ErrorKind::InvalidData => damaged(),
-                    kind => io::Error::new(kind, format!("can't copy the agent's layers: {error}")),
-                })?;
+                .map_err(|error| unread("can't copy the agent's layers", error))?;
         }
         Ok(())
     }
@@ -293,6 +293,15 @@ fn damaged() -> io::Error {
         io::ErrorKind::InvalidData,
         "this export is damaged, because its file was cut short or changed. Copy it again, or build it again with `ap build --exe`",
     )
+}
+
+/// The error of a read of an export: [`damaged`] if its bytes are wrong, and
+/// otherwise `error`, after the `context` it happened in.
+fn unread(context: &str, error: io::Error) -> io::Error {
+    match error.kind() {
+        io::ErrorKind::InvalidData => damaged(),
+        kind => io::Error::new(kind, format!("{context}: {error}")),
+    }
 }
 
 /// A layer's frame, read from its part of the file.

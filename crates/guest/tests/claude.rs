@@ -196,6 +196,47 @@ fn a_question_of_claude_codes_that_is_too_long_is_denied_and_its_turn_ends() {
     );
 }
 
+// spec(Messages): So is a question of Claude Code's or Codex's that nests that deep as the harness writes it.
+// spec(Turns): A turn ends with the answer to `session/prompt`, which holds ACP's stop reason.
+// spec(ap acp under Claude Code): The same goes for such a line that nests more than 64 arrays and objects deep.
+#[test]
+fn a_question_of_claude_codes_that_nests_too_deep_is_denied_and_its_turn_ends() {
+    let sent = golden("deep");
+    let asks = |message: &&Message| matches!(message, Message::Request { .. });
+    assert_eq!(sent.iter().find(asks), None);
+    let no: Vec<String> = (to_claude("deep").iter())
+        .filter_map(|sent| sent.get("response"))
+        .map(|response| extensions::json::line(response).unwrap())
+        .collect();
+    assert_eq!(
+        no,
+        [
+            r#"{"subtype":"success","request_id":"r1","response":{"behavior":"deny","message":"ap couldn't pass this question or its answer on, so it refused this tool call"}}"#,
+            r#"{"subtype":"success","request_id":"r2","response":{"action":"decline"}}"#,
+            r#"{"subtype":"error","request_id":"r3","error":"ap doesn't answer request_user_dialog"}"#,
+        ]
+    );
+    // The turn's end repeats the input that was denied, so it nests too deep
+    // as well.
+    assert_eq!(answers(&sent), [Ok(StopReason::EndTurn)]);
+    let size = (updates(&sent).into_iter()).find_map(|update| match update {
+        SessionUpdate::UsageUpdate(usage) => Some(usage.size),
+        _ => None,
+    });
+    assert_eq!(size, Some(0), "the size of the context window stays");
+
+    // One that nests as deep as a message may is asked.
+    let asked = |arrays: usize| {
+        let input = "[".repeat(arrays) + &"]".repeat(arrays);
+        let question = format!(
+            r#"{{"type":"control_request","request_id":"r","request":{{"subtype":"can_use_tool","tool_name":"Bash","input":{{"command":"[[[["}},"decision_reason":{input},"tool_use_id":"t"}}}}"#
+        );
+        let sent = Claude::new().0.harness_output((question + "\n").as_bytes());
+        matches!(sent[..], [Out::Host(_)])
+    };
+    assert_eq!((asked(62), asked(63)), (true, false));
+}
+
 // spec(Messages): An answer that would be longer than 4 MiB is an error that says so instead.
 // spec(ap acp under Claude Code): Where the line in which Claude Code ends a turn is longer than 4 MiB, the context window keeps the size that it had, and an error leaves out each text that is longer than 4 KiB.
 // spec(ap acp under Claude Code): If that leaves none, it holds Claude Code's name for the error, such as `error_max_turns`.

@@ -2429,8 +2429,31 @@ const TARGETS: [Target; 59] = [
                 "\n",
                 r#"{"type":"result","subtype":"success","stop_reason":"end_turn"}"#,
             ),
+            // A question that nests too deep, whose no makes the turn's end so
+            // too, a form, and a request that nothing knows, before a prompt
+            // that waits.
+            concat!(
+                r#">{"jsonrpc":"2.0","id":7,"method":"session/prompt","params":{"sessionId":"run","prompt":[{"type":"text","text":"hi"}]}}"#,
+                "\n",
+                r#">{"jsonrpc":"2.0","id":8,"method":"session/prompt","params":{"sessionId":"run","prompt":[{"type":"text","text":"hi"}]}}"#,
+                "\n",
+                r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"mcp__n__find","input":{"a":^}}]},"parent_tool_use_id":null}"#,
+                "\n",
+                r#"{"type":"control_request","request_id":"r1","request":{"subtype":"can_use_tool","tool_name":"mcp__n__find","input":{"a":^},"tool_use_id":"t1"}}"#,
+                "\n",
+                r#"{"request":{"requested_schema":^,"subtype":"elicitation"},"request_id":"r2","type":"control_request"}"#,
+                "\n",
+                r#"{"type":"control_request","request_id":"r3","request":{"subtype":"mcp_message","message":^}}"#,
+                "\n",
+                r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","is_error":true}]},"tool_use_result":^}"#,
+                "\n",
+                r#"{"type":"result","subtype":"success","is_error":false,"stop_reason":"end_turn","total_cost_usd":0.1,"permission_denials":[{"tool_input":{"a":^}}]}"#,
+                "\n",
+                r#"{"type":"result","subtype":"success","is_error":false,"stop_reason":"end_turn"}"#,
+            ),
         ],
         words: &[
+            "^",
             "\"type\":\"system\",",
             "\"subtype\":\"init\",",
             "\"subtype\":\"commands_changed\",",
@@ -2615,8 +2638,37 @@ const TARGETS: [Target; 59] = [
                 "\n",
                 r#"{"method":"turn/completed","params":{"threadId":"t","turn":{"id":"u","status":"completed"}}}"#,
             ),
+            // An MCP server's tool whose input nests too deep, from its start
+            // to its end, then each other question and a request that nothing
+            // knows, and the turn's end.
+            concat!(
+                r#"{"id":0,"result":{}}"#,
+                "\n",
+                r#"{"id":1,"result":{"thread":{"id":"t"}}}"#,
+                "\n",
+                r#">{"jsonrpc":"2.0","id":7,"method":"session/prompt","params":{"sessionId":"run","prompt":[{"type":"text","text":"hi"}]}}"#,
+                "\n",
+                r#"{"method":"item/started","params":{"threadId":"t","item":{"type":"mcpToolCall","id":"c1","server":"n","tool":"find","status":"inProgress","arguments":{"a":^}}}}"#,
+                "\n",
+                r#"{"method":"mcpServer/elicitation/request","id":0,"params":{"threadId":"t","_meta":{"tool_params":{"a":^}}}}"#,
+                "\n",
+                r#"{"method":"item/completed","params":{"threadId":"t","item":{"type":"mcpToolCall","id":"c1","server":"n","tool":"find","status":"failed","arguments":{"a":^}}}}"#,
+                "\n",
+                r#"{"method":"item/commandExecution/requestApproval","id":1,"params":{"threadId":"t","itemId":"c1","commandActions":^}}"#,
+                "\n",
+                r#"{"params":{"reason":^},"id":"two","method":"item/fileChange/requestApproval"}"#,
+                "\n",
+                r#"{"method":"item/permissions/requestApproval","id":3,"params":{"permissions":^}}"#,
+                "\n",
+                r#"{"method":"item/tool/requestUserInput","id":4,"params":{"questions":^}}"#,
+                "\n",
+                r#"{"method":"item/tool/call","id":5,"params":{"arguments":^}}"#,
+                "\n",
+                r#"{"method":"turn/completed","params":{"threadId":"t","turn":{"id":"u","status":"completed"}}}"#,
+            ),
         ],
         words: &[
+            "^",
             "\"id\":-1,",
             "\"id\":-2,",
             "\"method\":\"skills/changed\",",
@@ -5001,11 +5053,12 @@ fn same_json(ours: Option<&extensions::json::Value>, theirs: &str) {
     }
 }
 
-/// How many arrays and objects nest at the deepest point of `json`, which is
-/// valid JSON. It reads the text, because serde_json's value drops each
-/// member of a repeated name but the last.
+/// How many arrays and objects nest at the deepest point of `json`. It reads
+/// the text, because serde_json's value drops each member of a repeated name
+/// but the last. In what isn't JSON, a `]` or a `}` that ends nothing counts
+/// for nothing.
 fn depth(json: &str) -> usize {
-    let (mut open, mut deepest) = (0, 0);
+    let (mut open, mut deepest) = (0usize, 0);
     let (mut in_string, mut escaped) = (false, false);
     for byte in json.bytes() {
         match byte {
@@ -5017,7 +5070,7 @@ fn depth(json: &str) -> usize {
                 open += 1;
                 deepest = deepest.max(open);
             }
-            b']' | b'}' => open -= 1,
+            b']' | b'}' => open = open.saturating_sub(1),
             _ => {}
         }
     }
@@ -5728,15 +5781,58 @@ fn lengthened(line: &str) -> String {
     }
 }
 
-/// `line`, which is too long for a message, as a reader with no limit reads
-/// it, unless it names a member twice.
+/// `line`, as [`lengthened`] gives it, with arrays that nest deeper than the
+/// JSON reader goes for each `^`.
+fn deepened(line: &str) -> String {
+    let arrays = "[".repeat(JSON_DEPTH) + &"]".repeat(JSON_DEPTH);
+    lengthened(line).replace('^', &arrays)
+}
+
+/// Whether `line` is too long for a message, or nests too deep to read.
+fn outlined(line: &str) -> bool {
+    line.len() > acp::MAX_MESSAGE || depth(line) > JSON_DEPTH
+}
+
+/// `line`, for which [`outlined`] holds, as a reader with no limit reads it,
+/// unless it names a member twice. Each value that is deeper than any that a
+/// driver names is `0` here.
 fn unlimited(line: &str) -> Option<acp::Value> {
-    let message = extensions::json::object(line.as_bytes(), usize::MAX).ok()?;
+    let message = extensions::json::object(shallow(line).as_bytes(), usize::MAX).ok()?;
     message.repeated().is_none().then_some(message)
 }
 
+/// `json` with `0` for each array or object that more than half of
+/// [`JSON_DEPTH`] others hold, so that the JSON reader takes it.
+fn shallow(json: &str) -> String {
+    let mut kept = String::new();
+    let (mut open, mut in_string, mut escaped) = (0usize, false, false);
+    for char in json.chars() {
+        let mut keeps = open <= JSON_DEPTH / 2;
+        match char {
+            _ if escaped => escaped = false,
+            '\\' if in_string => escaped = true,
+            '"' => in_string = !in_string,
+            _ if in_string => {}
+            '[' | '{' => {
+                open += 1;
+                if keeps && open > JSON_DEPTH / 2 {
+                    kept.push('0');
+                    keeps = false;
+                }
+            }
+            ']' | '}' => open = open.saturating_sub(1),
+            _ => {}
+        }
+        if keeps {
+            kept.push(char);
+        }
+    }
+    kept
+}
+
 /// The ID of each request of the harness's that `sent` answers, as JSON, where
-/// `sent` is what a translating driver sent for a line that is too long. Each
+/// `sent` is what a translating driver sent for a line that is too long or
+/// too deep. Each
 /// answer is a no. The harness gets nothing else but the next prompt, and the
 /// host is asked nothing.
 fn refused(input: &str, sent: &[guest::session::Out]) -> Vec<String> {
@@ -5778,7 +5874,8 @@ fn refused(input: &str, sent: &[guest::session::Out]) -> Vec<String> {
 }
 
 /// The ID of each tool call that `sent` gives a status, and that status, where
-/// `sent` is what a translating driver sent for a line that is too long. It
+/// `sent` is what a translating driver sent for a line that is too long or
+/// too deep. It
 /// says nothing else of the call, whose start showed more. [`refused`] reads
 /// what the harness gets, and the caller's own check the answer to a prompt.
 fn statuses(sent: &[guest::session::Out]) -> Vec<(String, acp::ToolStatus)> {
@@ -6150,7 +6247,7 @@ impl PassedThrough {
 
 /// Plays `input` through Claude Code's driver, as [`pass_through_input`]
 /// plays it through the pass-through driver, where each line that isn't
-/// the host's is Claude Code's, [`lengthened`]. Returns how many messages
+/// the host's is Claude Code's, [`deepened`]. Returns how many messages
 /// reached the host, and whether Claude Code's input ended.
 fn claude_input(input: &str) -> (usize, bool) {
     let (mut driver, sent) = guest::session::start(Driver::Claude, "/work");
@@ -6168,12 +6265,12 @@ fn claude_input(input: &str) -> (usize, bool) {
                 driver.host_message(message.as_bytes())
             }
             None => {
-                let line = lengthened(line);
+                let line = deepened(line);
                 drove.claude_says(&line);
                 let (first, second) = line.as_bytes().split_at(line.len() / 2);
                 let mut sent = driver.harness_output(first);
                 sent.extend(driver.harness_output(&[second, b"\n"].concat()));
-                if line.len() > acp::MAX_MESSAGE {
+                if outlined(&line) {
                     drove.long_line(input, &line, &sent);
                 }
                 sent
@@ -6224,8 +6321,8 @@ struct Drove {
 }
 
 impl Drove {
-    /// Checks what the driver `sent` for `line`, which is too long for a
-    /// message: the status of each tool call that it ends, in order, a no to
+    /// Checks what the driver `sent` for `line`, for which [`outlined`]
+    /// holds: the status of each tool call that it ends, in order, a no to
     /// the request that it is, or the end of the turn.
     fn long_line(&mut self, input: &str, line: &str, sent: &[guest::session::Out]) {
         let ended = statuses(sent);
@@ -6471,7 +6568,7 @@ fn answered(asked: &mut Vec<acp::Id>, id: &acp::Id, input: &str) {
 
 /// Plays `input` through Codex's driver, as [`pass_through_input`] does
 /// through the pass-through driver, with lines of Codex's app server,
-/// [`lengthened`], for the harness's. Returns how many messages reached the
+/// [`deepened`], for the harness's. Returns how many messages reached the
 /// host, and whether Codex's input ended.
 fn codex_input(input: &str) -> (usize, bool) {
     let (mut driver, sent) = guest::session::start(Driver::Codex, "/work");
@@ -6489,12 +6586,12 @@ fn codex_input(input: &str) -> (usize, bool) {
                 driver.host_message(message.as_bytes())
             }
             None => {
-                let line = lengthened(line);
+                let line = deepened(line);
                 coded.codex_says(&line);
                 let (first, second) = line.as_bytes().split_at(line.len() / 2);
                 let mut sent = driver.harness_output(first);
                 sent.extend(driver.harness_output(&[second, b"\n"].concat()));
-                if line.len() > acp::MAX_MESSAGE {
+                if outlined(&line) {
                     coded.long_line(input, &line, &sent);
                 }
                 sent
@@ -6545,7 +6642,7 @@ struct Coded {
     /// by ID. Each says whether it started in a line that was too long, so
     /// that the host can't see what a question about it would allow.
     open: BTreeMap<String, bool>,
-    /// Whether the line that Codex wrote last was too long.
+    /// Whether the line that Codex wrote last was too long, or nested too deep.
     long: bool,
 }
 
@@ -6558,8 +6655,8 @@ impl Coded {
         params.get("item").filter(|_| ours)
     }
 
-    /// Checks what the driver `sent` for `line`, which is too long for a
-    /// message: the status of the tool call that it ends, if the host saw that
+    /// Checks what the driver `sent` for `line`, for which [`outlined`]
+    /// holds: the status of the tool call that it ends, if the host saw that
     /// start, or a no to the request that it is.
     fn long_line(&mut self, input: &str, line: &str, sent: &[guest::session::Out]) {
         let ended = statuses(sent);
@@ -6633,7 +6730,7 @@ impl Coded {
 
     fn codex_says(&mut self, line: &str) {
         self.cancelling = false;
-        self.long = line.len() > acp::MAX_MESSAGE;
+        self.long = outlined(line);
         let Ok(message) = extensions::json::object(line.as_bytes(), acp::MAX_MESSAGE) else {
             return;
         };
@@ -12381,6 +12478,7 @@ mod tests {
                 (3, true),
                 (2, true),
                 (2, true),
+                (4, true),
                 (4, true)
             ]
         );
@@ -12401,7 +12499,8 @@ mod tests {
                 (2, true),
                 (0, false),
                 (3, true),
-                (1, true)
+                (1, true),
+                (3, true)
             ]
         );
     }

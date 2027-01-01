@@ -1,0 +1,36 @@
+  to codex: {"id":0,"method":"initialize","params":{"clientInfo":{"name":"ap","version":"0.0.0"}}}
+codex> {"id":0,"result":{"userAgent":"ap/0.171.0 (Linux; x86_64) unknown (ap; 0.0.0)","codexHome":"/home/agent/.codex","platformFamily":"unix","platformOs":"linux"}}
+  to codex: {"method":"initialized"}
+  to codex: {"id":1,"method":"thread/start","params":{"cwd":"/work","config":{"bypass_hook_trust":true}}}
+codex> {"id":1,"result":{"thread":{"id":"thr_1","cwd":"/work","status":{"type":"idle"}},"model":"gpt-5.5","cwd":"/work","approvalPolicy":"on-request"}}
+  model: gpt-5.5
+  to codex: {"id":-1,"method":"skills/list","params":{"cwds":["/work"]}}
+host> {"jsonrpc":"2.0","id":1,"method":"session/prompt","params":{"sessionId":"s","prompt":[{"type":"text","text":"Find the notes"}]}}
+  to codex: {"id":2,"method":"turn/start","params":{"threadId":"thr_1","input":[{"type":"text","text":"Find the notes","text_elements":[]}]}}
+codex> {"id":2,"result":{"turn":{"id":"turn_1","rootTurnId":"turn_1","items":[],"itemsView":"notLoaded","status":"inProgress","error":null,"startedAt":null,"completedAt":null,"durationMs":null}}}
+codex> {"method":"turn/started","params":{"threadId":"thr_1","turn":{"id":"turn_1","rootTurnId":"turn_1","items":[],"itemsView":"notLoaded","status":"inProgress","error":null,"startedAt":null,"completedAt":null,"durationMs":null}}}
+codex> {"method":"item/started","params":{"threadId":"thr_1","turnId":"turn_1","item":{"type":"userMessage","id":"item_turn_1","clientId":null,"content":[{"type":"text","text":"Find the notes","text_elements":[]}]}}}
+codex> {"method":"item/completed","params":{"threadId":"thr_1","turnId":"turn_1","item":{"type":"userMessage","id":"item_turn_1","clientId":null,"content":[{"type":"text","text":"Find the notes","text_elements":[]}]}}}
+# What Codex 0.171.0 writes when the model gives an MCP server's tool an input that nests too deep. The call starts without it, its question is declined, the host is not asked, and the call ends with its status alone.
+codex> {"method":"item/started","params":{"item":{"type":"mcpToolCall","id":"call_1","server":"notes","tool":"find","status":"inProgress","arguments":{"query":<70 arrays deep>},"result":null,"error":null,"durationMs":null},"threadId":"thr_1","turnId":"turn_1"}}
+  to host: {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"","update":{"sessionUpdate":"tool_call","toolCallId":"call_1","title":"notes.find","kind":"other","status":"pending","content":[],"locations":[]}}}
+codex> {"method":"mcpServer/elicitation/request","id":0,"params":{"threadId":"thr_1","turnId":"turn_1","serverName":"notes","mode":"form","_meta":{"codex_approval_kind":"mcp_tool_call","persist":["session","always"],"tool_name":"find","tool_params":{"query":<70 arrays deep>},"tool_params_display":[{"name":"query","value":<70 arrays deep>,"display_name":"query"}]},"message":"Allow the notes MCP server to run tool \"find\"?","requestedSchema":{"type":"object","properties":{}}}}
+  to codex: {"id":0,"result":{"action":"decline","content":null,"_meta":null}}
+codex> {"method":"item/completed","params":{"item":{"type":"mcpToolCall","id":"call_1","server":"notes","tool":"find","status":"failed","arguments":{"query":<70 arrays deep>},"result":null,"error":{"message":"user rejected MCP tool call"},"durationMs":null},"threadId":"thr_1","turnId":"turn_1"}}
+  to host: {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"","update":{"sessionUpdate":"tool_call_update","toolCallId":"call_1","status":"failed"}}}
+# So is a question about a command, a patch, or more permissions, and any other request gets an answer too.
+codex> {"method":"item/commandExecution/requestApproval","id":1,"params":{"threadId":"thr_1","turnId":"turn_1","itemId":"call_2","reason":null,"command":"true","cwd":"/work","commandActions":<70 arrays deep>}}
+  to codex: {"id":1,"result":{"decision":"decline"}}
+codex> {"method":"item/fileChange/requestApproval","id":2,"params":{"threadId":"thr_1","turnId":"turn_1","itemId":"call_3","reason":<70 arrays deep>}}
+  to codex: {"id":2,"result":{"decision":"decline"}}
+codex> {"method":"item/permissions/requestApproval","id":3,"params":{"threadId":"thr_1","turnId":"turn_1","itemId":"call_4","permissions":<70 arrays deep>}}
+  to codex: {"id":3,"result":{"permissions":{},"scope":"turn"}}
+codex> {"method":"item/tool/requestUserInput","id":4,"params":{"threadId":"thr_1","turnId":"turn_1","itemId":"call_5","questions":<70 arrays deep>}}
+  to codex: {"id":4,"result":{"answers":{}}}
+codex> {"method":"item/tool/call","id":"five","params":{"threadId":"thr_1","turnId":"turn_1","callId":"call_6","tool":"find","arguments":<70 arrays deep>}}
+  to codex: {"id":"five","error":{"code":-32601,"message":"ap doesn't answer item/tool/call"}}
+# The turn goes on to its end.
+codex> {"method":"turn/completed","params":{"threadId":"thr_1","turn":{"id":"turn_1","rootTurnId":"turn_1","items":[],"itemsView":"notLoaded","status":"completed","error":null,"startedAt":null,"completedAt":null,"durationMs":null}}}
+  to host: {"jsonrpc":"2.0","id":1,"result":{"stopReason":"end_turn"}}
+host>
+  end

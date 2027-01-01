@@ -1,0 +1,20 @@
+  to claude: {"type":"control_request","request_id":"ap-commands","request":{"subtype":"initialize"}}
+host> {"jsonrpc":"2.0","id":1,"method":"session/prompt","params":{"sessionId":"s","prompt":[{"type":"text","text":"Find the notes"}]}}
+  to claude: {"type":"user","message":{"role":"user","content":[{"type":"text","text":"Find the notes"}]},"parent_tool_use_id":null,"session_id":"","uuid":"00000000-0000-4000-8000-000000000001"}
+# What Claude Code 2.1.323 writes when the model gives an MCP server's tool an input that nests too deep. The question is denied, and the host is not asked. The call's start sends nothing, like any other line that is too long or too deep.
+claude> {"type":"assistant","message":{"id":"msg_1","type":"message","role":"assistant","model":"claude-opus-5-5","content":[{"type":"tool_use","id":"toolu_1","name":"mcp__notes__find","input":{"query":<70 arrays deep>}}],"stop_reason":null},"parent_tool_use_id":null,"session_id":"9f0c","uuid":"u1"}
+claude> {"type":"control_request","request_id":"r1","request":{"subtype":"can_use_tool","tool_name":"mcp__notes__find","mcp_server":{"name":"notes","source":"dynamic"},"display_name":"Find","input":{"query":<70 arrays deep>},"permission_suggestions":[{"type":"addRules","rules":[{"toolName":"mcp__notes__find"}],"behavior":"allow","destination":"localSettings"}],"tool_use_id":"toolu_1"}}
+  to claude: {"type":"control_response","response":{"subtype":"success","request_id":"r1","response":{"behavior":"deny","message":"ap couldn't pass this question or its answer on, so it refused this tool call"}}}
+claude> {"type":"user","message":{"role":"user","content":[{"type":"tool_result","content":"ap couldn't pass this question or its answer on, so it refused this tool call","is_error":true,"tool_use_id":"toolu_1"}]},"parent_tool_use_id":null,"session_id":"9f0c","uuid":"u2"}
+  to host: {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"","update":{"sessionUpdate":"tool_call_update","toolCallId":"toolu_1","status":"failed","content":[{"type":"content","content":{"type":"text","text":"ap couldn't pass this question or its answer on, so it refused this tool call"}}]}}}
+# So is an MCP server's form declined, and any other request refused.
+claude> {"type":"control_request","request_id":"r2","request":{"subtype":"elicitation","mcp_server_name":"notes","message":"Which folder?","mode":"form","requested_schema":{"type":"object","properties":{"folder":<70 arrays deep>}}}}
+  to claude: {"type":"control_response","response":{"subtype":"success","request_id":"r2","response":{"action":"decline"}}}
+claude> {"type":"control_request","request_id":"r3","request":{"subtype":"request_user_dialog","dialog_kind":"note","payload":<70 arrays deep>}}
+  to claude: {"type":"control_response","response":{"subtype":"error","request_id":"r3","error":"ap doesn't answer request_user_dialog"}}
+# The turn goes on to its end, whose line holds the input that was denied.
+claude> {"duration_api_ms":68,"stop_reason":"end_turn","session_id":"9f0c","total_cost_usd":0.02,"usage":{"input_tokens":3,"cache_creation_input_tokens":20,"cache_read_input_tokens":100,"output_tokens":40,"output_tokens_details":{"thinking_tokens":7}},"modelUsage":{"claude-opus-5-5":{"contextWindow":1000000}},"permission_denials":[{"tool_name":"mcp__notes__find","tool_use_id":"toolu_1","tool_input":{"query":<70 arrays deep>}}],"terminal_reason":"completed","type":"result","subtype":"success","is_error":false,"num_turns":2,"result":"Done.","uuid":"u3"}
+  to host: {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"","update":{"sessionUpdate":"usage_update","used":0,"size":0,"cost":{"amount":0.02,"currency":"USD"}}}}
+  to host: {"jsonrpc":"2.0","id":1,"result":{"stopReason":"end_turn","_meta":{"ap/usage":{"inputTokens":123,"cachedReadTokens":100,"cachedWriteTokens":20,"outputTokens":40,"thoughtTokens":7,"totalTokens":163}}}}
+host>
+  end

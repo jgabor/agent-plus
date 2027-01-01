@@ -6,7 +6,8 @@
 //! A line that starts with `host> ` is a message from the host, and `host>`
 //! alone ends its input. One that starts with `<harness>> ` is a line that
 //! the harness wrote, where [`LONG`] stands for more text than a message may
-//! hold. One that starts with `#` says what follows.
+//! hold, and [`DEEP`] for an array that nests deeper than the JSON reader
+//! goes. One that starts with `#` says what follows.
 //!
 //! `AP_BLESS=1 cargo test --test <harness>` writes what the driver sent into
 //! the golden files, for a change that means to change it. Read the diff
@@ -21,6 +22,9 @@ use std::path::{Path, PathBuf};
 /// What stands in a golden file for text that makes its line too long for a
 /// message.
 const LONG: &str = "<over 4 MiB>";
+
+/// What stands in a golden file for arrays that make its line nest too deep.
+const DEEP: &str = "<70 arrays deep>";
 
 /// The session in `golden`, played through the driver of `harness`: each of
 /// its lines that isn't indented, and below each, what the driver sent.
@@ -41,7 +45,9 @@ fn played(harness: &str, golden: &str) -> String {
             _ if line == "host>" => driver.host_ended(),
             (Some(message), _) => driver.host_message(message.as_bytes()),
             (_, Some(output)) => {
-                let output = output.replace(LONG, &"x".repeat(acp::MAX_MESSAGE));
+                let output = output
+                    .replace(LONG, &"x".repeat(acp::MAX_MESSAGE))
+                    .replace(DEEP, &("[".repeat(70) + &"]".repeat(70)));
                 driver.harness_output(format!("{output}\n").as_bytes())
             }
             _ => Vec::new(),

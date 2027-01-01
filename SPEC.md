@@ -3340,7 +3340,9 @@ How it works:
   on your side while it is captured, it is captured again. If it keeps
   changing, the run fails to start and says so. Objects are read live,
   which keeps the capture small in a large repository, so pruning objects
-  on your side during a run can remove ones the agent needs.
+  on your side during a run can remove ones the agent needs. The files that
+  Git LFS keeps in `lfs/objects` of that `.git` directory, or of a submodule's
+  git directory in it, count as objects.
 - Tracked files stay live, so a commit, pull, or branch switch on your side
   during a run looks like uncommitted changes to the agent.
 - In a linked worktree, `.git` is a file that points outside the share, so

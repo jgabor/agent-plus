@@ -12511,6 +12511,7 @@ mod tests {
                 (3, true),
                 (2, true),
                 (2, true),
+                (0, true),
                 (4, true),
                 (4, true)
             ]

@@ -1853,27 +1853,37 @@ pub(crate) mod tests {
         );
     }
 
+    /// Whether this process has only 512 MiB of address space. Otherwise it
+    /// runs the test named `test` again in a process that has, and checks that
+    /// it passes there, so the caller has nothing left to do.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn has_little_memory(test: &str) -> bool {
+        const INSIDE: &str = "AP_TEST_HAS_LITTLE_MEMORY";
+        if std::env::var_os(INSIDE).is_some() {
+            return true;
+        }
+        let output = std::process::Command::new("sh")
+            .args(["-c", "ulimit -v 524288 && exec \"$@\"", "sh"])
+            .arg(std::env::current_exe().unwrap())
+            .args(["--exact", "--nocapture", test])
+            .env(INSIDE, "1")
+            .output()
+            .unwrap();
+        let said = [output.stdout, output.stderr].concat();
+        let said = String::from_utf8_lossy(&said);
+        assert!(output.status.success(), "{said}");
+        assert!(said.contains("1 passed"), "{said}");
+        false
+    }
+
     /// A session reads a lockfile that is a sparse GiB long while it has
     /// 512 MiB of address space.
     // spec(MODEL): It refuses a lockfile over 4 MiB, as a build does.
     #[cfg(target_os = "linux")]
     #[test]
     fn a_session_refuses_a_lockfile_past_the_limit() {
-        const INSIDE: &str = "AP_LOCK_LIMITED";
         const MOST: usize = 4 << 20;
-        if std::env::var_os(INSIDE).is_none() {
-            let output = std::process::Command::new("sh")
-                .args(["-c", "ulimit -v 524288 && exec \"$@\"", "sh"])
-                .arg(std::env::current_exe().unwrap())
-                .args(["--exact", "--nocapture"])
-                .arg("lock::tests::a_session_refuses_a_lockfile_past_the_limit")
-                .env(INSIDE, "1")
-                .output()
-                .unwrap();
-            let said = [output.stdout, output.stderr].concat();
-            let said = String::from_utf8_lossy(&said);
-            assert!(output.status.success(), "{said}");
-            assert!(said.contains("1 passed"), "{said}");
+        if !has_little_memory("lock::tests::a_session_refuses_a_lockfile_past_the_limit") {
             return;
         }
         let scratch = Scratch::new("record-model-limit");

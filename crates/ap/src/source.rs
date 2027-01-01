@@ -2765,20 +2765,8 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn what_git_prints_can_t_use_up_the_memory() {
-        const INSIDE: &str = "AP_SOURCE_LIMITED";
-        if std::env::var_os(INSIDE).is_none() {
-            let output = Command::new("sh")
-                .args(["-c", "ulimit -v 524288 && exec \"$@\"", "sh"])
-                .arg(std::env::current_exe().unwrap())
-                .args(["--exact", "--nocapture"])
-                .arg("source::tests::what_git_prints_can_t_use_up_the_memory")
-                .env(INSIDE, "1")
-                .output()
-                .unwrap();
-            let said = [output.stdout, output.stderr].concat();
-            let said = String::from_utf8_lossy(&said);
-            assert!(output.status.success(), "{said}");
-            assert!(said.contains("1 passed"), "{said}");
+        const TEST: &str = "source::tests::what_git_prints_can_t_use_up_the_memory";
+        if !crate::lock::tests::has_little_memory(TEST) {
             return;
         }
         let much = "yes 'remote: noise' | head -c 805306368";

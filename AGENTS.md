@@ -3,7 +3,7 @@
 Agent+ runs coding agents in isolated, disposable microVMs. One `Agentfile`
 declares the agent, and one pure-Rust binary, `ap`, builds and runs it.
 
-**Status: in development.** There is no release yet. The
+**Status: in development.** v0.1.0 isn't out yet. The
 [roadmap](https://github.com/jgabor/agent-plus/issues/158) shows which
 milestones are done, and what comes next. [SPEC.md](SPEC.md) is the contract,
 [README.md](README.md) describes the product, and [HARNESS.md](HARNESS.md) is

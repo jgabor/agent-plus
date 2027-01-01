@@ -1927,6 +1927,7 @@ impl Lines {
         let guest = take(&mut errors, GuestPath::read(instructions, dir_name));
         errors.extend(unsupported_version(instructions));
         errors.extend(level_conflict(instructions));
+        errors.extend(ap::network::no_pool(instructions));
         let (sources, _) = Sources::read_each(instructions);
         let (files, _) = Files::read_each(instructions);
         errors.extend(outside_rules(instructions, &files, dir_name));

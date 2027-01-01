@@ -344,7 +344,7 @@ impl Asked {
         }
         let (Asked::Name { port, .. } | Asked::Address { port, .. }) = self;
         if port.is_none() {
-            let (network, _) = super::rules(args).ok()?;
+            let (network, _) = super::rules(args)?;
             for some in network.ports() {
                 let mut asked = self.clone();
                 let (Asked::Name { port, .. } | Asked::Address { port, .. }) = &mut asked;
@@ -387,7 +387,7 @@ pub struct Answer {
 /// name alone, as before it resolves, and a destination without a port on a
 /// port that no rule names. `None` when `args` can't be read.
 pub fn answer(args: &[OsString], injection: &Injection, asked: &Asked) -> Option<Answer> {
-    let (network, harness) = super::rules(args).ok()?;
+    let (network, harness) = super::rules(args)?;
     let harness: Vec<&str> = harness.iter().map(String::as_str).collect();
     let any_port = net::any_port(&network);
     let (allows, rule) = match asked {

@@ -68,6 +68,7 @@ use std::ffi::{OsString, c_int};
 use std::fs::File;
 use std::hash::BuildHasher;
 use std::io;
+use std::net::IpAddr;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
 use std::os::unix::net::UnixDatagram;
 use std::os::unix::process::CommandExt;
@@ -76,7 +77,7 @@ use std::process::{Child, Command};
 use std::rc::Rc;
 use std::time::{Duration, SystemTime};
 
-use agentfile::{Destination, Instruction, Network, Sign};
+use agentfile::{Destination, Error, Instruction, Network, Sign};
 use guest::net;
 use netstack::{Config, Pool, Resolver, Stack};
 
@@ -236,23 +237,18 @@ fn link() -> io::Result<(OwnedFd, OwnedFd)> {
 /// standard output is where it asks for lookups, and `args` are the ones
 /// [`arguments`] made. It returns the status to exit with.
 pub fn main(args: &[OsString]) -> u8 {
-    let (network, harness) = match rules(args) {
-        Ok(rules) => rules,
-        Err(_) => {
-            output::eprintln("usage: ap-network <harness host>... -- <NETWORK rule>...");
-            return 125;
-        }
+    let usage = || {
+        output::eprintln("usage: ap-network <harness host>... -- <NETWORK rule>...");
+        125
+    };
+    let Some((network, harness)) = rules(args) else {
+        return usage();
     };
     // Its standard output is the socket it reports on.
     let reporter = Rc::new(Reporter::new(STDOUT, network.clone(), harness.clone()));
-    let mut resolver = match resolver_for(&network, &harness, Some(Rc::clone(&reporter))) {
-        Ok(resolver) => resolver,
-        Err(_) => {
-            output::eprintln(
-                "ap: every private IPv4 block meets a `+` IP rule, so the resolver has no pool",
-            );
-            return 1;
-        }
+    // `ap run` starts no network process under rules that `no_pool` refuses.
+    let Some(mut resolver) = resolver_for(&network, &harness, Some(Rc::clone(&reporter))) else {
+        return usage();
     };
     // SAFETY: standard input and output are the sockets that `start`
     // passed, and nothing else in this process owns them.
@@ -342,7 +338,7 @@ pub fn main(args: &[OsString]) -> u8 {
 /// Whether a network process with the `args` that [`arguments`] made asks
 /// for lookups, because its rules can reach something.
 pub fn asks(args: &[OsString]) -> bool {
-    rules(args).is_ok_and(|(network, harness)| !reaches_nothing(&network, &harness))
+    rules(args).is_some_and(|(network, harness)| !reaches_nothing(&network, &harness))
 }
 
 /// Whether `network`, with `harness` as the harness's hosts, can allow no
@@ -388,12 +384,10 @@ pub fn config(seed: u64) -> Config {
 }
 
 /// The rules and the harness's hosts in the `args` that [`arguments`]
-/// made.
-fn rules(args: &[OsString]) -> Result<(Network, Vec<String>), Unready> {
-    let args: Vec<&str> = (args.iter().map(|arg| arg.to_str()))
-        .collect::<Option<_>>()
-        .ok_or(Unready::Usage)?;
-    let at = (args.iter().position(|arg| *arg == RULES)).ok_or(Unready::Usage)?;
+/// made, or `None` if they don't read.
+fn rules(args: &[OsString]) -> Option<(Network, Vec<String>)> {
+    let args: Vec<&str> = (args.iter().map(|arg| arg.to_str())).collect::<Option<_>>()?;
+    let at = args.iter().position(|arg| *arg == RULES)?;
     let harness: Vec<String> = args[..at].iter().map(|host| host.to_string()).collect();
     let lines: Vec<Instruction> = (1..)
         .zip(&args[at + 1..])
@@ -404,15 +398,56 @@ fn rules(args: &[OsString]) -> Result<(Network, Vec<String>), Unready> {
             text: None,
         })
         .collect();
-    let network = Network::read(&lines).map_err(|_| Unready::Usage)?;
-    Ok((network, harness))
+    let network = Network::read(&lines).ok()?;
+    Some((network, harness))
+}
+
+/// The error of the `+` IP rule in `instructions` that, with those before
+/// it, leaves the guest's resolver no pool. A line that doesn't read is left
+/// out, as its error is its own.
+pub fn no_pool(instructions: &[Instruction]) -> Option<Error> {
+    let (lines, allowed): (Vec<&Instruction>, Vec<_>) = (instructions.iter())
+        .filter(|instruction| instruction.name == "NETWORK")
+        .filter_map(|line| Some((line, Network::read(std::slice::from_ref(line)).ok()?)))
+        .flat_map(|(line, read)| (blocks(&read, Sign::Allow).into_iter()).map(move |it| (line, it)))
+        .unzip();
+    // Another rule never frees a block, so a search finds the first count of
+    // rules that leaves no pool, however many rules there are.
+    let counts: Vec<usize> = (1..=allowed.len()).collect();
+    let first = counts.partition_point(|&count| pool(&allowed[..count], &[]).is_some());
+    let line = lines.get(first)?;
+    let message = format!(
+        "`{}` leaves no private `/16` for the resolver's pool, which can't overlap a `+` IP rule",
+        line.arguments[0]
+    );
+    Some(Error::new(line.line, message))
+}
+
+/// The block of each IP rule in `network` with `sign`.
+fn blocks(network: &Network, sign: Sign) -> Vec<(IpAddr, u8)> {
+    (network.rules.iter())
+        .filter(|rule| rule.sign == sign)
+        .filter_map(|rule| match rule.destination {
+            Destination::Address {
+                network, prefix, ..
+            } => Some((network, prefix)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The resolver's pool, beside the guest's link, under `+` IP rules for the
+/// blocks in `allowed` and `-` ones for those in `denied`.
+fn pool(allowed: &[(IpAddr, u8)], denied: &[(IpAddr, u8)]) -> Option<Pool> {
+    Pool::choose((net::IPV4_GATEWAY, net::IPV4_PREFIX), allowed, denied)
 }
 
 /// The guest's resolver, at the gateway's addresses, for the `args` that
 /// [`arguments`] made. It answers a name that the rules, the default, or a
 /// harness host could allow, from a pool that overlaps neither a `+` IP
-/// rule nor the guest's link, and a `-` IP rule only when it has to.
-pub fn resolver(args: &[OsString]) -> Result<Resolver, Unready> {
+/// rule nor the guest's link, and a `-` IP rule only when it has to. `None`
+/// when `args` can't be read, or have rules that [`no_pool`] refuses.
+pub fn resolver(args: &[OsString]) -> Option<Resolver> {
     let (network, harness) = rules(args)?;
     resolver_for(&network, &harness, None)
 }
@@ -423,25 +458,12 @@ fn resolver_for(
     network: &Network,
     harness: &[String],
     reporter: Option<Rc<Reporter>>,
-) -> Result<Resolver, Unready> {
-    let blocks = |sign| -> Vec<_> {
-        (network.rules.iter())
-            .filter(|rule| rule.sign == sign)
-            .filter_map(|rule| match rule.destination {
-                Destination::Address {
-                    network, prefix, ..
-                } => Some((network, prefix)),
-                _ => None,
-            })
-            .collect()
-    };
-    let link = (net::IPV4_GATEWAY, net::IPV4_PREFIX);
-    let pool = Pool::choose(link, &blocks(Sign::Allow), &blocks(Sign::Deny));
-    let pool = pool.ok_or(Unready::NoPool)?;
+) -> Option<Resolver> {
+    let pool = pool(&blocks(network, Sign::Allow), &blocks(network, Sign::Deny))?;
     let at = [net::IPV4_GATEWAY.into(), net::IPV6_GATEWAY.into()];
     let network = network.clone();
     let harness = harness.to_vec();
-    Ok(Resolver::new(&at, pool, move |name| {
+    Some(Resolver::new(&at, pool, move |name| {
         let harness: Vec<&str> = harness.iter().map(String::as_str).collect();
         let allows = ::net::could_allow(&network, &harness, name);
         if let (false, Some(reporter)) = (allows, &reporter) {
@@ -449,15 +471,6 @@ fn resolver_for(
         }
         allows
     }))
-}
-
-/// Why there is no resolver.
-#[derive(Debug)]
-pub enum Unready {
-    /// The arguments don't read.
-    Usage,
-    /// Every private block that the pool could take meets a `+` IP rule.
-    NoPool,
 }
 
 /// Confines this process for the rest of its life, as the network process

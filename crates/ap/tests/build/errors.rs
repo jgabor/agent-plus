@@ -309,6 +309,64 @@ fn a_destination_error_does_not_hide_other_errors() {
     }
 }
 
+// spec(NETWORK): `+` IP rules that leave no private `/16` for the pool, such as `+0.0.0.0/0`, are a build error.
+#[test]
+fn plus_ip_rules_that_leave_the_resolver_no_pool_are_an_error() {
+    let scratch = Scratch::new("no-pool");
+    // Every block of the pool but `10.1.0.0/16`, and `10.0.0.0/16`, which
+    // has the guest's own network.
+    let blocks = [
+        "198.18.0.0/15",
+        "100.64.0.0/10",
+        "172.16.0.0/12",
+        "192.168.1.1",
+        "10.128.0.0/9",
+        "10.64.0.0/10",
+        "10.32.0.0/11",
+        "10.16.0.0/12",
+        "10.8.0.0/13",
+        "10.4.0.0/14",
+        "10.2.0.0/15",
+    ];
+    let blocks = blocks.map(|block| format!("NETWORK +{block}\n")).concat();
+    // The rules, and the one that leaves no pool, with its line.
+    for (at, (rules, refused)) in [
+        ("NETWORK +0.0.0.0/0\n", Some((3, "+0.0.0.0/0"))),
+        ("NETWORK +0.0.0.0/0:443\n", Some((3, "+0.0.0.0/0:443"))),
+        (
+            "NETWORK +\nNETWORK +[::ffff:0:0]/96\nNETWORK +0.0.0.0/0\n",
+            Some((4, "+[::ffff:0:0]/96")),
+        ),
+        (
+            &format!("{blocks}NETWORK +10.1.0.0/16:22\nNETWORK +192.0.2.1\n"),
+            Some((14, "+10.1.0.0/16:22")),
+        ),
+        // A `-` rule can cover the pool, and an IPv6 rule doesn't meet it.
+        (
+            &format!("{blocks}NETWORK -10.1.0.0/16\nNETWORK -0.0.0.0/0\nNETWORK +[::]/0\n"),
+            None,
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let agentfile = format!("AGENT claude\nOS minimal\n{rules}");
+        let dir = scratch.project(&format!("rules-{at}"), &agentfile);
+        let output = scratch.ap(&dir, &["build"]);
+        let message = stderr(&output);
+        match refused {
+            Some((line, rule)) => {
+                assert_eq!(output.status.code(), Some(1), "{rules}{message}");
+                let error = format!(
+                    "Agentfile:{line}: `{rule}` leaves no private `/16` for the resolver's pool, which can't overlap a `+` IP rule\n"
+                );
+                assert_eq!(message, error, "{rules}");
+            }
+            None => assert_eq!(output.status.code(), Some(0), "{rules}{message}"),
+        }
+    }
+}
+
 // spec(Overview): `ap build` reports every error it can find in the Agentfile itself.
 // spec(Overview): An error that depends on what another line says waits while that line can't be read.
 #[test]
@@ -353,6 +411,11 @@ fn no_error_in_the_agentfile_hides_another() {
         (
             "AGENT claude\nNETWORK \"+github.com\nNETWORK +https://api.anthropic.com/v1\n",
             &[2, 3],
+        ),
+        // So is a `+` IP rule that leaves the resolver no pool.
+        (
+            "AGENT claude\nNETWORK \"+github.com\nNETWORK +0.0.0.0/0\nNOPE x\n",
+            &[2, 3, 4],
         ),
         // The first line has the error of a missing `AGENT` and its own.
         ("ADD ./data /etc/data\nOS minimal\n", &[1, 1]),

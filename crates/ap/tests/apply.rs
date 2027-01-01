@@ -344,6 +344,13 @@ fn mode(path: &Path) -> u32 {
     fs::symlink_metadata(path).unwrap().permissions().mode() & 0o7777
 }
 
+/// Makes `ap`'s code on this thread take every filesystem for vfat, until it
+/// is set again.
+#[cfg(target_os = "linux")]
+fn serve_as_vfat(vfat: bool) {
+    share::serve_as(vfat.then_some(libc::MSDOS_SUPER_MAGIC as u32));
+}
+
 // spec(SHARE): `ap apply <agent | run>` brings them back.
 // spec(SHARE): Otherwise, changed, added, and deleted files are applied to your files, even if a repository lies above or below the share.
 #[test]
@@ -1096,7 +1103,7 @@ fn a_new_name_that_vfat_could_open_as_git_s_is_not_applied_there() {
         }
         let expected: Vec<u8> = expected.into_values().flatten().collect();
 
-        share::serve_as(vfat.then_some(libc::MSDOS_SUPER_MAGIC as u32));
+        serve_as_vfat(vfat);
         let applied = ap::pending::Share {
             root: share,
             dir: &pending,
@@ -1140,7 +1147,7 @@ fn a_name_that_vfat_could_open_as_git_s_stays_pending_where_you_can_t_look() {
         ] {
             write(&pending, path, 0o644, b"the agent's\n");
         }
-        share::serve_as(vfat.then_some(libc::MSDOS_SUPER_MAGIC as u32));
+        serve_as_vfat(vfat);
         let apply = |mode| {
             fs::set_permissions(&shut, fs::Permissions::from_mode(mode)).unwrap();
             let applied = ap::pending::Share {
@@ -5363,14 +5370,14 @@ fn a_branch_with_a_name_that_vfat_could_open_as_git_s_stays_pending() {
         repository.land();
         let before = repository.objects_and_refs();
 
-        share::serve_as_vfat(vfat);
+        serve_as_vfat(vfat);
         let pending = ap::pending::Share {
             root: share,
             dir: &repository.pending,
         };
         let imported = (pending.import("notes", &repository.run))
             .and_then(|import| ap::pending::land(vec![import]).map_err(|(_, error)| error));
-        share::serve_as_vfat(false);
+        serve_as_vfat(false);
 
         match imported {
             Err(error) => {

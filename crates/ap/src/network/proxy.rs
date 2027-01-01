@@ -541,13 +541,20 @@ impl Proxy {
             } => (source, destination, false),
         };
         let reporter = self.reporter.as_deref();
-        let Some((network, harness, asker)) = &mut self.policy else {
-            // A connection to the pool's address is to no host, since the
-            // resolver answers no name.
-            let pooled = matches!(destination.ip(), IpAddr::V4(v4) if resolver.owns(v4));
-            if !pooled {
-                report(reporter, None, destination.ip(), destination.port());
+        let name = match destination.ip() {
+            IpAddr::V4(v4) if resolver.owns(v4) => {
+                let Some(name) = resolver.name_of(v4) else {
+                    if let Some(reporter) = reporter {
+                        reporter.unnamed(destination);
+                    }
+                    return Verdict::Refuse;
+                };
+                Some(name)
             }
+            _ => None,
+        };
+        let Some((network, harness, asker)) = &mut self.policy else {
+            report(reporter, name, destination.ip(), destination.port());
             return Verdict::Refuse;
         };
         if !tcp {
@@ -563,17 +570,13 @@ impl Proxy {
                 return Verdict::Take;
             }
         }
-        let target = match destination.ip() {
-            IpAddr::V4(v4) if resolver.owns(v4) => match resolver.name_of(v4) {
-                Some(name) if name == YOUR_HOST => Target::Addresses(
-                    Some(name.to_owned()),
-                    vec![Ipv4Addr::LOCALHOST.into(), Ipv6Addr::LOCALHOST.into()],
-                ),
-                Some(name) => Target::Name(name.to_owned()),
-                // An address the resolver never handed out.
-                None => return Verdict::Refuse,
-            },
-            address => Target::Addresses(None, vec![address]),
+        let target = match name {
+            Some(name) if name == YOUR_HOST => Target::Addresses(
+                Some(name.to_owned()),
+                vec![Ipv4Addr::LOCALHOST.into(), Ipv6Addr::LOCALHOST.into()],
+            ),
+            Some(name) => Target::Name(name.to_owned()),
+            None => Target::Addresses(None, vec![destination.ip()]),
         };
         let hosts: Vec<&str> = harness.iter().map(String::as_str).collect();
         let (name, step) = match target {
@@ -1423,6 +1426,20 @@ mod tests {
         );
     }
 
+    /// The lines `ap logs` shows for what came on `reports`, whose other end
+    /// is closed, under the `NETWORK` rules of `rules`. Each report must be a
+    /// decision, and none a blocked host.
+    #[cfg(target_os = "linux")]
+    fn logged(rules: &[&str], reports: OwnedFd) -> Vec<String> {
+        let (mut keeper, log) = super::super::decisions::tests::keeper(rules);
+        let reports = UnixDatagram::from(reports);
+        let mut message = [0; 512];
+        while let Ok(len @ 1..) = reports.recv(&mut message) {
+            assert!(keeper.take(&message[..len]), "{rules:?}");
+        }
+        super::super::decisions::tests::lines(log)
+    }
+
     // spec(ap logs): A connection to a name that gets no address is denied, and its rule says that your host's resolver gave none.
     // spec(ap logs): A TCP connection whose lookup takes longer than 15 seconds counts as one.
     // spec(Run): It leaves out a connection to a name that gets no address.
@@ -1467,15 +1484,8 @@ mod tests {
         proxy.answers(&mut stack, late).unwrap();
         drop((proxy, theirs));
 
-        let (mut keeper, log) = super::super::decisions::tests::keeper(&rules);
-        let reports = UnixDatagram::from(reports);
-        let mut message = [0; 512];
-        while let Ok(len @ 1..) = reports.recv(&mut message) {
-            // Each report is a decision, and none is a blocked host.
-            assert!(keeper.take(&message[..len]));
-        }
         let line = "deny   example.com:443  no address from your host's resolver";
-        assert_eq!(super::super::decisions::tests::lines(log), [line; 3]);
+        assert_eq!(logged(&rules, reports), [line; 3]);
     }
 
     // spec(NETWORK): A connection to an address in the pool that no name has is refused.
@@ -1511,6 +1521,58 @@ mod tests {
                 assert_eq!(refuses(tcp), refused, "{rules:?} {address}");
                 assert_eq!(refuses(udp), refused, "{rules:?} {address}");
             }
+        }
+    }
+
+    // spec(ap logs): Where the rules would allow a connection to an address in the resolver's pool that no name has, the rule is the resolver's pool (see [`NETWORK`](#network)).
+    // spec(Run): It leaves out a connection to an address in the resolver's pool that no name has.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_pool_address_that_no_name_has_is_logged_and_is_no_blocked_host() {
+        let pool = "the resolver's pool, where no name has this address";
+        let denied = [&["+"][..], &super::super::tests::PRIVATE_BLOCKS_DENIED].concat();
+        for (rules, rule) in [
+            (&["+"][..], pool),
+            (&["-", "+example.com"], "the default"),
+            // The proxy of a run that can reach nothing.
+            (&["-"], "the default"),
+            (&denied, "NETWORK -198.18.0.0/15"),
+        ] {
+            let (network, harness) = read_rules(rules);
+            let resolver = super::super::resolver_for(&network, &harness, None).unwrap();
+            // A host rule moves no pool, so this is an address of the pool,
+            // which this resolver gave no name.
+            let (open, _) = read_rules(&[rules, &["+example.com"]].concat());
+            let mut naming = super::super::resolver_for(&open, &harness, None).unwrap();
+            let address = super::super::tests::example_com(&mut naming);
+            assert!(resolver.owns(address), "{rules:?} {address}");
+
+            let (reports, theirs) = super::super::link().unwrap();
+            let reporter = Reporter::new(theirs.as_raw_fd(), network.clone(), harness.clone());
+            let (_ap_run, lookups) = super::super::link().unwrap();
+            let proxy = match super::super::reaches_nothing(&network, &harness) {
+                true => Proxy::refusing(),
+                false => Proxy::new(network, harness, UnixDatagram::from(lookups)),
+            };
+            let mut proxy = proxy.reporting(Rc::new(reporter));
+            let source = SocketAddr::from((guest::net::IPV4, 49152));
+            let destination = SocketAddr::from((address, 443));
+            let tcp = Flow::Tcp {
+                source,
+                destination,
+            };
+            let udp = Flow::Udp {
+                source,
+                destination,
+            };
+            for flow in [tcp, udp] {
+                let verdict = proxy.decide(&flow, &resolver, Instant::now());
+                assert!(matches!(verdict, Verdict::Refuse), "{rules:?}");
+            }
+            drop((proxy, theirs));
+
+            let line = format!("deny   {destination}  {rule}");
+            assert_eq!(logged(rules, reports), [line.clone(), line], "{rules:?}");
         }
     }
 

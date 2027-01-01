@@ -41,8 +41,10 @@ mod mac {
     use objc2_foundation::{NSRect, NSSize};
     use window::{Pixels, Window};
 
+    type Check = fn(&str);
+
     /// Each check, and its name, which is its window's title.
-    pub const CHECKS: [(&str, fn(&str)); 4] = [
+    pub const CHECKS: [(&str, Check); 4] = [
         ("the picture is the screen, at its size and scaled", picture),
         ("a change draws its own part again", change),
         ("you close the window", you_close),
@@ -83,7 +85,7 @@ mod mac {
     /// Red, green, and blue, from the top byte down, which are B, G, and R in
     /// memory.
     fn color(x: u32, y: u32) -> u32 {
-        ((x * 7 + y * 13) % 256) << 16 | (y % 256) << 8 | x % 256
+        (((x * 7 + y * 13) % 256) << 16) | ((y % 256) << 8) | (x % 256)
     }
 
     /// The program fails if a window never closes, and never hangs.
@@ -152,8 +154,8 @@ mod mac {
             let bytes = unsafe {
                 std::slice::from_raw_parts(bitmap.bitmapData(), (width * height * 4) as usize)
             };
-            let colors = (bytes.chunks_exact(4))
-                .map(|rgba| u32::from_be_bytes([0, rgba[0], rgba[1], rgba[2]]))
+            let colors = (bytes.as_chunks().0.iter())
+                .map(|&[red, green, blue, _]| u32::from_be_bytes([0, red, green, blue]))
                 .collect();
             Self { width, colors }
         }

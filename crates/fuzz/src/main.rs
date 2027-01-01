@@ -6471,12 +6471,12 @@ impl Drove {
     }
 
     /// Checks that the host gets only a session's update, a permission
-    /// request, and the answer to one of its prompts, once, and that
-    /// Claude Code gets only a line of JSON each time: the request for its
+    /// request, and the answer to one of its prompts, once, and that Claude
+    /// Code gets only a line of JSON each time: the request for its
     /// commands, once, one of the host's prompts, when it has answered the
-    /// one before, a withdrawal and interrupts after a cancel, one interrupt
-    /// for a cancel with no prompt open, if a turn runs, and an answer to a
-    /// request it made, once. A prompt that Claude Code got
+    /// one before, a withdrawal and interrupts after a cancel, one
+    /// interrupt for a cancel with no prompt open, if a turn runs, and an
+    /// answer to a request it made, once. A prompt that Claude Code got
     /// ends at the line that ends it, and at no other, and one that waits
     /// ends at a cancel. Its input ends once, after the host's has, and
     /// once no prompt waits.

@@ -2321,7 +2321,7 @@ fn a_resumed_opencode_session_takes_the_model_and_the_mode_of_a_rebuild() {
 }
 
 // spec(PERSIST under OpenCode): Under OpenCode, `ap run --resume` also finds a session from when the same host directory had another path in the guest, such as before you renamed it and ran `ap build --replace`, and moves that session to the new path.
-// spec(PERSIST under OpenCode): It passes over an earlier path at which another host directory has appeared too, because OpenCode's database doesn't say which of the two a session ran in.
+// spec(PERSIST under OpenCode): It passes over an earlier path at which a run started in another host directory too, because OpenCode's database doesn't say which of the two a session ran in.
 // spec(ap trace): A resumed run's transcript holds only the turns that the run added (see [PERSIST](#persist)).
 #[test]
 fn opencode_resumes_a_session_from_before_its_directory_was_renamed() {

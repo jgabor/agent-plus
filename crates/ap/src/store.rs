@@ -512,6 +512,7 @@ mod tests {
     use std::os::fd::AsRawFd;
     use std::os::unix::fs::PermissionsExt;
 
+    // spec(PERSIST under OpenCode): It passes over an earlier path at which a run started in another host directory too, because OpenCode's database doesn't say which of the two a session ran in.
     #[test]
     fn a_path_that_another_directory_had_too_is_no_one_s_alone() {
         let root = std::env::temp_dir().join(format!("ap-store-alone-{}", std::process::id()));

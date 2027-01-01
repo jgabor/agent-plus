@@ -2697,7 +2697,7 @@ mod tests {
 
     #[test]
     fn a_replay_needs_no_sign_in_and_no_provider_of_the_run() {
-        let replay = |harness, key| super::replay(harness, false, false, None, |_| key);
+        let replay = |harness, key| super::replay(harness, None, false, None, |_| key);
         let name = opencode::DISABLE_FREE_MODELS.as_bytes().to_vec();
         let opencode = replay(Harness::OpenCode, false).unwrap();
         assert!(opencode.env.contains(&(name, None)), "{opencode:?}");
@@ -2717,7 +2717,7 @@ mod tests {
     // spec(MCP under Antigravity): When `ap` replays an Antigravity run into its [transcript](#ap-trace), it starts none of the agent's MCP servers.
     #[test]
     fn a_replay_of_antigravity_reads_its_sessions_and_not_its_configuration() {
-        let replay = super::replay(Harness::Antigravity, false, false, None, |_| false).unwrap();
+        let replay = super::replay(Harness::Antigravity, None, false, None, |_| false).unwrap();
         let option = |name: &str| {
             let value = (replay.argv.iter())
                 .find_map(|argument| std::str::from_utf8(argument).unwrap().strip_prefix(name));

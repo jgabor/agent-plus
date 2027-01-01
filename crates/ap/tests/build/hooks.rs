@@ -562,6 +562,7 @@ fn a_codex_plugin_s_hook_finds_its_plugin_in_single_quotes_under_claude_code() {
 // spec(PLUGIN across harnesses): A matcher with `mcp__.*` is written to match whole names, such as `^(Bash|mcp__.*)$`.
 // spec(PLUGIN across harnesses): A matcher that is empty, `*`, or `.*` stays as written, and one with a part that is nothing but `.*`, such as `run_command|.*`, becomes `*`.
 // spec(PLUGIN across harnesses): `ap` splits such a matcher into parts as it does a regular expression for Antigravity (see [PLUGIN under Antigravity](#plugin-under-antigravity)), but each part has to match a whole name.
+// spec(PLUGIN across harnesses): A part that matches every `mcp_<server>_<tool>`, such as `mcp_.*`, becomes `mcp__.*`, because Antigravity offers the model some MCP servers' tools under names of that form.
 // spec(PLUGIN across harnesses): Each tool that a part matches and `ap` knows no name for in the harness is left out with a build warning that names it, such as `list_dir`, because Claude Code and Codex list folders with commands, or `view_file` for Codex, which reads files with commands too.
 // spec(PLUGIN across harnesses): Such a hook on `Glob` or `Grep`, which Claude Code has only in an agent or subagent without `Bash`, or on `webrun`, which Codex has only with some models, runs only there, and gets a build warning that says so.
 // spec(PLUGIN across harnesses): A part that matches no tool that `ap` knows in Antigravity, such as `Bash`, is left out with a build warning that names it too, and so is a group whose matcher has nothing else.
@@ -574,7 +575,7 @@ fn an_antigravity_plugin_s_tool_hooks_name_claude_code_s_and_codex_s_tools() {
     // one only at times.
     type Case<'a> = (&'a str, [(Option<&'a str>, &'a [(&'a str, &'a str)]); 2]);
     const OWN: &str = "Antigravity";
-    let cases: [Case; 36] = [
+    let cases: [Case; 42] = [
         ("run_command", [(Some("Bash"), &[]), (Some("Bash"), &[])]),
         (
             "view_file",
@@ -636,6 +637,13 @@ fn an_antigravity_plugin_s_tool_hooks_name_claude_code_s_and_codex_s_tools() {
             "call_mcp_tool",
             [(Some("^(mcp__.*)$"), &[]), (Some("^(mcp__.*)$"), &[])],
         ),
+        // The other name that Antigravity gives an MCP server's tool.
+        ("mcp_.*", [(Some("^(mcp__.*)$"), &[]); 2]),
+        ("call_mcp_tool|mcp_.*", [(Some("^(mcp__.*)$"), &[]); 2]),
+        ("run_command|mcp.*", [(Some("^(Bash|mcp__.*)$"), &[]); 2]),
+        ("mcp_", [(None, &[(OWN, "mcp_")]); 2]),
+        ("mcp__.*", [(None, &[(OWN, "mcp__.*")]); 2]),
+        ("mcp_github_.*", [(None, &[(OWN, "mcp_github_.*")]); 2]),
         (
             "find_by_name",
             [

@@ -4627,13 +4627,15 @@ Each component of a `PLUGIN` goes where this table says:
   becomes `*`.
 - `ap` splits such a matcher into parts as it does a regular expression for
   Antigravity (see [PLUGIN under Antigravity](#plugin-under-antigravity)), but
-  each part has to match a whole name. Each tool that a part matches and `ap`
-  knows no name for in the harness is left out with a build warning that names
-  it, such as `list_dir`, because Claude Code and Codex list folders with
-  commands, or `view_file` for Codex, which reads files with commands too. A
-  part that matches no tool that `ap` knows in Antigravity, such as `Bash`, is
-  left out with a build warning that names it too, and so is a group whose
-  matcher has nothing else.
+  each part has to match a whole name. A part that matches every
+  `mcp_<server>_<tool>`, such as `mcp_.*`, becomes `mcp__.*`, because
+  Antigravity offers the model some MCP servers' tools under names of that form.
+  Each tool that a part matches and `ap` knows no name for in the harness is
+  left out with a build warning that names it, such as `list_dir`, because
+  Claude Code and Codex list folders with commands, or `view_file` for Codex,
+  which reads files with commands too. A part that matches no tool that `ap`
+  knows in Antigravity, such as `Bash`, is left out with a build warning that
+  names it too, and so is a group whose matcher has nothing else.
 - Such a hook on `Glob` or `Grep`, which Claude Code has only in an agent or
   subagent without `Bash`, or on `webrun`, which Codex has only with some
   models, runs only there, and gets a build warning that says so.

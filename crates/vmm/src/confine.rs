@@ -17,10 +17,16 @@
 //! [`share_times_filter`]. The network process, which runs the guest's
 //! network, has one in [`confine_network`], or in
 //! [`confine_network_connecting`] once it may connect out.
+//!
+//! macOS has no seccomp. There, [`confine`] puts the process in macOS's
+//! sandbox, which refuses what it doesn't allow with an error, and the other
+//! processes have no profile yet.
 
-use std::ffi::c_long;
+#[cfg(target_os = "macos")]
+use std::ffi::c_char;
+use std::ffi::c_int;
 #[cfg(target_os = "linux")]
-use std::ffi::{c_int, c_ulong};
+use std::ffi::{c_long, c_ulong};
 use std::io;
 use std::os::fd::RawFd;
 
@@ -170,7 +176,15 @@ unsafe extern "C" {
     fn getrlimit(resource: c_int, rlim: *mut Rlimit) -> c_int;
     #[cfg(target_os = "linux")]
     fn setrlimit(resource: c_int, rlim: *const Rlimit) -> c_int;
+    #[cfg(target_os = "linux")]
     fn syscall(number: c_long, ...) -> c_long;
+    /// Puts this process in a sandbox with the profile that the text of
+    /// `profile` describes, when `flags` is 0. Apple marks it deprecated, and
+    /// has no other call for a program that isn't an app.
+    #[cfg(target_os = "macos")]
+    fn sandbox_init(profile: *const c_char, flags: u64, error: *mut *mut c_char) -> c_int;
+    #[cfg(target_os = "macos")]
+    fn sandbox_free_error(error: *mut c_char);
 }
 
 const fn op(code: u16, if_true: u8, if_false: u8, value: u32) -> Instruction {
@@ -215,6 +229,13 @@ enum Rule {
 /// guest runs, on glibc and musl. `pid` and `tid` are this process's and the
 /// vCPU thread's, the only targets the watchdog signals. `readable` are the
 /// descriptors that may be read.
+#[cfg_attr(
+    not(any(target_os = "linux", test)),
+    expect(
+        dead_code,
+        reason = "macOS has no filter, and only tests use this there"
+    )
+)]
 fn rules(pid: u32, tid: u32, readable: &[RawFd]) -> Vec<Rule> {
     use Rule::{Allow, AllowIf, AllowIfSet, Refuse};
     let mut rules = vec![
@@ -593,6 +614,7 @@ fn supported() -> io::Result<()> {
 /// from the thread that will run the vCPU, once the VM is set up, because the
 /// watchdog may signal only that thread, and no file can be opened after.
 /// Only the descriptors in `readable` may be read.
+#[cfg(target_os = "linux")]
 pub fn confine(readable: &[RawFd]) -> io::Result<()> {
     // Before the call below, whose number is x86_64's.
     supported()?;
@@ -600,6 +622,36 @@ pub fn confine(readable: &[RawFd]) -> io::Result<()> {
     // SAFETY: gettid takes no arguments and can't fail.
     let tid = unsafe { syscall(GETTID as c_long) } as u32;
     install(&rules(pid, tid, readable))
+}
+
+/// What a process that runs a guest may do in macOS's sandbox: nothing that
+/// the sandbox has a name for. That leaves it its threads, its memory, the
+/// descriptors that it holds, and its VM, which Hypervisor.framework reaches
+/// with calls that the sandbox checks only as the VM starts.
+#[cfg(target_os = "macos")]
+const PROFILE: &std::ffi::CStr = c"(version 1)(deny default)";
+
+/// Confines every thread of this process, for the rest of its life. Call it
+/// once the VM is set up, because no file can be opened after. macOS's sandbox
+/// doesn't check a read of a descriptor that is already open, so this can't
+/// hold the process to `_readable`, as Linux does.
+#[cfg(target_os = "macos")]
+pub fn confine(_readable: &[RawFd]) -> io::Result<()> {
+    let mut error = std::ptr::null_mut();
+    // SAFETY: the profile is a C string, and the call sets `error` to null or
+    // to a C string, which is freed once, after its last use.
+    unsafe {
+        if sandbox_init(PROFILE.as_ptr(), 0, &raw mut error) == 0 {
+            return Ok(());
+        }
+        if error.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        let said = std::ffi::CStr::from_ptr(error).to_string_lossy();
+        let said = io::Error::other(format!("macOS's sandbox refused the profile: {said}"));
+        sandbox_free_error(error);
+        Err(said)
+    }
 }
 
 /// Confines the share server, which has one thread, for the rest of its
@@ -797,7 +849,6 @@ pub fn started_as(program: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::ffi::c_int;
 
     const PID: u32 = 4000;
     const TID: u32 = 4001;
@@ -1504,11 +1555,14 @@ mod tests {
     /// Set in the process that
     /// [`a_confined_network_process_waits_on_after_a_stop`] starts, which
     /// confines itself.
+    #[cfg(target_os = "linux")]
     const WAITING_VARIABLE: &str = "VMM_CONFINED_WAIT";
 
+    #[cfg(target_os = "linux")]
     const POLLIN: i16 = 1;
 
     /// `struct pollfd`.
+    #[cfg(target_os = "linux")]
     #[repr(C)]
     struct PollFd {
         fd: c_int,
@@ -1520,10 +1574,12 @@ mod tests {
     /// starts. It waits on its link, standard input, as the network process
     /// does, once it has said on standard output that it is confined. It
     /// exits 0 if the link woke it, and 2 otherwise.
+    #[cfg(target_os = "linux")]
     #[used]
-    #[cfg_attr(target_os = "linux", unsafe(link_section = ".init_array"))]
+    #[unsafe(link_section = ".init_array")]
     static WAITING_PROCESS: extern "C" fn() = waiting_process;
 
+    #[cfg(target_os = "linux")]
     extern "C" fn waiting_process() {
         if std::env::var_os(WAITING_VARIABLE).is_none() {
             return;

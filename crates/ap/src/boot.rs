@@ -1225,8 +1225,7 @@ fn boot_machine(
         let waker = Arc::clone(&waker);
         thread::spawn(move || receiver.run(|| waker.wake()));
     }
-    // macOS confines a process in its own way, which the VMM doesn't use yet.
-    if guest.confine && cfg!(target_os = "linux") {
+    if guest.confine {
         let input = guest.input.into_iter().flat_map(|input| input.sources);
         let share_servers = machine.relays.iter().map(ShareRelay::descriptor);
         let link = machine.net.as_ref().map(|(device, _)| device.descriptor());

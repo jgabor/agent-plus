@@ -42,6 +42,37 @@ pub fn ap() -> PathBuf {
     build_in("ap", "ap")
 }
 
+/// Finds or builds the `ap` that a user starts on this host. On Linux it is
+/// [`ap`]. On a Mac it is a program for macOS with [`ap`] inside, signed so
+/// that it may start a VM.
+pub fn host_ap() -> PathBuf {
+    let guest = ap();
+    if cfg!(target_os = "linux") {
+        return guest;
+    }
+    once("ap", "the host's ap", || {
+        let target_directory = target::directory().join("t1-host");
+        let built = Command::new(env::var_os("CARGO").unwrap_or_else(|| "cargo".into()))
+            .current_dir(target::workspace())
+            .args(["build", "--quiet", "--package", "ap", "--bin", "ap"])
+            .arg("--target-dir")
+            .arg(&target_directory)
+            .env("AP_GUEST", guest)
+            .status()
+            .expect("cargo should run");
+        assert!(built.success(), "cargo couldn't build ap for this host");
+        let program = target_directory.join("debug/ap");
+        // This signs the program, and then starts it.
+        let signed = Command::new(target::workspace().join("harness/sign-macos.sh"))
+            .arg(&program)
+            .arg("--version")
+            .output()
+            .expect("the program that signs should run");
+        assert!(signed.status.success(), "{signed:?}");
+        program
+    })
+}
+
 /// Finds or builds the fake harness, which stands in for a coding agent in the
 /// guest.
 pub fn fake_harness() -> PathBuf {

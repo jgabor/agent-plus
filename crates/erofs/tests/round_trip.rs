@@ -650,6 +650,29 @@ fn the_checksum_seed_is_the_magic_and_a_zero_checksum() {
     assert_eq!(crc32c(!0, &head), 0x5045_B54A);
 }
 
+#[test]
+fn a_path_is_made_below_a_directory_and_never_below_a_file() {
+    let node = |data: &[u8]| Node::File(file(0o644, data.to_vec()));
+    let mut root = Dir::empty();
+    assert!(root.put("/a//b/one", node(b"old")).unwrap().is_none());
+    let old = root.put("a/b/one/", node(b"new")).unwrap();
+    assert!(matches!(old, Some(Node::File(File { size: 3, .. }))));
+    root.make("/a/c//d/").unwrap();
+    root.make("").unwrap().mode = 0o700;
+    for path in ["a/b/one", "a/b/one/two"] {
+        let error = root.make(path).err().unwrap();
+        assert_eq!(error.kind(), io::ErrorKind::AlreadyExists, "{path}");
+    }
+    assert!(root.put("a/b/one/two", node(b"two")).is_err());
+
+    let mut image = Vec::new();
+    erofs::write(root, &mut image).unwrap();
+    let b = dir(0o755, [("one", text(0o644, "new"))]);
+    let c = dir(0o755, [("d", dir(0o755, []))]);
+    let a = dir(0o755, [("b", b), ("c", c)]);
+    assert_eq!(Reader::read(&image), dir(0o700, [("a", a)]));
+}
+
 fn root_with(name: &[u8], node: Node) -> Dir {
     Dir {
         mode: 0o755,
@@ -2048,4 +2071,41 @@ fn difference(a: &Tree, b: &Tree) -> Option<String> {
         let below = difference(a, b)?;
         Some(format!("/{}{below}", String::from_utf8_lossy(name)))
     })
+}
+
+#[test]
+fn an_image_written_without_a_file_has_a_gap_where_its_blocks_go() {
+    let big = vec![7; 2 * 4096 + 1];
+    let tree = Tree::Dir(
+        0o755,
+        BTreeMap::from([
+            (b"a".to_vec(), Tree::File(0o644, b"before".to_vec())),
+            (b"b".to_vec(), Tree::File(0o755, big.clone())),
+            (b"c".to_vec(), Tree::File(0o644, b"after".to_vec())),
+            (b"empty".to_vec(), Tree::File(0o644, Vec::new())),
+        ]),
+    );
+    let whole = image(&tree);
+    let without = |path: &[u8]| {
+        let Node::Dir(root) = to_node(&tree) else {
+            panic!("the root is a directory");
+        };
+        let mut out = Vec::new();
+        let gap = erofs::write_without(root, path, &mut out).unwrap();
+        (out, gap)
+    };
+
+    let (mut out, gap) = without(b"b");
+    let gap = gap.unwrap();
+    assert_eq!(gap.end - gap.start, 3 * 4096);
+    assert_eq!(out.len() as u64 + 3 * 4096, whole.len() as u64);
+    let mut blocks = big;
+    blocks.resize(3 * 4096, 0);
+    let start = gap.start as usize;
+    out.splice(start..start, blocks);
+    assert!(out == whole, "the image with its gap filled isn't the same");
+
+    for path in [&b"empty"[..], b"absent"] {
+        assert_eq!(without(path), (whole.clone(), None));
+    }
 }

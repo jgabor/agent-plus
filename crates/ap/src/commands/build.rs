@@ -3661,26 +3661,23 @@ fn configuration(
     made: &[String],
     plugins: &[extensions::plugin::Plugin],
 ) -> io::Result<Vec<u8>> {
-    let mut root = erofs::Dir {
-        mode: 0o755,
-        entries: BTreeMap::new(),
-    };
+    let mut root = erofs::Dir::empty();
     for (path, content) in ap::adapter::files(settings.agent.harness, system, settings.mode) {
-        insert(&mut root, path, text_file(content));
+        root.put(path, text_file(content))?;
     }
     for dir in ap::adapter::config_dirs(settings.agent.harness) {
-        dir_at(&mut root, dir);
+        root.make(dir)?;
     }
     for (path, content) in
         ap::adapter::extension_files(settings.agent.harness, (settings.os, calls), mcp, plugins)
     {
-        insert(&mut root, path, text_file(content));
+        root.put(path, text_file(content))?;
     }
     for dir in made {
-        dir_at(&mut root, dir);
+        root.make(dir)?;
     }
     if let Some(prompt) = prompt {
-        insert(&mut root, PROMPT, text_file(prompt.to_vec()));
+        root.put(PROMPT, text_file(prompt.to_vec()))?;
     }
     let mut image = Vec::new();
     erofs::write_owned(root, &ap::add::owner, &mut image).map_err(|error| match error {
@@ -3697,40 +3694,6 @@ fn text_file(data: Vec<u8>) -> erofs::Node {
         size: data.len() as u64,
         content: Box::new(Cursor::new(data)),
     })
-}
-
-/// Puts `node` at the absolute `path` in `root`, with the directories above
-/// it.
-fn insert(root: &mut erofs::Dir, path: &str, node: erofs::Node) {
-    let path = path.trim_end_matches('/');
-    let (above, last) = path.rsplit_once('/').unwrap_or(("", path));
-    if !last.is_empty() {
-        dir_at(root, above)
-            .entries
-            .insert(last.as_bytes().to_vec(), node);
-    }
-}
-
-/// The directory at the absolute `path` in `root`, which it makes, with the
-/// directories above it, where they are missing.
-fn dir_at<'a>(root: &'a mut erofs::Dir, path: &str) -> &'a mut erofs::Dir {
-    let mut dir = root;
-    for name in path.split('/').filter(|name| !name.is_empty()) {
-        let node = dir
-            .entries
-            .entry(name.as_bytes().to_vec())
-            .or_insert_with(|| {
-                erofs::Node::Dir(erofs::Dir {
-                    mode: 0o755,
-                    entries: BTreeMap::new(),
-                })
-            });
-        let erofs::Node::Dir(next) = node else {
-            unreachable!("no file is put where a directory goes");
-        };
-        dir = next;
-    }
-    dir
 }
 
 /// Where the harness layer puts the harness, which its adapter starts.
@@ -3773,10 +3736,7 @@ fn harness(
     let files = ap::adapter::install(locked);
     let main_path = cache.join(files[0].sha256);
     let shown = main_path.display();
-    let mut root = erofs::Dir {
-        mode: 0o755,
-        entries: BTreeMap::new(),
-    };
+    let mut root = erofs::Dir::empty();
     let mut streamed = Vec::new();
     for item in files {
         let path = cache.join(item.sha256);
@@ -3797,7 +3757,7 @@ fn harness(
                 unpacked_targz(&item.what, &path, item.sha256, member)?
             }
         };
-        insert(&mut root, &item.path, executable(size, content));
+        root.put(&item.path, executable(size, content))?;
     }
     stream(layers, level, |out| {
         erofs::write(root, out).map_err(|error| {

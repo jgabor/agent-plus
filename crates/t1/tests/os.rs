@@ -161,7 +161,7 @@ fn run(layers: Vec<Layer>, argv: &[&str]) -> String {
     let init = fs::read(guest_binary::ap()).unwrap();
     let guest = Guest {
         kernel: (&kernel).into(),
-        init: (&init).into(),
+        init: Box::new(init),
         files: &[],
         layers,
         request: Some(ToGuest::Run {

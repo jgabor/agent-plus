@@ -4,12 +4,16 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, VecDeque};
 use std::ffi::OsStr;
 use std::fmt;
+#[cfg(target_os = "linux")]
+use std::fs::File;
 use std::fs::{self, OpenOptions};
 #[cfg(target_os = "macos")]
 use std::io::Read;
 use std::io::{self, Write};
 use std::mem;
 use std::os::fd::{OwnedFd, RawFd};
+#[cfg(target_os = "linux")]
+use std::os::unix::fs::FileExt;
 use std::path::Path;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
@@ -31,7 +35,7 @@ use vmm::block::{Block, Disk};
 use vmm::deadline::Deadline;
 use vmm::fs::{Fs, Relay as ShareRelay};
 use vmm::gpu::{Gpu, HEIGHT, Settle, Settling, Shared, WIDTH};
-use vmm::initramfs::{self, Entry};
+use vmm::initramfs::Entry;
 use vmm::input::{
     ABS_X, ABS_Y, BTN_LEFT, BTN_MIDDLE, BTN_RIGHT, EV_ABS, EV_KEY, EV_REL, Event as InputEvent,
     Full, Input as InputDevice, Kind, Layout, MAX_QUEUED, REL_HWHEEL, REL_WHEEL,
@@ -48,6 +52,10 @@ use crate::output;
 use crate::store::Store;
 #[cfg(target_os = "macos")]
 use crate::targz::GzipReader;
+
+mod disk;
+
+use disk::InitDisk;
 
 /// The guest's `ap`, as a gzip file or a raw static arm64 ELF, because a Linux
 /// guest can't run a Mac's. `cargo xtask run` builds and packs it first, and
@@ -90,12 +98,16 @@ const USES_VIRTIO_MEM: bool = cfg!(target_arch = "aarch64");
 /// How many virtio devices a desktop adds: display, keyboard, pointer, and on
 /// arm64 a virtio-mem device.
 const DESKTOP_DEVICES: usize = if USES_VIRTIO_MEM { 4 } else { 3 };
-/// What `ap` tells the kernel of every machine. `initramfs_async=0` has the
-/// kernel unpack the initramfs, and free it, before it probes the devices.
-/// When the two overlap, what the probes allocate reuses the freed initramfs
-/// in some runs, and touches fresh pages in others, which the host then holds
-/// too. So one idle run held 1.8 MiB more than another of the same build.
-const ARGUMENTS: &str = "initramfs_async=0";
+/// The disk that holds the init, in a slot of its own before the others. Its
+/// line is a PC's second serial port's, which no machine has. Line 4 is the
+/// console's.
+const INIT_DEVICE: loader::Device = loader::Device {
+    address: DEVICE_ADDRESS - DEVICE_SIZE,
+    line: 3,
+};
+/// What `ap` tells the kernel of every machine: to start [`INIT_PATH`] from
+/// its first disk, which is [`INIT_DEVICE`], because it finds them in order.
+const ARGUMENTS: &str = "root=/dev/vda rootfstype=erofs init=/init";
 const GUEST_CID: u64 = 3;
 #[cfg(target_os = "linux")]
 const RELEASE_FILE: &str = "/proc/sys/kernel/osrelease";
@@ -170,8 +182,8 @@ pub struct Guest<'a> {
     /// An uncompressed `vmlinux`. One the machine owns is freed once it is
     /// in guest memory.
     pub kernel: Cow<'a, [u8]>,
-    /// A static program, which runs as `/init`, freed as the kernel is.
-    pub init: Cow<'a, [u8]>,
+    /// A static program, which runs as `/init`. The guest reads it as it runs.
+    pub init: Box<dyn Disk>,
     /// More files for the guest's root filesystem.
     pub files: &'a [Entry<'a>],
     /// An agent's layers, bottom first. With any, the guest's root is these
@@ -646,8 +658,9 @@ pub fn is_init(pid: u32, program: Option<&OsStr>) -> bool {
     pid == 1 && program == Some(OsStr::new(INIT_PATH))
 }
 
-/// Whether this file is an ELF program the kernel can start with nothing else
-/// in the guest. A dynamic program names its loader in a `PT_INTERP` header.
+/// Whether the file that starts with these bytes is an ELF program the kernel
+/// can start with nothing else in the guest. A dynamic program names its
+/// loader in a `PT_INTERP` header.
 pub fn is_static(file: &[u8]) -> bool {
     interpreter_free(file).unwrap_or(false)
 }
@@ -674,20 +687,24 @@ fn interpreter_free(file: &[u8]) -> Option<bool> {
 
 /// The program that runs as the guest's init, which is this one.
 #[cfg(target_os = "linux")]
-fn guest_init() -> Result<Vec<u8>, Error> {
+fn guest_init() -> Result<Box<dyn Disk>, Error> {
     // First, because what the rest says to do doesn't help on such a host.
     vmm::supported().map_err(|error| failed("can't start the VM", error))?;
-    let init = fs::read("/proc/self/exe").map_err(|error| failed("can't read ap itself", error))?;
-    if !is_static(&init) {
+    let unreadable = |error| failed("can't read ap itself", error);
+    let init = File::open("/proc/self/exe").map_err(unreadable)?;
+    // A linker puts the program headers right after the file's own.
+    let mut headers = [0; 4096];
+    init.read_exact_at(&mut headers, 0).map_err(unreadable)?;
+    if !is_static(&headers) {
         return Err(Error::DynamicallyLinked);
     }
-    Ok(init)
+    Ok(Box::new(init))
 }
 
 /// The program that runs as the guest's init, which this one has inside.
 #[cfg(target_os = "macos")]
-fn guest_init() -> Result<Vec<u8>, Error> {
-    unpack_guest(GUEST)
+fn guest_init() -> Result<Box<dyn Disk>, Error> {
+    Ok(Box::new(unpack_guest(GUEST)?))
 }
 
 /// Unpacks `guest`, which is [`GUEST`] as a gzip-compressed or raw static
@@ -879,7 +896,7 @@ fn relayed(
     let deadline = Deadline::after(timeout);
     let guest = Guest {
         kernel: kernel.into(),
-        init: init.into(),
+        init,
         files: &files,
         layers: devices.layers,
         request,
@@ -1134,14 +1151,9 @@ fn boot_machine(
     let run_frame = guest.request.as_ref().map(request_frame).transpose()?;
     let wants_status = run_frame.is_some();
     let turns = turns(guest.request.as_ref());
-    let mut entries = vec![Entry::File {
-        path: "init",
-        mode: 0o755,
-        contents: &guest.init,
-    }];
-    entries.extend_from_slice(guest.files);
-    let archive = initramfs::build(&entries)
-        .map_err(|error| Error::Failed(format!("can't build the initramfs: {error:?}")))?;
+    let init = InitDisk::new(guest.init, guest.files)
+        .and_then(|disk| Block::sparsely_read(disk, b"init"))
+        .map_err(|error| failed("can't make the init's disk", error))?;
 
     let vm_failed = |error: io::Error| failed("can't start the VM", error);
     let memory = GuestMemory::growable(MEMORY, mapped_memory(screen.is_some()));
@@ -1150,12 +1162,8 @@ fn boot_machine(
     let bad_kernel = |error: loader::Error| Error::Failed(format!("bad kernel: {error:?}"));
     let entry =
         loader::load(vm.memory(), &guest.kernel, &arguments, &devices).map_err(bad_kernel)?;
-    loader::load_initramfs(vm.memory(), &entry, &archive).map_err(bad_kernel)?;
-    // The guest has its own copies now, and a run lasts long.
-    drop(entries);
-    drop(archive);
+    // The guest has its own copy now, and a run lasts long.
     drop(guest.kernel);
-    drop(guest.init);
     let mut vcpu = vm.create_vcpu().map_err(vm_failed)?;
     vm.expose_cpu_features(&vcpu).map_err(vm_failed)?;
     loader::enter(&vcpu, &entry).map_err(vm_failed)?;
@@ -1177,6 +1185,7 @@ fn boot_machine(
         .collect::<io::Result<_>>()
         .map_err(|error| failed("can't reach the share server", error))?;
     let parts = Parts {
+        init,
         disks,
         shares: serving,
         net,
@@ -1221,14 +1230,13 @@ fn boot_machine(
         let input = guest.input.into_iter().flat_map(|input| input.sources);
         let share_servers = machine.relays.iter().map(ShareRelay::descriptor);
         let link = machine.net.as_ref().map(|(device, _)| device.descriptor());
-        let layers = machine
-            .disks
-            .iter()
+        let disks = (machine.disks.iter())
+            .chain([&machine.init])
             .filter_map(|(disk, _)| disk.descriptor());
         let readable: Vec<RawFd> = input
             .chain(share_servers)
             .chain(link)
-            .chain(layers)
+            .chain(disks)
             .collect();
         confine(&readable).map_err(|error| failed("can't confine ap", error))?;
     }
@@ -1294,12 +1302,11 @@ fn kernel_arguments(
         }
         names.push(name);
     }
-    let devices = (0..=(layers.len() + shares + others) as u32)
-        .map(|slot| loader::Device {
-            address: DEVICE_ADDRESS + u64::from(slot) * DEVICE_SIZE,
-            line: LINE + slot,
-        })
-        .collect();
+    let slots = (0..=(layers.len() + shares + others) as u32).map(|slot| loader::Device {
+        address: DEVICE_ADDRESS + u64::from(slot) * DEVICE_SIZE,
+        line: LINE + slot,
+    });
+    let devices = [INIT_DEVICE].into_iter().chain(slots).collect();
     if !names.is_empty() {
         arguments.push(' ');
         arguments.push_str(&root::parameter(&names));
@@ -1329,11 +1336,13 @@ fn failed(context: &str, error: io::Error) -> Error {
     Error::Failed(format!("{context}: {error}"))
 }
 
-/// The vsock device, the layers' disks, the shares' devices, the network
-/// device, the desktop's devices, and the host's end of the channel. It all
-/// runs on the vCPU thread, during the guest's exits.
+/// The vsock device, the init's disk, the layers' disks, the shares' devices,
+/// the network device, the desktop's devices, and the host's end of the
+/// channel. It all runs on the vCPU thread, during the guest's exits.
 struct Machine<'vm, F, I> {
     vsock: Vsock,
+    /// The disk that holds the init, and its interrupt.
+    init: (Block, I),
     /// Each layer's disk, bottom first, and its interrupt.
     disks: Vec<(Block, I)>,
     /// Each share's device, in share order, its interrupt, and the index in
@@ -1514,6 +1523,8 @@ enum ExecReport {
 /// The devices a machine gets beside its vsock device, before each has an
 /// interrupt line.
 struct Parts {
+    /// The disk that holds the init.
+    init: Block,
     disks: Vec<Block>,
     /// For each share, the index in `relays` of the server that serves it.
     shares: Vec<usize>,
@@ -1589,6 +1600,7 @@ impl<'vm, F: FnMut(FromGuest), I: Line> Machine<'vm, F, I> {
         }
         Machine {
             vsock: Vsock::new(GUEST_CID, &ports),
+            init: (parts.init, line(INIT_DEVICE.line)),
             disks,
             shares,
             net,
@@ -2403,6 +2415,13 @@ fn printable(release: &[u8]) -> Option<String> {
 
 impl<F: FnMut(FromGuest), I: Line> Bus for Machine<'_, F, I> {
     fn mmio_write(&mut self, address: u64, data: &[u8]) {
+        if let Some(offset) = init_offset(address) {
+            let (disk, interrupt) = &mut self.init;
+            if disk.write(self.memory, offset, data) {
+                interrupt.pulse();
+            }
+            return;
+        }
         let Some((slot, offset)) = device_offset(address) else {
             return;
         };
@@ -2499,6 +2518,9 @@ impl<F: FnMut(FromGuest), I: Line> Bus for Machine<'_, F, I> {
     }
 
     fn mmio_read(&mut self, address: u64, data: &mut [u8]) {
+        if let Some(offset) = init_offset(address) {
+            return self.init.0.read(offset, data);
+        }
         match device_offset(address) {
             Some((0, offset)) => self.vsock.read(offset, data),
             Some((slot, offset)) if slot <= self.disks.len() => {
@@ -2546,6 +2568,11 @@ impl<F, I> Machine<'_, F, I> {
     fn mem_slot(&self) -> usize {
         self.display_slot() + usize::from(self.display.is_some()) + self.inputs.len()
     }
+}
+
+/// Where in the init's disk's registers an address falls, if it does.
+fn init_offset(address: u64) -> Option<u64> {
+    (address.checked_sub(INIT_DEVICE.address)).filter(|offset| *offset < DEVICE_SIZE)
 }
 
 /// Which device slot an address falls in, and where in it.
@@ -2636,23 +2663,24 @@ mod tests {
         }
     }
 
-    /// The devices at the first `count` slots, each with its address and
-    /// line written out.
+    /// The init's disk, and then the devices at the first `count` slots, each
+    /// with its address and line written out.
     fn slots(count: usize) -> Vec<loader::Device> {
         [
+            (0xcfff_f000, 3),
             (0xd000_0000, 5),
             (0xd000_1000, 6),
             (0xd000_2000, 7),
             (0xd000_3000, 8),
             (0xd000_4000, 9),
-        ][..count]
+        ][..=count]
             .iter()
             .map(|&(address, line)| loader::Device { address, line })
             .collect()
     }
 
     #[test]
-    fn a_machine_without_layers_has_only_the_vsock_device() {
+    fn a_machine_without_layers_has_only_its_init_s_disk_and_the_vsock_device() {
         assert_eq!(
             kernel_arguments(&[], 0, false, false, false).unwrap(),
             (ARGUMENTS.to_owned(), slots(1))
@@ -2660,15 +2688,16 @@ mod tests {
     }
 
     #[test]
-    fn the_kernel_unpacks_the_initramfs_before_it_probes_devices() {
+    fn the_kernel_starts_the_init_from_its_first_disk() {
         for desktop in [false, true] {
-            let (arguments, _) = kernel_arguments(&[], 0, true, desktop, false).unwrap();
-            assert!(
-                arguments
-                    .split(' ')
-                    .any(|parameter| parameter == "initramfs_async=0"),
-                "{arguments}"
-            );
+            let layers = [layer("a1")];
+            let (arguments, devices) = kernel_arguments(&layers, 0, true, desktop, false).unwrap();
+            let words: Vec<&str> = arguments.split(' ').collect();
+            let init = format!("init={INIT_PATH}");
+            for word in ["root=/dev/vda", "rootfstype=erofs", &init] {
+                assert!(words.contains(&word), "{arguments}");
+            }
+            assert_eq!(devices[0], INIT_DEVICE);
         }
     }
 
@@ -2693,7 +2722,7 @@ mod tests {
         };
         let (arguments, devices) = kernel_arguments(&most, 0, false, false, false).unwrap();
         assert_eq!(arguments, format!("{ARGUMENTS} ap.layers={}", stack(18)));
-        assert_eq!((devices.len(), devices.last()), (19, Some(&last)));
+        assert_eq!((devices.len(), devices.last()), (20, Some(&last)));
         let too_many: Vec<Layer> = (0..=MAX_DEVICES).map(|_| layer("ab")).collect();
         let error = kernel_arguments(&too_many, 0, false, false, false)
             .unwrap_err()
@@ -2713,7 +2742,7 @@ mod tests {
         );
         let (arguments, devices) = kernel_arguments(&most[1..], 0, true, false, false).unwrap();
         assert_eq!(arguments, format!("{ARGUMENTS} ap.layers={}", stack(17)));
-        assert_eq!((devices.len(), devices.last()), (19, Some(&last)));
+        assert_eq!((devices.len(), devices.last()), (20, Some(&last)));
         // So do the desktop's devices, after the network device: three on
         // x86_64, plus virtio-mem on arm64.
         let desktop_most = if cfg!(target_arch = "aarch64") {
@@ -2738,7 +2767,7 @@ mod tests {
                 stack(desktop_most)
             )
         );
-        assert_eq!((devices.len(), devices.last()), (19, Some(&last)));
+        assert_eq!((devices.len(), devices.last()), (20, Some(&last)));
     }
 
     #[test]
@@ -2788,6 +2817,10 @@ mod tests {
             None
         );
         assert_eq!(device_offset(DEVICE_ADDRESS - 1), None);
+        assert_eq!(init_offset(DEVICE_ADDRESS), None);
+        assert_eq!(init_offset(DEVICE_ADDRESS - 1), Some(0xfff));
+        assert_eq!(init_offset(INIT_DEVICE.address), Some(0));
+        assert_eq!(init_offset(INIT_DEVICE.address - 1), None);
     }
 
     #[test]
@@ -2814,7 +2847,7 @@ mod tests {
     fn too_many_layers_fail_before_a_vm_starts() {
         let guest = || Guest {
             kernel: Cow::Borrowed(&[]),
-            init: Cow::Borrowed(&[]),
+            init: Box::new(b"init".to_vec()),
             files: &[],
             layers: (0..=MAX_DEVICES).map(|_| layer("ab")).collect(),
             request: None,
@@ -3152,6 +3185,7 @@ mod tests {
 
     fn no_parts() -> Parts {
         Parts {
+            init: Block::new(b"init".to_vec(), b"init").unwrap(),
             disks: Vec::new(),
             shares: Vec::new(),
             net: None,
@@ -4286,6 +4320,7 @@ mod tests {
         let (other_server, _other_peer) = UnixStream::pair().unwrap();
         let (link, _peer) = UnixDatagram::pair().unwrap();
         let parts = Parts {
+            init: Block::new(b"init".to_vec(), b"init").unwrap(),
             disks: vec![
                 Block::new(vec![0; 512], b"a").unwrap(),
                 Block::new(vec![0; 1024], b"b").unwrap(),
@@ -4306,6 +4341,7 @@ mod tests {
         };
         let mut driver = Driver::new(&memory, parts, None, None);
         let machine = &driver.machine;
+        assert_eq!(machine.init.1.0, 3);
         assert_eq!(machine.interrupt.0, LINE);
         fn lines<D>(devices: &[(D, TestLine)]) -> Vec<u32> {
             devices.iter().map(|(_, line)| line.0).collect()
@@ -4318,6 +4354,12 @@ mod tests {
         assert_eq!(machine.display.as_ref().map(|(_, line)| line.0), Some(12));
         assert_eq!(lines(&machine.inputs), [13, 14]);
         assert_eq!(machine.mem.as_ref().map(|(_, line)| line.0), Some(15));
+
+        // The init's disk has one sector.
+        let mut sectors = [0; 4];
+        let config = INIT_DEVICE.address + 0x100;
+        driver.machine.mmio_read(config, &mut sectors);
+        assert_eq!(u32::from_le_bytes(sectors), 1);
 
         // Each slot reads and writes its own device.
         let ids: Vec<u32> = (0..12).map(|slot| driver.get_in(slot, DEVICE_ID)).collect();

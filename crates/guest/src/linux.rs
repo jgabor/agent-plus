@@ -79,11 +79,12 @@ const COMMAND_LINE: &str = "/proc/cmdline";
 /// Where the kernel lists the guest's memory, a block at a time, and takes a
 /// new block's address.
 const MEMORY_BLOCKS: &str = "/sys/devices/system/memory";
-/// Where the init stacks the layers, in the initramfs. Once the stack is the
-/// root, nothing in the guest can reach these.
-const LAYERS: &str = "/layers";
-const UPPER: &str = "/upper";
-const STACK: &str = "/stack";
+/// Where the init mounts the tmpfs of the writable layer, on its first root,
+/// and in it, where it stacks the layers. Once the stack is the root, nothing
+/// in the guest can reach these.
+pub const UPPER: &str = "/upper";
+const LAYERS: &str = "/upper/layers";
+const STACK: &str = "/upper/stack";
 /// The options of the tmpfs that holds the writable layer, `/tmp`, and
 /// `/dev/shm`.
 const WRITABLE: &str = "mode=0755,size=256m";
@@ -297,7 +298,7 @@ pub struct Linux;
 
 impl System for Linux {
     fn mount(&mut self, wanted: &Mount) -> io::Result<()> {
-        // The initramfs holds only the init, so mount points may not exist.
+        // An initramfs may hold only the init, so mount points may not exist.
         match fs::create_dir(path(wanted.target)) {
             Err(error) if error.kind() != io::ErrorKind::AlreadyExists => return Err(error),
             _ => {}
@@ -331,15 +332,17 @@ impl System for Linux {
     fn stack_layers(&mut self) -> io::Result<()> {
         let command_line = fs::read_to_string(COMMAND_LINE)?;
         let order = root::order(&command_line);
-        if order.is_empty() {
-            return Ok(());
-        }
         let devices = root::devices(&order, &disks()?).map_err(|name| {
             io::Error::new(
                 io::ErrorKind::NotFound,
                 format!("no disk serves layer {name}"),
             )
         })?;
+        // The writable layer ends with the machine, so it lives in memory.
+        // `/tmp` and `/dev/shm` live beside it, so they share one limit, and
+        // what the agent writes can take only half the machine's memory.
+        fs::create_dir_all(UPPER)?;
+        mount_with("tmpfs", UPPER, "tmpfs", 0, WRITABLE)?;
         let mut lower = Vec::new();
         for (index, device) in devices.iter().enumerate() {
             let target = format!("{LAYERS}/{index}");
@@ -347,11 +350,10 @@ impl System for Linux {
             mount_with(&format!("/dev/{device}"), &target, "erofs", MS_RDONLY, "")?;
             lower.push(target);
         }
-        // The writable layer ends with the machine, so it lives in memory.
-        // `/tmp` and `/dev/shm` live beside it, so they share one limit, and
-        // what the agent writes can take only half the machine's memory.
-        fs::create_dir_all(UPPER)?;
-        mount_with("tmpfs", UPPER, "tmpfs", 0, WRITABLE)?;
+        // A bare machine keeps its first root, which it can't write to.
+        if lower.is_empty() {
+            lower.push("/".to_owned());
+        }
         let (upper, work) = (format!("{UPPER}/upper"), format!("{UPPER}/work"));
         fs::create_dir(&upper)?;
         fs::create_dir(&work)?;
@@ -365,9 +367,9 @@ impl System for Linux {
         fs::create_dir_all(STACK)?;
         let options = root::overlay_options(&lower, &upper, &work);
         mount_with("overlay", STACK, "overlay", 0, &options)?;
-        // Unmount the initramfs tmpfs mounts before moving `/dev`, which
+        // Unmount the first root's tmpfs mounts before moving `/dev`, which
         // would carry `/dev/shm` along with it. `/dev/pts` stays mounted under
-        // `/dev` and moves into `/stack/dev/pts` with it.
+        // `/dev` and moves into the stack's `/dev/pts` with it.
         for mount in MOUNTS.iter().rev() {
             if shared_tmpfs_dir(path(mount.target)).is_some() {
                 // SAFETY: the path is a `&'static CStr`.
@@ -403,8 +405,8 @@ impl System for Linux {
                 )?;
             }
         }
-        // The initramfs is the kernel's first root, which can't be pivoted
-        // away from, so the stack is moved over it instead.
+        // A kernel whose first root is an initramfs can't pivot away from
+        // it, so the stack is moved over the first root instead.
         env::set_current_dir(STACK)?;
         mount_with(".", "/", "", MS_MOVE, "")?;
         unix_fs::chroot(".")?;

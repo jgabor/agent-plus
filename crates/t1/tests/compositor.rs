@@ -1,7 +1,7 @@
 //! The compositor on a real guest's display, keyboard, and pointer. No tier
 //! has a desktop yet, so the machine gets its devices from
 //! `boot::boot_desktop`, and the compositor, as `t1::desktop` gives it, and
-//! a test client come in the initramfs.
+//! a test client come on the init's disk.
 
 #![cfg(target_os = "linux")]
 
@@ -41,7 +41,7 @@ fn run(args: &[&str], mut heard: impl FnMut(&str, &Input)) -> (String, Vec<u8>) 
     let argv = ["window"].iter().chain(args);
     let guest = Guest {
         kernel: (&image).into(),
-        init: (&init).into(),
+        init: Box::new(init),
         files: &files,
         layers: Vec::new(),
         request: Some(ToGuest::Run {

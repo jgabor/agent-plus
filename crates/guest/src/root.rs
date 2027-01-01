@@ -35,7 +35,7 @@ pub fn parameter(names: &[&str]) -> String {
 }
 
 /// The disk names the command line lists, bottom first. None when it lists
-/// none, and the guest's root stays the initramfs.
+/// none, and the guest stacks nothing on its first root but a writable layer.
 pub fn order(command_line: &str) -> Vec<&str> {
     last_value(command_line, PARAMETER)
         .map(|list| list.split(',').filter(|name| !name.is_empty()).collect())

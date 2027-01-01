@@ -140,7 +140,7 @@ impl Boots for Scratch {
         };
         let guest = Guest {
             kernel: (&kernel).into(),
-            init: (&init).into(),
+            init: Box::new(init),
             files: &[],
             layers,
             request: Some(ToGuest::Start(start)),

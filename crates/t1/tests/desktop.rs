@@ -69,7 +69,7 @@ fn a_screen_the_guest_draws_and_flushes_is_the_vmm_s_copy() {
     ];
     let guest = Guest {
         kernel: (&image).into(),
-        init: (&init).into(),
+        init: Box::new(init),
         files: &files,
         layers: Vec::new(),
         request: Some(ToGuest::Run {
@@ -137,7 +137,7 @@ fn the_guest_reads_what_the_host_sends_its_keyboard_and_pointer() {
     let input = Input::new([-1, -1]);
     let guest = Guest {
         kernel: (&image).into(),
-        init: (&init).into(),
+        init: Box::new(init),
         files: &files,
         layers: Vec::new(),
         request: Some(ToGuest::Run {
@@ -295,7 +295,7 @@ fn the_host_carries_out_each_pixel_level_tool_on_the_guest_s_devices() {
     let input = Input::new([-1, -1]);
     let guest = Guest {
         kernel: (&image).into(),
-        init: (&init).into(),
+        init: Box::new(init),
         files: &files,
         layers: Vec::new(),
         request: Some(ToGuest::Run {
@@ -449,7 +449,7 @@ fn a_motion_hint_from_the_guest_reaches_the_host_shared_mailbox() {
     ];
     let guest = Guest {
         kernel: (&image).into(),
-        init: (&init).into(),
+        init: Box::new(init),
         files: &files,
         layers: Vec::new(),
         request: Some(ToGuest::Run {

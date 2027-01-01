@@ -17,8 +17,15 @@ const DEVICE_ID: u32 = 2;
 const QUEUE_SIZE: u16 = 256;
 const REQUESTS: usize = 0;
 const READ_ONLY: u64 = 1 << 5;
+/// The configuration has the best size of a request.
+const TOPOLOGY: u64 = 1 << 10;
+/// Where it has it, after the disk's size and fields that this device offers
+/// none of.
+const BEST_SIZE_AT: usize = 28;
 
 const SECTOR: u64 = 512;
+/// The sectors of a page.
+const PAGE_SECTORS: u32 = 8;
 const HEADER: usize = 16;
 const ID_LEN: usize = 20;
 /// What fills the bytes a request leaves unanswered.
@@ -104,19 +111,37 @@ impl Block {
     /// A device that serves `disk`, which is padded with zeros to a whole
     /// sector. `id` is what the guest reads as the serial, cut to 20 bytes.
     pub fn new(disk: impl Disk + 'static, id: &[u8]) -> io::Result<Self> {
+        Self::with_best_size(disk, id, None)
+    }
+
+    /// A device like [`new`](Self::new)'s, for a disk that the guest reads a
+    /// little of. Linux reads 8 MiB around what a program touches of a disk
+    /// that doesn't say which requests serve it best, and 128 KiB of this one.
+    pub fn sparsely_read(disk: impl Disk + 'static, id: &[u8]) -> io::Result<Self> {
+        Self::with_best_size(disk, id, Some(PAGE_SECTORS))
+    }
+
+    /// A device that says how many sectors a request does best to read, if
+    /// `best_size` does.
+    fn with_best_size(
+        disk: impl Disk + 'static,
+        id: &[u8],
+        best_size: Option<u32>,
+    ) -> io::Result<Self> {
         let size = disk.size()?;
         let sectors = size.div_ceil(SECTOR);
+        let mut features = READ_ONLY;
+        let mut config = sectors.to_le_bytes().to_vec();
+        if let Some(best_size) = best_size {
+            features |= TOPOLOGY;
+            config.resize(BEST_SIZE_AT, 0);
+            config.extend(best_size.to_le_bytes());
+        }
         let mut padded = [0; ID_LEN];
         let len = id.len().min(ID_LEN);
         padded[..len].copy_from_slice(&id[..len]);
         Ok(Self {
-            transport: Transport::new(
-                DEVICE_ID,
-                READ_ONLY,
-                sectors.to_le_bytes().to_vec(),
-                1,
-                QUEUE_SIZE,
-            ),
+            transport: Transport::new(DEVICE_ID, features, config, 1, QUEUE_SIZE),
             disk: Box::new(disk),
             size,
             sectors,
@@ -274,9 +299,13 @@ mod tests {
         }
 
         fn with(disk: impl Disk + 'static, id: &[u8]) -> Self {
+            Self::of(Block::new(disk, id).unwrap())
+        }
+
+        fn of(device: Block) -> Self {
             let mut driver = Self {
                 memory: GuestMemory::new(1 << 20).unwrap(),
-                device: Block::new(disk, id).unwrap(),
+                device,
                 published: 0,
             };
             driver.set(QUEUE_NUM, u32::from(SIZE));
@@ -354,6 +383,14 @@ mod tests {
         assert_eq!(driver.get(DEVICE_FEATURES), 1 << 5);
         assert_eq!(driver.get(CONFIG), 3);
         assert_eq!(driver.get(CONFIG + 4), 0);
+    }
+
+    #[test]
+    fn a_sparsely_read_disk_s_best_request_is_a_page() {
+        let driver = Driver::of(Block::sparsely_read(disk(), b"").unwrap());
+        assert_eq!(driver.get(DEVICE_FEATURES), 1 << 5 | 1 << 10);
+        let config: Vec<u32> = (0..8).map(|at| driver.get(CONFIG + 4 * at)).collect();
+        assert_eq!(config, [3, 0, 0, 0, 0, 0, 0, 8]);
     }
 
     #[test]

@@ -99,7 +99,7 @@ fn attach(store: &Path, images: &[Vec<u8>]) -> Vec<Layer> {
 fn boot_with(init: &[u8], kernel: &[u8], layers: Vec<Layer>) -> BTreeMap<String, String> {
     let guest = Guest {
         kernel: kernel.into(),
-        init: init.into(),
+        init: Box::new(init.to_vec()),
         files: &[],
         layers,
         request: Some(ToGuest::Run {
@@ -187,11 +187,12 @@ fn the_guest_runs_from_its_layers_under_a_tmpfs_upper_layer() {
 }
 
 /// Each layer between the bottom and the top replaces the greeting, so only
-/// a root with every layer in its place greets from the top.
+/// a root with every layer in its place greets from the top. A machine can
+/// have no more layers than these.
 #[test]
-fn ten_layers_stack_in_order() {
-    const LAYERS: usize = 10;
-    let store = target::tmp().join(format!("root-ten-{}", process::id()));
+fn eighteen_layers_stack_in_order() {
+    const LAYERS: usize = 18;
+    let store = target::tmp().join(format!("root-eighteen-{}", process::id()));
     let _ = fs::remove_dir_all(&store);
     let probe = fs::read(guest_binary::build("root-probe")).unwrap();
     let [bottom, top] = layers(probe);
@@ -215,7 +216,7 @@ fn ten_layers_stack_in_order() {
     assert_eq!(seen["kept"], "kept from the bottom layer", "{seen:?}");
     let mut lower = String::from("lowerdir=");
     for index in (0..LAYERS).rev() {
-        let _ = write!(lower, "/layers/{index}:");
+        let _ = write!(lower, "/upper/layers/{index}:");
     }
     lower.pop();
     assert!(seen["root"].contains(&format!("{lower},")), "{seen:?}");

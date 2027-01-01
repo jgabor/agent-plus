@@ -218,7 +218,7 @@ fn boot_probe(machine: Machine) -> String {
     }];
     let guest = Guest {
         kernel: machine.kernel.into(),
-        init: machine.init.into(),
+        init: Box::new(machine.init.to_vec()),
         files: &files,
         layers: Vec::new(),
         request: Some(ToGuest::Run {

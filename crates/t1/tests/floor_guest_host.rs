@@ -2810,7 +2810,7 @@ fn vm_owner_process() {
     };
     let guest = Guest {
         kernel: (&kernel).into(),
-        init: (&init).into(),
+        init: Box::new(init),
         files: &files,
         layers: Vec::new(),
         request: guest_request,

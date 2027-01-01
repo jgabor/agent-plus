@@ -1705,13 +1705,14 @@ particular `stale.reason == "sign_in_expired"` on isolated T3 Antigravity
 profiles, because Antigravity refreshes its own token on the next turn. On
 exit 1, triage directs the owner to check profile configuration (and sign-in)
 without quoting raw `to11y` output. Until the owner fixes a check that exits 1
-or 2, nothing skips that target while it is blocked. For a flagged `stale`
-result, the dispatcher, planner, and workers can still skip that target while
-its last known block holds, by the same rule as [Dispatch](#dispatch)
+or 2, no `to11y` result skips that target while it is blocked. For a flagged
+`stale` result, the dispatcher, planner, and workers can still skip that target
+while its last known block holds, by the same rule as [Dispatch](#dispatch)
 (`local_activity_since: false`, and `"blocked": true` with a future
-`depleted_until` for the target's scope in `last_known.scopes`). They don't
-skip it for new blocks, after local activity, or once that window passes. The
-comment names no raw `to11y` output, usage figure, plan, or reset time.
+`depleted_until` for the target's scope in `last_known.scopes`). That result
+doesn't skip it for new blocks, after local activity, or once that window
+passes. The comment names no raw `to11y` output, usage figure, plan, or reset
+time.
 
 ### Worker
 
@@ -1976,19 +1977,18 @@ reviewer, a worker checks that target's harness, profile, and scope with
 false`, `"blocked": true`, and a future `depleted_until` in
 `last_known.scopes`), and skips it while it is confirmed blocked. Antigravity
 `to11y` profile names (`t3-4ffd12`, `t3-ac0a3d` on Linux) are host-specific and
-validated per host: an unknown profile exits 1 and falls through without
-skipping the target. On macOS, Antigravity profiles share one Keychain account,
-so separate `--profile` names there do not represent independent quotas (a
-confirmed block on one profile applies to the other too). On any
-other stale result or non-blocking error it skips the reviewer only when T3
-Code's latest failed thread for that provider and model hit a usage limit that
-hasn't reset yet. It goes on to the next reviewer only if delegation fails, the
-finished review returns an error, or T3 Code never starts the review, as happens
-at a limit, which a check scheduled once for 5 minutes later finds. The PR names
-a skipped reviewer, one that never started, and one it couldn't check because
-nothing confirmed a block, and nothing else about a limit, so no usage figure,
-plan, reset time, profile list, or raw error reaches GitHub. When nothing
-confirmed a block, it never says the reviewer was blocked.
+validated per host: an unknown profile exits 1, which confirms no block. On
+macOS, Antigravity profiles share one Keychain account, so separate `--profile`
+names there do not represent independent quotas (a confirmed block on one
+profile applies to the other too). On any other stale result or non-blocking
+error it skips the reviewer only when T3 Code's latest failed thread for that
+provider and model hit a usage limit that hasn't reset yet. It goes on to the
+next reviewer only if delegation fails, the finished review returns an error, or
+T3 Code hasn't started the review when a check scheduled for 5 minutes later
+looks. The PR names a skipped reviewer, one that never started, and one it
+couldn't check because nothing confirmed a block, and nothing else about a
+limit, so no usage figure, plan, reset time, profile list, or raw error reaches
+GitHub. When nothing confirmed a block, it never says the reviewer was blocked.
 
 ### Merge sequence
 
@@ -2954,7 +2954,7 @@ start to fail on timing, lower the worker slots on Linux, first back to 5.
 |---|---|---|
 | Session lost or context compacted | Status comment and branch | The next agent resumes from them |
 | Host reboot | Expired lease | Dispatch starts a new worker |
-| Usage limit | `to11y`, or a harness error | Dispatch skips any confirmed-blocked worker target across its `to11y` profiles and stops only when all three are confirmed blocked. The planner and workers skip confirmed-blocked drafter and reviewer targets by the same [Dispatch](#dispatch) rule. A stale reading (exit 0 or 3) still counts as confirmed blocked when `local_activity_since` is `false` and the target's scope in `last_known.scopes` has `"blocked": true` and a future `depleted_until`. Any other stale result isn't treated as blocked. A worker that hits a limit updates its status and stops. Dispatch retries after the reset |
+| Usage limit | `to11y`, or a harness error | Dispatch skips any confirmed-blocked worker target across its `to11y` profiles and stops only when all three are confirmed blocked. The planner and workers skip confirmed-blocked drafter and reviewer targets by the same [Dispatch](#dispatch) rule. A stale reading (exit 0 or 3) still counts as confirmed blocked when `local_activity_since` is `false` and the target's scope in `last_known.scopes` has `"blocked": true` and a future `depleted_until`. Any other stale result isn't treated as blocked, but a [worker](#worker) then looks for the limit in T3 Code, and goes on from a review that never starts. A worker that hits a limit updates its status and stops. Dispatch retries after the reset |
 | GitHub rate limit | API error | Fall back to REST, and wait for the reset |
 | A handed-over PR isn't proven | Its `xtask/gate` status, and a gate of `main` | The [refresh](#refresh) gives the issue back when the change is at fault. Otherwise the PR keeps its place, and the next run proves it again |
 | The refresh stops | Its timer | The next run takes the PRs up in the same order, which is on GitHub |

@@ -96,9 +96,9 @@ search to load any T3 Code tool below that isn't already available.
    blocked and works, and say in the PR which one ran. On the Linux host,
    `antigravity_jg` uses `to11y` profile `t3-4ffd12`, and `antigravity` uses
    `t3-ac0a3d`. Profile names are host-specific and validated per host: if
-   `to11y` exits 1 because a profile isn't configured on this host, do not
-   treat the target as blocked; try the target directly as below, and never
-   copy profile lists or raw `to11y` errors into the PR. On macOS, Antigravity
+   `to11y` exits 1 because a profile isn't configured on this host, that alone
+   doesn't say that the target is blocked; go on as below, and never copy
+   profile lists or raw `to11y` errors into the PR. On macOS, Antigravity
    profiles share one Keychain account, so separate `--profile` names on a Mac
    read the same account rather than independent quotas (a confirmed block on
    one Antigravity profile applies to the other too).
@@ -191,8 +191,9 @@ search to load any T3 Code tool below that isn't already available.
    1. Call `t3_thread_list` with `statuses` set to `["failed"]`,
       `includeSubagents` set to `true`, and `limit` set to 20. One call serves
       every target.
-   2. Take the first thread in it whose `providerInstanceId` and `model` are
-      the target's, and call `t3_thread_read` on it with `limit` set to 1.
+   2. Of the threads in it whose `providerInstanceId` and `model` are the
+      target's, take the one with the latest `createdAt`, and call
+      `t3_thread_read` on it with `limit` set to 1.
    3. Skip the target as blocked when that thread's `lastErrorClass` is
       `usage_limit` and its `usageLimitResetAt` is in the future.
 
@@ -204,14 +205,15 @@ search to load any T3 Code tool below that isn't already available.
 
    1. Right after `delegate_task`, call `schedule_task` with
       `bindToCurrentThread` set to `true`, `schedule` set to `{"type": "once",
-      "runAt": "<the UTC time in 5 minutes>"}`, and a `prompt` that gives the
-      review's `taskId` and `childThreadId` and says to do the next step of this
-      list. A review that can start does so within a minute. Then follow `next`.
+      "runAt": "<the UTC time in 5 minutes, as 2026-11-09T14:00:00Z>"}`, and a
+      `prompt` that gives the review's `taskId` and `childThreadId` and says to
+      do the next step of this list. Then follow `next`.
    2. When that prompt wakes you, call `t3_thread_read` once on the
       `childThreadId`, with `limit` set to 1. If the run in `recentRuns` has no
       `startedAt`, call `task_cancel` on the `taskId` and go on to the next
-      target. If it has one, the review started, so end your turn and wait for
-      it, however long it takes.
+      target. If it has a `completedAt`, the review ended, so read its result
+      with `task_status` now. Otherwise it is running, so end your turn and wait
+      for it, however long it takes.
    3. If the review ends before that, call `delete_scheduled_task` on the
       check's `scheduledTaskId`.
 

@@ -95,8 +95,8 @@ component where OpenCode reads that kind of file.
   a component there that the harness wouldn't load or run as written, and
   keeps it.
 - With `AGENT claude`, a command or a subagent whose file is over 1 MiB gets a
-  build warning, because Claude Code never loads it. `ap` leaves such a
-  subagent out of a plugin that it translates.
+  build warning, because Claude Code never loads it. In a plugin that `ap`
+  translates, the translated file counts, and `ap` leaves the subagent out.
 - For Codex and Antigravity, a hook handler of a type the harness doesn't
   run, such as `http` or `prompt`, is left out with a warning that names it.
   A hook left with no handler is left out too.

@@ -1583,8 +1583,9 @@ fn never_loaded(most: usize, harness: Harness, what: &str) -> String {
 /// Each command's and subagent's file in `plugin` that is too long for
 /// `harness` to load, and why it isn't loaded, with `size` as
 /// [`skill_warnings`] takes it. A command is left with no tools, as a skill is
-/// there, and a subagent is taken out of `plugin`, so a plugin that `ap`
-/// translates is installed without it.
+/// there, and a subagent is taken out of `plugin`, so nothing checks its tools.
+/// A plugin in the harness's own format keeps the files of both, and one that
+/// `ap` translates is installed without the subagent.
 fn take_long_parts(
     plugin: &mut Plugin,
     harness: Harness,
@@ -1605,14 +1606,15 @@ fn take_long_parts(
             long.push((file.clone(), why));
         }
     }
-    let is_own = crate::adapter::plugin::own(harness, plugin.format);
-    let (kept, left_out): (Vec<_>, Vec<_>) = (plugin.agents.iter().cloned()).partition(|agent| {
+    let mut kept = Vec::new();
+    for agent in std::mem::take(&mut plugin.agents) {
         let size = size(&agent.file);
-        crate::adapter::plugin::agent_size(harness, plugin, agent, size) <= most
-    });
-    long.extend(left_out.into_iter().map(|agent| {
+        if crate::adapter::plugin::agent_size(harness, plugin, &agent, size) <= most {
+            kept.push(agent);
+            continue;
+        }
         let what = what("subagent", &agent.name);
-        let why = match is_own {
+        let why = match crate::adapter::plugin::own(harness, plugin.format) {
             true => never_loaded(most, harness, &what),
             false => format!(
                 "`ap` leaves out the {what}, because its file for {} would be over {most} bytes, \
@@ -1620,8 +1622,8 @@ fn take_long_parts(
                 crate::adapter::name(harness)
             ),
         };
-        (agent.file, why)
-    }));
+        long.push((agent.file, why));
+    }
     plugin.agents = kept;
     long
 }

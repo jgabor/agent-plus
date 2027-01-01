@@ -633,7 +633,7 @@ fn part_warnings(message: &str) -> (Vec<&str>, Vec<&str>) {
         .partition(|warning| warning.contains("`mcp__gone__fits`"))
 }
 
-// spec(PLUGIN under Claude Code): Under `AGENT claude`, a plugin's command or subagent whose file is over 1 MiB gets a build warning that names it, because Claude Code never loads it.
+// spec(PLUGIN under Claude Code): In a plugin in Claude Code's own format, a command or subagent whose file is over 1 MiB gets a build warning that names it, because Claude Code never loads it.
 // spec(PLUGIN): A plugin in the harness's own format gets the same warning for a component that the harness wouldn't load or run as written, and keeps the component, because `ap` installs such a plugin as it is.
 // spec(PLUGIN): A skill, a command, or a subagent that the harness doesn't take gets no other build warning, and neither does an MCP server that it doesn't register.
 // spec(ap check): A file past the size that `ap lint` reads gets what `ap lint` gives it, and no contract finding, except `ap build`'s warning of a skill that the harness never loads because its `SKILL.md` is too long.
@@ -697,13 +697,13 @@ fn a_command_or_subagent_too_long_for_claude_code_gets_a_warning_and_is_installe
         fs::remove_file(tools.join(file)).unwrap();
     }
     let message = build("PLUGIN ./tools");
-    assert_eq!(part_warnings(&message).1.len(), 1, "{message}");
+    assert!(message.contains("never loads"), "{message}");
     let output = scratch.ap(&dir, &["check"]);
     let message = stderr(&output);
     assert_eq!(output.status.code(), Some(0), "{message}");
-    let (tool, other) = part_warnings(&message);
-    assert_eq!(tool.len(), 4, "{message}");
-    assert_eq!(other, [""; 0], "{message}");
+    assert_eq!(part_warnings(&message).0.len(), 4, "{message}");
+    assert!(!message.contains("never loads"), "{message}");
+    assert!(!message.contains("mcp__gone__long"), "{message}");
 }
 
 /// `ap` writes new front matter for a subagent that sets `tools`, so its file

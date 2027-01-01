@@ -1418,6 +1418,22 @@ impl Lines {
         }
         lines
     }
+
+    /// The message in `line`, which isn't too long for one, or `Err` with its
+    /// outline if it nests too deep to read. Any other line is `None` if it
+    /// isn't a JSON object, or names a member twice, as ACP's reader takes no
+    /// such message.
+    pub(crate) fn read(&self, line: &[u8]) -> Result<Option<Value>, Vec<u8>> {
+        if let Ok(message) = json::object(line, MAX_MESSAGE) {
+            return Ok(message.repeated().is_none().then_some(message));
+        }
+        let mut outline = Outline::new(self.outlined);
+        outline.read(line);
+        match outline.deepest > json::MAX_DEPTH {
+            true => Err(outline.end()),
+            false => Ok(None),
+        }
+    }
 }
 
 /// How long a name or a value in an outline may be, apart from an ID: as long
@@ -1444,9 +1460,9 @@ enum Outlined {
     Levels(&'static [&'static [&'static str]]),
 }
 
-/// A line longer than [`MAX_MESSAGE`], read as it comes: its JSON with only
-/// the members that a driver names. It doesn't check that the rest of the
-/// line is JSON.
+/// A line longer than [`MAX_MESSAGE`], read as it comes, or one that nests too
+/// deep to read: its JSON with only the members that a driver names. It
+/// doesn't check that the rest of the line is JSON.
 struct Outline {
     outlined: Outlined,
     kept: Vec<u8>,
@@ -1455,6 +1471,8 @@ struct Outline {
     open: Vec<bool>,
     /// How many objects and arrays the next byte is in from there on.
     left_out: usize,
+    /// The most objects and arrays that any byte so far was in.
+    deepest: usize,
     /// Whether the next byte is in a string, and whether a `\` escapes it.
     quoted: bool,
     escaped: bool,
@@ -1476,6 +1494,7 @@ impl Outline {
             kept: Vec::new(),
             open: Vec::new(),
             left_out: 0,
+            deepest: 0,
             quoted: false,
             escaped: false,
             member: None,
@@ -1497,12 +1516,16 @@ impl Outline {
                     self.quoted = true;
                     self.hold(byte);
                 }
-                b'{' | b'[' if self.left_out == 0 && self.wanted() && self.enters(byte) => {
-                    self.keep(&[byte]);
-                    self.open.push(byte == b'{');
-                    self.member = None;
+                b'{' | b'[' => {
+                    if self.left_out == 0 && self.wanted() && self.enters(byte) {
+                        self.keep(&[byte]);
+                        self.open.push(byte == b'{');
+                        self.member = None;
+                    } else {
+                        self.left_out += 1;
+                    }
+                    self.deepest = self.deepest.max(self.open.len() + self.left_out);
                 }
-                b'{' | b'[' => self.left_out += 1,
                 b'}' | b']' if self.left_out > 0 => self.left_out -= 1,
                 b'}' | b']' => {
                     self.end_value();

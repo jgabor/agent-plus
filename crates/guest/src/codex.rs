@@ -61,18 +61,19 @@
 //! its status alone, and one starts without its content and its input, such as
 //! a patch without its `diff`s. A question about such a call is declined,
 //! because the client couldn't see what it would allow, and so is a question
-//! that is that long itself.
+//! that is that long itself. The driver reads a line that nests too deep for
+//! the JSON reader, such as one with the input of an MCP server's tool, the
+//! same way.
 
 use crate::session::{
     Closing, Drive, Lines, Out, answer, answer_with_usage, ask, call_update, chosen,
     json_line as to_codex, object, options, outlined, prompt_text, reported, string, text, update,
 };
 use acp::{
-    AvailableCommand, Content, Error, Id, MAX_MESSAGE, Message, Notification, OptionKind,
-    PlanEntry, PlanStatus, Priority, Request, SessionUpdate, StopReason, ToolCall, ToolCallUpdate,
-    ToolContent, ToolKind, ToolStatus, TurnUsage, UsageUpdate, Value,
+    AvailableCommand, Content, Error, Id, Message, Notification, OptionKind, PlanEntry, PlanStatus,
+    Priority, Request, SessionUpdate, StopReason, ToolCall, ToolCallUpdate, ToolContent, ToolKind,
+    ToolStatus, TurnUsage, UsageUpdate, Value,
 };
-use extensions::json;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 /// How much of a running command's output an update holds: its last 4 KiB.
@@ -86,7 +87,7 @@ pub const SHOWN: usize = 4 << 10;
 const INITIALIZE: i64 = 0;
 const THREAD_START: i64 = 1;
 
-/// What the driver reads of a line that is too long for a message: which
+/// What the driver reads of a line that is too long or too deep: which
 /// request it is, or how a tool call ended, which tool it called, and which
 /// files a patch changes.
 const OUTLINED: [&str; 14] = [
@@ -179,7 +180,7 @@ struct Call {
     started: ToolCall,
     output: String,
     /// Whether the host got it without its content, because the line that
-    /// started it was too long.
+    /// started it was too long or too deep.
     bare: bool,
 }
 
@@ -377,12 +378,13 @@ impl Codex {
         request(self.sent, "turn/interrupt", params)
     }
 
-    /// What one line of Codex's sends: nothing for a line that names a member
-    /// twice, as ACP's reader takes no such message.
+    /// What one line of Codex's sends: nothing for a line that
+    /// [`Lines::read`] takes for no message.
     fn line(&mut self, line: &[u8]) -> Vec<Out> {
-        let message = json::object(line, MAX_MESSAGE);
-        let Some(message) = message.ok().filter(|message| message.repeated().is_none()) else {
-            return Vec::new();
+        let message = match self.lines.read(line) {
+            Ok(Some(message)) => message,
+            Ok(None) => return Vec::new(),
+            Err(outline) => return self.long_line(&outline),
         };
         let params = message.get("params").cloned().unwrap_or(Value::Null);
         // A line whose `method` isn't a string is neither a request nor an
@@ -405,7 +407,7 @@ impl Codex {
         }
     }
 
-    /// What a line of Codex's that is too long for a message sends, from its
+    /// What a line of Codex's that is too long or too deep sends, from its
     /// `outline`: a tool call's start, how one ended, or the answer to a
     /// request. If a list of skills is too long, the host keeps those it has.
     fn long_line(&mut self, outline: &[u8]) -> Vec<Out> {
@@ -424,7 +426,7 @@ impl Codex {
         }
     }
 
-    /// What a notification that is too long for a message sends.
+    /// What a notification that is too long or too deep sends.
     fn long_item(&mut self, message: &Value) -> Option<Out> {
         let params = message.get("params").filter(|params| self.runs(params))?;
         let item = params.get("item")?;
@@ -795,7 +797,7 @@ impl Codex {
     }
 
     /// What a request of Codex's sends. The host isn't asked one that is too
-    /// long, which has no `params` here.
+    /// long or too deep, which has no `params` here.
     fn asks(&mut self, request: &Value, method: &str, params: Option<&Value>) -> Vec<Out> {
         let response = match method {
             "item/commandExecution/requestApproval"

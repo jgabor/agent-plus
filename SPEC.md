@@ -1790,7 +1790,8 @@ it, and stay commands.
   4 MiB, `ap` sends one with only the call's ID and status in its place, if it
   has a status and no ID in it is longer than 4 KiB.
 - A harness's question that nests more than 64 arrays and objects deep once
-  its adapter has translated it is answered as no.
+  its adapter has translated it is answered as no. So is a question of Claude
+  Code's or Codex's that nests that deep as the harness writes it.
 - `_ap/agents` answers with `agents`, an array with an object for each agent
   in your store, sorted by name, whose fields are `name` and `harness`, the
   harness that its `AGENT` names.
@@ -4571,7 +4572,11 @@ What else a turn in `ap acp` reports differs by harness:
   one.
 - Where the line in which Claude Code or Codex ends a tool call is longer than
   4 MiB, `ap` sends only the call's status, so what the call already showed
-  stays.
+  stays. The same goes for such a line that nests more than 64 arrays and
+  objects deep.
+- Where the line in which Codex starts a tool call nests that deep, the call
+  has no content and no input. `ap` sends no `tool_call` for a call that
+  Claude Code starts in such a line, only how it ended.
 - When a client answers a harness's question with `reject_once`, the
   harness refuses that one tool call, and the turn goes on, except with
   Antigravity or OpenCode, whose turn ends there.
@@ -4914,7 +4919,8 @@ goes through a symlink.
 - Where the line in which Claude Code ends a turn is longer than 4 MiB, the
   context window keeps the size that it had, and an error leaves out each text
   that is longer than 4 KiB. If that leaves none, it holds Claude Code's name
-  for the error, such as `error_max_turns`.
+  for the error, such as `error_max_turns`. The same goes for such a line
+  that nests more than 64 arrays and objects deep.
 
 #### OS under Claude Code
 

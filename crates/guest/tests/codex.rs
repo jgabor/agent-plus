@@ -426,6 +426,44 @@ fn each_answer_to_a_question_reaches_codex() {
     assert_eq!(answers(&sent), [Ok(StopReason::EndTurn)]);
 }
 
+// spec(Messages): So is a question of Claude Code's or Codex's that nests that deep as the harness writes it.
+// spec(ap acp across harnesses): The same goes for such a line that nests more than 64 arrays and objects deep.
+// spec(ap acp across harnesses): Where the line in which Codex starts a tool call nests that deep, the call has no content and no input.
+#[test]
+fn a_question_of_codexs_that_nests_too_deep_is_declined_and_its_call_ends() {
+    let sent = golden("deep");
+    assert_eq!(
+        calls(&sent),
+        [
+            ("call_1".to_owned(), ToolStatus::Pending, Some(0)),
+            ("call_1".to_owned(), ToolStatus::Failed, None),
+        ]
+    );
+    let input = (updates(&sent).into_iter()).find_map(|update| match update {
+        SessionUpdate::ToolCall(call) => Some(call.raw_input),
+        _ => None,
+    });
+    assert_eq!(input, Some(None));
+    let asks = |message: &&Message| matches!(message, Message::Request { .. });
+    assert_eq!(sent.iter().find(asks), None);
+    let no: Vec<String> = (to_codex("deep").iter())
+        .filter(|sent| sent.get("method").is_none())
+        .map(|sent| extensions::json::line(sent).unwrap())
+        .collect();
+    assert_eq!(
+        no,
+        [
+            r#"{"id":0,"result":{"action":"decline","content":null,"_meta":null}}"#,
+            r#"{"id":1,"result":{"decision":"decline"}}"#,
+            r#"{"id":2,"result":{"decision":"decline"}}"#,
+            r#"{"id":3,"result":{"permissions":{},"scope":"turn"}}"#,
+            r#"{"id":4,"result":{"answers":{}}}"#,
+            r#"{"id":"five","error":{"code":-32601,"message":"ap doesn't answer item/tool/call"}}"#,
+        ]
+    );
+    assert_eq!(answers(&sent), [Ok(StopReason::EndTurn)]);
+}
+
 // spec(ap acp across harnesses): Where the line in which Claude Code or Codex ends a tool call is longer than 4 MiB, `ap` sends only the call's status, so what the call already showed stays.
 // spec(Messages): A longer question is answered as no, and a longer update is dropped.
 // spec(Messages): Where a harness's update about a tool call is too long once its adapter has translated it, `ap` sends one with no content and no input in its place, if that fits.

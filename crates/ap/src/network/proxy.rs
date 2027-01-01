@@ -1426,6 +1426,20 @@ mod tests {
         );
     }
 
+    /// The lines `ap logs` shows for what came on `reports`, whose other end
+    /// is closed, under the `NETWORK` rules of `rules`. Each report must be a
+    /// decision, and none a blocked host.
+    #[cfg(target_os = "linux")]
+    fn logged(rules: &[&str], reports: OwnedFd) -> Vec<String> {
+        let (mut keeper, log) = super::super::decisions::tests::keeper(rules);
+        let reports = UnixDatagram::from(reports);
+        let mut message = [0; 512];
+        while let Ok(len @ 1..) = reports.recv(&mut message) {
+            assert!(keeper.take(&message[..len]), "{rules:?}");
+        }
+        super::super::decisions::tests::lines(log)
+    }
+
     // spec(ap logs): A connection to a name that gets no address is denied, and its rule says that your host's resolver gave none.
     // spec(ap logs): A TCP connection whose lookup takes longer than 15 seconds counts as one.
     // spec(Run): It leaves out a connection to a name that gets no address.
@@ -1470,15 +1484,8 @@ mod tests {
         proxy.answers(&mut stack, late).unwrap();
         drop((proxy, theirs));
 
-        let (mut keeper, log) = super::super::decisions::tests::keeper(&rules);
-        let reports = UnixDatagram::from(reports);
-        let mut message = [0; 512];
-        while let Ok(len @ 1..) = reports.recv(&mut message) {
-            // Each report is a decision, and none is a blocked host.
-            assert!(keeper.take(&message[..len]));
-        }
         let line = "deny   example.com:443  no address from your host's resolver";
-        assert_eq!(super::super::decisions::tests::lines(log), [line; 3]);
+        assert_eq!(logged(&rules, reports), [line; 3]);
     }
 
     // spec(NETWORK): A connection to an address in the pool that no name has is refused.
@@ -1564,16 +1571,8 @@ mod tests {
             }
             drop((proxy, theirs));
 
-            let (mut keeper, log) = super::super::decisions::tests::keeper(rules);
-            let reports = UnixDatagram::from(reports);
-            let mut message = [0; 512];
-            while let Ok(len @ 1..) = reports.recv(&mut message) {
-                // Each report is a decision, and none is a blocked host.
-                assert!(keeper.take(&message[..len]), "{rules:?}");
-            }
             let line = format!("deny   {destination}  {rule}");
-            let lines = super::super::decisions::tests::lines(log);
-            assert_eq!(lines, [line.clone(), line], "{rules:?}");
+            assert_eq!(logged(rules, reports), [line.clone(), line], "{rules:?}");
         }
     }
 

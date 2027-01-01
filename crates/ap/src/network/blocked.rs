@@ -195,8 +195,8 @@ impl Reporter {
     /// no rule for the host could change: what came wasn't HTTP that the
     /// name's URL rules could decide, UDP or TCP that the request check
     /// refused, it was UDP to a host the proxy decrypts, which it can't, or
-    /// the name got no address, and its address is the one the guest
-    /// connected to.
+    /// the name got no address, or no name has the address, and its address
+    /// is the one the guest connected to.
     pub(super) fn refused(&self, rule: &Rule, connection: &net::Connection) {
         self.send_decision(false, rule, connection);
     }

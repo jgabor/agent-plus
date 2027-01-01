@@ -59,7 +59,8 @@
 //! line the driver reads only the members in [`OUTLINED`], so the call ends
 //! with its status alone. It answers a request that long as no, because Claude
 //! Code waits for an answer, and the line that ends the turn then repeats what
-//! was denied.
+//! was denied. It reads a line that nests too deep for the JSON reader, such as
+//! one with the input of an MCP server's tool, the same way.
 
 use crate::session::{
     Closing, Drive, Lines, Out, answer, answer_with_usage, ask, call_update, chosen,
@@ -75,7 +76,7 @@ use extensions::json;
 use std::collections::{BTreeMap, VecDeque};
 use std::mem;
 
-/// What the driver reads of a line that is too long for a message: how each
+/// What the driver reads of a line that is too long or too deep: how each
 /// tool call in it ended, which request it is, or how the turn ended and what
 /// it took.
 const OUTLINED: [&str; 20] = [
@@ -537,10 +538,13 @@ impl Claude {
     /// What one line of Claude Code's sends. A line that names a member
     /// twice sends nothing, as ACP's reader takes no such message.
     fn line(&mut self, line: &[u8]) -> Vec<Out> {
-        let message = json::object(line, MAX_MESSAGE);
-        let Some(message) = message.ok().filter(|message| message.repeated().is_none()) else {
-            return Vec::new();
+        let Ok(message) = json::object(line, MAX_MESSAGE) else {
+            let outline = self.lines.outline_deep(line);
+            return outline.map_or(Vec::new(), |outline| self.long_line(&outline));
         };
+        if message.repeated().is_some() {
+            return Vec::new();
+        }
         let blocks = || blocks(&message);
         match string(&message, "type") {
             Some("system") => self.system(&message),
@@ -576,11 +580,11 @@ impl Claude {
         }
     }
 
-    /// What a line of Claude Code's that is too long for a message sends, from
+    /// What a line of Claude Code's that is too long or too deep sends, from
     /// its `outline`: how each tool call in it ended, or the plan it made, the
     /// answer to a request, or the turn's end. The `result` of a turn holds the
     /// input of each call that was denied, so a no to a question that is too
-    /// long makes that line too long as well.
+    /// long or too deep makes that line so as well.
     fn long_line(&mut self, outline: &[u8]) -> Vec<Out> {
         let message = outlined(outline).unwrap_or(Value::Null);
         match string(&message, "type") {
@@ -595,7 +599,7 @@ impl Claude {
         }
     }
 
-    /// How each tool call ended in a message that is too long.
+    /// How each tool call ended in a message that is too long or too deep.
     fn long_results(&mut self, message: &Value) -> Vec<Out> {
         (blocks(message).iter())
             .filter_map(|block| self.blocks.tool_result(block, None))
@@ -697,7 +701,7 @@ impl Claude {
     }
 
     /// What a request of Claude Code's sends. The host isn't asked one that is
-    /// too `long`, of which `message` is only an outline.
+    /// too `long` or too deep, of which `message` is only an outline.
     fn asks(&mut self, message: &Value, long: bool) -> Vec<Out> {
         let (Some(request_id), Some(request)) = (message.get("request_id"), message.get("request"))
         else {

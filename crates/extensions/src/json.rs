@@ -22,7 +22,7 @@ pub enum Value {
 
 /// How deeply arrays and objects may nest. GitHub's releases nest three
 /// deep.
-const MAX_DEPTH: usize = 64;
+pub const MAX_DEPTH: usize = 64;
 
 impl Value {
     /// The value of the first member named `name`, if this is an object

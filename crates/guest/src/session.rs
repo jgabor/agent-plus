@@ -1418,6 +1418,14 @@ impl Lines {
         }
         lines
     }
+
+    /// The outline of `line`, which is short enough for a message, if it
+    /// nests too deep for [`json::object`] to read, or `None` if it doesn't.
+    pub(crate) fn outline_deep(&self, line: &[u8]) -> Option<Vec<u8>> {
+        let mut outline = Outline::new(self.outlined);
+        outline.read(line);
+        (outline.deepest > json::MAX_DEPTH).then(|| outline.end())
+    }
 }
 
 /// How long a name or a value in an outline may be, apart from an ID: as long
@@ -1444,8 +1452,8 @@ enum Outlined {
     Levels(&'static [&'static [&'static str]]),
 }
 
-/// A line longer than [`MAX_MESSAGE`], read as it comes: its JSON with only
-/// the members that a driver names. It doesn't check that the rest of the
+/// A line longer than [`MAX_MESSAGE`], read as it comes, or one that nests too
+/// deep to read: its JSON with only the members that a driver names. It doesn't check that the rest of the
 /// line is JSON.
 struct Outline {
     outlined: Outlined,
@@ -1455,6 +1463,8 @@ struct Outline {
     open: Vec<bool>,
     /// How many objects and arrays the next byte is in from there on.
     left_out: usize,
+    /// The most objects and arrays that any byte so far was in.
+    deepest: usize,
     /// Whether the next byte is in a string, and whether a `\` escapes it.
     quoted: bool,
     escaped: bool,
@@ -1476,6 +1486,7 @@ impl Outline {
             kept: Vec::new(),
             open: Vec::new(),
             left_out: 0,
+            deepest: 0,
             quoted: false,
             escaped: false,
             member: None,
@@ -1497,12 +1508,16 @@ impl Outline {
                     self.quoted = true;
                     self.hold(byte);
                 }
-                b'{' | b'[' if self.left_out == 0 && self.wanted() && self.enters(byte) => {
-                    self.keep(&[byte]);
-                    self.open.push(byte == b'{');
-                    self.member = None;
+                b'{' | b'[' => {
+                    if self.left_out == 0 && self.wanted() && self.enters(byte) {
+                        self.keep(&[byte]);
+                        self.open.push(byte == b'{');
+                        self.member = None;
+                    } else {
+                        self.left_out += 1;
+                    }
+                    self.deepest = self.deepest.max(self.open.len() + self.left_out);
                 }
-                b'{' | b'[' => self.left_out += 1,
                 b'}' | b']' if self.left_out > 0 => self.left_out -= 1,
                 b'}' | b']' => {
                     self.end_value();

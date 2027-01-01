@@ -4574,7 +4574,14 @@ fn opencode_resumes_the_first_session_that_its_own_list_shows() {
             Mode::Full,
             None,
         );
+        let after_lists = || {
+            let asked = fs::read_to_string(root.join("asked")).unwrap();
+            let (_, after) = asked.rsplit_once("--param\nlimit=1\n").unwrap();
+            after.to_owned()
+        };
+        // The guest finds and moves it before the run, to replay it.
         let (_, found, _) = run(opencode::find_latest(program, &looks_in), Some(&now), None);
+        let moved_first = after_lists();
         let (status, stdout, stderr) = run(argv, Some(&now), None);
         let Some((id, after)) = finds else {
             let says = "ap: agent notes has no session in /now \"1\" to resume\n";
@@ -4584,8 +4591,7 @@ fn opencode_resumes_the_first_session_that_its_own_list_shows() {
         assert_eq!(found, format!("ses_{id}\n"));
         let started = format!("--session\nses_{id}\n--standalone\n");
         assert_eq!((status, stdout, &stderr[..]), (Some(0), started, ""));
-        let asked = fs::read_to_string(root.join("asked")).unwrap();
-        assert_eq!(asked.rsplit_once("--param\nlimit=1\n").unwrap().1, after);
+        assert_eq!([moved_first, after_lists()], [after.clone(), after]);
     }
 
     // An interactive resume with a prompt writes the session ID only after

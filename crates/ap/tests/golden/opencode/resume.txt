@@ -1,10 +1,10 @@
-Interactive: ["sh", "notes", "/home/agent/app", "\"agent\":\"build\"", "\"model\":{\"id\":\"b\",\"providerID\":\"a\",\"variant\":\"default\"}", "\"directory\":\"/home/agent/app\"", "", "/usr/local/bin/opencode", "/home/agent/old \"name\"", "--", "--standalone"]
-Headless: ["sh", "notes", "/home/agent/app", "\"agent\":\"build\"", "\"model\":{\"id\":\"b\",\"providerID\":\"a\",\"variant\":\"default\"}", "\"directory\":\"/home/agent/app\"", "", "/usr/local/bin/opencode", "/home/agent/old \"name\"", "--", "run", "--standalone", "--auto", "--model", "a/b"]
+Interactive: ["sh", "notes", "/home/agent/app", "\"agent\":\"build\"", "\"model\":{\"id\":\"b\",\"providerID\":\"a\",\"variant\":\"default\"}", "", "/usr/local/bin/opencode", "{\"directory\":\"/home/agent/app\"}", "/home/agent/old \"name\"", "--", "--standalone"]
+Headless: ["sh", "notes", "/home/agent/app", "\"agent\":\"build\"", "\"model\":{\"id\":\"b\",\"providerID\":\"a\",\"variant\":\"default\"}", "", "/usr/local/bin/opencode", "{\"directory\":\"/home/agent/app\"}", "/home/agent/old \"name\"", "--", "run", "--standalone", "--auto", "--model", "a/b"]
 /bin/sh -c
-ap_agent=$1 ap_directory=$2 ap_its_agent=$3 ap_its_model=$4 ap_its_directory=$5
-ap_session_file=$6 ap_opencode=$7
-shift 7
-ap_listed= ap_latest=-1
+ap_agent=$1 ap_directory=$2 ap_its_agent=$3 ap_its_model=$4 ap_session_file=$5 ap_opencode=$6
+shift 6
+ap_moves_to=$1 ap_listed= ap_latest=-1
+shift
 set -- "$(pwd -P)" "$@"
 while [ "$1" != -- ]; do
   ap_answer=$("$ap_opencode" api --standalone session.list \
@@ -32,11 +32,12 @@ if [ -z "$ap_listed" ]; then
 fi
 ap_id=${ap_listed#*'"id":"'}
 ap_id=${ap_id%%'"'*}
+[ "$ap_ran_in" = "$(pwd -P)" ] ||
+  "$ap_opencode" api --standalone session.move --param sessionID="$ap_id" --data "$ap_moves_to" || exit
 switch() {
   case $ap_listed in *"$2"*) return ;; esac
   "$ap_opencode" api --standalone "$1" --param sessionID="$ap_id" --data "{$2}" || exit
 }
-[ "$ap_ran_in" = "$(pwd -P)" ] || switch session.move "$ap_its_directory"
 switch session.switchAgent "$ap_its_agent"
 switch session.switchModel "$ap_its_model"
 case $1 in

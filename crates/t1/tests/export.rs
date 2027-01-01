@@ -222,7 +222,7 @@ fn files(dir: &Path, except: &Path) -> Vec<PathBuf> {
 fn an_exported_agent_runs_with_no_ap_no_store_and_no_network() {
     let scratch = Scratch::new("export", os::put, TIMEOUT);
     fs::create_dir_all(scratch.root.join("notes/shared")).unwrap();
-    let lines = "PERSIST home\nSHARE ./shared ~/shared rw\n";
+    let lines = "WORKDIR ~\nPERSIST home\nSHARE ./shared ~/shared rw\n";
     fs::create_dir(scratch.root.join("out")).unwrap();
     scratch.build("notes", &agentfile(lines));
     let mut exporting = scratch.command(&["build", "--exe", "../notes"]);
@@ -269,7 +269,7 @@ fn an_exported_agent_runs_with_no_ap_no_store_and_no_network() {
         asked.contains(&format!("PATH {}", shared.display())),
         "{asked}"
     );
-    let steps = "put /home/agent/kept first\nput /home/agent/shared/made by the run";
+    let steps = "put kept first\nput shared/made by the run";
     machine.ran(&[&machine.approved(), "-p", steps]);
     assert_eq!(
         fs::read_to_string(shared.join("made")).unwrap(),
@@ -297,7 +297,7 @@ fn an_exported_agent_runs_with_no_ap_no_store_and_no_network() {
     // from the command line needs no approval.
     let typed = machine.ap.root.join("typed");
     fs::create_dir(&typed).unwrap();
-    let steps = "await /home/agent/kept\nawait /home/agent/typed";
+    let steps = "await kept\nawait typed";
     machine.ran(&["--share", typed.to_str().unwrap(), "--prompt", steps]);
     assert_eq!(machine.layers(), layers);
 

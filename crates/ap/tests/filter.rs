@@ -407,7 +407,7 @@ fn queries_for_the_terminals_own_state_pass() {
     assert_passes(b"\x1b]50;?\x1b\\");
     assert_passes(b"\x1b]701;?\x07");
     assert_passes(b"\x1b]701;?\x1b\\");
-    assert_passes(b"\xc2\x9d701;?\x07");
+    assert_filters(b"\xc2\x9d701;?\x07", b"\x1b]701;?\x07");
 }
 
 #[test]
@@ -449,9 +449,14 @@ fn a_sequence_cut_short_closes_a_string_it_would_have_ended() {
         b"\x1b]701;?\x1b",
         b"\x1b]60\x1b",
     ] {
-        for rest in ["éb", "\u{fffd}b", "\u{85}b", "\u{9b}1mb"] {
+        for (rest, written) in [
+            ("éb", "éb"),
+            ("\u{fffd}b", "\u{fffd}b"),
+            ("\u{85}b", "\x1bEb"),
+            ("\u{9b}1mb", "\x1b[1mb"),
+        ] {
             let input = [b"\x1b]0;a", start, rest.as_bytes()].concat();
-            assert_filters(&input, &[b"\x1b]0;a\x1b\\", rest.as_bytes()].concat());
+            assert_filters(&input, &[b"\x1b]0;a\x1b\\", written.as_bytes()].concat());
         }
     }
 }
@@ -631,9 +636,9 @@ fn an_image_that_names_mlterms_configuration_is_removed() {
         }
     }
     // mlterm reads on past an 8-bit ST, so the name would still count.
-    for st in [&b"\x9c"[..], b"\xc2\x9c"] {
+    for (st, written) in [(&b"\x9c"[..], &b"\x9c"[..]), (b"\xc2\x9c", b"\x1b\\")] {
         let input = [b"\x1b]1337;File=inline=1", st, b";name=bWFpbg==:aGk=\x07"].concat();
-        assert_filters(&input, &[st, b";name=bWFpbg==:aGk=\x07"].concat());
+        assert_filters(&input, &[written, b";name=bWFpbg==:aGk=\x07"].concat());
     }
     // 2^32 + 1337, which wraps at 32 bits.
     assert_filters(b"a\x1b]4294968633;File=name=bWFpbg==:aGk=\x07b", b"ab");
@@ -794,6 +799,35 @@ fn a_byte_that_isnt_utf8_becomes_a_replacement_character() {
     assert_filters(b"\xe0\x9d52;c;aGk=\x07b", "\u{fffd}b".as_bytes());
 }
 
+// spec(Run): A UTF-8 character from U+0080 to U+009F that passes is written in its 7-bit form, such as `ESC [` for U+009B, because Tera Term reads U+009B as ESC and U+0085 as ENQ, which could hide a sequence that this filter would remove.
+#[test]
+fn an_8_bit_control_in_utf8_is_written_in_its_7_bit_form() {
+    assert_filters("a\u{85}b".as_bytes(), b"a\x1bEb");
+    // Tera Term would read these as DECUDK, an OSC 52, and an OSC 21.
+    for hidden in ["P1;1|17/69640d\x1b\\b", "]52;c;aGk=\x07b", "]21;a=?\x1b\\b"] {
+        let input = format!("a\u{9b}{hidden}");
+        assert_filters(input.as_bytes(), format!("a\x1b[{hidden}").as_bytes());
+    }
+    for byte in 0x80..=0x9f {
+        let final_byte = char::from(byte - 0x40);
+        for before in ["a", "\x1b]0;a", "\x1b[1"] {
+            for after in [
+                "b",
+                "1mb",
+                "21tb",
+                "0;b\x07c",
+                "52;c;aGk=\x07b",
+                "1q\x1b\\b",
+            ] {
+                let seven_bit = format!("{before}\x1b{final_byte}{after}");
+                let eight_bit = format!("{before}{}{after}", char::from(byte));
+                let expected = filtered(seven_bit.as_bytes());
+                assert_filters(eight_bit.as_bytes(), &expected);
+            }
+        }
+    }
+}
+
 // spec(Run): An ESC before a character past ASCII is removed, with any control characters between them, because kitty 0.32 and older can skip those characters and join the ESC to what follows them.
 #[test]
 fn an_escape_before_a_character_past_ascii_is_removed() {
@@ -861,7 +895,7 @@ fn a_locale_that_could_leave_utf8_is_removed() {
         (b"\x1b]701;?\x9c.ISO-8859-1\x07", b"\x9c.ISO-8859-1\x07"),
         (
             b"\x1b]701;?\xc2\x9c.ISO-8859-1\x07",
-            b"\xc2\x9c.ISO-8859-1\x07",
+            b"\x1b\\.ISO-8859-1\x07",
         ),
         (b"\x1b]701;?\x1b[1m", b"\x1b[1m"),
         (b"\x1b]701;?\x18", b"\x18"),
@@ -1141,10 +1175,14 @@ fn rs_is_removed() {
 fn syn_splits_no_character() {
     // U+171D ends in the bytes of an 8-bit ST and an 8-bit OSC, which
     // rxvt-unicode reads as such only when SYN takes the byte before them.
-    for start in ["\x1b]0;", "\u{9d}2;", "\x1b]0;title\x16"] {
+    for (start, written) in [
+        ("\x1b]0;", "\x1b]0;"),
+        ("\u{9d}2;", "\x1b]2;"),
+        ("\x1b]0;title\x16", "\x1b]0;title"),
+    ] {
         assert_filters(
             format!("{start}\x16\u{171d}52;c;aGk=\x07").as_bytes(),
-            format!("{}\u{171d}52;c;aGk=\x07", start.trim_end_matches('\x16')).as_bytes(),
+            format!("{written}\u{171d}52;c;aGk=\x07").as_bytes(),
         );
     }
     assert_filters(b"a\x16b", b"ab");
@@ -1362,8 +1400,10 @@ fn an_image_that_the_guest_sends_itself_passes() {
         "Ga=p,i=31",
         "G",
     ] {
-        assert_passes(format!("a\x1b_{command}\x1b\\b").as_bytes());
-        assert_passes(format!("a\u{9f}{command}\x1b\\b").as_bytes());
+        let passed = format!("a\x1b_{command}\x1b\\b");
+        assert_passes(passed.as_bytes());
+        let eight_bit = format!("a\u{9f}{command}\x1b\\b");
+        assert_filters(eight_bit.as_bytes(), passed.as_bytes());
     }
     for first in ["a=T,t=d,m=1", "a=T,m=1"] {
         let chunks = format!("\x1b_G{first};AAAA\x1b\\\x1b_Gm=1;AAAA\x1b\\\x1b_Gm=0;AA==\x1b\\");

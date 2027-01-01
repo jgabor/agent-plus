@@ -406,21 +406,21 @@ fn rules(args: &[OsString]) -> Option<(Network, Vec<String>)> {
 /// it, leaves the guest's resolver no pool. A line that doesn't read is left
 /// out, as its error is its own.
 pub fn no_pool(instructions: &[Instruction]) -> Option<Error> {
-    let mut allowed = Vec::new();
-    (instructions.iter())
+    let (lines, allowed): (Vec<&Instruction>, Vec<_>) = (instructions.iter())
         .filter(|instruction| instruction.name == "NETWORK")
-        .find(|instruction| {
-            let read = Network::read(std::slice::from_ref(*instruction));
-            allowed.extend(read.iter().flat_map(|rule| blocks(rule, Sign::Allow)));
-            pool(&allowed, &[]).is_none()
-        })
-        .map(|instruction| {
-            let message = format!(
-                "`{}` leaves no private `/16` for the resolver's pool, which can't overlap a `+` IP rule",
-                instruction.arguments[0]
-            );
-            Error::new(instruction.line, message)
-        })
+        .filter_map(|line| Some((line, Network::read(std::slice::from_ref(line)).ok()?)))
+        .flat_map(|(line, read)| (blocks(&read, Sign::Allow).into_iter()).map(move |it| (line, it)))
+        .unzip();
+    // Another rule never frees a block, so a search finds the first count of
+    // rules that leaves no pool, however many rules there are.
+    let counts: Vec<usize> = (1..=allowed.len()).collect();
+    let first = counts.partition_point(|&count| pool(&allowed[..count], &[]).is_some());
+    let line = lines.get(first)?;
+    let message = format!(
+        "`{}` leaves no private `/16` for the resolver's pool, which can't overlap a `+` IP rule",
+        line.arguments[0]
+    );
+    Some(Error::new(line.line, message))
 }
 
 /// The block of each IP rule in `network` with `sign`.

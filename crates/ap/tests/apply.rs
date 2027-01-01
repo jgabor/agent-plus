@@ -927,6 +927,40 @@ fn a_file_you_changed_to_the_agent_s_or_can_t_read_is_still_reported() {
     assert_eq!(scratch.read("other"), "other\n");
 }
 
+/// From #3375: a rename needs no read of the file it replaces, so one of
+/// yours that you can't read is replaced as any other is, even one with the
+/// agent's mode and size.
+// spec(SHARE): Otherwise, changed, added, and deleted files are applied to your files, even if a repository lies above or below the share.
+#[test]
+fn a_file_of_yours_you_can_t_read_is_replaced_if_you_didn_t_change_it() {
+    let scratch = Scratch::new("yours-unreadable");
+    let share = &scratch.share;
+    for name in ["file", "link", "same-size"] {
+        fs::write(share.join(name), "yours\n").unwrap();
+        fs::set_permissions(share.join(name), fs::Permissions::from_mode(0o000)).unwrap();
+    }
+    let (run, pending) = scratch.run("notes", 1);
+    change(share, &pending, "file", 0o755, b"the agent's\n");
+    record(&pending, &base(share, "link"));
+    link(&pending, "link", "file");
+    change(share, &pending, "same-size", 0o000, b"agent\n");
+
+    let output = scratch.ap(&["apply", &run]);
+
+    assert_eq!(stdout(&output), "", "{}", stderr(&output));
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(scratch.read("file"), "the agent's\n");
+    assert_eq!(mode(&share.join("file")), 0o755);
+    assert_eq!(
+        fs::read_link(share.join("link")).unwrap(),
+        Path::new("file")
+    );
+    assert_eq!(mode(&share.join("same-size")), 0o000);
+    fs::set_permissions(share.join("same-size"), fs::Permissions::from_mode(0o644)).unwrap();
+    assert_eq!(scratch.read("same-size"), "agent\n");
+    assert!(!pending.exists());
+}
+
 // spec(SHARE): Nothing is ever applied under a path component that matches `.git` case-insensitively, in any repository, including nested ones.
 // spec(SHARE): As in an `rw` share, a name matches `.git` or one of those entries without its trailing dots, and without the code points that macOS filesystems ignore.
 #[test]
@@ -3859,9 +3893,9 @@ fn a_power_loss_at_any_step_leaves_no_file_that_landed_changed_on_your_side() {
 
 /// A file you can't read, with the agent's mode and size, counts as one a
 /// stopped `ap apply` landed only if it isn't the one you had before, and
-/// you didn't change it since it landed. None of them stops the rest of
-/// the share, and neither does one of yours in place of the agent's symlink,
-/// or a pending copy that is gone.
+/// you didn't change it since it landed. The one you had before is replaced,
+/// and none of them stops the rest of the share. Neither does a pending copy
+/// that is gone.
 // spec(SHARE): A file of yours that it was about to apply counts as one it applied if it is the same as the agent's or, where you can't read it, if it took the place of what you had, with the agent's permission bits and size.
 #[test]
 fn a_file_you_can_t_read_counts_as_landed_only_if_it_replaced_yours() {
@@ -3907,8 +3941,6 @@ fn a_file_you_can_t_read_counts_as_landed_only_if_it_replaced_yours() {
     assert_eq!(
         stdout(&output),
         concat!(
-            "failed before: Permission denied (os error 13)\n",
-            "failed link: Permission denied (os error 13)\n",
             "failed lost: No such file or directory (os error 2)\n",
             "skipped since: it changed on your side after the agent first changed it\n",
         ),
@@ -3917,6 +3949,9 @@ fn a_file_you_can_t_read_counts_as_landed_only_if_it_replaced_yours() {
     );
     assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
     assert_eq!(scratch.read("z"), "z\n");
+    assert_eq!(fs::read_link(share.join("link")).unwrap(), Path::new("z"));
+    fs::set_permissions(share.join("before"), fs::Permissions::from_mode(0o644)).unwrap();
+    assert_eq!(scratch.read("before"), "agent\n");
 }
 
 /// Only a file that a stopped `ap apply` was about to land is taken as one

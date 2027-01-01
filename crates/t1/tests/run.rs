@@ -5456,6 +5456,85 @@ fn a_new_repo_shows_where_the_agent_s_directory_held_only_a_file_share() {
     }
 }
 
+// The agent's `~/git` takes the place of the image's, and its `~/made` is one
+// that the image never had. Overlayfs makes both opaque.
+// spec(REPO): A new `REPO` shows beneath a directory that the agent made.
+// spec(REPO): Whatever else that build's image has in the directory stays hidden, such as a file that the agent deleted.
+#[test]
+fn a_new_repo_shows_beneath_a_directory_that_the_agent_made() {
+    let scratch = scratch("repo-beneath");
+    let url = "https://localhost:1/tools.git";
+    let (_, one) = cached_repo(&scratch, url);
+    let context = scratch.root.join("home");
+    for path in ["seed/deleted", "seed/src/deleted", "seed/deep/deleted"] {
+        fs::create_dir_all(context.join(path).parent().unwrap()).unwrap();
+        fs::write(context.join(path), "image\n").unwrap();
+    }
+    fs::write(context.join("cfg.json"), "shared\n").unwrap();
+    let agentfile = |lines: &str| {
+        fake(&format!(
+            "PERSIST home\nWORKDIR ~\nENV FAKE_HARNESS_SLEEP 300\n{lines}"
+        ))
+    };
+    // One run of the agent, in which a shell in its home prints this.
+    let run = |script: &str, prints: &str| {
+        let (mut run, name) = start_headless(&scratch, "home");
+        let script = format!("cd /home/agent && {script}");
+        printed(&scratch.exec(&name, &["sh", "-c", &script], b""), prints);
+        printed(&scratch.ap(&["stop", &name]), "");
+        wait_within(&mut run, Duration::from_secs(60));
+    };
+    let seed = "ADD ./seed ~/git\n";
+    scratch.build("home", &agentfile(seed));
+    run(
+        "rm -r git && mkdir -p git/src git/empty made/on \
+         && echo own > git/src/own && echo own > made/own",
+        "",
+    );
+    // The guest makes `~/made/shared` for the share, in the home.
+    let share = format!("{seed}SHARE ./cfg.json ~/made/shared/cfg.json ro\n");
+    scratch.build("home", &agentfile(&share));
+    run("cat made/shared/cfg.json", "shared\n");
+
+    let repos = [
+        "git/tools",
+        "git/deep/tools",
+        "git/empty",
+        "made/on/tools",
+        "made/shared",
+    ];
+    let lines = repos.map(|at| format!("REPO {url} ~/{at}\n")).concat();
+    let with_repos = agentfile(&format!("{seed}{lines}"));
+    let status = repos.map(|at| format!(" && git -C {at} status --porcelain"));
+    let look = format!(
+        "find git made -name .git -prune -o -type f -print | sort | xargs grep ''{}",
+        status.concat()
+    );
+    let shows = |commit: &str| {
+        format!(
+            "git/deep/tools/README.md:{commit}\ngit/empty/README.md:{commit}\n\
+             git/src/own:own\ngit/tools/README.md:{commit}\n\
+             made/on/tools/README.md:{commit}\nmade/own:own\n\
+             made/shared/README.md:{commit}\n"
+        )
+    };
+    scratch.build_locked("home", &with_repos, &one);
+    for _ in 0..2 {
+        run(&look, &shows("one"));
+    }
+    let (_, two) = cached_commit(&scratch, url, "two");
+    scratch.build_locked("home", &with_repos, &two);
+    run(&look, &shows("two"));
+
+    // With nothing of the image's in them, the directories list only what
+    // the agent sees there.
+    scratch.build("home", &agentfile(""));
+    run(
+        "find git made | sort",
+        "git\ngit/deep\ngit/src\ngit/src/own\nmade\nmade/on\nmade/own\n",
+    );
+}
+
 // spec(MCP): MCP servers run inside the guest, never on your host.
 #[test]
 fn an_mcp_server_starts_in_the_guest_when_the_harness_asks() {

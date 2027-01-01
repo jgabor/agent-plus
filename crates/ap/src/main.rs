@@ -13,6 +13,7 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use ap::{boot, output};
+use commands::run::OPTIONS;
 
 mod commands {
     pub mod acp;
@@ -40,19 +41,21 @@ mod commands {
     pub mod trace;
 }
 
-const USAGE: &str = "usage: ap --version
+/// Says how to use `ap`, for arguments that it doesn't take.
+fn print_usage() {
+    output::eprintln(format_args!(
+        "usage: ap --version
        ap init [dir]
        ap fmt [--check] [dir]
        ap lint [--strict] [--cost] [dir]
        ap check [--strict] [dir]
-       ap build [--strict] [--replace] [--approve=file] [-t name] [dir]
+       ap build [--strict] [--replace] [--approve=file] [--exe[=path]] [-t name] [dir]
        ap update [--strict] [--replace] [--approve=file] [-t name] [dir]
        ap ls
        ap inspect [--grants | --network=destination] agent
        ap rm [--force] agent
        ap reset [--force] agent|digest
-       ap run [-i] [-p|--prompt prompt] [--share dir] [--network=rule]...
-              [--resume] [--gui] [--record=path] [--approve=file] agent | [-t name] ./dir
+       ap run {OPTIONS} agent | [-t name] ./dir
        ap ps [-a]
        ap logs run
        ap trace [--json] run
@@ -68,7 +71,10 @@ const USAGE: &str = "usage: ap --version
        ap api
        ap acp agent
        ap mcp run
-       ap boot [--timeout N] [-- COMMAND...]";
+       ap boot [--timeout N] [-- COMMAND...]"
+    ));
+}
+
 const DEFAULT_TIMEOUT_SECONDS: u64 = 30;
 
 fn main() -> ExitCode {
@@ -101,12 +107,6 @@ fn main() -> ExitCode {
         output::eprintln(format_args!("ap exec: {name}: {error}"));
         return ExitCode::from(guest::agent::status_of_failure(&error));
     }
-    let name = program.as_deref().map(Path::new).and_then(Path::file_name);
-    if name == Path::new(guest::agent::OPENER).file_name() {
-        // A harness in the guest runs this, where the init bound it, to open
-        // a URL.
-        return ExitCode::from(guest::agent::ask_to_open(&args));
-    }
     if program.as_deref() == Some(OsStr::new(ap::runs::RUN_PROCESS)) {
         ap::runs::leave_terminal_signals();
         return ExitCode::from(ap::runs::run_process(&args));
@@ -124,6 +124,23 @@ fn main() -> ExitCode {
     }
     if program.as_deref() == Some(OsStr::new(ap::session::PROGRAM)) {
         return ExitCode::from(commands::run::session(&args));
+    }
+    match ap::export::running() {
+        Ok(None) => {}
+        Ok(Some(export)) => {
+            let status = commands::run::run_export(export, program.as_deref(), &args);
+            return ExitCode::from(status);
+        }
+        Err(error) => {
+            output::eprintln(format_args!("ap: {error}"));
+            return ExitCode::from(ap::runs::FAILED_STATUS);
+        }
+    }
+    let name = program.as_deref().map(Path::new).and_then(Path::file_name);
+    if name == Path::new(guest::agent::OPENER).file_name() {
+        // A harness in the guest runs this, where the init bound it, to open
+        // a URL. You may give an export this name.
+        return ExitCode::from(guest::agent::ask_to_open(&args));
     }
     if args.len() == 1 && args[0] == "--version" {
         if let Err(error) = output::write(format!("{}\n", ap::VERSION)) {
@@ -263,7 +280,7 @@ fn main() -> ExitCode {
             }
         };
     }
-    output::eprintln(USAGE);
+    print_usage();
     ExitCode::from(2)
 }
 

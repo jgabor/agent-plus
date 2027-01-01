@@ -157,6 +157,7 @@ use agentfile::{
 use ap::adapter::{Keeps, RunContext, RunFiles, SessionLock, SessionResume, Taking};
 use ap::approval::{self, Opening};
 use ap::boot::Error;
+use ap::export::Export;
 use ap::filter::Filter;
 use ap::network::{Hidden, Injection, same_host};
 use ap::output::{self, Leaving};
@@ -217,9 +218,14 @@ const FLAGS_NOT_BUILT: &[&str] = &[];
 #[cfg(not(target_os = "linux"))]
 const FLAGS_NOT_BUILT: &[&str] = &["--gui", "--record"];
 
+/// The options that `ap run` takes with an agent's name, as its usage message
+/// lists them.
+pub const OPTIONS: &str = "[-i] [-p|--prompt prompt] [--share dir] [--network=rule]...
+              [--resume] [--gui] [--record=path] [--approve=file]";
+
 /// The arguments of `ap run`.
 pub struct Args {
-    /// The agent's name, or the path to its directory.
+    /// The agent's name, or the path to its directory. Empty for an export.
     agent: OsString,
     /// The name from `-t`, for the agent built from a path.
     name: Option<String>,
@@ -256,7 +262,11 @@ pub struct Args {
 /// yet stops the reading, because `ap run` fails on it anyway. `-t <name>`
 /// comes at most once, and only with a path. Any other flag is bad usage.
 pub fn parse(args: &[OsString]) -> Option<Args> {
-    let mut agent = None;
+    parse_for(None, args)
+}
+
+/// As [`parse`], for the run of `agent`, or else of the one that `args` name.
+fn parse_for(mut agent: Option<OsString>, args: &[OsString]) -> Option<Args> {
     let mut tagged = None;
     let mut prompt = None;
     let mut interactive = false;
@@ -394,7 +404,33 @@ fn is_path(agent: &OsStr) -> bool {
 
 /// Runs the agent, and returns the harness's status, or `ap`'s own.
 pub fn run(args: &Args) -> u8 {
-    match start(args).and_then(|prepared| run_prepared(args, prepared, None)) {
+    run_started(args, start(args))
+}
+
+/// Runs the image that `export` holds with the arguments `args`, which
+/// `program` was started with, as [`run`] does. SPEC.md's `ap build`: they
+/// are the options that `ap run` takes with an agent's name.
+pub fn run_export(export: Export, program: Option<&OsStr>, args: &[OsString]) -> u8 {
+    if let Err(error) = export.check() {
+        output::eprintln(format_args!("ap: {error}"));
+        return runs::FAILED_STATUS;
+    }
+    // No agent has an empty name, so `-t`, which takes a path, is bad usage.
+    let Some(args) = parse_for(Some(OsString::new()), args) else {
+        let program = program.unwrap_or_default().to_string_lossy();
+        output::eprintln(format_args!("usage: {} {OPTIONS}", output::chosen(program)));
+        return 2;
+    };
+    let started = start_image(&args, || {
+        let image = Image::exported(export, Path::new(".")).map_err(Error::Failed)?;
+        Ok((Places::read()?, image))
+    });
+    run_started(&args, started)
+}
+
+/// Runs what `started` prepared from `args`, and returns the status.
+fn run_started(args: &Args, started: Result<Prepared, Error>) -> u8 {
+    match started.and_then(|prepared| run_prepared(args, prepared, None)) {
         Ok(status) => status,
         Err(error) => {
             output::eprintln(format_args!("ap: {error}"));
@@ -3233,7 +3269,8 @@ fn local(args: &Args, Places { home, root }: &Places) -> Result<Image, Error> {
 
 /// Everything a run of the image that `find` finds needs before its VM
 /// starts. It finds the image only once `args` can start a run, because that
-/// can take a build. The store must already hold the image's layers.
+/// can take a build. The store must already hold the image's layers, unless the
+/// image has an export, which brings them.
 fn start_image(
     args: &Args,
     find: impl FnOnce() -> Result<(Places, Image), Error>,
@@ -3645,14 +3682,22 @@ fn start_image(
     // so `ap rm` and rebuilds of the agent wait, and never remove the state
     // it serves, find the run finished, or free a layer it is about to read.
     let digests: Vec<&str> = layers.iter().map(|layer| layer.digest.as_str()).collect();
-    let held_layers = ::store::Agents::new(root)
-        .hold_layers(name, &digests)
-        .map_err(|error| fail(format!("can't read the agent: {error}")))?
-        .ok_or_else(|| {
-            fail(format!(
-                "{agent} was removed or rebuilt while the run started"
-            ))
-        })?;
+    let held_layers = loop {
+        if let Some(export) = &image.export {
+            (export.bring(&::store::Layers::new(root))).map_err(|error| fail(error.to_string()))?;
+        }
+        let held = ::store::Agents::new(root).hold_layers(name, &digests);
+        match held.map_err(|error| fail(format!("can't read the agent: {error}")))? {
+            Some(held) => break held,
+            // Another `ap` freed a layer before the run held it.
+            None if image.export.is_some() => {}
+            None => {
+                return Err(fail(format!(
+                    "{agent} was removed or rebuilt while the run started"
+                )));
+            }
+        }
+    };
     // The sign-in, the history, and the home aren't part of the harness's
     // workspace.
     let (persisted, variables) = ap::adapter::persisted(harness, login, sessions, keeps_home);

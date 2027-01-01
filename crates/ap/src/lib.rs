@@ -22,6 +22,7 @@ pub mod app;
 pub mod approval;
 pub mod boot;
 pub mod damage;
+pub mod export;
 pub mod fetch;
 pub mod filter;
 pub mod gitignore;

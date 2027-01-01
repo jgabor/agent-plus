@@ -12,6 +12,8 @@ pub use ::store::replace;
 use ::store::replace_locked;
 use graviola::hashing::sha2::Sha256Context;
 
+use crate::export::Export;
+
 /// The store's root for these values of `XDG_DATA_HOME` and `HOME`, or `None`
 /// if neither gives an absolute path. The XDG spec treats an empty or relative
 /// `XDG_DATA_HOME` as unset.
@@ -103,6 +105,8 @@ pub struct Image {
     pub approval: ::store::Subject,
     /// The canonical directory that a relative `SHARE` resolves against.
     pub context: PathBuf,
+    /// The export that holds it, if the store may lack its layers.
+    pub export: Option<Export>,
 }
 
 impl Image {
@@ -112,6 +116,7 @@ impl Image {
             approval: ::store::Subject::from(&record.agentfile),
             context: PathBuf::from(&record.directory),
             record,
+            export: None,
         }
     }
 
@@ -127,6 +132,16 @@ impl Image {
             context: started_in.canonicalize().map_err(|error| {
                 format!("can't find the directory {}: {error}", started_in.display())
             })?,
+            export: None,
+        })
+    }
+
+    /// The image that `export` holds, started from the directory `started_in`.
+    pub fn exported(export: Export, started_in: &Path) -> Result<Image, String> {
+        let image = Image::elsewhere(export.agent.clone(), started_in)?;
+        Ok(Image {
+            export: Some(export),
+            ..image
         })
     }
 

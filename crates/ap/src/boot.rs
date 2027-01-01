@@ -12,8 +12,6 @@ use std::io::Read;
 use std::io::{self, Write};
 use std::mem;
 use std::os::fd::{OwnedFd, RawFd};
-#[cfg(target_os = "linux")]
-use std::os::unix::fs::FileExt;
 use std::path::Path;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
@@ -46,6 +44,7 @@ use vmm::virtio::Mem;
 use vmm::vsock::{Connection, Vsock};
 use vmm::{Bus, GuestMemory, Interrupt, Stop, Vm, Waker, boot as loader};
 
+use crate::export::{self, Export};
 use crate::fetch::{self, Client};
 use crate::filter::Filter;
 use crate::output;
@@ -687,23 +686,26 @@ fn interpreter_free(file: &[u8]) -> Option<bool> {
 
 /// The program that runs as the guest's init, which is this one.
 #[cfg(target_os = "linux")]
-fn guest_init() -> Result<Box<dyn Disk>, Error> {
+fn guest_init(export: Option<&Export>) -> Result<Box<dyn Disk>, Error> {
     // First, because what the rest says to do doesn't help on such a host.
     vmm::supported().map_err(|error| failed("can't start the VM", error))?;
     let unreadable = |error| failed("can't read ap itself", error);
-    let init = File::open("/proc/self/exe").map_err(unreadable)?;
+    let init: Box<dyn Disk> = match export {
+        Some(export) => Box::new(export.ap().map_err(unreadable)?),
+        None => Box::new(File::open("/proc/self/exe").map_err(unreadable)?),
+    };
     // A linker puts the program headers right after the file's own.
     let mut headers = [0; 4096];
-    init.read_exact_at(&mut headers, 0).map_err(unreadable)?;
+    init.read_at(&mut headers, 0).map_err(unreadable)?;
     if !is_static(&headers) {
         return Err(Error::DynamicallyLinked);
     }
-    Ok(Box::new(init))
+    Ok(init)
 }
 
 /// The program that runs as the guest's init, which this one has inside.
 #[cfg(target_os = "macos")]
-fn guest_init() -> Result<Box<dyn Disk>, Error> {
+fn guest_init(_: Option<&Export>) -> Result<Box<dyn Disk>, Error> {
     Ok(Box::new(unpack_guest(GUEST)?))
 }
 
@@ -871,6 +873,23 @@ struct Devices {
     calls: bool,
 }
 
+/// The pinned kernel, which an export brings, and any other `ap` downloads
+/// unless the store has it.
+fn guest_kernel(export: Option<&Export>) -> Result<Vec<u8>, Error> {
+    if let Some(export) = export {
+        return export.kernel().map_err(unusable);
+    }
+    let store = Store::from_env().map_err(|error| failed("can't find the store", error))?;
+    let path = fetch::fetch(&store, &Client::new(), &fetch::kernel())
+        .map_err(|error| failed("can't get the kernel", error))?;
+    fs::read(path).map_err(|error| failed("can't read the kernel", error))
+}
+
+/// The error of an export that can't be read, which says what is wrong.
+fn unusable(error: io::Error) -> Error {
+    Error::Failed(error.to_string())
+}
+
 /// Boots the pinned kernel with [`guest_init`], and relays what the guest
 /// reports to `output`. It calls `off` as [`boot_agent`] does.
 fn relayed(
@@ -881,13 +900,10 @@ fn relayed(
     output: impl FnMut(FromGuest) + Send + 'static,
     off: impl FnOnce(),
 ) -> Result<u8, Error> {
-    let init = guest_init()?;
+    let export = export::running().map_err(unusable)?;
+    let init = guest_init(export.as_ref())?;
     check_host()?;
-
-    let store = Store::from_env().map_err(|error| failed("can't find the store", error))?;
-    let path = fetch::fetch(&store, &Client::new(), &fetch::kernel())
-        .map_err(|error| failed("can't get the kernel", error))?;
-    let kernel = fs::read(path).map_err(|error| failed("can't read the kernel", error))?;
+    let kernel = guest_kernel(export.as_ref())?;
 
     let files = [Entry::Symlink {
         path: "usr/bin/ap",

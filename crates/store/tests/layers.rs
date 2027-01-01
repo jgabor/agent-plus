@@ -629,7 +629,12 @@ fn a_layer_that_an_image_brings_is_copied_once() {
     record(&root, "notes", &[]);
     agents.remove("notes").unwrap();
     assert_eq!(files(&copies), Vec::<String>::new());
-    assert!(agents.hold_layers(&image, &[DATA_SHA256]).unwrap().is_none());
+    assert!(
+        agents
+            .hold_layers(&image, &[DATA_SHA256])
+            .unwrap()
+            .is_none()
+    );
     layers.bring(DATA_SHA256, &*frame).unwrap();
     assert_eq!(files(&copies), [DATA_SHA256]);
 }

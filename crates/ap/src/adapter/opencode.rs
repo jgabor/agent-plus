@@ -127,19 +127,63 @@ if (!globalThis.apKeepAlive) {
 }
 "#;
 
-/// What [`PLUGIN`] holds after [`KEEP_ALIVE`] when an interactive run needs no
-/// prompt hook.
+/// Has OpenCode start each shell command of an interactive run itself, where
+/// [`HELPER`] has to stay for your terminals. OpenCode 2.5.1 starts a command
+/// itself when it can't start the helper, or can't write the command for it as
+/// JSON. So this refuses to start the helper until OpenCode's server is asked
+/// for a terminal. For once the helper runs, it puts a value in each command's
+/// environment that JSON refuses, and that the command still gets as text.
+///
+/// A command on another machine goes there as JSON too. OpenCode sends none of
+/// its own environment with that, so it lacks [`DISABLE_AUTOUPDATE`]. OpenCode
+/// loads its system configuration last, so each plugin of yours sees the
+/// environment before this does.
+///
+/// It comes after [`KEEP_ALIVE`], which imports `http`.
+const START_ITSELF: &str = r#"import { ChildProcess } from "node:child_process"
+const refuse = () => {
+  throw new Error("ap has OpenCode start shell commands itself")
+}
+if (!globalThis.apStartItself) {
+  globalThis.apStartItself = true
+  let terminal = false
+  const { emit } = http.Server.prototype
+  http.Server.prototype.emit = function (event, request, ...rest) {
+    if (event === "request" && request.method === "POST") {
+      terminal ||= /\/terminal(\?|$)/.test(request.url)
+    }
+    return emit.call(this, event, request, ...rest)
+  }
+  const { spawn } = ChildProcess.prototype
+  ChildProcess.prototype.spawn = function (options) {
+    const helper = options.file?.endsWith("/opencode-pty") && options.args?.[1] === "daemon"
+    if (helper && !terminal) refuse()
+    return spawn.call(this, options)
+  }
+}
+const startItself = (shell) =>
+  shell.hook("create.before", ({ env }) => {
+    if (env.OPENCODE_DISABLE_AUTOUPDATE === undefined) return
+    const value = new String(env.OPENCODE_TERMINAL ?? "1")
+    env.OPENCODE_TERMINAL = Object.assign(value, { toJSON: refuse })
+  })
+"#;
+
+/// What [`PLUGIN`] holds after [`KEEP_ALIVE`] and [`START_ITSELF`] when an
+/// interactive run needs no prompt hook.
 const KEEP_ALIVE_PLUGIN: &str = r#"export default {
   id: "ap.keep-alive",
-  setup: () => {},
+  setup: async ({ shell }) => {
+    await startItself(shell)
+  },
 }
 "#;
 
-/// The plugin that disables idle keep-alive timeouts on OpenCode's private
-/// server for interactive runs that need neither [`first_prompt`] nor
-/// [`session_prompt`].
+/// The plugin for interactive runs that need neither [`first_prompt`] nor
+/// [`session_prompt`]. Like those two, it has [`KEEP_ALIVE`] and
+/// [`START_ITSELF`].
 pub fn keep_alive() -> Vec<u8> {
-    format!("{KEEP_ALIVE}{KEEP_ALIVE_PLUGIN}").into_bytes()
+    format!("{KEEP_ALIVE}{START_ITSELF}{KEEP_ALIVE_PLUGIN}").into_bytes()
 }
 
 /// What [`PLUGIN`] holds after `within`, which [`held_prompt`] writes before it.
@@ -184,7 +228,8 @@ pub const PROMPT_SESSION: &str = "/tmp/.ap-opencode-session";
 const SESSION_PROMPT: &str = r#"import { readFileSync, unlinkSync } from "node:fs"
 export default {
   id: "ap.session-prompt",
-  setup: ({ agent, model, session }) => {
+  setup: async ({ agent, model, session, shell }) => {
+    await startItself(shell)
     try {
       const sessionID = readFileSync(file, "utf8").trim()
       unlinkSync(file)
@@ -193,7 +238,7 @@ export default {
     const state = globalThis.apSession
     if (!state?.sessionID) return
     const { sessionID } = state
-    session.hook("prompt", async ({ sessionID: id }) => {
+    await session.hook("prompt", async ({ sessionID: id }) => {
       if (!state.active || id !== sessionID) return
       state.active = false
       const its = await session.get({ sessionID })
@@ -265,14 +310,18 @@ export default {
 pub fn session_prompt(prompt: &[u8]) -> Vec<u8> {
     let given = json::string(&String::from_utf8_lossy(prompt));
     let file = json::string(PROMPT_SESSION);
-    format!("const given = {given}\nconst file = {file}\n{KEEP_ALIVE}{SESSION_PROMPT}").into_bytes()
+    format!(
+        "const given = {given}\nconst file = {file}\n{KEEP_ALIVE}{START_ITSELF}{SESSION_PROMPT}"
+    )
+    .into_bytes()
 }
 
 /// What [`PLUGIN`] holds after the prompt that it waits for, which is `given`.
 const SWITCH: &str = r#"export default {
   id: "ap.first-prompt",
-  setup: ({ agent, model, session }) =>
-    session.hook("prompt", async ({ sessionID, prompt }) => {
+  setup: async ({ agent, model, session, shell }) => {
+    await startItself(shell)
+    await session.hook("prompt", async ({ sessionID, prompt }) => {
       if (globalThis.apPrompted || !prompt.text.includes(given)) return
       globalThis.apPrompted = true
       const its = await session.get({ sessionID })
@@ -282,7 +331,8 @@ const SWITCH: &str = r#"export default {
       if (!offered || (is(its.model) && !named.variant)) return
       const variant = offered.variants.find(({ id }) => id === named.variant)?.id
       await session.switchModel({ sessionID, model: { ...named, variant } })
-    }),
+    })
+  },
 }
 "#;
 
@@ -301,7 +351,7 @@ const SWITCH: &str = r#"export default {
 /// has the model keeps the variant that OpenCode remembers.
 pub fn first_prompt(prompt: &[u8]) -> Vec<u8> {
     let given = json::string(&String::from_utf8_lossy(prompt));
-    format!("const given = {given}\n{KEEP_ALIVE}{SWITCH}").into_bytes()
+    format!("const given = {given}\n{KEEP_ALIVE}{START_ITSELF}{SWITCH}").into_bytes()
 }
 
 /// Where OpenCode reads your user skills, each in a directory named after it.
@@ -965,7 +1015,8 @@ pub(super) fn prepare_run(
         _ if context.taking == Taking::Interactive => keep_alive(),
         _ => held_prompt(),
     };
-    // Only an interactive OpenCode has terminals, which need the helper.
+    // Only an interactive OpenCode has terminals, which need the helper, and
+    // `START_ITSELF` keeps its commands from it.
     let helper =
         (context.taking != Taking::Interactive).then(|| (HELPER.to_owned(), NO_HELPER.to_owned()));
     let image = (context.configured)(CONFIG)?;

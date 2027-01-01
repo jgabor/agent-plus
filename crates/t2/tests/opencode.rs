@@ -1780,26 +1780,65 @@ export default {
 /// The command that [`HOLD_PLUGIN`] holds back.
 const HELD: &str = "echo stopped $HELPERS helpers";
 
+/// Builds an agent with [`HOLD_PLUGIN`] for the fake upstream at `port`, and
+/// returns an earlier command and [`HELD`], for the fake model to call.
+fn build_held(scratch: &Scratch, port: u16) -> [Call<'static>; 2] {
+    let dir = scratch.root.join("opencode");
+    fs::create_dir_all(&dir).unwrap();
+    let plugin = format!("const held = \"{HELD}\"\n{HOLD_PLUGIN}");
+    fs::write(dir.join("hold.js"), plugin).unwrap();
+    let lines = "ADD ./hold.js ~/.opencode/plugins/hold.js\nMODEL anthropic/fake\n";
+    build_with_provider(scratch, port, "anthropic", lines);
+    [
+        ("shell", &[("command", "echo first")]),
+        ("shell", &[("command", HELD)]),
+    ]
+}
+
 // spec(Run under OpenCode): **Shell commands.** In a headless run and in a session, OpenCode starts each shell command itself, and not through its `opencode-pty` helper, because OpenCode fails a command when that helper takes 5 seconds to answer, as it can on a busy machine.
 #[test]
 fn a_command_in_a_headless_opencode_run_waits_for_no_helper() {
     let scratch = Scratch::new("opencode-helper");
     let upstream = scratch.root.join("upstream");
     let (_upstream, port) = start_upstream(&upstream);
-    let dir = scratch.root.join("opencode");
-    fs::create_dir_all(&dir).unwrap();
-    let plugin = format!("const held = \"{HELD}\"\n{HOLD_PLUGIN}");
-    fs::write(dir.join("hold.js"), plugin).unwrap();
-    let lines = "ADD ./hold.js ~/.opencode/plugins/hold.js\nMODEL anthropic/fake\n";
-    build_with_provider(&scratch, port, "anthropic", lines);
     // A helper starts with the first command that needs it.
-    let calls: [Call; 2] = [
-        ("shell", &[("command", "echo first")]),
-        ("shell", &[("command", HELD)]),
-    ];
+    let calls = build_held(&scratch, port);
     headless(&scratch, &upstream, &self::calls(&calls));
     let expected = [Some("first"), Some("stopped 0 helpers")];
     check("headless", &upstream, &calls, &expected);
+}
+
+// spec(Run under OpenCode): An interactive run keeps the helper, because OpenCode opens your terminals through it.
+// spec(Run under OpenCode): There, OpenCode starts each shell command itself too, and the helper only once you open a terminal.
+#[test]
+fn a_command_in_an_interactive_opencode_run_waits_for_no_helper() {
+    let scratch = Scratch::new("opencode-terminal");
+    let upstream = scratch.root.join("upstream");
+    let (_upstream, port) = start_upstream(&upstream);
+    let calls = build_held(&scratch, port);
+    let (mut run, name) = common::run_with_upstream(&scratch, "opencode", &upstream);
+    run.wait_until("OpenCode's first screen", WITHIN, |shown| {
+        plain_text(shown).contains(FIRST_SCREEN)
+    });
+    let commands = |run: &mut Interactive, stopped| {
+        forget_requests(&upstream);
+        let id = create_session(&scratch, &name, "{}");
+        prompt_in(&scratch, run, &name, &id, &self::calls(&calls));
+        check(stopped, &upstream, &calls, &[Some("first"), Some(stopped)]);
+        id
+    };
+    let id = commands(&mut run, "stopped 0 helpers");
+    // OpenCode's interface opens a terminal so, which the helper then holds.
+    let terminal = format!("/api/experimental/session/{id}/terminal");
+    let opened = "tty > /tmp/opened && exec sleep 600";
+    let body =
+        format!(r#"{{"command":"/bin/sh","args":["-c","{opened}"],"title":"own","env":{{}}}}"#);
+    ask(&scratch, &name, "POST", &terminal, &body);
+    run.wait_until("the terminal", WITHIN, |_| {
+        let tty = scratch.ap(&["exec", &name, "cat", "/tmp/opened"]);
+        tty.stdout.starts_with(b"/dev/pts/")
+    });
+    commands(&mut run, "stopped 1 helpers");
 }
 
 /// A project's `opencode.json` that allows everything, in each way that

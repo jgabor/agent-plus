@@ -3244,6 +3244,7 @@ fn each_adapter_has_a_first_prompt_wait_15_seconds_for_mcp_servers() {
 // spec(Run under OpenCode): In any other prompt of a new interactive run, each carriage return and each `\r\n` becomes `\n`, and a prompt whose last word starts with `@` gets a space at its end.
 // spec(MCP under OpenCode): In a headless OpenCode run, and in an OpenCode session, the first prompt sees each server that starts within 15 seconds of OpenCode opening the working directory, a project's own included, because the adapter's plugin holds the prompt while a server is starting.
 // spec(MCP under OpenCode): A server that neither starts nor fails holds the first prompt until those 15 seconds have passed.
+// spec(Run under OpenCode): There, OpenCode starts each shell command itself too, and the helper only once you open a terminal.
 #[test]
 fn opencode_loads_the_first_prompts_plugin_only_for_a_run_that_has_it() {
     // This is the adapter's share: OpenCode loads the plugin from a directory
@@ -3402,6 +3403,9 @@ fn opencode_loads_the_first_prompts_plugin_only_for_a_run_that_has_it() {
     ] {
         let text = std::str::from_utf8(script).unwrap();
         assert!(text.contains("server.keepAliveTimeout = 0"), "{name}");
+        // A headless run has no helper to go around.
+        let direct = text.contains("await startItself(shell)");
+        assert_eq!(direct, name != "held_prompt", "{name}");
     }
     let held = std::str::from_utf8(&held_prompt).unwrap();
     assert_eq!(held.lines().next(), Some("const within = 15000"));

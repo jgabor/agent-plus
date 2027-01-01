@@ -5283,7 +5283,8 @@ first-launch state for OpenCode (see
 shell command itself, and not through its `opencode-pty` helper, because
 OpenCode fails a command when that helper takes 5 seconds to answer, as it can
 on a busy machine. An interactive run keeps the helper, because OpenCode opens
-your terminals through it.
+your terminals through it. There, OpenCode starts each shell command itself
+too, and the helper only once you open a terminal.
 
 **Sending your prompt.** An interactive run sends its prompt once OpenCode has a
 model, which can be after you sign in, even a prompt that opens a menu in

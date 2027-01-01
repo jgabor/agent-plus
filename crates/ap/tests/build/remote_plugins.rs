@@ -1102,9 +1102,11 @@ fn a_remote_plugin_that_names_many_nested_folders_is_read_within_a_bound() {
 
 /// The plugin's twelve hooks files name 192,000 events that no harness fires.
 /// Codex gets a rendering of the plugin, and Claude Code gets what its entry in
-/// a marketplace makes of it, which names the first 16,000 events too. The CPU
-/// limit is far above what a build that looks each event up once takes, and far
-/// below what comparing each event with every one before it does.
+/// a marketplace makes of it, which names the first 16,000 events too. A second
+/// build gets another plugin, so it plans its layers twice, and warns only once
+/// of what both plans warn of. The CPU limit is far above what a build that
+/// looks each event and each warning up once takes, and far below what comparing
+/// each one with every one before it does.
 // spec(PLUGIN): A component with no equivalent in that harness, such as a command or a subagent for Codex, or a hook on an event the harness never fires, produces a build warning that names it.
 // spec(PLUGIN): A plugin in the harness's own format gets the same warning for a component that the harness wouldn't load or run as written, and keeps the component, because `ap` installs such a plugin as it is.
 // spec(PLUGIN): The hooks on an event in the entry replace the plugin's own on that event.
@@ -1146,23 +1148,39 @@ fn a_remote_plugin_whose_hooks_name_many_events_is_read_within_a_bound() {
                 listing(work, "claude", std::slice::from_ref(entry));
             }
         });
+        let last = FILES * IN_FILE;
+        let more = plugin_remote(&scratch, "plugged/more", |work| {
+            let manifest = work.join(".claude-plugin/plugin.json");
+            fs::create_dir(work.join(".claude-plugin")).unwrap();
+            fs::write(manifest, "{\"name\": \"more\"}").unwrap();
+            plugin_hooks(work, &[&name(last)]);
+        });
         let names = if entry.is_some() { " tools" } else { "" };
-        let lines = format!("AGENT {agent}\nOS minimal\nPLUGIN {}{names}\n", remote.url);
-        let dir = scratch.project("notes", &lines);
+        let one = format!("AGENT {agent}\nOS minimal\nPLUGIN {}{names}\n", remote.url);
+        let two = format!("{one}PLUGIN {}\n", more.url);
+        let dir = scratch.project("notes", &one);
 
-        let mut command = scratch.command(&dir, &["build"], &[], "");
-        common::repo::limit_cpu(&mut command, 20);
-        let output = command.output().unwrap();
+        for (lines, last) in [(one, None), (two, Some(last))] {
+            scratch.write_agentfile(&dir, &lines);
+            let mut command = scratch.command(&dir, &["build"], &[], "");
+            common::repo::limit_cpu(&mut command, 20);
+            let output = command.output().unwrap();
 
-        let message = stderr(&output);
-        let start: String = message.chars().take(2000).collect();
-        assert_eq!(output.status.code(), Some(0), "{case}: {start}");
-        // Each event has one warning, in the order of the events.
-        let never = format!("{shown} never fires `");
-        let warned = (message.lines())
-            .filter_map(|line| Some(line.split_once(&never)?.1.split_once('`')?.0));
-        let order = order.into_iter().map(name);
-        assert!(warned.eq(order), "{case}: {start}");
+            let message = stderr(&output);
+            let start: String = message.chars().take(2000).collect();
+            let end = message.lines().last();
+            assert_eq!(
+                output.status.code(),
+                Some(0),
+                "{case}, {lines}: {start}, then {end:?}"
+            );
+            // Each event has one warning, in the order of the events.
+            let never = format!("{shown} never fires `");
+            let warned = (message.lines())
+                .filter_map(|line| Some(line.split_once(&never)?.1.split_once('`')?.0));
+            let order = order.iter().copied().chain(last).map(name);
+            assert!(warned.eq(order), "{case}, {lines}: {start}");
+        }
     }
 }
 

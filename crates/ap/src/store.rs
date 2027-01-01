@@ -1,5 +1,6 @@
 //! The local store: files on disk, named by the SHA-256 of their content.
 
+use std::collections::BTreeSet;
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, Read, Write};
@@ -254,6 +255,23 @@ pub fn shown_at(history: &Path, guest: &str) -> io::Result<Vec<String>> {
     Ok(known.chain([guest]).map(str::to_owned).collect())
 }
 
+/// The ones of `paths`, which [`shown_at`] gave for `history`, at which no run
+/// had another host directory. A harness that keeps one history for every
+/// directory can't tell whose session ran at any other path.
+pub fn alone_at(history: &Path, paths: Vec<String>) -> io::Result<Vec<String>> {
+    let own = history_guests(history);
+    let mut others = BTreeSet::new();
+    for file in entries(own.parent().unwrap_or(&own))? {
+        if file != own && file.extension() == own.extension() {
+            let kept = fs::read_to_string(file)?;
+            others.extend(kept.split('\0').skip(1).map(str::to_owned));
+        }
+    }
+    Ok((paths.into_iter())
+        .filter(|path| !others.contains(path))
+        .collect())
+}
+
 /// Moves each of `agent`'s histories in the store at `root` for `old`, or a
 /// directory beneath it, to the same path in `new`, where `old` moved. One
 /// stays if the new path has a history that keeps something or that a run is
@@ -493,6 +511,24 @@ mod tests {
     use super::*;
     use std::os::fd::AsRawFd;
     use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn a_path_that_another_directory_had_too_is_no_one_s_alone() {
+        let root = std::env::temp_dir().join(format!("ap-store-alone-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let history = |host: &str| sessions(&root, "notes", "opencode", Some(Path::new(host)));
+        let (one, other) = (history("/a/one").unwrap(), history("/b/two").unwrap());
+        let mut alone = Vec::new();
+        for (history, guest) in [(&one, "~/one"), (&one, "~/two"), (&other, "~/two")] {
+            let shown_at = shown_at(history, guest).unwrap();
+            alone.push(alone_at(history, shown_at).unwrap());
+        }
+        let shown_at = shown_at(&one, "~/three").unwrap();
+        alone.push(alone_at(&one, shown_at).unwrap());
+        fs::remove_dir_all(&root).unwrap();
+        let expected: [&[&str]; 4] = [&["~/one"], &["~/one", "~/two"], &[], &["~/one", "~/three"]];
+        assert_eq!(alone, expected);
+    }
 
     // spec(Build): Only you can read a store that `ap` makes, because its directory has mode `0700`.
     #[test]

@@ -35,7 +35,9 @@
 //! OpenCode keeps every sign-in and every session in one SQLite database, the
 //! first of [`super::OPENCODE_DATABASE`], with a write-ahead log, which can't
 //! be shared between VMs. `ap` never opens it. [`resume`] has OpenCode say in
-//! the guest which session is the latest.
+//! the guest which session is the latest. OpenCode goes on with a session in the
+//! directory that the session names, wherever it starts, so [`resume`] moves one
+//! that names an earlier path of the working directory.
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
@@ -1075,15 +1077,15 @@ pub(super) fn finish_argv(
     settings: &Settings,
     agent: &str,
     directory: &str,
-    resuming: bool,
+    looks_in: Option<&[String]>,
     adapter_prompt: Option<&[u8]>,
 ) -> Vec<Vec<u8>> {
-    let (argv, passed_prompt) = match adapter_prompt {
-        _ if resuming => (
+    let (argv, passed_prompt) = match (looks_in, adapter_prompt) {
+        (Some(looks_in), _) => (
             resume(
                 argv,
                 agent,
-                directory,
+                (directory, looks_in),
                 settings.model.as_deref(),
                 settings.effort,
                 settings.mode,
@@ -1091,7 +1093,9 @@ pub(super) fn finish_argv(
             ),
             None,
         ),
-        Some(prompt) if through_server(prompt, false) => (create(argv, settings.mode), None),
+        (None, Some(prompt)) if through_server(prompt, false) => {
+            (create(argv, settings.mode), None)
+        }
         _ => (argv, adapter_prompt),
     };
     (argv.into_iter().map(String::into_bytes))
@@ -1106,35 +1110,54 @@ pub fn prompt(prompt: &[u8]) -> Vec<u8> {
 
 /// What [`in_session`] runs first in the working directory. Its arguments are
 /// the agent's name, the directory as `ap` names it, the members that the
-/// session gets for its agent and its model, as OpenCode lists them, the path
-/// where it writes the session ID for [`session_prompt`] (or empty), and then
-/// OpenCode with its own. A member that is empty leaves the session as it was.
+/// session gets for its agent, its model, and its directory, as OpenCode lists
+/// them, the path where it writes the session ID for [`session_prompt`] (or
+/// empty), and then OpenCode with its own. A member that is empty leaves the
+/// session as it was.
 ///
 /// The variables have a prefix, because a shell hands on a change to one that
 /// `ENV` set. Status 125 is the one that `ap run` fails with.
-const TAKE: &str = r#"ap_agent=$1 ap_directory=$2 ap_its_agent=$3 ap_its_model=$4 ap_session_file=$5 ap_opencode=$6
-shift 6
+const TAKE: &str = r#"ap_agent=$1 ap_directory=$2 ap_its_agent=$3 ap_its_model=$4 ap_its_directory=$5
+ap_session_file=$6 ap_opencode=$7
+shift 7
 "#;
 
-/// How [`resume`] finds its session, between [`TAKE`] and [`ID`].
+/// How [`resume`] finds its session, between [`TAKE`] and [`ID`]. It takes the
+/// arguments up to `--`, which are the paths that the working directory had in
+/// earlier runs.
 ///
 /// OpenCode 2.5.1 starts a new session for a `--continue` that finds none, and
 /// for a `--session` that isn't there. `opencode session list` lists a whole
 /// project's. So this asks for what `--continue` takes: the last session that
 /// OpenCode updated in this directory, and no archived one, because OpenCode
-/// archives sessions of its own in the home.
-const LATEST: &str = r#"ap_listed=$("$ap_opencode" api --standalone session.list \
-  --param directory="$(pwd -P)" --param parentID=null \
-  --param archived=false --param order=desc --param limit=1) || exit
-case $ap_listed in
-  '{"data":[{"id":"ses_'*) ;;
-  '{"data":[]'*)
-    echo "ap: agent $ap_agent has no session in $ap_directory to resume" >&2
-    exit 125 ;;
-  *)
-    echo "ap: can't read OpenCode's list of sessions" >&2
-    exit 125 ;;
-esac
+/// archives sessions of its own in the home. OpenCode lists one directory at a
+/// time, so this asks for each, and takes the session updated last.
+const LATEST: &str = r#"ap_listed= ap_latest=-1
+set -- "$(pwd -P)" "$@"
+while [ "$1" != -- ]; do
+  ap_answer=$("$ap_opencode" api --standalone session.list \
+    --param directory="$1" --param parentID=null \
+    --param archived=false --param order=desc --param limit=1) || exit
+  case $ap_answer in
+    '{"data":[{"id":"ses_'*)
+      ap_updated=${ap_answer#*'"time":{'}
+      ap_updated=${ap_updated#*'"updated":'}
+      ap_updated=${ap_updated%%[!0-9]*}
+      if [ "${ap_updated:-0}" -gt "$ap_latest" ]; then
+        ap_latest=${ap_updated:-0} ap_listed=$ap_answer ap_ran_in=$1
+      fi ;;
+    '{"data":[]'*) ;;
+    *)
+      echo "ap: can't read OpenCode's list of sessions" >&2
+      exit 125 ;;
+  esac
+  shift
+done
+shift
+if [ -z "$ap_listed" ]; then
+  echo "ap: agent $ap_agent has no session in $ap_directory to resume" >&2
+  exit 125
+fi
 "#;
 
 /// How [`create`] gets its session, between [`TAKE`] and [`ID`]. OpenCode
@@ -1155,13 +1178,14 @@ const ID: &str = r#"ap_id=${ap_listed#*'"id":"'}
 ap_id=${ap_id%%'"'*}
 "#;
 
-/// What starts OpenCode in the session of [`ID`]. A session keeps its agent and
-/// its model, whatever [`CONFIG`] says, and OpenCode gives a session no metadata
-/// that names an agent or a model.
+/// What starts OpenCode in the session of [`ID`]. A session keeps its agent, its
+/// model, and its directory, whatever [`CONFIG`] and the working directory are,
+/// and OpenCode gives a session no metadata that names one of them.
 const OPEN: &str = r#"switch() {
   case $ap_listed in *"$2"*) return ;; esac
   "$ap_opencode" api --standalone "$1" --param sessionID="$ap_id" --data "{$2}" || exit
 }
+[ "$ap_ran_in" = "$(pwd -P)" ] || switch session.move "$ap_its_directory"
 switch session.switchAgent "$ap_its_agent"
 switch session.switchModel "$ap_its_model"
 case $1 in
@@ -1174,7 +1198,7 @@ exec "$ap_opencode" "$@"
 
 /// `argv`, which starts OpenCode, as a start in the session that `find` gets,
 /// with `given`, the arguments of [`TAKE`] before OpenCode.
-fn in_session(argv: Vec<String>, find: &str, given: [&str; 5]) -> Vec<String> {
+fn in_session(argv: Vec<String>, find: &str, given: [&str; 6]) -> Vec<String> {
     let script = [TAKE, find, ID, OPEN].concat();
     (["/bin/sh", "-c", &script, "sh"].into_iter().chain(given))
         .map(str::to_owned)
@@ -1187,15 +1211,24 @@ fn its_agent(mode: Mode) -> String {
     format!(r#""agent":"{}""#, first_agent(mode))
 }
 
+/// The arguments of [`LATEST`] for the guest paths `looks_in`, whose first is
+/// the working directory's, which the guest knows itself.
+fn earlier(looks_in: &[String]) -> impl Iterator<Item = String> {
+    (looks_in.iter().skip(1).cloned()).chain(["--".to_owned()])
+}
+
 /// `argv`, which starts OpenCode, as a start that resumes its latest session in
 /// the working directory, `directory`, by its ID, with `model`, `effort`, and
-/// the agent of `mode`. When `session_file` is `Some`, it writes the session ID
-/// there right before it starts OpenCode, for [`session_prompt`]. It fails when
-/// there is no session, as `ap run` does for another harness's `agent`.
+/// the agent of `mode`. `looks_in` holds the path that the guest resolves
+/// `directory` to, and then each that it had in an earlier run. A session at
+/// one of those moves to the first. When `session_file` is `Some`, it writes
+/// the session ID there right before it starts OpenCode, for
+/// [`session_prompt`]. It fails when there is no session, as `ap run` does for
+/// another harness's `agent`.
 pub fn resume(
-    argv: Vec<String>,
+    mut argv: Vec<String>,
     agent: &str,
-    directory: &str,
+    (directory, looks_in): (&str, &[String]),
     model: Option<&str>,
     effort: Option<Effort>,
     mode: Mode,
@@ -1211,25 +1244,36 @@ pub fn resume(
             format!(r#""model":{{"id":{name},"providerID":{provider},"variant":{variant}}}"#)
         })
         .unwrap_or_default();
-    let session_file = session_file.unwrap_or_default();
-    let given = [agent, directory, &its_agent(mode), &its_model, session_file];
+    let its_directory = (looks_in.first())
+        .map(|directory| format!(r#""directory":{}"#, json::string(directory)))
+        .unwrap_or_default();
+    let given = [
+        agent,
+        directory,
+        &its_agent(mode),
+        &its_model,
+        &its_directory,
+        session_file.unwrap_or_default(),
+    ];
+    argv.splice(1..1, earlier(looks_in));
     in_session(argv, LATEST, given)
 }
 
-/// The command that prints the ID of the session that [`resume`] opens, as the
-/// guest finds it before the run. `opencode acp`'s `session/list` can't tell,
-/// because it lists an archived session as any other.
-pub fn find_latest(program: &str) -> Vec<String> {
+/// The command that prints the ID of the session that [`resume`] opens for
+/// `looks_in`, as the guest finds it before the run. `opencode acp`'s
+/// `session/list` can't tell, because it lists an archived session as any other.
+pub fn find_latest(program: &str, looks_in: &[String]) -> Vec<String> {
     let script = [
-        "ap_opencode=$1\n",
+        "ap_opencode=$1\nshift\n",
         LATEST,
         ID,
         "printf '%s\\n' \"$ap_id\"\n",
     ]
     .concat();
-    ["/bin/sh", "-c", &script, "sh", program]
+    (["/bin/sh", "-c", &script, "sh", program].into_iter())
         .map(str::to_owned)
-        .into()
+        .chain(earlier(looks_in))
+        .collect()
 }
 
 /// `argv`, which starts interactive OpenCode, as a start in a new session with
@@ -1237,7 +1281,7 @@ pub fn find_latest(program: &str) -> Vec<String> {
 /// [`session_prompt`]. The session gets no model, so OpenCode gives it the
 /// agent's, which is `MODEL`, or another when it doesn't offer that one.
 pub fn create(argv: Vec<String>, mode: Mode) -> Vec<String> {
-    let given = ["", "", &its_agent(mode), "", PROMPT_SESSION];
+    let given = ["", "", &its_agent(mode), "", "", PROMPT_SESSION];
     in_session(argv, CREATED, given)
 }
 

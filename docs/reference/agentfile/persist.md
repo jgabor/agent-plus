@@ -146,6 +146,9 @@ file changed last.
   the run's working directory, as the guest names it. Archived sessions don't
   count. The session goes on with the agent's `MODEL`, `EFFORT`, and `MODE`,
   or with no `MODEL`, with the model it had.
+- With OpenCode, a session from before you renamed the directory and ran
+  `ap build --replace` counts too, and moves to the new path. One from a path
+  that another directory has had too doesn't.
 - `PROMPT` isn't submitted again. A non-empty `-p` is, and the run is
   headless unless you add `-i`. Without `-p`, the run is interactive.
 - The session continues on the agent's current image, even after a

@@ -1634,12 +1634,16 @@ back to `gemini-4-neon` at `xhigh` on `antigravity_jg` (profile `t3-4ffd12`,
 scope `gemini`) and then `antigravity` (profile `t3-ac0a3d`, scope `gemini`)
 when a target is confirmed blocked (by the same rule as [Dispatch](#dispatch),
 including a stale reading with `local_activity_since: false`, `"blocked":
-true`, and a future `depleted_until` in `last_known.scopes`) or fails. It calls
-`orchestrator_capabilities` before its first delegation, and delegates each
-missing draft one at a time with `delegate_task` in `async` mode, because
-`wait` mode is capped at 45 seconds. It then ends its turn without polling to
-wait for the completion wakeup before checking `task_status` and continuing or
-falling back. A draft has `answer-needed` and no `auto:*` label, so nothing
+true`, and a future `depleted_until` in `last_known.scopes`) or fails. When
+`to11y` can't say whether a target is blocked, the planner also skips it if T3
+Code's latest failed thread for that provider and model hit a usage limit that
+hasn't reset yet. It calls `orchestrator_capabilities` before its first
+delegation, and delegates each missing draft one at a time with `delegate_task`
+in `async` mode, because `wait` mode is capped at 45 seconds. It then ends its
+turn without polling to wait for the completion wakeup before checking
+`task_status` and continuing or falling back. If T3 Code hasn't started the
+drafter when a check scheduled for 5 minutes later looks, the planner cancels it
+and falls back. A draft has `answer-needed` and no `auto:*` label, so nothing
 claims it or plans under it, and the roadmap lists it under what waits on the
 owner. Its decisions separate what it chose from what needs the owner's answer.
 Once the owner labels it and removes `answer-needed`, the planner files
@@ -2954,7 +2958,7 @@ start to fail on timing, lower the worker slots on Linux, first back to 5.
 |---|---|---|
 | Session lost or context compacted | Status comment and branch | The next agent resumes from them |
 | Host reboot | Expired lease | Dispatch starts a new worker |
-| Usage limit | `to11y`, or a harness error | Dispatch skips any confirmed-blocked worker target across its `to11y` profiles and stops only when all three are confirmed blocked. The planner and workers skip confirmed-blocked drafter and reviewer targets by the same [Dispatch](#dispatch) rule. A stale reading (exit 0 or 3) still counts as confirmed blocked when `local_activity_since` is `false` and the target's scope in `last_known.scopes` has `"blocked": true` and a future `depleted_until`. Any other stale result isn't treated as blocked, but a [worker](#worker) then looks for the limit in T3 Code, and goes on from a review that never starts. A worker that hits a limit updates its status and stops. Dispatch retries after the reset |
+| Usage limit | `to11y`, or a harness error | Dispatch skips any confirmed-blocked worker target across its `to11y` profiles and stops only when all three are confirmed blocked. The planner and workers skip confirmed-blocked drafter and reviewer targets by the same [Dispatch](#dispatch) rule. A stale reading (exit 0 or 3) still counts as confirmed blocked when `local_activity_since` is `false` and the target's scope in `last_known.scopes` has `"blocked": true` and a future `depleted_until`. Any other stale result isn't treated as blocked, but the [planner](#planning) and a [worker](#worker) then look for the limit in T3 Code, and go on from a drafter or a review that never starts. A worker that hits a limit updates its status and stops. Dispatch retries after the reset |
 | GitHub rate limit | API error | Fall back to REST, and wait for the reset |
 | A handed-over PR isn't proven | Its `xtask/gate` status, and a gate of `main` | The [refresh](#refresh) gives the issue back when the change is at fault. Otherwise the PR keeps its place, and the next run proves it again |
 | The refresh stops | Its timer | The next run takes the PRs up in the same order, which is on GitHub |

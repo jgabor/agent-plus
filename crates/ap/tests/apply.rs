@@ -277,6 +277,21 @@ fn delete(share: &Path, pending: &Path, path: &str) {
     record(pending, &format!("DELETE \"{path}\""));
 }
 
+/// Records a file the agent made at `path`, which needn't be UTF-8, and puts
+/// it in the tree.
+#[cfg(target_os = "linux")]
+fn raw_file(pending: &Path, path: &[u8]) {
+    use std::os::unix::ffi::OsStrExt;
+
+    let file = pending.join("tree").join(std::ffi::OsStr::from_bytes(path));
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::write(&file, "the agent's\n").unwrap();
+    let mut quoted = Vec::new();
+    share::records::quote(&mut quoted, path);
+    let quoted = String::from_utf8(quoted).unwrap();
+    record(pending, &format!("FILE{quoted} 644"));
+}
+
 /// Records a directory the agent made, and puts it in the tree.
 fn dir(pending: &Path, path: &str, mode: u32) {
     fs::create_dir_all(pending.join("tree").join(path)).unwrap();
@@ -1031,8 +1046,6 @@ fn a_new_name_that_vfat_could_open_as_git_s_is_not_applied_there() {
     use std::ffi::OsStr;
     use std::os::unix::ffi::OsStrExt;
 
-    use share::records::quote;
-
     // Mounting vfat takes root, so this thread takes every filesystem for it.
     for vfat in [true, false] {
         let scratch = Scratch::new(&format!("vfat-{vfat}"));
@@ -1086,13 +1099,7 @@ fn a_new_name_that_vfat_could_open_as_git_s_is_not_applied_there() {
             expected.insert(replaced, skipped(replaced, bare));
         }
         for (path, why) in files {
-            let file = pending.join("tree").join(OsStr::from_bytes(path));
-            fs::create_dir_all(file.parent().unwrap()).unwrap();
-            fs::write(&file, "the agent's\n").unwrap();
-            let mut quoted = Vec::new();
-            quote(&mut quoted, path);
-            let quoted = String::from_utf8(quoted).unwrap();
-            record(&pending, &format!("FILE{quoted} 644"));
+            raw_file(&pending, path);
             if let Some(why) = why.filter(|_| vfat) {
                 expected.insert(path, skipped(path, why));
             }
@@ -1118,6 +1125,62 @@ fn a_new_name_that_vfat_could_open_as_git_s_is_not_applied_there() {
             let landed = share.join(OsStr::from_bytes(path)).exists();
             assert_eq!(landed, !vfat || why.is_none(), "{}", path.escape_ascii());
         }
+    }
+}
+
+/// You can't look in `Shut`, so what the agent made there stays pending. Its
+/// names count as vfat could open them only where `Shut` is on vfat, and then
+/// they complete a bare repository in `shut`, which counts as the same
+/// directory.
+// spec(SHARE): On vfat, a new name that could open as `.git` counts as it, as in an `rw` share.
+// spec(SHARE): `ap diff` and `ap apply` skip each such change, and say why.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_name_that_vfat_could_open_as_git_s_stays_pending_where_you_can_t_look() {
+    for vfat in [true, false] {
+        let scratch = Scratch::new(&format!("vfat-shut-{vfat}"));
+        let shut = scratch.share.join("Shut");
+        fs::create_dir(&shut).unwrap();
+        let (_, pending) = scratch.run("notes", 1);
+        for path in [
+            &b"Shut/.g\xddt/config"[..],
+            b"Shut/x/H EAD",
+            b"shut/x/objects/a",
+            b"shut/x/refs/a",
+        ] {
+            raw_file(&pending, path);
+        }
+        share::serve_as_vfat(vfat);
+        let apply = |mode| {
+            fs::set_permissions(&shut, fs::Permissions::from_mode(mode)).unwrap();
+            let applied = ap::pending::Share {
+                root: &scratch.share,
+                dir: &pending,
+            }
+            .apply()
+            .unwrap();
+            fs::set_permissions(&shut, fs::Permissions::from_mode(0o755)).unwrap();
+            (String::from_utf8(applied.text).unwrap(), applied.pending)
+        };
+
+        let within = "it is in a directory that you can't list or search";
+        let mut skipped = format!(
+            "skipped \"Shut/.g\\335t/config\": {within}\nskipped Shut/x/H EAD: {within}\n"
+        );
+        if vfat {
+            let bare = "it is in a bare repository";
+            skipped +=
+                &format!("skipped shut/x/objects/a: {bare}\nskipped shut/x/refs/a: {bare}\n");
+        }
+        assert_eq!(apply(0o000), (skipped, 2), "vfat: {vfat}");
+        assert_eq!(scratch.exists("shut/x/refs/a"), !vfat);
+
+        let skipped = match vfat {
+            true => "skipped \"Shut/.g\\335t/config\": it is under .git\n",
+            false => "",
+        };
+        assert_eq!(apply(0o755), (skipped.to_owned(), 0), "vfat: {vfat}");
+        assert!(scratch.exists("Shut/x/H EAD"));
     }
 }
 

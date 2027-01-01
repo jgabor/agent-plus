@@ -3099,10 +3099,16 @@ mod tests {
         // none, and an emoji stays narrow there.
         let edge = "\x1b[?7l\x1b[1;80H";
         assert_eq!(drawn_after(&format!("{edge}中")), drawn_after(edge));
-        // It is still the one that is repeated, once there is room.
+        // xterm repeats nothing after another sequence, so not that one either.
         assert_eq!(
             drawn_after(&format!("a{edge}中\x1b[?7h\x1b[2b")),
-            drawn_after(&format!("a{edge}\x1b[?7h中中"))
+            drawn_after(&format!("a{edge}\x1b[?7h"))
+        );
+        // It ends the wrap that a full line left.
+        an_attach_like(
+            &format!("\x1b[?7l{long}\x1b[80G\x1b[?7h"),
+            &format!("\x1b[?7l{long}中\x1b[?7h"),
+            "yz",
         );
         let drawn = drawn_after(&format!("{edge}\u{2764}\u{fe0f}"));
         assert_eq!(drawn, drawn_after(&format!("{edge}\u{2764}")));
@@ -3168,6 +3174,108 @@ mod tests {
         }
     }
 
+    /// In xterm, `CSI b` repeats a character only right after it was drawn.
+    // spec(ap attach): When `ap attach` attaches to an interactive run, its terminal shows the harness's whole screen at once, as `ap run`'s terminal shows it.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_attach_shows_no_repeats_of_a_character_from_before_another_sequence() {
+        an_attach_like("abbbb", "ab\x1b[3b", "yz");
+        for next in [
+            "\x1b[m",
+            "\x1b[H",
+            "\x1b[?7h",
+            "\x1b7",
+            "\x1b(B",
+            "\x1b]2;title\x07",
+            "\x07",
+            "\r",
+        ] {
+            let other = format!("ab{next}");
+            an_attach_like(&other, &format!("{other}\x1b[3b"), "yz");
+        }
+        // An earlier repeat is one too.
+        an_attach_like("abbb", "ab\x1b[2b\x1b[3b", "yz");
+    }
+
+    // spec(ap attach): When `ap attach` attaches to an interactive run, its terminal shows the harness's whole screen at once, as `ap run`'s terminal shows it.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_attach_moves_to_the_rows_and_columns_that_xterm_does() {
+        let region = "\x1b[5;10r\x1b[3;7H";
+        let origin = "\x1b[5;10r\x1b[?6h\x1b[3;7H";
+        for (from, next, to) in [
+            // In origin mode, rows count from the top of the scroll region, and
+            // end at its last one.
+            (region, "\x1b[2d", "\x1b[2;7H"),
+            (region, "\x1b[99d", "\x1b[24;7H"),
+            (origin, "\x1b[2d", "\x1b[2;7H"),
+            (origin, "\x1b[d", "\x1b[1;7H"),
+            (origin, "\x1b[99d", "\x1b[6;7H"),
+            (region, "\x1b[e", "\x1b[4;7H"),
+            (region, "\x1b[9e", "\x1b[12;7H"),
+            (region, "\x1b[99e", "\x1b[24;7H"),
+            (origin, "\x1b[2e", "\x1b[5;7H"),
+            (origin, "\x1b[99e", "\x1b[6;7H"),
+            (region, "\x1b[a", "\x1b[3;8H"),
+            (origin, "\x1b[5a", "\x1b[3;12H"),
+            (region, "\x1b[99a", "\x1b[3;80H"),
+        ] {
+            an_attach_like(&format!("{from}{to}"), &format!("{from}{next}"), "yz");
+        }
+        // After a full line, they move from the last column, and end the wrap.
+        let full = "x".repeat(80);
+        for (next, to) in [
+            ("\x1b[a", "\x1b[1;80H"),
+            ("\x1b[e", "\x1b[2;80H"),
+            ("\x1b[3d", "\x1b[3;80H"),
+        ] {
+            an_attach_like(&format!("{full}{to}"), &format!("{full}{next}"), "yz");
+        }
+    }
+
+    // spec(ap attach): When `ap attach` attaches to an interactive run, its terminal shows the harness's whole screen at once, as `ap run`'s terminal shows it.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_attach_shows_that_esc_m_scrolls_nothing_outside_the_scroll_region() {
+        let lines = "first\x1b[3Htop\x1b[5Hlast\x1b[24Hbelow\x1b[3;5r";
+        for (from, to) in [(1, 1), (2, 1), (24, 23)] {
+            an_attach_like(
+                &format!("{lines}\x1b[{to};4H"),
+                &format!("{lines}\x1b[{from};4H\x1bM"),
+                "yz",
+            );
+        }
+        an_attach_between(&format!("{lines}\x1b[3;4H\x1bM"), "yz");
+    }
+
+    // spec(ap attach): When `ap attach` attaches to an interactive run, its terminal shows the harness's whole screen at once, as `ap run`'s terminal shows it.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_attach_shows_inserted_blanks_in_the_background_color() {
+        for (xterm, before) in [
+            ("  text\r\x1b[41m\x1b[2X", "text\r\x1b[41m\x1b[2@"),
+            ("\x1b[41m\x1b[80X", "text\r\x1b[41m\x1b[99@"),
+            // They show no underline, and aren't inverse.
+            (
+                "\x1b[41m  \x1b[mtext\r\x1b[4;7;41m",
+                "text\r\x1b[4;7;41m\x1b[2@",
+            ),
+            // So is a wide character that this splits, at the cursor or at the
+            // end of the line.
+            ("\x1b[41m\x1b[3X\x1b[4Ga\x1b[2G", "中\x1b[41ma\x1b[2G\x1b[@"),
+            (
+                "\x1b[41m\x1b[80G\x1b[X\r\x1b[X",
+                "\x1b[79G\x1b[42m中\r\x1b[41m\x1b[@",
+            ),
+            (
+                "\x1b[41m\x1b[80G\x1b[X\rx\x1b[4h",
+                "\x1b[79G\x1b[42m中\r\x1b[41m\x1b[4hx",
+            ),
+        ] {
+            an_attach_like(xterm, before, "yz");
+        }
+    }
+
     // spec(ap attach): Its terminal also takes the tab stops, autowrap, insert mode, mouse encoding, alternate scroll, and color scheme reports that the harness has set.
     #[cfg(target_os = "linux")]
     #[test]
@@ -3195,7 +3303,7 @@ mod tests {
         ] {
             an_attach_between(before, after);
         }
-        // xterm repeats no accent, and nothing else that has no width.
+        // An accent isn't repeated, and nothing else that has no width.
         for text in ["e\u{301}", "\u{2764}\u{fe0f}"] {
             for mode in ["", "\x1b[4h"] {
                 let text = format!("{text}{mode}");

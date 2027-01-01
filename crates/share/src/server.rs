@@ -52,15 +52,16 @@ thread_local! {
     /// What runs each time a walk up the tree on this thread has read the
     /// identity of a directory above the one it started from.
     static GOING_UP: RefCell<Option<Box<dyn FnMut()>>> = const { RefCell::new(None) };
-    /// Whether this thread takes every filesystem for vfat.
-    static AS_VFAT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// The type of filesystem that this thread also takes every other for.
+    static SERVED_AS: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
 }
 
-/// Makes this thread take every filesystem for vfat, until it is set again.
-/// A test does so, because mounting vfat takes root.
+/// Makes this thread take every filesystem for one of the type `magic`, from
+/// `<linux/magic.h>`, until it is set again. A test does so, because mounting
+/// one takes root.
 #[doc(hidden)]
-pub fn serve_as_vfat(vfat: bool) {
-    AS_VFAT.set(vfat);
+pub fn serve_as(magic: Option<u32>) {
+    SERVED_AS.set(magic);
 }
 
 /// Runs `hook` each time a walk up the tree on this thread has read the
@@ -248,12 +249,13 @@ fn entry_at(directory: BorrowedFd, name: &CStr) -> Result<(OwnedFd, libc::stat),
 
 /// Whether `directory` is on a filesystem of the type `magic`.
 fn is_on(directory: BorrowedFd, magic: u32) -> bool {
-    sys::fstatfs(directory).is_ok_and(|stat| stat.f_type as u32 == magic)
+    SERVED_AS.get() == Some(magic)
+        || sys::fstatfs(directory).is_ok_and(|stat| stat.f_type as u32 == magic)
 }
 
 /// Whether `directory` is on vfat, or on msdos.
 pub fn on_vfat(directory: BorrowedFd) -> bool {
-    AS_VFAT.get() || is_on(directory, MSDOS_SUPER_MAGIC)
+    is_on(directory, MSDOS_SUPER_MAGIC)
 }
 
 /// The name whose protection an entry made at `name` in `directory` gets. On

@@ -1096,7 +1096,7 @@ fn a_new_name_that_vfat_could_open_as_git_s_is_not_applied_there() {
         }
         let expected: Vec<u8> = expected.into_values().flatten().collect();
 
-        share::serve_as_vfat(vfat);
+        share::serve_as(vfat.then_some(libc::MSDOS_SUPER_MAGIC as u32));
         let applied = ap::pending::Share {
             root: share,
             dir: &pending,
@@ -1140,7 +1140,7 @@ fn a_name_that_vfat_could_open_as_git_s_stays_pending_where_you_can_t_look() {
         ] {
             write(&pending, path, 0o644, b"the agent's\n");
         }
-        share::serve_as_vfat(vfat);
+        share::serve_as(vfat.then_some(libc::MSDOS_SUPER_MAGIC as u32));
         let apply = |mode| {
             fs::set_permissions(&shut, fs::Permissions::from_mode(mode)).unwrap();
             let applied = ap::pending::Share {

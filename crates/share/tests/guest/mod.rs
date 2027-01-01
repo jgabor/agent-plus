@@ -42,6 +42,10 @@ pub const WRITES: [u32; 17] = [
     4, 6, 8, 9, 10, 11, 12, 13, 16, 21, 24, 35, 43, 45, 47, 48, 51,
 ];
 
+/// Types of filesystem, from `<linux/magic.h>`.
+pub const VFAT: u32 = 0x4d44;
+pub const EXFAT: u32 = 0x2011_bab0;
+
 pub const ENOENT: i32 = 2;
 pub const EBADF: i32 = 9;
 pub const ENODEV: i32 = 19;

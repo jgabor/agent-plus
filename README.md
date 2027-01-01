@@ -7,7 +7,8 @@ it in a Linux microVM with its own filesystem, network policy, and optional
 desktop. Your real harness configuration is never touched.
 
 > [!IMPORTANT]
-> **Status: in development.** There is no release yet. The
+> **Status: in development.** v0.1.0 isn't out yet, and a
+> [preview](#install) may come before it. The
 > [roadmap](https://github.com/jgabor/agent-plus/issues/158) shows what works
 > today, and what comes next. This README describes the intended product. The
 > Agentfile reference is [SPEC.md](SPEC.md).
@@ -31,8 +32,13 @@ each step in more depth.
 
 ### Install
 
-There is no release yet. You can build `ap` from `main` with
-[Rust](https://rustup.rs) on Linux x86_64 or macOS on Apple Silicon.
+v0.1.0 isn't out yet. A preview for Linux x86_64 may come before it. The
+[releases page](https://github.com/jgabor/agent-plus/releases) has each preview
+that is out, with its own `install.sh`. Read
+[what a preview lacks](docs/get-started/install.md#what-a-preview-lacks) first.
+
+You can also build `ap` from `main` with [Rust](https://rustup.rs) on Linux
+x86_64 or macOS on Apple Silicon.
 
 On Linux x86_64, first add the standard library of the target that `ap` is
 built for:
@@ -66,7 +72,7 @@ codesign --force --sign - --entitlements crates/ap/ap.entitlements \
   "${CARGO_HOME:-$HOME/.cargo}/bin/ap"
 ```
 
-From the first release, `ap` will ship as one binary for each supported host:
+From v0.1.0, `ap` will ship as one binary for each supported host:
 
 | Host | Status |
 |---|---|

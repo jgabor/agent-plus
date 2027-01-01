@@ -1,22 +1,38 @@
 ---
 title: Install ap
-description: What your machine needs to run ap, and when you can get it.
+description: How to get ap, and what your machine needs to run it.
 weight: 2
 params:
   spec: [sources, build, agent, harnesses, host-requirements]
 ---
 
-Agent+ has no release yet. On Linux x86_64 and macOS on Apple Silicon, you
-can build `ap` from `main` with `cargo install`, as the
-[README](https://github.com/jgabor/agent-plus#install) says. The first
-release, v0.1.0, will ship `ap` as one binary for each supported host, and
-this page will say how to install it. Until then, the
-[roadmap](https://github.com/jgabor/agent-plus/issues/158) shows how far
-v0.1.0 is.
+v0.1.0 isn't out yet. It will ship `ap` as one binary for each supported
+host, and the [roadmap](https://github.com/jgabor/agent-plus/issues/158) shows
+how far it is. Until then, you can get `ap` in two ways:
+
+- **From a preview.** One may come before v0.1.0, for Linux x86_64. The
+  [releases page](https://github.com/jgabor/agent-plus/releases) has each
+  preview that is out, with its own `install.sh`. Download that file, and run
+  `sh install.sh`. It puts that preview's `ap` in `~/.local/bin`, and says so
+  when that directory isn't on your `PATH`.
+- **From `main`.** On Linux x86_64 and macOS on Apple Silicon, build it with
+  `cargo install`, as the
+  [README](https://github.com/jgabor/agent-plus#install) says.
 
 `ap` is a single binary, with its own virtual machine monitor. It
 downloads the OS image and the harness the first time an agent needs them.
 This page walks through what else your machine needs.
+
+## What a preview lacks
+
+These pages describe v0.1.0. A preview can't do these parts of it yet:
+
+- **Run an agent on a Mac.** `ap run` fails on macOS before the agent starts.
+  So a preview is for Linux x86_64, even though its `install.sh` also installs
+  `ap` on a Mac.
+- **Export an agent.** `ap build` refuses `--exe` as bad usage.
+- **Run an agent with a `SEAL`.** A run can't open a `SEAL` value, so `ap`
+  refuses the agent, and says what is not built yet.
 
 ## Hosts
 

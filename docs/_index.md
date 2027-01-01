@@ -10,10 +10,16 @@ OpenCode, in isolated, disposable microVMs. You describe an agent in one
 file, its Agentfile. `ap`, a single binary, builds the agent from it and runs
 it.
 
-Agent+ is in development, and has no release yet. These pages describe the
-product as [SPEC.md](https://github.com/jgabor/agent-plus/blob/main/SPEC.md)
-specifies it. The [roadmap](https://github.com/jgabor/agent-plus/issues/158)
-shows what works today.
+Agent+ is in development. v0.1.0 isn't out yet, and a preview may come
+before it, on the
+[releases page](https://github.com/jgabor/agent-plus/releases).
+[Install ap](get-started/install.md#what-a-preview-lacks) says what a preview
+lacks.
+
+These pages describe the product as
+[SPEC.md](https://github.com/jgabor/agent-plus/blob/main/SPEC.md) specifies
+it. The [roadmap](https://github.com/jgabor/agent-plus/issues/158) shows what
+works today.
 
 ## Start here
 

@@ -130,43 +130,42 @@ if (!globalThis.apKeepAlive) {
 /// Has OpenCode start each shell command of an interactive run itself, where
 /// [`HELPER`] has to stay for your terminals. OpenCode 2.5.1 starts a command
 /// itself when it can't start the helper, or can't write the command for it as
-/// JSON. So for a command, this refuses both. While no terminal has started the
-/// helper, `apCommands` counts the commands that are about to start it, and
-/// `spawn` refuses it to them. Otherwise, `OPENCODE_TERMINAL`, which is still the
-/// `1` that OpenCode sets, refuses to become JSON.
+/// JSON. So this refuses to start the helper until OpenCode's server is asked
+/// for a terminal. For once the helper runs, it puts a value in each command's
+/// environment that JSON refuses, and that the command still gets as text.
 ///
-/// OpenCode reads the environment once, right before it asks for the helper, and
-/// after any approval, so that is when a command counts. A command on another
-/// machine goes there as JSON too, and OpenCode doesn't send its own `PATH` with
-/// that. OpenCode loads its system configuration last, so each plugin of yours
-/// sees the environment before this does.
+/// A command on another machine goes there as JSON too. OpenCode sends none of
+/// its own environment with that, so it lacks [`DISABLE_AUTOUPDATE`]. OpenCode
+/// loads its system configuration last, so each plugin of yours sees the
+/// environment before this does.
+///
+/// It comes after [`KEEP_ALIVE`], which imports `http`.
 const START_ITSELF: &str = r#"import { ChildProcess } from "node:child_process"
 const refuse = () => {
-  globalThis.apCommands--
   throw new Error("ap has OpenCode start shell commands itself")
 }
-if (globalThis.apCommands === undefined) {
-  globalThis.apCommands = 0
+if (!globalThis.apStartItself) {
+  globalThis.apStartItself = true
+  let terminal = false
+  const { emit } = http.Server.prototype
+  http.Server.prototype.emit = function (event, request, ...rest) {
+    if (event === "request" && request.method === "POST") {
+      terminal ||= /\/terminal(\?|$)/.test(request.url)
+    }
+    return emit.call(this, event, request, ...rest)
+  }
   const { spawn } = ChildProcess.prototype
   ChildProcess.prototype.spawn = function (options) {
-    const [, command, option] = options.args ?? []
-    const helper = command === "daemon" && option === "--runtime-dir"
-    if (helper && globalThis.apCommands > 0) refuse()
+    const helper = options.file?.endsWith("/opencode-pty") && options.args?.[1] === "daemon"
+    if (helper && !terminal) refuse()
     return spawn.call(this, options)
   }
 }
-const unsendable = Object.assign(new String("1"), { toJSON: refuse })
 const startItself = (shell) =>
   shell.hook("create.before", ({ env }) => {
-    if (env.PATH === undefined) return
-    Object.defineProperty(env, "OPENCODE_TERMINAL", {
-      configurable: true,
-      enumerable: true,
-      get: () => {
-        globalThis.apCommands++
-        return unsendable
-      },
-    })
+    if (env.OPENCODE_DISABLE_AUTOUPDATE === undefined) return
+    const value = new String(env.OPENCODE_TERMINAL ?? "1")
+    env.OPENCODE_TERMINAL = Object.assign(value, { toJSON: refuse })
   })
 "#;
 
@@ -239,7 +238,7 @@ export default {
     const state = globalThis.apSession
     if (!state?.sessionID) return
     const { sessionID } = state
-    session.hook("prompt", async ({ sessionID: id }) => {
+    await session.hook("prompt", async ({ sessionID: id }) => {
       if (!state.active || id !== sessionID) return
       state.active = false
       const its = await session.get({ sessionID })

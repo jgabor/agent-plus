@@ -1211,6 +1211,25 @@ fn a_guest_that_ends_before_any_request_leaves_no_connection_open() {
 }
 
 #[test]
+fn a_connection_the_guest_resets_while_it_opens_closes_at_once() {
+    let (port, ended) = silent();
+    // A URL rule has the proxy connect before it answers the guest's SYN.
+    let rules = format!("NETWORK -\nNETWORK +https://{NAME}:{port}/allowed\n");
+    let mut guest = Guest::new(&rules, Vec::new(), port);
+    // This one stays open, and the guest learns the gateway's link address
+    // for it, so the next one's SYN goes out in one poll.
+    guest.turn();
+    let handle = guest.connect();
+    guest.poll();
+    // With no socket for it, the guest's stack answers the SYN-ACK with a
+    // reset.
+    guest.sockets.remove(handle);
+    until_noted(&mut guest, &ended, 1);
+    drop(guest);
+    assert_eq!(settled(ended), ["ended", "ended"]);
+}
+
+#[test]
 fn a_request_and_the_guest_s_close_together_reach_a_slow_destination() {
     let (root, config) = server();
     let (port, seen) = destination_after(Some(config), Duration::from_secs(1));

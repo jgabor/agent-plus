@@ -312,8 +312,9 @@ impl Opening<'_> {
     /// the image as it did, or is done.
     fn write(&self, home: &Path, top: &[u8]) -> io::Result<()> {
         let delete = |path: &[u8]| line(path, &Entry::Deleted);
+        let is_agents = matches!(self.records.entries.get(top), Some(Entry::Dir { .. }));
         let mut lines = Vec::new();
-        if !matches!(self.records.entries.get(top), Some(Entry::Dir { .. })) {
+        if !is_agents {
             lines.push(delete(top));
             if self.made.is_empty() {
                 records::add(home, split(top).0, &lines)?;
@@ -324,17 +325,25 @@ impl Opening<'_> {
         lines.extend(self.made.iter().map(|(path, entry)| line(path, entry)));
         lines.extend(self.attributes.iter().cloned());
 
-        // A directory in the tree hides the image until the group, and so
-        // does a whiteout, which a directory made elsewhere then replaces.
+        // What is stale goes first, while `top` still hides the image. What
+        // the guest made at `top`, over a whiteout, becomes a directory with
+        // nothing in it, or a whiteout again, as the tree has it.
         let tree = home.join("tree");
-        let is_dir =
-            fs::symlink_metadata(tree.join(bytes_path(top))).is_ok_and(|there| there.is_dir());
-        let base = if is_dir { top } else { OPENING };
-        if !self.stale.is_empty() {
-            let stale = self.stale.iter().map(|path| delete(path));
-            records::add(home, base, &stale.collect::<Vec<_>>())?;
+        let there = fs::symlink_metadata(tree.join(bytes_path(top)));
+        let is_dir = there.as_ref().is_ok_and(|there| there.is_dir());
+        let mut first: Vec<_> = self.stale.iter().map(|path| delete(path)).collect();
+        if !is_agents && is_dir {
+            let opaque = xattr(top, OPAQUE, Some(b"y"));
+            first.extend([delete(top), line(top, &self.made[0].1), opaque]);
+        } else if !is_agents && there.is_ok() {
+            first.extend([delete(top), line(top, &whiteout())]);
+        }
+        if !first.is_empty() {
+            records::add(home, top, &first)?;
             step()?;
         }
+        // A directory made elsewhere replaces a whiteout.
+        let base = if is_dir { top } else { OPENING };
         let made = self.made.iter().map(|(path, entry)| (path, Some(entry)));
         let made = made.filter(|(path, _)| !(is_dir && path.as_slice() == top));
         let stale = self.stale.iter().map(|path| (path, None));
@@ -1522,8 +1531,8 @@ mod tests {
     // spec(REPO): A `REPO` is new when the agent's last run didn't have it.
     // spec(REPO): A new one shows beneath a directory that the agent made, and where the agent deleted what the image had.
     // spec(REPO): Whatever else that build's image has there stays hidden, such as a file that the agent deleted.
+    // spec(REPO): A directory that the agent made, and that has a `.git` in it, still hides a new repository beneath it.
     // spec(REPO): Files that the agent itself made at a new `REPO`'s path stay in the repository's place.
-    // spec(REPO): A repository that the agent keeps hides a new one beneath it.
     #[test]
     fn a_new_repository_shows_where_the_home_hides_the_image() {
         let scratch = std::env::temp_dir().join(format!("ap-kept-beneath-{}", std::process::id()));
@@ -1570,7 +1579,7 @@ mod tests {
         // The home of an agent with `src/own` in `~/git`, and `more`, each a
         // file, a directory if it ends in `/`, or a whiteout if it ends in
         // `!`. The guest made `made/cfg` and `guest_made` there for shares.
-        let start = |before: &str, more: &[&str], guest_made: &str| {
+        let start = |before: &str, more: &[&str], guest_made: &[&str]| {
             fs::remove_dir_all(store::state(&root, AGENT)).unwrap();
             crate::store::home(&root, AGENT).unwrap();
             fs::create_dir_all(&git).unwrap();
@@ -1589,9 +1598,11 @@ mod tests {
                 }
             }
             fs::write(git.join("src/own"), "own").unwrap();
-            let names =
-                ["made/cfg", "made", "guest"].map(|name| format!("/home/agent/git/{name}\0"));
-            fs::write(&made, names.concat().replace("guest", guest_made)).unwrap();
+            let names = ["made/cfg", "made"].iter().chain(guest_made);
+            let names: String = names
+                .map(|name| format!("/home/agent/git/{name}\0"))
+                .collect();
+            fs::write(&made, names).unwrap();
             fs::write(home.join("records"), records + "FILE \"made\" 644\n").unwrap();
         };
         let opaque = |path: &str| format!("XATTR \"{path}\" \"trusted.overlay.opaque\" \"y\"\n");
@@ -1624,9 +1635,14 @@ mod tests {
         // Wherever it stops, nothing else of the image shows.
         let whiteouts = ["old!", "deep!", "tools!"];
         for (before, more, guest_made) in [
-            (&all, &[][..], "none"),
-            (&some, &whiteouts, "none"),
-            (&more_made, &["old!", "deep/", "tools!"], "deep"),
+            (&all, &[][..], &[][..]),
+            (&some, &whiteouts, &[]),
+            (&some, &["old!", "deep", "tools!"], &["deep"]),
+            (
+                &more_made,
+                &["old!", "deep/", "deep/old/", "tools!"],
+                &["deep/old", "deep"],
+            ),
         ] {
             for steps in 0.. {
                 start(before, more, guest_made);
@@ -1679,7 +1695,7 @@ mod tests {
             (&["deep"], &[guest_s, tools]),
             (&[".git/"], &[]),
         ] {
-            start(&all, more, "none");
+            start(&all, more, &[]);
             settle(&root, AGENT, new.clone()).unwrap();
             assert_eq!(image(), shows, "{more:?}");
             let own = more.iter().filter(|path| path.ends_with("own"));
@@ -1689,7 +1705,7 @@ mod tests {
         }
 
         // One that the last run had isn't new, so it stays deleted.
-        start(&some, &whiteouts, "none");
+        start(&some, &whiteouts, &[]);
         let last = Repositories {
             shown: BTreeMap::from([(PATH.to_owned(), digest)]),
             left: BTreeSet::new(),

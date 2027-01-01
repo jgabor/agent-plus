@@ -5466,8 +5466,8 @@ fn a_new_repo_shows_beneath_a_directory_that_the_agent_made() {
     let url = "https://localhost:1/tools.git";
     let (_, one) = cached_repo(&scratch, url);
     let context = scratch.root.join("home");
-    for path in ["seed/deleted", "seed/src/deleted", "seed/deep/deleted"] {
-        fs::create_dir_all(context.join(path).parent().unwrap()).unwrap();
+    fs::create_dir_all(context.join("src")).unwrap();
+    for path in ["deleted", "src/deleted"] {
         fs::write(context.join(path), "image\n").unwrap();
     }
     fs::write(context.join("cfg.json"), "shared\n").unwrap();
@@ -5484,7 +5484,8 @@ fn a_new_repo_shows_beneath_a_directory_that_the_agent_made() {
         printed(&scratch.ap(&["stop", &name]), "");
         wait_within(&mut run, Duration::from_secs(60));
     };
-    let seed = "ADD ./seed ~/git\n";
+    let seed = "ADD ./deleted ~/git/deleted\nADD ./src ~/git/src\n\
+                ADD ./src ~/git/deep/deleted\n";
     scratch.build("home", &agentfile(seed));
     run(
         "rm -r git && mkdir -p git/src git/empty made/on \

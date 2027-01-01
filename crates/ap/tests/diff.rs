@@ -2596,7 +2596,7 @@ fn a_share_whose_directory_became_a_symlink_fails() {
     );
 }
 
-// spec(SHARE): A directory gets no line of its own, as in `git diff`.
+// spec(SHARE): A directory gets no line of its own, as in `git diff`, except as below for one that you can't list or search.
 // spec(SHARE): `ap diff` counts them across every share.
 #[test]
 fn directories_get_no_line_and_ignored_files_count_across_shares() {
@@ -2721,17 +2721,18 @@ fn the_diff_counts_an_ignored_file_the_agent_committed_and_deleted() {
     );
 }
 
-/// You can neither list nor search `pgdata`. You can search `data`, so the
-/// agent can change a file beneath it by name, and your `.gitignore` there
-/// still counts.
-// spec(SHARE): A directory in the share, outside `.git`, that you can't list stops neither `ap diff` nor `ap apply`, and neither mentions it, unless the agent made, removed, or replaced it or a directory above it, or changed anything in it.
+/// You can neither list nor search `pgdata`, and you can only list `listed`.
+/// You can search `data`, so the agent can change a file beneath it by name,
+/// and your `.gitignore` there still counts.
+// spec(SHARE): A directory in the share, outside `.git`, that you can't list or search stops neither `ap diff` nor `ap apply`.
+// spec(SHARE): Neither mentions it, unless the agent removed or replaced it or a directory above it, or changed something in it that you can't look up.
 // spec(SHARE): So does a file that `ap apply` would skip, other than a git-ignored one, and the line says why.
 // spec(SHARE): Git-ignored files are neither shown nor applied.
 #[test]
 fn a_directory_you_can_t_list_doesn_t_stop_the_diff() {
     let scratch = Scratch::new("unlistable");
     let share = &scratch.share;
-    for dir in ["pgdata", "data/logs", "src"] {
+    for dir in ["pgdata", "listed/sub", "data/logs", "src"] {
         fs::create_dir_all(share.join(dir)).unwrap();
     }
     fs::write(share.join("data/logs/.gitignore"), "*.log\n").unwrap();
@@ -2746,16 +2747,16 @@ fn a_directory_you_can_t_list_doesn_t_stop_the_diff() {
     }
     fs::write(pending.join("tree/current"), "").unwrap();
     record(&pending, "SYMLINK \"current\" \"pgdata/base\"");
-    let modes = |pgdata, data| {
-        for (dir, mode) in [("pgdata", pgdata), ("data", data)] {
+    let modes = |pgdata, listed, data| {
+        for (dir, mode) in [("pgdata", pgdata), ("listed", listed), ("data", data)] {
             fs::set_permissions(share.join(dir), fs::Permissions::from_mode(mode)).unwrap();
         }
     };
-    modes(0o000, 0o311);
+    modes(0o000, 0o444, 0o311);
 
     let output = scratch.ap(&["diff", &run]);
 
-    modes(0o755, 0o755);
+    modes(0o755, 0o755, 0o755);
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
     assert_eq!(stderr(&output), "");
     assert_eq!(
@@ -3064,5 +3065,72 @@ fn a_directory_of_yours_past_the_longest_path_doesn_t_stop_the_diff() {
             stdout(&output),
             format!("{title}{file}skipped 1 git-ignored file\n")
         );
+    }
+}
+
+/// From #3246: the agent removed or replaced directories that you closed
+/// since, one of them beneath one it removed, and wrote and deleted a file in
+/// another. `cache` is git-ignored. A branch can hold all of it, so there the
+/// diff shows what the agent has too.
+// spec(SHARE): `ap diff` and `ap apply` skip each such change, and say why.
+// spec(SHARE): As an exception, where the share's root holds a `.git` directory, the changes land on the branch, and `ap diff` shows them after a line that says why it can't show yours.
+// spec(SHARE): A git-ignored directory that you can't list or search counts as one git-ignored file.
+// spec(SHARE): One in a directory that you can't search counts as one that isn't there.
+// spec(SHARE): A directory gets no line of its own, as in `git diff`, except as below for one that you can't list or search.
+#[test]
+fn a_change_in_a_directory_you_can_t_reach_doesn_t_stop_the_diff() {
+    let is = "you have a directory there that you can't list or search";
+    let within = "it is in a directory that you can't list or search";
+    let change =
+        "diff --git a/main.rs b/main.rs\n--- a/main.rs\n+++ b/main.rs\n@@ -1 +1 @@\n-one\n+two\n";
+    let new = |path: &str, text: &str| {
+        format!(
+            "diff --git a/{path} b/{path}\nnew file mode 100644\n--- /dev/null\n+++ b/{path}\n@@ -0,0 +1 @@\n+{text}\n"
+        )
+    };
+    let pipe = "skipped pipe: it is a fifo, and special files are never applied\n";
+    let plain = format!(
+        "skipped conf: {is}\nskipped data/gone: {within}\nskipped data/sub/.git/config: it is under .git\nskipped data/tmp: {within}\nskipped data/x: {within}\nskipped fresh: {is}\nskipped fresh/f: {within}\nskipped fresh/link: {within}\nskipped half/sub: {is}\nskipped half/sub/g: {within}\n{change}skipped old/pgdata: {is}\nskipped pgdata: {is}\n{pipe}skipped 2 git-ignored files\n"
+    );
+    let [conf, tmp, x, f, g] = [
+        ("conf", "conf"),
+        ("data/tmp", "tmp"),
+        ("data/x", "x"),
+        ("fresh/f", "f"),
+        ("half/sub/g", "g"),
+    ]
+    .map(|(path, text)| new(path, text));
+    let branch = format!(
+        "unreadable conf: {is}\n{conf}unreadable data/gone: {within}\nskipped data/sub/.git/config: it is under .git\nunreadable data/tmp: {within}\n{tmp}unreadable data/x: {within}\n{x}unreadable fresh: {is}\nunreadable fresh/f: {within}\n{f}skipped fresh/link: it is a symlink whose target goes through a directory you can't search\nunreadable half/sub: {is}\nunreadable half/sub/g: {within}\n{g}{change}unreadable old/pgdata: {is}\nunreadable pgdata: {is}\n{pipe}skipped 2 git-ignored files\n"
+    );
+    for (repository, mode) in [
+        (false, 0o000),
+        (false, 0o444),
+        (false, 0o311),
+        (true, 0o000),
+    ] {
+        let scratch = Scratch::new(&format!("closed-{repository}-{mode:o}"));
+        let share = &scratch.share;
+        if repository {
+            repo::run(share, &["init", "-q"]);
+            repo::commit(share, "README", "hello\n", "start");
+        }
+        common::open(share);
+        let (run, pending) = scratch.run("notes", 1);
+        if repository {
+            repo::capture(share, &pending);
+        }
+        common::close(share, &pending, base, mode);
+
+        let output = scratch.ap(&["diff", &run]);
+
+        common::reopen(share);
+        assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+        assert_eq!(stderr(&output), "");
+        let expected = match repository {
+            true => format!("branch ap/notes/{run} would carry 0 commits\n{branch}"),
+            false => plain.clone(),
+        };
+        assert_eq!(stdout(&output), expected, "{mode:o}");
     }
 }

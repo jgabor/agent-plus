@@ -428,9 +428,11 @@ impl<'a> Agent<'a> {
             return Ok(None);
         }
         // Git keeps no `.git`, and the agent's history comes as commits.
-        // Only what the agent touched is looked up among your files.
+        // Only what the agent touched is looked up among your files. One in a
+        // directory you can't search is no second name of a `.git` that `ap`
+        // can find, and `git fsck` refuses those that git knows.
         let untouched = yours && !recorded && !swept && !removed;
-        if !root && (untouched || host.is_git(path)?) {
+        if !root && (untouched || allowed(host.is_git(path))?.unwrap_or(false)) {
             return Ok(head);
         }
         let head_tree = matches!(head, Some((TREE, _)));
@@ -451,29 +453,29 @@ impl<'a> Agent<'a> {
                 View::Yours if !removed || ignore.is_ignored_below(path, false) => {
                     return Ok(head);
                 }
-                View::Yours => match head {
-                    Some((GITLINK, _)) => host.stat(path)?.is_some_and(|m| m.is_dir()),
-                    _ => host.stat(path)?.is_some(),
-                },
+                View::Yours => {
+                    let found = allowed(host.stat(path))?.flatten();
+                    match head {
+                        Some((GITLINK, _)) => found.is_some_and(|m| m.is_dir()),
+                        _ => found.is_some(),
+                    }
+                }
                 // What `verdict` says of a path the agent removed, which is
                 // under no `.git`, because the walk goes into none.
                 View::Absent if ignore.is_ignored_below(path, false) => return Ok(head),
                 View::Absent => true,
-                _ => {
-                    let landed = Records::default();
-                    match verdict(
-                        self.records,
-                        &landed,
-                        host,
-                        ignore,
-                        Landing::Branch(&self.replacing),
-                        self.dir,
-                        path,
-                    )? {
-                        Verdict::Change => true,
-                        _ => return Ok(head),
-                    }
-                }
+                _ => match verdict(
+                    self.records,
+                    host,
+                    ignore,
+                    Landing::Branch(&self.replacing),
+                    self.dir,
+                    path,
+                    None,
+                )? {
+                    Verdict::Change => true,
+                    _ => return Ok(head),
+                },
             };
             let mut blob = |data| {
                 keep(Object {
@@ -908,22 +910,23 @@ impl Share<'_> {
             ignored: 0,
             pending: 0,
         };
-        let landed = Records::default();
         // What the agent left differs from its `HEAD` only where it wrote,
         // and where that hides your files, as `changed` reads them. A
         // directory it made or deleted is no file, unless a git-ignored
         // file its `HEAD` holds stays there, as `ap diff` counts it.
-        let mut paths = changed(&records, &landed, &host)?.paths;
+        let Changed {
+            mut paths, closed, ..
+        } = changed(&records, &Records::default(), &host)?;
         paths.extend(agent.replacing.stays(&records));
         for path in paths {
             match verdict(
                 &records,
-                &landed,
                 &host,
                 &ignore,
                 Landing::Branch(&agent.replacing),
                 self.dir,
                 &path,
+                closed.get(&path).copied(),
             )? {
                 Verdict::History | Verdict::Landed => {}
                 Verdict::Ignored => applied.ignored += 1,

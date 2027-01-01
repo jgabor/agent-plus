@@ -3492,7 +3492,8 @@ those can run commands.
     So does a file that `ap apply` would skip, other than a git-ignored one,
     and the line says why.
     A mode change line shows any change to a file's permission bits.
-    A directory gets no line of its own, as in `git diff`.
+    A directory gets no line of its own, as in `git diff`, except as below
+    for one that you can't list or search.
     A file of yours that is special, or that you can't read, gets one line
     that says so when the agent changed, removed, or replaced it, before all
     that the agent has there.
@@ -3646,15 +3647,21 @@ those can run commands.
     pending, when the agent changed anything in its directory, at any depth
     and outside the share's own `.git`, or removed or replaced that directory
     or one above it.
-    Otherwise, both go on without it, and neither mentions it.
-  - A directory in the share, outside `.git`, that you can't list stops
-    neither `ap diff` nor `ap apply`, and neither mentions it, unless the
-    agent made, removed, or replaced it or a directory above it, or changed
-    anything in it. `ap apply` skips a symlink whose target names something
-    in a directory you can't search, and says why. A change in a directory
-    that you can search and write in, but not list, is shown and applied as
-    any other is, whether the directory is in the share or holds a shared
-    file.
+    Otherwise, both go on without it, and neither mentions it. One in a
+    directory that you can't search counts as one that isn't there.
+  - A directory in the share, outside `.git`, that you can't list or search
+    stops neither `ap diff` nor `ap apply`. Neither mentions it, unless the
+    agent removed or replaced it or a directory above it, or changed
+    something in it that you can't look up. `ap diff` and `ap apply` skip
+    each such change, and say why. It stays pending, with all that the agent
+    wrote in a directory it replaced. A git-ignored directory that you can't
+    list or search counts as one git-ignored file. As an exception, where the
+    share's root holds a `.git` directory, the changes land on the branch, and
+    `ap diff` shows them after a line that says why it can't show yours.
+    `ap apply` skips a symlink whose target names something in a directory you
+    can't search, and says why. A change in a directory that you can search
+    and write in, but not list, is shown and applied as any other is, whether
+    the directory is in the share or holds a shared file.
   - Where your directory holds a git-ignored file, a `.git` entry, or a bare
     repository, at any depth, and the agent wrote a file or symlink in its
     place, `ap apply` skips that file and says why, unless the directory
@@ -3682,10 +3689,10 @@ those can run commands.
     it, if it took the place of what you had, with the agent's permission
     bits and size.
 - `ap apply` and `ap discard` fail while the run is active. After `ap apply`,
-  the only changes still pending are files it couldn't apply, because they
-  changed on your side too or a write failed, and `ap discard` removes them.
-  If the branch import fails, everything stays pending. `ap apply` exits 1 if
-  anything stays pending.
+  the only changes still pending are ones it couldn't apply, because they
+  changed on your side too, you can't reach them, or a write failed, and
+  `ap discard` removes them. If the branch import fails, everything stays
+  pending. `ap apply` exits 1 if anything stays pending.
 - `ap apply`, `ap discard`, `ap rm`, `ap reset`, and `ap build --replace` take
   turns, even for different runs, because two runs can change the same file, and
   none may delete or move what an `ap apply` is landing or still uses. One that

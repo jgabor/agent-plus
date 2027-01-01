@@ -81,6 +81,20 @@ fn make_casefold_dir(path: &Path) {
     assert_eq!(set, 0, "{}", std::io::Error::last_os_error());
 }
 
+/// Limits this process to `most` open files, which it can raise again.
+fn limit_descriptors(most: libc::rlim_t) {
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: both calls read or write only `limit`.
+    unsafe {
+        assert_eq!(libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit), 0);
+        limit.rlim_cur = most;
+        assert_eq!(libc::setrlimit(libc::RLIMIT_NOFILE, &limit), 0);
+    }
+}
+
 fn run_casefold(args: String) -> u8 {
     let (mode, mount) = args.split_once('\n').unwrap();
     let mount = Path::new(mount);
@@ -101,20 +115,12 @@ fn serve_confined_casefold(mount: &Path) -> u8 {
     fs::write(root.join(".env"), "TOKEN=1").unwrap();
     fs::write(root.join("caf\u{00e9}"), "coffee").unwrap();
     fs::write(root.join("other.txt"), "other").unwrap();
-    let fd = File::open(&root).unwrap().into_raw_fd();
-    let args: Vec<OsString> = [
-        "rule",
-        "-read:3",
-        ".env",
-        "rule",
-        "-read:3",
-        "caf\u{00e9}",
-        "ro",
-        &fd.to_string(),
-    ]
-    .into_iter()
-    .map(OsString::from)
-    .collect();
+    let rules = [c".env", c"caf\u{00e9}"];
+    let rules = rules.map(|path| Rule::read("-read:3", path.to_owned()).unwrap());
+    let list = mount.join("rules");
+    fs::write(&list, Rule::list(&rules)).unwrap();
+    let [list, root] = [&list, &root].map(|path| File::open(path).unwrap().into_raw_fd());
+    let args = ["rules", &list.to_string(), "ro", &root.to_string()].map(OsString::from);
     share::main(&args)
 }
 
@@ -250,6 +256,60 @@ fn check_casefold_shares(mount: &Path) {
     assert_eq!(guest.create(1, b".ENV", 0), Err(EACCES));
     assert_eq!(guest.create(1, ".\u{200b}env".as_bytes(), 0), Err(EACCES));
     drop(guest);
+
+    // Rules that spell a directory in different ways are all for it, whether
+    // or not it is there.
+    let spelled = mount.join("spelled");
+    make_casefold_dir(&spelled);
+    for there in [false, true] {
+        if there {
+            fs::create_dir_all(spelled.join("docs/free")).unwrap();
+        }
+        fs::write(spelled.join("other"), "").unwrap();
+        let rules = [
+            ("-write:3", "Docs"),
+            ("+write:4", "docs/free"),
+            ("-write:5", "DOCS/Free/kept"),
+        ];
+        let mut guest = ruled(direct(&spelled, Mode::ReadWrite), &rules);
+        let made = guest.mkdir(1, b"dOCS").map(drop);
+        assert_eq!(made, Err(EACCES), "there: {there}");
+        if there {
+            let docs = guest.walk("dOCS").unwrap();
+            assert_eq!(guest.create(docs, b"new", 0), Err(EACCES));
+            // The rule for `DOCS/Free/kept` is beneath `docs/free` too.
+            assert_eq!(guest.rename(docs, b"FREE", 1, b"moved", 0), EACCES);
+            let free = guest.walk("docs/FREE").unwrap();
+            assert_eq!(guest.create(free, b"KEPT", 0), Err(EACCES));
+            assert_eq!(guest.rename(1, b"other", free, b"new", 0), 0);
+        }
+    }
+
+    // However few descriptors the server has left, a rule still covers each
+    // spelling of its path. This process runs no other test, so it can lower
+    // its own limit.
+    let scarce = mount.join("scarce");
+    make_casefold_dir(&scarce);
+    fs::create_dir(scarce.join("secrets")).unwrap();
+    fs::write(scarce.join("secrets/key"), "key").unwrap();
+    fs::write(scarce.join("other"), "other").unwrap();
+    let rules = [("-read:3", "secrets"), ("-write:3", "secrets")];
+    let mut guest = ruled(direct(&scarce, Mode::ReadWrite), &rules);
+    let secrets = guest.walk("SECRETS").unwrap();
+    let key = guest.walk("SECRETS/KEY").unwrap();
+    let other = guest.walk("other").unwrap();
+    limit_descriptors(256);
+    let mut held: Vec<_> = std::iter::from_fn(|| File::open("/dev/null").ok()).collect();
+    for left in 0..8 {
+        assert!(guest.open(key, 0).is_err(), "{left} left");
+        assert!(guest.opendir(secrets).is_err(), "{left} left");
+        let moved = guest.rename(1, b"SECRETS", 1, b"public", 0);
+        assert_ne!(moved, 0, "{left} left");
+        held.pop();
+    }
+    assert!(guest.open(other, 0).is_ok());
+    drop((guest, held));
+    share::raise_descriptor_limit();
 
     // A rule for a path that isn't there covers each spelling the filesystem
     // would open it by: composed or decomposed, with its marks in any order,

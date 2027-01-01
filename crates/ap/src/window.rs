@@ -28,10 +28,10 @@
 //! same way, and writes the screen to a file as AV1 video in WebM.
 
 use std::collections::BTreeSet;
-use std::ffi::{CStr, CString};
+use std::ffi::CString;
 use std::fs::File;
 use std::io::{self, Read, Write};
-use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd, RawFd};
+use std::os::fd::{AsFd, AsRawFd, OwnedFd, RawFd};
 use std::os::unix::fs::FileExt;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
@@ -46,6 +46,7 @@ use av1::{
     SUPERBLOCK_SIZE, WebmWriter,
 };
 use guest::protocol::MAX_KEYMAP;
+use share::memory_file;
 use vmm::gpu::{
     DAMAGE, HEIGHT, MAX_MOTION_HINTS, MotionHint, Rect, SHARED_BYTES, SHARED_HINTS_BYTES, Settle,
     Settling, WIDTH, read_shared_hints, validate_motion_hint,
@@ -702,20 +703,6 @@ pub trait Desktop: Send + 'static {
     fn tell(&self, message: &str) {
         crate::output::eprintln(format_args!("ap: {message}"));
     }
-}
-
-/// A new file of `len` zero bytes, in memory, which no program runs.
-fn memory_file(name: &CStr, flags: libc::c_uint, len: usize) -> io::Result<File> {
-    // SAFETY: the name is a C string that outlives the call, and the call
-    // takes only it and plain integers.
-    let fd = unsafe { libc::memfd_create(name.as_ptr(), libc::MFD_CLOEXEC | flags) };
-    if fd < 0 {
-        return Err(io::Error::last_os_error());
-    }
-    // SAFETY: the descriptor is new, and nothing else owns it.
-    let file = File::from(unsafe { OwnedFd::from_raw_fd(fd) });
-    file.set_len(len as u64)?;
-    Ok(file)
 }
 
 /// Reads the stream of damage messages, as [`vmm::gpu::DAMAGE`] says they

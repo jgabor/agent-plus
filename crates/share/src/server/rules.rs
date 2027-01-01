@@ -74,55 +74,149 @@ const CASE_INSENSITIVE_FS: [u32; 6] = [
 /// changing a file in a directory that it doesn't let the agent change.
 const IMPURE: &[u8] = b"trusted.overlay.impure\0";
 
-/// One component of a path as a share with case-insensitive directories
-/// compares it.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// What a name is in a case-insensitive directory. Two names that are the
+/// same `Part` there are one entry's.
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Part {
-    /// Exact bytes in a case-sensitive directory.
-    Exact(Vec<u8>),
-    /// An existing, unaliased entry in a case-insensitive directory,
-    /// identified by the host filesystem's `(st_dev, st_ino)`.
+    /// An existing, unaliased entry, identified by the host filesystem's
+    /// `(st_dev, st_ino)`.
     Inode(u64, u64),
-    /// A missing or hard-linked entry in a case-insensitive directory, folded.
+    /// The name of a missing or hard-linked entry, folded.
     Folded(Vec<u8>),
 }
 
-/// A path as this share's rules compare it: raw bytes when every rule's
-/// directory is case-sensitive, or resolved components otherwise.
-enum Canonical<'a> {
-    Raw(&'a [u8]),
-    Parts(Vec<Part>),
+/// The rule that wins at a path for one access: its rank, and whether it
+/// denies. The greater of two wins, so the rule for the longest guest path
+/// does, and a `-` wins over a `+` for the same one.
+type Winner = Option<(usize, bool)>;
+
+/// The rules at a path, and at each path beneath it, by its next name. So a
+/// request looks only at the rules in the directories on its way, however
+/// many there are.
+#[derive(Default)]
+struct Tree {
+    /// Which of the rules for this very path wins, for `read` and for
+    /// `write`.
+    winners: [Winner; 2],
+    beneath: BTreeMap<Vec<u8>, Tree>,
+    /// Whether this is a directory whose names match case-insensitively, and
+    /// so are those of each directory beneath it. None beneath it says so.
+    casefold: bool,
 }
 
-impl Canonical<'_> {
-    /// Whether `path` is `self` or beneath it. Both come from the same
-    /// [`Rules`], so both have the same variant.
-    fn covers(&self, path: &Self) -> bool {
-        match (self, path) {
-            (Self::Raw(dir), Self::Raw(path)) => covers(dir, path),
-            (Self::Parts(dir), Self::Parts(path)) => {
-                path.len() >= dir.len() && path[..dir.len()] == dir[..]
-            }
-            _ => false,
+impl Tree {
+    fn new(rules: &[Rule]) -> Self {
+        let mut tree = Self::default();
+        for rule in rules {
+            let at = names(rule.path.to_bytes()).fold(&mut tree, |tree, name| {
+                tree.beneath.entry(name.to_vec()).or_default()
+            });
+            let winner = &mut at.winners[usize::from(rule.write)];
+            *winner = (*winner).max(Some((rule.rank, !rule.allow)));
         }
+        tree
     }
 
-    /// Whether `self` is strictly beneath `dir`. Both come from the same
-    /// [`Rules`], so both have the same variant.
-    fn beneath(&self, dir: &Self) -> bool {
-        match (self, dir) {
-            (Self::Raw(path), Self::Raw(dir)) => beneath(path, dir),
-            (Self::Parts(path), Self::Parts(dir)) => {
-                path.len() > dir.len() && path[..dir.len()] == dir[..]
-            }
-            _ => false,
+    /// Finds the directories in which rules name something, from this one,
+    /// `dir`, down, whose names match case-insensitively, and returns whether
+    /// there is any. A file share has `only` one file.
+    fn find_casefold(&mut self, dir: BorrowedFd, only: Option<&CStr>) -> Result<bool, i32> {
+        if self.beneath.is_empty() {
+            return Ok(false);
         }
+        self.casefold = is_case_insensitive(dir, only);
+        if self.casefold || only.is_some() {
+            return Ok(self.casefold);
+        }
+        let mut found = false;
+        for (name, tree) in &mut self.beneath {
+            if !tree.beneath.is_empty()
+                && let Some(dir) = open_dir(dir, name)?
+            {
+                found |= tree.find_casefold(dir.as_fd(), None)?;
+            }
+        }
+        Ok(found)
     }
+}
+
+/// What the rules have at a path.
+#[derive(Default)]
+struct At<'a> {
+    /// Its part of the rules' [`Tree`], if it has one. A path in a
+    /// case-insensitive directory has one for each spelling of it that the
+    /// rules use.
+    trees: Vec<&'a Tree>,
+    /// Which rule wins there, for `read` and for `write`.
+    winners: [Winner; 2],
+    /// Whether it is a case-insensitive directory, or beneath one.
+    casefold: bool,
+    /// The directory there, if there is one and `casefold` says so.
+    dir: Option<OwnedFd>,
+}
+
+impl<'a> At<'a> {
+    fn allows(&self, write: bool) -> bool {
+        self.winners[usize::from(write)].is_none_or(|(_, denies)| !denies)
+    }
+
+    /// Each name that the rules have right beneath it, with what is there.
+    fn names(&self) -> impl Iterator<Item = (&'a [u8], &'a Tree)> {
+        let beneath = self.trees.iter().flat_map(|tree| &tree.beneath);
+        beneath.map(|(name, tree)| (name.as_slice(), tree))
+    }
+}
+
+/// What `opened` has, or `None` if there is nothing that the server can open.
+/// It fails when the server has too few descriptors or too little memory to
+/// tell, because a path that only seems to be missing could be one that the
+/// rules deny.
+fn found<T>(opened: io::Result<T>) -> Result<Option<T>, i32> {
+    match opened.map_err(|error| error.raw_os_error()) {
+        Ok(opened) => Ok(Some(opened)),
+        Err(Some(error @ (libc::EMFILE | libc::ENFILE | libc::ENOMEM))) => Err(error),
+        Err(_) => Ok(None),
+    }
+}
+
+/// The directory `path` beneath `dir`, or `dir` itself for an empty path.
+fn open_dir(dir: BorrowedFd, path: &[u8]) -> Result<Option<OwnedFd>, i32> {
+    let path = match path {
+        b"" => c".".to_owned(),
+        path => CString::new(path).map_err(|_| libc::EINVAL)?,
+    };
+    found(sys::open_beneath(
+        dir,
+        &path,
+        libc::O_PATH | libc::O_DIRECTORY,
+    ))
+}
+
+/// What `name` is in `dir`, a case-insensitive directory that may be missing,
+/// and the directory it names, if it names one.
+fn part(dir: Option<&OwnedFd>, name: &[u8]) -> Result<(Part, Option<OwnedFd>), i32> {
+    #[cfg(test)]
+    super::tests::COMPARED.set(super::tests::COMPARED.get() + 1);
+    let folded = || (Part::Folded(fold_bytes(name)), None);
+    let (Some(dir), Ok(path)) = (dir, CString::new(name)) else {
+        return Ok(folded());
+    };
+    let flags = libc::O_PATH | libc::O_NOFOLLOW;
+    let Some(entry) = found(sys::open_beneath(dir.as_fd(), &path, flags))? else {
+        return Ok(folded());
+    };
+    Ok(match found(sys::fstat(entry.as_fd()))? {
+        Some(stat) if !aliased(&stat) => {
+            let dir = is(stat.st_mode, libc::S_IFDIR).then_some(entry);
+            (Part::Inode(stat.st_dev, stat.st_ino), dir)
+        }
+        _ => folded(),
+    })
 }
 
 /// One share's rules, and the path of each node the guest holds.
 pub(super) struct Rules {
-    rules: Vec<Rule>,
+    tree: Tree,
     /// How many names, from the root down, `nodes` keeps of a path: all of
     /// them in a share that holds an overlay's upper layer.
     depth: usize,
@@ -134,11 +228,9 @@ pub(super) struct Rules {
     /// path has more than one while the guest holds a node whose file is
     /// gone, or once it leaves out names.
     nodes: Paths<BTreeSet<u64>>,
-    /// Directories at or beneath the share's root whose entries match
-    /// case-insensitively (`""` for the root itself).
-    casefold: Vec<Vec<u8>>,
-    /// The share's root, opened with `O_PATH` only when `casefold` is
-    /// non-empty, so existing paths resolve through the host filesystem.
+    /// The share's root, opened with `O_PATH` only when `tree` has a
+    /// case-insensitive directory, so existing paths resolve through the host
+    /// filesystem.
     root: Option<OwnedFd>,
     /// The directory that the guest's overlayfs works in, in a share that
     /// holds an overlay's upper layer.
@@ -160,26 +252,6 @@ pub(super) fn named_at(opcode: u32) -> Option<usize> {
 fn exchanges(request: &Request) -> bool {
     let flags = u32_at(request.body, 8).filter(|_| request.opcode == RENAME2);
     flags.is_some_and(|flags| flags & libc::RENAME_EXCHANGE != 0)
-}
-
-/// Whether `path` is `dir` or beneath it.
-fn covers(dir: &[u8], path: &[u8]) -> bool {
-    path == dir || beneath(path, dir)
-}
-
-/// Whether `covering`, the rules that cover a path for one access, allow it.
-/// The rule for the longest guest path wins, and a `-` wins over a `+` for
-/// the same one. No rule allows it.
-fn allow_matching<'a>(covering: impl Iterator<Item = &'a Rule>) -> bool {
-    let mut winner: Option<(usize, bool)> = None;
-    for rule in covering {
-        winner = match winner {
-            Some((rank, allow)) if rank > rule.rank => Some((rank, allow)),
-            Some((rank, allow)) if rank == rule.rank => Some((rank, allow && rule.allow)),
-            _ => Some((rule.rank, rule.allow)),
-        };
-    }
-    winner.is_none_or(|(_, allow)| allow)
 }
 
 /// Whether `dir` carries `FS_CASEFOLD_FL`, as ext4, f2fs, and tmpfs casefold
@@ -273,49 +345,6 @@ fn is_case_insensitive(dir: BorrowedFd, only: Option<&CStr>) -> bool {
     case_insensitive_fs(dir)
 }
 
-/// Directories at or beneath `root` whose entries match case-insensitively.
-/// An empty path means `root` itself.
-fn find_casefold(root: BorrowedFd, only: Option<&CStr>, rules: &[Rule]) -> Vec<Vec<u8>> {
-    if is_case_insensitive(root, only) {
-        return vec![Vec::new()];
-    }
-    if only.is_some() {
-        return Vec::new();
-    }
-    let mut found: Vec<Vec<u8>> = Vec::new();
-    for rule in rules {
-        let path = rule.path.to_bytes();
-        if path.is_empty() {
-            continue;
-        }
-        let mut dir_path = Vec::new();
-        let mut owned: Option<OwnedFd> = None;
-        for comp in path.split(|&byte| byte == b'/') {
-            if !dir_path.is_empty() {
-                dir_path.push(b'/');
-            }
-            dir_path.extend_from_slice(comp);
-            if found.iter().any(|base| covers(base, &dir_path)) {
-                break;
-            }
-            let Ok(name) = CString::new(comp) else {
-                break;
-            };
-            let parent = owned.as_ref().map_or(root, AsFd::as_fd);
-            let flags = libc::O_PATH | libc::O_DIRECTORY;
-            let Ok(next) = sys::open_beneath(parent, &name, flags) else {
-                break;
-            };
-            if is_case_insensitive(next.as_fd(), None) {
-                found.push(dir_path);
-                break;
-            }
-            owned = Some(next);
-        }
-    }
-    found
-}
-
 impl Rules {
     /// The rules for a share, or `None` when it has none, so that it pays
     /// for nothing. `work` is the directory overlayfs works in, in a share
@@ -329,10 +358,11 @@ impl Rules {
         if rules.is_empty() {
             return Ok(None);
         }
-        let casefold = find_casefold(root, only, &rules);
-        let root = match casefold.is_empty() {
-            true => None,
-            false => Some(sys::open_beneath(
+        let mut tree = Tree::new(&rules);
+        let casefold = tree.find_casefold(root, only);
+        let root = match casefold.map_err(io::Error::from_raw_os_error)? {
+            false => None,
+            true => Some(sys::open_beneath(
                 root,
                 c".",
                 libc::O_PATH | libc::O_DIRECTORY,
@@ -347,91 +377,104 @@ impl Rules {
             None => longest.unwrap_or(0),
         };
         Ok(Some(Self {
-            rules,
+            tree,
             depth,
             paths: BTreeMap::from([(ROOT, (Place::root(), 1))]),
             nodes: Paths::default(),
-            casefold,
             root,
             work,
         }))
     }
 
-    /// `path` as this share's rules compare it: beneath any case-insensitive
-    /// directory in `self.casefold`, each existing unaliased component
-    /// resolves to its host `(st_dev, st_ino)` and every missing or
-    /// hard-linked component is folded.
-    fn canonical<'a>(&self, path: &'a [u8]) -> Canonical<'a> {
-        if self.casefold.is_empty() {
-            return Canonical::Raw(path);
-        }
-        if path.is_empty() {
-            return Canonical::Parts(Vec::new());
-        }
-        let Some(base) = self.casefold.iter().find(|dir| beneath(path, dir)) else {
-            let parts = path
-                .split(|&byte| byte == b'/')
-                .map(|comp| Part::Exact(comp.to_vec()))
-                .collect();
-            return Canonical::Parts(parts);
+    /// What the rules have at `path`, right beneath `above`: `trees`, and
+    /// what they have above it. `dir` is the directory there, if there is one
+    /// and `above` is case-insensitive.
+    fn step<'a>(
+        &self,
+        above: &At,
+        path: &[u8],
+        trees: Vec<&'a Tree>,
+        dir: Option<OwnedFd>,
+    ) -> Result<At<'a>, i32> {
+        let winners = [0, 1].map(|access| {
+            let own = trees.iter().map(|tree| tree.winners[access]);
+            own.fold(above.winners[access], Winner::max)
+        });
+        let enters = !above.casefold && trees.iter().any(|tree| tree.casefold);
+        let dir = match self.root.as_ref().filter(|_| enters) {
+            Some(root) => open_dir(root.as_fd(), path)?,
+            None => dir,
         };
-        let mut parts = Vec::new();
-        let rest = match base.is_empty() {
-            true => path,
-            false => {
-                for comp in base.split(|&byte| byte == b'/') {
-                    parts.push(Part::Exact(comp.to_vec()));
-                }
-                &path[base.len() + 1..]
+        Ok(At {
+            trees,
+            winners,
+            casefold: above.casefold || enters,
+            dir,
+        })
+    }
+
+    /// What the rules have at `path`. In a case-insensitive directory, a name
+    /// of theirs is one of `path`'s when both are the same [`Part`].
+    fn at(&self, path: &[u8]) -> Result<At<'_>, i32> {
+        let mut at = self.step(&At::default(), b"", vec![&self.tree], None)?;
+        let mut end = 0;
+        for name in names(path) {
+            // No rule is for anything further down.
+            if at.names().next().is_none() {
+                break;
             }
-        };
-        let mut owned: Option<OwnedFd> = match (&self.root, base.is_empty()) {
-            (Some(_), true) | (None, _) => None,
-            (Some(root), false) => CString::new(base.as_slice()).ok().and_then(|base| {
-                sys::open_beneath(root.as_fd(), &base, libc::O_PATH | libc::O_DIRECTORY).ok()
-            }),
-        };
-        let mut at_root = self.root.is_some() && base.is_empty();
-        for comp in rest.split(|&byte| byte == b'/') {
-            let prev = owned.take();
-            let dir = match (at_root, prev.as_ref()) {
-                (true, _) => {
-                    at_root = false;
-                    self.root.as_ref().map(AsFd::as_fd)
+            end += usize::from(end > 0) + name.len();
+            let (trees, dir) = match at.casefold {
+                false => {
+                    let found = at.trees.iter().filter_map(|tree| tree.beneath.get(name));
+                    (found.collect(), None)
                 }
-                (false, Some(fd)) => Some(fd.as_fd()),
-                (false, None) => None,
+                true => {
+                    let above = at.dir.as_ref();
+                    let (this, dir) = part(above, name)?;
+                    let mut trees = Vec::new();
+                    for (other, tree) in at.names() {
+                        if other == name || part(above, other)?.0 == this {
+                            trees.push(tree);
+                        }
+                    }
+                    (trees, dir)
+                }
             };
-            let part = dir.and_then(|dir| {
-                let name = CString::new(comp).ok()?;
-                let fd = sys::open_beneath(dir, &name, libc::O_PATH | libc::O_NOFOLLOW).ok()?;
-                let stat = sys::fstat(fd.as_fd()).ok()?;
-                if is(stat.st_mode, libc::S_IFDIR) {
-                    owned = Some(fd);
-                }
-                (!aliased(&stat)).then_some(Part::Inode(stat.st_dev, stat.st_ino))
-            });
-            parts.push(part.unwrap_or_else(|| Part::Folded(fold_bytes(comp))));
+            at = self.step(&at, &path[..end], trees, dir)?;
         }
-        Canonical::Parts(parts)
+        Ok(at)
     }
 
-    /// Whether `rules` (each paired with its canonical path) let the guest
-    /// read, or with `write` change, the canonical `path`. The rule for the
-    /// longest guest path that covers it wins, and a `-` wins over a `+` for
-    /// the same one. No rule allows it.
-    fn allow_with(rules: &[(&Rule, Canonical<'_>)], path: &Canonical<'_>, write: bool) -> bool {
-        allow_matching(
-            rules
-                .iter()
-                .filter_map(|(rule, at)| (rule.write == write && at.covers(path)).then_some(*rule)),
-        )
-    }
-
-    fn allow(&self, path: &Canonical<'_>, write: bool) -> bool {
-        allow_matching(self.rules.iter().filter(|rule| {
-            rule.write == write && self.canonical(rule.path.to_bytes()).covers(path)
-        }))
+    /// Refuses `at`, whose path is `path`, if the rules deny anything there or
+    /// beneath it.
+    fn check_in(&self, at: &At, path: &[u8]) -> Result<(), i32> {
+        if !at.allows(false) || !at.allows(true) {
+            return Err(libc::EACCES);
+        }
+        if !at.casefold {
+            return at.names().try_for_each(|(name, tree)| {
+                let path = join(path, name);
+                self.check_in(&self.step(at, &path, vec![tree], None)?, &path)
+            });
+        }
+        // The rules of each name that is one entry's are all for that entry.
+        let above = at.dir.as_ref();
+        let mut entries: BTreeMap<Part, (&[u8], Vec<&Tree>)> = BTreeMap::new();
+        for (name, tree) in at.names() {
+            let entry = entries.entry(part(above, name)?.0);
+            let (_, trees) = entry.or_insert_with(|| (name, Vec::new()));
+            trees.push(tree);
+        }
+        entries.into_values().try_for_each(|(name, trees)| {
+            // Opened again, so that the server never holds one for each name.
+            let dir = match trees.iter().all(|tree| tree.beneath.is_empty()) {
+                true => None,
+                false => part(above, name)?.1,
+            };
+            let path = join(path, name);
+            self.check_in(&self.step(at, &path, trees, dir)?, &path)
+        })
     }
 
     fn path(&self, node: u64) -> Result<Vec<u8>, i32> {
@@ -442,32 +485,17 @@ impl Rules {
     /// Refuses `path` unless the rules allow reading it, if `read`, and
     /// changing it, if `write`.
     fn check(&self, path: &[u8], read: bool, write: bool) -> Result<(), i32> {
-        let path = self.canonical(path);
-        match (!read || self.allow(&path, false)) && (!write || self.allow(&path, true)) {
+        let at = self.at(path)?;
+        match (!read || at.allows(false)) && (!write || at.allows(true)) {
             true => Ok(()),
             false => Err(libc::EACCES),
         }
     }
 
     /// Refuses `path` unless the rules allow reading and changing it, and
-    /// everything beneath it. A rule that denies anywhere denies at its own
-    /// path, so beneath `path`, only the rules' paths need checking.
+    /// everything beneath it.
     fn check_tree(&self, path: &[u8]) -> Result<(), i32> {
-        let path = self.canonical(path);
-        let rules: Vec<_> = (self.rules.iter())
-            .map(|rule| (rule, self.canonical(rule.path.to_bytes())))
-            .collect();
-        let denied = (rules.iter())
-            .any(|(rule, at)| at.beneath(&path) && !Self::allow_with(&rules, at, rule.write));
-        match denied {
-            true => Err(libc::EACCES),
-            false => match Self::allow_with(&rules, &path, false)
-                && Self::allow_with(&rules, &path, true)
-            {
-                true => Ok(()),
-                false => Err(libc::EACCES),
-            },
-        }
+        self.check_in(&self.at(path)?, path)
     }
 
     /// Refuses a rename by overlayfs, from the directory it works in to
@@ -787,6 +815,33 @@ mod tests {
                 held <= 64 * 2 * 1024,
                 "{held} bytes, in an overlay: {overlay}"
             );
+        }
+    }
+
+    #[test]
+    fn a_request_opens_the_names_of_only_the_rules_in_the_directories_on_its_way() {
+        let paths: Vec<_> = (0..10_000)
+            .map(|index| format!("elsewhere/{index}"))
+            .chain(["src/server/kept".to_owned()])
+            .collect();
+        let paths: Vec<_> = paths.iter().map(|path| ("-write:3", &path[..])).collect();
+        let mut rules = rules(&paths);
+        // As on a filesystem whose names match case-insensitively.
+        rules.tree.casefold = true;
+        rules.root = Some(File::open(env!("CARGO_MANIFEST_DIR")).unwrap().into());
+        for (path, allowed) in [
+            ("src/server/rules.rs", true),
+            ("src/SERVER/kept", true),
+            ("src/server/KEPT", false),
+            ("other/1", true),
+        ] {
+            let opened = compared(|| {
+                let checked = rules.check(path.as_bytes(), false, true);
+                assert_eq!(checked.is_ok(), allowed, "{path}");
+                let tree = rules.check_tree(path.as_bytes());
+                assert_eq!(tree.is_ok(), allowed, "{path}");
+            });
+            assert!(opened <= 20, "{path} opened {opened} names");
         }
     }
 

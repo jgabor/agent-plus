@@ -2,9 +2,11 @@
 //! call its filter allows. None takes a path that can leave a descriptor,
 //! but [`above`] and [`stat_above`], which only go up and read no more than
 //! a directory's attributes, and [`open_held`], which leads only to a file
-//! the process holds already.
+//! the process holds already. [`memory_file`] is for the process that starts
+//! the server.
 
 use std::ffi::{CStr, CString, c_long};
+use std::fs::File;
 use std::io;
 use std::mem::MaybeUninit;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
@@ -14,6 +16,20 @@ fn check(result: c_long) -> io::Result<c_long> {
         -1 => Err(io::Error::last_os_error()),
         value => Ok(value),
     }
+}
+
+/// A new file of `len` zero bytes, in memory, which no program runs.
+pub fn memory_file(name: &CStr, flags: libc::c_uint, len: usize) -> io::Result<File> {
+    // SAFETY: the name is a C string that outlives the call, and the call
+    // takes only it and plain integers.
+    let fd = unsafe { libc::memfd_create(name.as_ptr(), libc::MFD_CLOEXEC | flags) };
+    if fd < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: the descriptor is new, and nothing else owns it.
+    let file = File::from(unsafe { OwnedFd::from_raw_fd(fd) });
+    file.set_len(len as u64)?;
+    Ok(file)
 }
 
 /// Opens `name` beneath `directory`, following no symlink on the way. With

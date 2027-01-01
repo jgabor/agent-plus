@@ -48,7 +48,7 @@ use macos::{landlock, namespace, server, sys};
 
 use std::ffi::{CString, OsStr, OsString, c_long};
 use std::fs::File;
-use std::io::{self, Read, Write};
+use std::io::{self, Read, Seek, Write};
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::net::UnixStream;
@@ -64,6 +64,7 @@ pub use server::{
     serve_as_vfat, when_a_copy_moves, when_a_descriptor_syncs, when_a_move_steps,
     when_a_walk_goes_up, when_a_write_opens, when_git_is_listed,
 };
+pub use sys::memory_file;
 
 /// The `argv[0]` that `ap` starts the share server with.
 pub const PROGRAM: &str = "ap-share-server";
@@ -75,9 +76,9 @@ const OVERLAY: &str = "overlay";
 const NAMES: &str = "names";
 /// Before a share's mode, names the one file a file share shows.
 const FILE: &str = "file";
-/// Before a share's mode, and before `file`, gives one of its `PERMISSIONS`
-/// rules, as two arguments.
-const RULE: &str = "rule";
+/// Before a share's mode, and before `file`, names a descriptor of the file
+/// that lists its `PERMISSIONS` rules.
+const RULES: &str = "rules";
 /// Before the shares, names a descriptor the server holds until it exits.
 const KEEP: &str = "keep";
 const STDIN: i32 = 0;
@@ -181,6 +182,10 @@ fn start_one(
         inherited.push(inheritable(&mut command, kept)?);
     }
     for root in roots {
+        if !root.rules.is_empty() {
+            let rules = rules_file(&root.rules)?;
+            inherited.push(inheritable(&mut command, rules.as_fd())?);
+        }
         inherited.push(inheritable(&mut command, root.directory)?);
         match &root.mode {
             Mode::CopyOnWrite(pending) => inherited.push(inheritable(&mut command, *pending)?),
@@ -198,14 +203,13 @@ fn start_one(
         command.arg(KEEP).arg(numbers.next().unwrap_or_default());
     }
     for root in roots {
-        for rule in &root.rules {
-            command.arg(RULE).arg(rule.argument());
-            command.arg(OsStr::from_bytes(rule.path.as_bytes()));
+        let mut next = || numbers.next().unwrap_or_default();
+        if !root.rules.is_empty() {
+            command.arg(RULES).arg(next());
         }
         if let Some(name) = &root.file {
             command.arg(FILE).arg(OsStr::from_bytes(name.as_bytes()));
         }
-        let mut next = || numbers.next().unwrap_or_default();
         match &root.mode {
             Mode::ReadOnly => command.arg(READ_ONLY).arg(next()),
             Mode::ReadWrite => command.arg(READ_WRITE).arg(next()),
@@ -234,6 +238,15 @@ fn start_one(
         process,
         socket: OwnedFd::from(mine),
     })
+}
+
+/// A file in memory that lists `rules`, to read from its start. A share can
+/// have more of them than Linux lets the arguments of a program hold.
+fn rules_file(rules: &[Rule]) -> io::Result<File> {
+    let mut file = sys::memory_file(c"rules", 0, 0)?;
+    file.write_all(&Rule::list(rules))?;
+    file.rewind()?;
+    Ok(file)
 }
 
 /// Makes the program that `command` starts end when the thread that starts
@@ -316,10 +329,11 @@ pub fn job_control(how: i32) {
 /// `rw`, or none of them are. Before them, `keep` and the number of
 /// another inherited descriptor name one it holds until it exits, so that a
 /// lock on that file outlives its last answer. A server of `rw` shares
-/// refuses it. Before a share's mode, and before `file`, each `rule`, a
-/// [`Rule::argument`], and a path beneath the share's root give one of its
-/// `PERMISSIONS` rules. It serves requests from its standard input, a
-/// socket, until the VMM hangs up, and returns the status to exit with.
+/// refuses it. Before a share's mode, and before `file`, `rules` and the
+/// number of another inherited descriptor name the file that lists the
+/// share's `PERMISSIONS` rules, as [`Rule::list`] does. It serves requests
+/// from its standard input, a socket, until the VMM hangs up, and returns
+/// the status to exit with.
 pub fn main(args: &[OsString]) -> u8 {
     match run(args) {
         Ok(()) => 0,
@@ -382,11 +396,11 @@ fn open_kept(arg: &OsString) -> io::Result<RawFd> {
 fn open_roots(args: &[OsString], kept: Option<RawFd>) -> io::Result<Vec<Root>> {
     let usage = || {
         io::Error::other(
-            "usage: ap-share-server [keep descriptor] ((rule rule path)... [file name] ((ro | rw) descriptor | cow descriptor descriptor) | state descriptor | overlay descriptor work | names descriptor descriptor names)...",
+            "usage: ap-share-server [keep descriptor] ([rules descriptor] [file name] ((ro | rw) descriptor | cow descriptor descriptor) | state descriptor | overlay descriptor work | names descriptor descriptor names)...",
         )
     };
     let mut taken: Vec<i32> = kept.into_iter().collect();
-    let mut take = |arg: Option<&OsString>| -> io::Result<OwnedFd> {
+    let mut take = |arg: Option<&OsString>, kind| -> io::Result<OwnedFd> {
         let fd = (arg.and_then(|arg| arg.to_str()))
             .and_then(|fd| fd.parse::<i32>().ok())
             .filter(|fd| *fd > STDERR)
@@ -402,24 +416,26 @@ fn open_roots(args: &[OsString], kept: Option<RawFd>) -> io::Result<Vec<Root>> {
         taken.push(fd);
         // SAFETY: the descriptor is open, `start` passed it for this
         // process alone, and nothing else here owns it.
-        let directory = unsafe { OwnedFd::from_raw_fd(fd) };
-        let stat = sys::fstat(directory.as_fd())?;
-        if stat.st_mode & libc::S_IFMT != libc::S_IFDIR {
-            return Err(io::Error::other(format!(
-                "descriptor {fd} isn't a directory"
-            )));
+        let opened = unsafe { OwnedFd::from_raw_fd(fd) };
+        let stat = sys::fstat(opened.as_fd())?;
+        if stat.st_mode & libc::S_IFMT != kind {
+            let kind = match kind {
+                libc::S_IFDIR => "directory",
+                _ => "file",
+            };
+            return Err(io::Error::other(format!("descriptor {fd} isn't a {kind}")));
         }
-        Ok(directory)
+        Ok(opened)
     };
     let mut roots = Vec::new();
     let mut args = args.iter();
     while let Some(mut mode) = args.next() {
         let mut rules = Vec::new();
-        while mode == RULE {
-            let argument = args.next().and_then(|arg| arg.to_str()).ok_or_else(usage)?;
-            let path = CString::new(args.next().ok_or_else(usage)?.as_bytes());
-            let rule = path.ok().and_then(|path| Rule::read(argument, path));
-            rules.push(rule.ok_or_else(usage)?);
+        if mode == RULES {
+            let mut list = Vec::new();
+            File::from(take(args.next(), libc::S_IFREG)?).read_to_end(&mut list)?;
+            rules =
+                Rule::read_list(&list).ok_or_else(|| io::Error::other("a rule is malformed"))?;
             mode = args.next().ok_or_else(usage)?;
         }
         let mut file = None;
@@ -428,18 +444,18 @@ fn open_roots(args: &[OsString], kept: Option<RawFd>) -> io::Result<Vec<Root>> {
             file = Some(CString::new(name.as_bytes()).map_err(|_| usage())?);
             mode = args.next().ok_or_else(usage)?;
         }
-        let directory = take(args.next())?;
+        let directory = take(args.next(), libc::S_IFDIR)?;
         let mode = match mode.to_str() {
             Some(READ_ONLY) => Mode::ReadOnly,
             Some(READ_WRITE) => Mode::ReadWrite,
-            Some(COPY_ON_WRITE) => Mode::CopyOnWrite(take(args.next())?),
+            Some(COPY_ON_WRITE) => Mode::CopyOnWrite(take(args.next(), libc::S_IFDIR)?),
             Some(STATE) => Mode::State,
             Some(OVERLAY) => {
                 let work = args.next().ok_or_else(usage)?.as_bytes();
                 Mode::Overlay(CString::new(work).map_err(|_| usage())?)
             }
             Some(NAMES) => {
-                let run = take(args.next())?;
+                let run = take(args.next(), libc::S_IFDIR)?;
                 // No names is an empty argument, and `Names` refuses an
                 // empty name anywhere else.
                 let names = match args.next().ok_or_else(usage)?.as_bytes() {

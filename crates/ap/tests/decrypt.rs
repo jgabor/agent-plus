@@ -1230,6 +1230,44 @@ fn a_connection_the_guest_resets_while_it_opens_closes_at_once() {
 }
 
 #[test]
+fn a_connection_the_guest_resets_before_its_name_check_is_forgotten_at_once() {
+    /// The connections the guest opens at once, within the stack's limit.
+    const BURST: usize = 32;
+    // The most the proxy held while the guest reset `bursts` of them.
+    let held = |bursts: usize| {
+        // The clock stands still, so that no limit on time passes.
+        let clock = Clock::new();
+        let read = clock.clone();
+        let rules = format!("NETWORK -\nNETWORK +{NAME}\n");
+        let mut guest = Guest::configured(&rules, Vec::new(), 443, Vec::new(), move |proxy| {
+            proxy.clocked(move || read.now())
+        });
+        // The guest learns the gateway's link address, so each SYN after
+        // this goes out in one poll.
+        guest.turn();
+        for _ in 0..bursts {
+            let handles: Vec<_> = (0..BURST).map(|_| guest.connect()).collect();
+            guest.poll();
+            clock.advance(Duration::ZERO);
+            // With no socket for it, the guest's stack answers each SYN-ACK
+            // with a reset.
+            for handle in handles {
+                guest.sockets.remove(handle);
+            }
+            guest.poll();
+            clock.advance(Duration::ZERO);
+        }
+        let (sockets, held) = guest.end_counting();
+        // Those of the first turn and the last one.
+        assert_eq!(sockets, 2);
+        held
+    };
+    let (one, many) = (held(1), held(8));
+    // Each connection that the proxy kept would cost it over 100 bytes.
+    assert!(many < one + 7 * BURST * 100, "{many} bytes, not {one}");
+}
+
+#[test]
 fn a_request_and_the_guest_s_close_together_reach_a_slow_destination() {
     let (root, config) = server();
     let (port, seen) = destination_after(Some(config), Duration::from_secs(1));

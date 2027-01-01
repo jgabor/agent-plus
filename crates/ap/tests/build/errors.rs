@@ -379,6 +379,81 @@ fn no_error_in_the_agentfile_hides_another() {
             "AGENT claude\nNETWORK \"+api.example.com\nSECRET TOKEN @api.example.com\n",
             &[2],
         ),
+        // A rule outside every share and persisted state, beside a line that
+        // can't be read, and beside a reserved destination.
+        (
+            "AGENT claude\nOS minimal\nNOPE x\nPERMISSIONS -read:/srv/x\n",
+            &[3, 4],
+        ),
+        (
+            "AGENT claude\nOS minimal\nADD ./data /etc/data\nPERMISSIONS -read:/srv/x\n",
+            &[3, 4],
+        ),
+        // A relative rule, where no share can move the working directory.
+        ("AGENT claude\nNOPE x\nPERMISSIONS -read:.env\n", &[2, 3]),
+        (
+            "AGENT claude\nNOPE x\nSHARE ./data /srv/data\nWORKDIR /srv\nPERMISSIONS -read:x\n",
+            &[2, 5],
+        ),
+        (
+            "AGENT claude\nNOPE x\nSHARE ./data /srv/data\nREPO a/b\nREPO a/c\nPERMISSIONS -read:x\n",
+            &[2, 6],
+        ),
+        // Whether the share is a directory decides these, so they wait.
+        (
+            "AGENT claude\nNOPE x\nSHARE ./data /srv/data\nPERMISSIONS -read:x\n\
+             PERMISSIONS -read:/srv/data/x\n",
+            &[2],
+        ),
+        (
+            "AGENT claude\nNOPE x\nSHARE ./data /srv/data\nREPO a/b\nPERMISSIONS -read:x\n",
+            &[2],
+        ),
+        // A `SHARE` that can't be read, or that has no place, could cover any
+        // path. One that overlaps another line names its own.
+        (
+            "AGENT claude\nSHARE \"./data\nPERMISSIONS -read:/srv/x\n",
+            &[2],
+        ),
+        (
+            "AGENT claude\nSHARE ./data /etc/data\nPERMISSIONS -read:/srv/x\n",
+            &[2],
+        ),
+        (
+            "AGENT claude\nADD ./data /srv/x\nSHARE ./data /srv/x\nPERMISSIONS -read:/srv/x\n\
+             PERMISSIONS -read:/srv/y\n",
+            &[3, 5],
+        ),
+        // Only a relative rule depends on `WORKDIR` and `REPO`.
+        (
+            "AGENT claude\nWORKDIR \"/srv\nPERMISSIONS -read:x\nPERMISSIONS -read:/srv/x\n",
+            &[2, 4],
+        ),
+        (
+            "AGENT claude\nWORKDIR /srv\nWORKDIR /opt\nPERMISSIONS -read:x\n",
+            &[3],
+        ),
+        (
+            "AGENT claude\nREPO \"a/b\nPERMISSIONS -read:x\nPERMISSIONS -read:/srv/x\n",
+            &[2, 4],
+        ),
+        // Persisted state is in the home, and the harness says where there.
+        (
+            "AGENT claude\nPERSIST \"home\nPERMISSIONS -read:~/x\nPERMISSIONS -read:/srv/x\n",
+            &[2, 4],
+        ),
+        (
+            "AGENT claude\nAUTH \"login\nPERMISSIONS -read:~/.claude\nPERMISSIONS -read:~/.codex\n",
+            &[2, 4],
+        ),
+        (
+            "AGENT bogus\nAUTH login\nPERMISSIONS -read:~/.codex\nPERMISSIONS -read:~/x\n",
+            &[1, 4],
+        ),
+        (
+            "AGENT claude\nOS huge\nAUTH login\nPERMISSIONS -read:~/.codex\n",
+            &[2, 4],
+        ),
     ] {
         let dir = scratch.project("notes", agentfile);
         fs::write(dir.join("data"), "one").unwrap();

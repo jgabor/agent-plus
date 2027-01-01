@@ -154,14 +154,18 @@ fn a_hook_handler_codex_doesn_t_run_is_left_out_for_codex() {
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
     assert_eq!(
         stderr(&output),
-        "Agentfile:3: warning: Codex has no `http` hooks, so `ap` leaves out the plugin \
-         `tools`'s `http` hooks on `Stop`\n\
-         Agentfile:3: warning: Codex has no `http` hooks, so `ap` leaves out the plugin \
-         `tools`'s `http` hooks on `PreToolUse`\n\
-         Agentfile:3: warning: Codex has no `prompt` hooks, so `ap` leaves out the plugin \
-         `tools`'s `prompt` hooks on `PreToolUse`\n\
-         Agentfile:3: warning: Codex has no `agent` hooks, so `ap` leaves out the plugin \
-         `tools`'s `agent` hooks on `PreToolUse`\n"
+        format!(
+            "Agentfile:3: warning: Codex has no `http` hooks, so `ap` leaves out the plugin \
+             `tools`'s `http` hooks on `Stop`\n\
+             Agentfile:3: warning: Codex has no `http` hooks, so `ap` leaves out the plugin \
+             `tools`'s `http` hooks on `PreToolUse`\n\
+             Agentfile:3: warning: Codex has no `prompt` hooks, so `ap` leaves out the plugin \
+             `tools`'s `prompt` hooks on `PreToolUse`\n\
+             Agentfile:3: warning: Codex has no `agent` hooks, so `ap` leaves out the plugin \
+             `tools`'s `agent` hooks on `PreToolUse`\n\
+             Agentfile:3: warning: {}\n",
+            tool_call_warning("Codex", "tools", "PreToolUse")
+        )
     );
     let at = format!("{CODEX_PLUGINS}/tools/local");
     let found = plugin_files(&scratch, "notes", "PLUGIN ./tools", &at);
@@ -1137,7 +1141,7 @@ fn an_antigravity_plugin_s_hook_after_a_tool_runs_after_one_that_failed() {
 // spec(PLUGIN across harnesses): They are `apply_patch` for `Edit`, `Write`, and `MultiEdit`, `spawn_agent` and `collaborationspawn_agent` for `Agent` and `Task`, and `webrun` for `WebFetch` and `WebSearch`.
 // spec(PLUGIN across harnesses): For Claude Code, the matcher of a Codex plugin's hook on one of those events gets `Edit` and `Write` for `apply_patch`, `Agent` for `spawn_agent` and `collaborationspawn_agent`, and `WebFetch` and `WebSearch` for `webrun` in the same way.
 // spec(PLUGIN across harnesses): So `Edit` alone becomes `Edit|Write` there, because Codex takes either name for `apply_patch`.
-// spec(PLUGIN across harnesses): What works in both, such as `Bash`, `Edit|Write`, or `mcp__github__.*`, stays as written with no build warning.
+// spec(PLUGIN across harnesses): What works in both, such as `Bash`, `Edit|Write`, or `mcp__github__.*`, stays as written.
 // spec(PLUGIN across harnesses): Such a matcher that is empty, `*`, or `.*` stays as written too, and one with a part that is nothing but `.*`, such as `Read|.*`, becomes `*`.
 // spec(PLUGIN across harnesses): `ap` splits any other that is a regular expression into parts as it does for Antigravity (see [PLUGIN under Antigravity](#plugin-under-antigravity)).
 // spec(PLUGIN across harnesses): Each other tool or part that such a matcher names, and that `ap` knows no tool for in the harness, stays in it and gets a build warning that names it, such as `Read` for Codex, which reads files with commands, or `update_plan` for Claude Code, because a hook for it may never run.
@@ -1294,6 +1298,11 @@ fn a_hook_on_a_tool_that_the_other_harness_names_differently_is_not_lost_in_sile
                      plugin `tools`'s `{event}` hooks for it run only there\n"
                 )
             })
+            .chain(
+                ["PreToolUse", "PermissionRequest", "PostToolUse"]
+                    .map(|event| tool_call_warning(harness, "tools", event))
+                    .map(|warning| format!("Agentfile:3: warning: {warning}\n")),
+            )
             .collect();
         assert_eq!(stderr(&output), expected, "{agent}");
         let found = plugin_files(&scratch, "notes", line, &at);
@@ -1310,6 +1319,108 @@ fn a_hook_on_a_tool_that_the_other_harness_names_differently_is_not_lost_in_sile
         }
         assert_eq!(matchers("SessionStart"), written, "{agent}");
     }
+}
+
+// spec(PLUGIN across harnesses): Such a hook that runs for a tool that edits files, starts a subagent, or reads the web, as one on `*` does, gets a build warning that names the event, because Claude Code and Codex give its script that call's `tool_input` in different forms, such as the `file_path` of an `Edit` and the whole patch of an `apply_patch` in `command`.
+// spec(PLUGIN across harnesses): `ap` doesn't translate the call, and keeps the hook.
+// spec(PLUGIN across harnesses): One that runs only for `Bash` or MCP servers' tools gets no such warning, because their calls have the same form in both.
+#[test]
+fn a_hook_that_can_t_read_the_other_harness_s_call_gets_a_warning() {
+    // Each group's matcher, if it has one, and whether the two harnesses give
+    // its script a call in different forms.
+    type Case<'a> = (Option<&'a str>, bool);
+    let both: &[Case] = &[
+        (None, true),
+        (Some(""), true),
+        (Some("*"), true),
+        (Some("Read|.*"), true),
+        (Some("Edit"), true),
+        (Some("^(Edit|Write)$"), true),
+        (Some("Bash|Write"), true),
+        (Some("Bash"), false),
+        (Some("^Bash$"), false),
+        (Some("mcp__github__.*"), false),
+        (Some("Bash|mcp__.*"), false),
+    ];
+    let to_codex: &[Case] = &[
+        (Some("MultiEdit"), true),
+        (Some("Task"), true),
+        (Some("WebFetch"), true),
+        (Some(","), false),
+        (Some("apply_patch"), true),
+        // Codex reads files with commands, so this has no call to read.
+        (Some("Read"), false),
+    ];
+    let to_claude: &[Case] = &[
+        (Some("apply_patch"), true),
+        (Some("collaborationspawn_agent"), true),
+        (Some("webrun"), true),
+        (Some("WebFetch"), true),
+        (Some("update_plan"), false),
+    ];
+    let events = ["PreToolUse", "PermissionRequest", "PostToolUse"];
+    let [claude, codex] = hook_folders();
+    let directions = [
+        (".claude-plugin", codex, to_codex),
+        (".codex-plugin", claude, to_claude),
+    ];
+    for (manifest, (agent, harness, ..), own) in directions {
+        let scratch = Scratch::new(&format!("plugin-tool-calls{manifest}"));
+        let cases: Vec<&Case> = both.iter().chain(own).collect();
+        // Each case is a plugin of its own, from line 3 on.
+        let lines: String = (0..cases.len())
+            .map(|at| format!("PLUGIN ./p{at}\n"))
+            .collect();
+        let dir = scratch.project("notes", &format!("AGENT {agent}\nOS minimal\n{lines}"));
+        for (at, (matcher, _)) in cases.iter().enumerate() {
+            let plugin = dir.join(format!("p{at}"));
+            for folder in [manifest, "hooks"] {
+                fs::create_dir_all(plugin.join(folder)).unwrap();
+            }
+            let name = format!("{{\"name\": \"p{at}\"}}\n");
+            fs::write(plugin.join(manifest).join("plugin.json"), name).unwrap();
+            let matcher = matcher.map(|matcher| format!("\"matcher\": \"{matcher}\", "));
+            let group = format!(
+                "[{{{}\"hooks\": [{{\"type\": \"command\", \"command\": \"true\"}}]}}]",
+                matcher.unwrap_or_default()
+            );
+            // `SessionStart` has no call.
+            let hooks = (events.iter().chain(&["SessionStart"]))
+                .map(|event| format!("\"{event}\": {group}"))
+                .collect::<Vec<String>>();
+            let hooks = format!("{{\"hooks\": {{{}}}}}", hooks.join(", "));
+            fs::write(plugin.join("hooks/hooks.json"), hooks).unwrap();
+        }
+
+        let output = scratch.ap(&dir, &["build"]);
+        assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+        let warnings = stderr(&output);
+        for (at, (matcher, differs)) in cases.into_iter().enumerate() {
+            let line = format!("Agentfile:{}: warning: ", at + 3);
+            let found: Vec<&str> = (warnings.lines())
+                .filter_map(|warning| warning.strip_prefix(&line))
+                .filter(|warning| warning.contains("its own form"))
+                .collect();
+            let expected: Vec<String> = match differs {
+                true => (events.iter())
+                    .map(|event| tool_call_warning(harness, &format!("p{at}"), event))
+                    .collect(),
+                false => Vec::new(),
+            };
+            assert_eq!(found, expected, "{agent}, {matcher:?}");
+        }
+    }
+}
+
+/// The build warning for the hooks on `event` that `plugin`, from Claude Code
+/// or Codex, keeps for `harness`, the other one, when it gives them a call in
+/// its own form.
+fn tool_call_warning(harness: &str, plugin: &str, event: &str) -> String {
+    format!(
+        "{harness} has its own form for the call of a tool that edits files, starts a subagent, \
+         or reads the web, so the plugin `{plugin}`'s `{event}` hooks still run, but one \
+         written only for another harness can't read such a call"
+    )
 }
 
 /// Claude Code and Codex, each with its name in a warning, the folder of the

@@ -159,6 +159,12 @@ Codex plugin's hook on `apply_patch`. A hook on a tool that `ap` knows no
 name for in the harness, such as `Read` for Codex, may never run, and gets a
 warning that names the tool.
 
+They also give a hook's script some calls in different forms. Claude Code
+gives an `Edit` as a `file_path` and the text to change, and Codex gives an
+`apply_patch` as one patch. So a hook that runs for a tool that edits files,
+starts a subagent, or reads the web gets a warning, because a script written
+for only one of the two can't read such a call in the other.
+
 With OpenCode:
 
 - The plugin's other files stay in a directory of the plugin's own. An MCP

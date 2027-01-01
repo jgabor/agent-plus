@@ -887,13 +887,14 @@ impl Share<'_> {
         let quarantine = Quarantine::new(self.dir)?;
         let held = Repository::at(&quarantine.0);
         let mut objects = Vec::new();
+        let mut write = |object: &Object| {
+            no_vfat_git(&host, object)?;
+            objects.push(held.write(object)?);
+            Ok(())
+        };
         let mut tree = None;
         if let Some(head) = head {
-            (agent.walk(head, &mut |object| {
-                objects.push(held.write(object)?);
-                Ok(())
-            }))
-            .map_err(read_failed)?;
+            agent.walk(head, &mut write).map_err(read_failed)?;
             // As `ap diff` does, the rest reads within a total of its own.
             agent.written = agent.written.with_total(MAX_OBJECTS);
             tree = Some(
@@ -940,7 +941,7 @@ impl Share<'_> {
         let mut keep = |object: Object| {
             let id = object.id();
             if !agent.yours.contains(&id)? && !held.contains(&id)? {
-                objects.push(held.write(&object)?);
+                write(&object)?;
             }
             Ok(id)
         };
@@ -988,6 +989,30 @@ impl Share<'_> {
         import.records = records;
         Ok(import)
     }
+}
+
+/// Fails if `object` is a tree that holds a name that vfat can open as
+/// `.git`, and your repository is on vfat. `git fsck` knows only the names
+/// that NTFS and HFS+ take for it. A name that you have too is refused,
+/// because a checkout can make it anew. `git fsck` hasn't checked the names
+/// yet, so none of them is taken for a path, and one too long for any path,
+/// which no checkout can open, isn't read or printed.
+fn no_vfat_git(host: &Host, object: &Object) -> Result<(), git::Error> {
+    if object.kind != Kind::Tree || !host.on_vfat(b"") {
+        return Ok(());
+    }
+    for entry in object.entries()? {
+        if entry.name.len() < PATH_MAX && vfat_name(&entry.name) == Some(".git") {
+            let mut name = Vec::new();
+            quote(&mut name, b"", &entry.name);
+            return Err(git::Error::Corrupt(format!(
+                "the branch's tree {} holds {}, which vfat can open as `.git`",
+                object.id(),
+                String::from_utf8_lossy(&name)
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// Runs `git fsck --strict` on the objects in `quarantine`, against your

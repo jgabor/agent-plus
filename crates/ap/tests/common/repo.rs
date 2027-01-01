@@ -324,7 +324,7 @@ fn commit_beside(dir: &Path, path: &str, tree: &str) {
 
 /// Commits `tree` in the repository `dir` after its `HEAD`, which then
 /// names the commit.
-fn commit_tree(dir: &Path, tree: &str, message: &str) {
+pub fn commit_tree(dir: &Path, tree: &str, message: &str) {
     let commit = run(dir, &["commit-tree", tree, "-p", "HEAD", "-m", message]);
     run(dir, &["update-ref", "HEAD", &commit]);
 }

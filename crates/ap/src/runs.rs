@@ -3195,6 +3195,19 @@ mod tests {
         }
         // An earlier repeat is one too.
         an_attach_like("abbb", "ab\x1b[2b\x1b[3b", "yz");
+        // What combines with a character isn't repeated, and the character is.
+        for (text, base) in [
+            ("e\u{301}", "e"),
+            ("e\u{301}\u{302}", "e"),
+            ("中\u{301}", "中"),
+            ("\u{2764}\u{fe0f}", "\u{2764}"),
+        ] {
+            for mode in ["", "\x1b[4h"] {
+                let xterm = format!("{mode}{text}{}", base.repeat(3));
+                an_attach_like(&xterm, &format!("{mode}{text}\x1b[3b"), "yz");
+            }
+        }
+        an_attach_like("e\x1b[m\u{301}", "e\x1b[m\u{301}\x1b[3b", "yz");
     }
 
     // spec(ap attach): When `ap attach` attaches to an interactive run, its terminal shows the harness's whole screen at once, as `ap run`'s terminal shows it.
@@ -3276,6 +3289,180 @@ mod tests {
         }
     }
 
+    // spec(ap attach): When `ap attach` attaches to an interactive run, its terminal shows the harness's whole screen at once, as `ap run`'s terminal shows it.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_attach_shows_what_scrolls_in_in_the_background_color() {
+        let full = "x".repeat(80);
+        let lines = "first\x1b[3Htop\x1b[4Hnext\x1b[5Hlast\x1b[24Hbelow";
+        for region in ["", "\x1b[3;5r"] {
+            for (row, next) in [
+                // In the last line, and where nothing scrolls.
+                (5, "\n"),
+                (5, "\x1bD"),
+                (5, "\x1bE"),
+                (4, "\n"),
+                (24, "\n"),
+                // In the first line, and where nothing scrolls.
+                (3, "\x1bM"),
+                (1, "\x1bM"),
+                (4, "\x1bM"),
+                (4, "\x1b[L"),
+                (3, "\x1b[2L"),
+                (4, "\x1b[99L"),
+                (4, "\x1b[M"),
+                (3, "\x1b[2M"),
+                (4, "\x1b[99M"),
+                (4, "\x1b[S"),
+                (9, "\x1b[2S"),
+                (9, "\x1b[99S"),
+                (4, "\x1b[T"),
+                (9, "\x1b[2T"),
+                (9, "\x1b[99T"),
+            ] {
+                let before = format!("{lines}{region}\x1b[{row};4H\x1b[41m");
+                // `avt` doesn't go to the first column for `CSI L` and `CSI M`.
+                let moves = next.starts_with("\x1b[") && next.ends_with(['L', 'M']);
+                let xterm = format!("{before}{}{next}", if moves { "\r" } else { "" });
+                an_attach_like(&xterm, &format!("{before}{next}"), "yz");
+            }
+            // A character that wraps there brings a line too, and so do a wide
+            // one that has no room and an emoji that gets wide.
+            for row in [5, 24] {
+                let line = format!("{lines}{region}\x1b[{row}H\x1b[41m{full}");
+                for next in ["y", "中", "\x1b[4hy", "\x1b[80G中", "\x1b[80Gy\x1b[200b"] {
+                    an_attach_between(&format!("{line}{next}"), "yz");
+                }
+                let emoji = "\u{2764}\u{fe0f}";
+                let xterm = format!("{line}\x1b[80G\x1b[X\r\n{emoji}");
+                an_attach_like(&xterm, &format!("{line}\x1b[80G{emoji}"), "yz");
+            }
+        }
+        // Outside the region, `CSI L` and `CSI M` do nothing, though not in `avt`.
+        for (row, next) in [(1, "\x1b[L"), (1, "\x1b[M"), (9, "\x1b[L"), (9, "\x1b[M")] {
+            let before = format!("{lines}\x1b[3;5r\x1b[{row};4H\x1b[41m");
+            an_attach_like(&before, &format!("{before}{next}"), "yz");
+        }
+        // Each line gets the color of its time.
+        for before in [
+            "\x1b[24H\x1b[41m\n\x1b[42m\n\x1b[m\n\x1b[43m\x1b7\x1b[m\x1b8\n",
+            "\x1b[24H\x1b[41m\n\x1b[!p\x1b[24H\n",
+            // So do the cells that `CSI P` leaves at the end of a line, and a
+            // wide character that it splits.
+            "text\x1b[41m\r\x1b[2P",
+            "text\x1b[41m\r\x1b[99P",
+            "text\x1b[41m\x1b[3G\x1b[99P",
+            "a中b\x1b[41m\x1b[2G\x1b[P",
+            "a中b\x1b[41m\x1b[3G\x1b[P",
+        ] {
+            an_attach_between(before, "yz");
+        }
+        an_attach_between(&format!("{full}\x1b[80G\x1b[41m\x1b[P"), "yz");
+        // So does the alternate screen that 1049 clears.
+        an_attach_between("normal\x1b[41m\x1b[?1049h", "yz\x1b[?1049lmore");
+        let drawn_in = |columns, before: &str| {
+            let (keys, _harness) = UnixStream::pair().unwrap();
+            let (execs, _run) = execs_with(Some(keys));
+            execs.resize(Size { columns, ..SIZE }).unwrap();
+            execs.show(false, before.as_bytes());
+            String::from_utf8(execs.drawn()).unwrap()
+        };
+        // One column has no room for a wide character, which erases nothing.
+        let drawn = drawn_in(1, "\x1b[24Hx\r\x1b[41m中");
+        assert!(drawn.contains('x'), "{drawn:?}");
+        // Wide characters leave the last of 79 columns empty, in the color of
+        // each line that they scroll in.
+        let before = "\x1b[41m中\x1b[4999b";
+        let [yours, attached] = [before, &drawn_in(79, before)].map(|shown| {
+            let mut terminal = avt::Terminal::new(79, SIZE.rows.into()).unwrap();
+            terminal.feed(shown);
+            let screen = terminal.screen();
+            let rows = (0..SIZE.rows.into()).map(|row| screen.row(row).unwrap().cells().to_vec());
+            rows.collect::<Vec<_>>()
+        });
+        assert!(attached == yours, "{attached:?}");
+    }
+
+    // spec(ap attach): When `ap attach` attaches to an interactive run, its terminal shows the harness's whole screen at once, as `ap run`'s terminal shows it.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_attach_moves_up_and_down_to_the_edges_that_xterm_does() {
+        for mode in ["\x1b[5;10r", "\x1b[5;10r\x1b[?6h", ""] {
+            for row in [1, 2, 4, 5, 6, 9, 10, 11, 24] {
+                for next in ['A', 'B', 'E', 'F'] {
+                    for count in ["", "3", "99"] {
+                        let before = format!("{mode}\x1b[{row};7H\x1b[{count}{next}");
+                        an_attach_between(&before, "yz");
+                    }
+                }
+            }
+        }
+    }
+
+    // spec(ap attach): Its terminal also takes the scroll region, origin mode, G0 and G1 character sets, and saved cursor that the harness has set, so that later output draws there as it does in `ap run`'s terminal.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_attach_gets_a_cursor_restored_above_the_scroll_region() {
+        let full = "x".repeat(80);
+        for (save, restore) in [("\x1b7", "\x1b8"), ("\x1b[s", "\x1b[u")] {
+            let above = format!("\x1b[?6h\x1b[3;4H{save}\x1b[5;10r{restore}");
+            for next in [
+                "",
+                "text",
+                "\n",
+                "\x1b[A",
+                "\x1b[99A",
+                "\x1b[B",
+                "\x1b[99B",
+                "\x1b[9C",
+                "\x1b[99C",
+                "\x1b[32m\x1b(0q",
+                "\x1b[?7l",
+                // The saved cursor is another one by now.
+                "text\x1b7",
+            ] {
+                let before = format!("{above}{next}");
+                an_attach_between(&before, "yz\x1b[2Bmore\x1b8back\x1b[Hhome");
+            }
+            // The other screen saved it, and no attach can take it from there,
+            // so this one saves it too.
+            for next in [
+                "\x1b[?47h",
+                "\x1b[?47hother\x1b7",
+                "\x1b[?1047h",
+                "\x1b[?1049h",
+                "\x1b[?1049hother",
+            ] {
+                let before = format!("{above}{next}");
+                let after = "yz\x1b[2Bmore\x1b8back\x1b[Hhome\x1b[?47lnormal";
+                an_attach_like(&format!("{before}\x1b7"), &before, after);
+            }
+            // It waits past the last column.
+            an_attach_between(&format!("{above}\r{full}"), "yz");
+            let wraps = format!("\x1b[?6h\x1b[3H{full}{save}\x1b[5;10r{restore}");
+            an_attach_between(&wraps, "yz");
+        }
+        // From there, `CSI e` counts from the cursor, and `CSI d` doesn't.
+        let above = "\x1b[?6h\x1b[2;4H\x1b7\x1b[5;10r\x1b8";
+        for (next, to) in [
+            ("\x1b[e", "\x1b[B"),
+            ("\x1b[3e", "\x1b[3B"),
+            ("\x1b[5e", "\x1b[5B"),
+            ("\x1b[99e", "\x1b[99B"),
+            ("\x1b[2d", "\x1b[2;4H"),
+        ] {
+            an_attach_like(&format!("{above}{to}"), &format!("{above}{next}"), "yz");
+        }
+        // One that was saved below the region goes to its last line.
+        let saved = "\x1b[?6h\x1b[20;4H\x1b7\x1b[5;10r";
+        an_attach_like(&format!("{saved}\x1b[6;4H"), &format!("{saved}\x1b8"), "yz");
+        // It still waits there, and that line keeps its last character.
+        let last = "c".repeat(80);
+        let saved = format!("\x1b[10H{last}\x1b[?6h\x1b[20H{full}\x1b7\x1b[5;10r");
+        let xterm = format!("{saved}\x1b[6H{last}");
+        an_attach_like(&xterm, &format!("{saved}\x1b8"), "yz");
+    }
+
     // spec(ap attach): Its terminal also takes the tab stops, autowrap, insert mode, mouse encoding, alternate scroll, and color scheme reports that the harness has set.
     #[cfg(target_os = "linux")]
     #[test]
@@ -3302,14 +3489,6 @@ mod tests {
             ("\x1b[4h\x1bctext\r", "over"),
         ] {
             an_attach_between(before, after);
-        }
-        // An accent isn't repeated, and nothing else that has no width.
-        for text in ["e\u{301}", "\u{2764}\u{fe0f}"] {
-            for mode in ["", "\x1b[4h"] {
-                let text = format!("{text}{mode}");
-                let repeated = drawn_after(&format!("{text}\x1b[3b"));
-                assert_eq!(repeated, drawn_after(&text));
-            }
         }
     }
 

@@ -43,6 +43,16 @@ const WIDENS: char = '\u{fe0f}';
 /// on autowrap, which drawing a screen needs.
 const PLAIN: &str = "\x1b[?6l\x1b[r\x1b(B\x1b)B\x0f\x1b[?7h";
 
+/// Goes back above the scroll region in origin mode, where the saved cursor is,
+/// without what else it brings.
+const STRAY: &str = "\x1b8\x1b(B\x1b)B\x0f\x1b[?7h";
+
+/// Lets `vt100` erase anywhere, with no underline and nothing inverse, as
+/// xterm does, until [`ERASED`]. It saves its own cursor, which nothing else
+/// uses.
+const ERASES: &str = "\x1b7\x1b[24;27m";
+const ERASED: &str = "\x1b8";
+
 /// The DEC special graphics, from `_` to `~`.
 const GRAPHICS: [char; 32] = [
     ' ', '◆', '▒', '␉', '␌', '␍', '␊', '°', '±', '␤', '␋', '┘', '┐', '┌', '└', '┼', '⎺', '⎻', '─',
@@ -113,7 +123,7 @@ impl Terminal {
         (
             (state.active() == 1).then_some(state.entered),
             (state.region, state.origin, state.sets),
-            state.saved.clone().map(Option::unwrap_or_default),
+            [0, 1].map(|index| state.saved_cursor(index).unwrap_or_default()),
             (
                 state.wraps,
                 state.inserts,
@@ -162,7 +172,7 @@ impl Terminal {
         let plain = !cursor.origin && cursor.wraps && cursor.sets == Sets::default();
         let waits = cursor.column == state.columns();
         if saved || state.region.is_some() || !plain || waits {
-            place(&mut drawn, &cursor, screen, state.region);
+            place(&mut drawn, &cursor, screen, state.region, STRAY);
         }
         if state.inserts {
             drawn.push_str("\x1b[4h");
@@ -202,9 +212,11 @@ struct State {
     /// Whether a character moves what is at the cursor, and doesn't replace it.
     inserts: bool,
     sets: Sets,
+    /// Whether the background has a color, once `model` has read everything.
+    colored: bool,
     stops: Stops,
-    /// The character that was just drawn, which `CSI b` repeats. Any control
-    /// or sequence ends that, as in xterm.
+    /// The character that was just drawn, which `CSI b` repeats without what
+    /// combines with it. Any control or sequence ends that, as in xterm.
     last: Option<char>,
     /// The mode that switched to the alternate screen: 47, 1047, or 1049.
     entered: u16,
@@ -254,6 +266,14 @@ impl Default for Cursor {
             wraps: true,
             sets: Sets::default(),
         }
+    }
+}
+
+impl Cursor {
+    /// Whether it is above the scroll `region` in origin mode, where only
+    /// restoring a cursor brings it.
+    fn strays(&self, region: Option<(u16, u16)>) -> bool {
+        self.origin && region.is_some_and(|(top, _)| self.row + 1 < top)
     }
 }
 
@@ -326,6 +346,7 @@ impl State {
             wraps: true,
             inserts: false,
             sets: Sets::default(),
+            colored: false,
             stops: Stops::default(),
             last: None,
             entered: 1049,
@@ -343,6 +364,7 @@ impl State {
     fn flush(&mut self) {
         self.model.process(self.pending.as_bytes());
         self.pending.clear();
+        self.colored = self.model.screen().bgcolor() != vt100::Color::Default;
     }
 
     /// The screen in use: 0 for the normal one, and 1 for the alternate one.
@@ -392,20 +414,23 @@ impl State {
         }
     }
 
-    /// Inserts so many blanks at the cursor, in the background color, as xterm
-    /// does. It first erases a wide character that this would split, at the
-    /// cursor or at the end of the line. `vt100` inserts them with no color,
-    /// and keeps half of that character.
-    fn insert(&mut self, count: u16) {
+    /// Inserts so many blanks at the cursor if `last` is `@`, or deletes so
+    /// many characters there if it is `P`, which leaves blanks at the end of
+    /// the line. As in xterm, the blanks have the background color, and so does
+    /// a wide character that this would split. `vt100` gives blanks no color,
+    /// and inserting keeps half of that character.
+    fn shift(&mut self, count: u16, last: char) {
         self.flush();
         let columns = self.columns();
         let screen = self.model.screen();
         let (row, column) = screen.cursor_position();
-        let attributes = screen.attributes_formatted();
         let count = count.min(columns - column);
-        // xterm shows no underline there, and nothing inverse.
-        self.pending.push_str("\x1b[24;27m");
-        for right in [column, columns - count] {
+        let (split, blank) = match last {
+            '@' => (columns - count, column),
+            _ => (column + count, columns - count),
+        };
+        self.pending.push_str(ERASES);
+        for right in [column, split] {
             let cell = screen.cell(row, right);
             if cell.is_some_and(vt100::Cell::is_wide_continuation) {
                 push(&mut self.pending, format_args!("\x1b[{right}G\x1b[2X"));
@@ -413,44 +438,96 @@ impl State {
         }
         push(
             &mut self.pending,
-            format_args!("\x1b[{}G\x1b[{count}@\x1b[{count}X{attributes}", column + 1),
+            format_args!(
+                "\x1b[{}G\x1b[{count}{last}\x1b[{}G\x1b[{count}X{ERASED}",
+                column + 1,
+                blank + 1
+            ),
         );
     }
 
-    /// Moves the cursor to a row, from 1, which origin mode counts from the top
-    /// of the scroll region, and ends at its last one. `vt100` knows that of
-    /// `CSI H` only.
-    fn move_to_row(&mut self, row: u16) {
-        let column = self.column() + 1;
-        push(&mut self.pending, format_args!("\x1b[{row};{column}H"));
+    /// The first and the last row that scroll, from 1.
+    fn margins(&self) -> (u16, u16) {
+        let rows = self.model.screen().size().0.get();
+        self.region.unwrap_or((1, rows))
     }
 
-    /// Moves the cursor so many rows down, which the scroll region bounds in
-    /// origin mode only.
-    fn move_down(&mut self, count: u16) {
+    /// The row that the cursor is in, from 1.
+    fn row(&mut self) -> u16 {
         self.flush();
-        let row = self.model.screen().cursor_position().0 + 1;
-        let above = match self.region {
-            Some((top, _)) if self.origin => top - 1,
-            _ => 0,
-        };
-        self.move_to_row(row.saturating_sub(above).saturating_add(count));
+        self.model.screen().cursor_position().0 + 1
+    }
+
+    /// Moves the cursor to a row, from 1, and ends the wait for a wrap.
+    /// `vt100` stops at the screen's last one.
+    fn move_to_row(&mut self, row: u16) {
+        self.settle();
+        push(&mut self.pending, format_args!("\x1b[{row}d"));
+    }
+
+    /// Moves the cursor so many rows up. It stops at the scroll region's first
+    /// one, unless it is above that already.
+    fn move_up(&mut self, count: u16) {
+        let (row, (top, _)) = (self.row(), self.margins());
+        let first = if row < top { 1 } else { top };
+        self.move_to_row(row.saturating_sub(count).max(first));
+    }
+
+    /// Moves the cursor so many rows down. It stops at the scroll region's
+    /// last one, unless it is below that already.
+    fn move_down(&mut self, count: u16) {
+        let (row, (_, bottom)) = (self.row(), self.margins());
+        let last = if row > bottom { u16::MAX } else { bottom };
+        self.move_to_row(row.saturating_add(count).min(last));
+    }
+
+    /// How many rows are above the first one that `CSI d` counts, and the last
+    /// one that it goes to. Origin mode counts from the scroll region.
+    fn bounds(&self) -> (u16, u16) {
+        match self.margins() {
+            (top, bottom) if self.origin => (top - 1, bottom),
+            _ => (0, u16::MAX),
+        }
     }
 
     /// Whether the cursor is in the scroll region.
     fn scrolls(&mut self) -> bool {
-        let Some((top, bottom)) = self.region else {
-            return true;
-        };
-        self.flush();
-        let row = self.model.screen().cursor_position().0 + 1;
-        (top..=bottom).contains(&row)
+        let (top, bottom) = self.margins();
+        (top..=bottom).contains(&self.row())
+    }
+
+    /// Scrolls so many lines in, in the background color, as xterm does:
+    /// `CSI L` and `CSI M` from the cursor's row, which is in the scroll region,
+    /// and `CSI S` and `CSI T` all of that region. `vt100` gives the lines no
+    /// color.
+    fn scroll(&mut self, count: u16, last: char) {
+        let (mut top, bottom) = self.margins();
+        if matches!(last, 'L' | 'M') {
+            top = self.row();
+        }
+        let count = count.min(bottom + 1 - top);
+        push(&mut self.pending, format_args!("\x1b[{count}{last}"));
+        if self.colored {
+            let first = match last {
+                'L' | 'T' => top,
+                _ => bottom + 1 - count,
+            };
+            self.pending.push_str(ERASES);
+            for row in first..first + count {
+                push(&mut self.pending, format_args!("\x1b[{row}d\x1b[2K"));
+            }
+            self.pending.push_str(ERASED);
+        }
     }
 
     /// Moves the cursor down, or scrolls at the end of the scroll region.
     fn index(&mut self) {
         self.settle();
-        self.pending.push('\n');
+        if self.row() == self.margins().1 {
+            self.scroll(1, 'S');
+        } else {
+            self.pending.push('\n');
+        }
     }
 
     /// Moves the cursor to the next tab stop, or to the one before, so many
@@ -473,30 +550,41 @@ impl State {
     }
 
     /// Whether `vt100`, which always wraps and never inserts, would draw a
-    /// character as the terminal does.
+    /// character as the terminal does. It gives a line that one scrolls in no
+    /// color.
     fn draws_plainly(&self) -> bool {
-        self.wraps && !self.inserts
+        self.wraps && !self.inserts && !self.colored
     }
 
     /// Draws a character of `width` columns where `vt100` alone would do it
-    /// wrong, so this makes room for it first.
+    /// wrong, so this makes room for it first, and colors the rest of a line
+    /// that it scrolls in.
     fn draw_in_room(&mut self, character: char, width: u16) {
-        if width == 0 || self.draws_plainly() || self.make_room(width) {
+        if width == 0 || self.draws_plainly() {
+            return self.pending.push(character);
+        }
+        self.flush();
+        let columns = self.columns();
+        let column = self.model.screen().cursor_position().1;
+        // `vt100` draws nothing that is wider than the screen.
+        let wraps = self.wraps && width <= columns && column + width > columns;
+        let scrolls = wraps && self.row() == self.margins().1;
+        if self.make_room(width) {
             self.pending.push(character);
+            if scrolls && self.colored {
+                push(&mut self.pending, format_args!("{ERASES}\x1b[K{ERASED}"));
+            }
         }
     }
 
-    /// Draws a character so many times more, which is nothing for one that only
-    /// combines with another.
+    /// Draws a character so many times more.
     fn repeat(&mut self, character: char, count: u16) {
         let width = width(&character.to_string());
-        if width == 0 {
-            return;
-        }
-        // Once the screen is full of it, a whole line more changes nothing.
+        // Once it has filled the screen, and then scrolled all of that out, a
+        // whole line more changes nothing.
         let (rows, columns) = self.model.screen().size();
         let line = u32::from((columns.get() / width).max(1));
-        let full = line * (u32::from(rows.get()) + 1);
+        let full = line * (2 * u32::from(rows.get()) + 1);
         let count = u32::from(count);
         for _ in 0..count.min(full + count.saturating_sub(full) % line) {
             self.draw_in_room(character, width);
@@ -509,7 +597,7 @@ impl State {
     /// has none.
     fn make_room(&mut self, width: u16) -> bool {
         self.flush();
-        let (rows, columns) = self.model.screen().size();
+        let columns = self.model.screen().size().1;
         let (row, mut column) = self.model.screen().cursor_position();
         if !self.wraps {
             // It replaces the last one, and xterm draws no half of a wide one.
@@ -525,13 +613,13 @@ impl State {
             return true;
         }
         if column + width <= columns.get() {
-            self.insert(width);
-        } else if row + 1 != self.region.map_or(rows.get(), |(_, bottom)| bottom) {
+            self.shift(width, '@');
+        } else if row + 1 != self.margins().1 {
             // It wraps to the start of the next line, which makes room before
             // that. The end of the scroll region gets a new line.
             let cursor = self.cursor();
             self.pending.push_str("\r\x1b[B");
-            self.insert(width);
+            self.shift(width, '@');
             self.move_to(cursor);
         }
         true
@@ -567,12 +655,12 @@ impl State {
         }
         out.push_str(&model.screen().contents_formatted());
         push_flags(out, &self.flags[index]);
-        let Some(saved) = &self.saved[index] else {
+        let Some(saved) = self.saved_cursor(index) else {
             return false;
         };
         // Its row can be outside the scroll region by now, so no region is
         // set.
-        place(out, saved, screen, None);
+        place(out, &saved, screen, None, "");
         out.push_str("\x1b7");
         true
     }
@@ -584,8 +672,25 @@ impl State {
         self.origin = cursor.origin;
         self.sets = cursor.sets;
         let mut placed = PLAIN.to_owned();
-        place(&mut placed, &cursor, self.model.screen(), self.region);
+        // `vt100` goes above the scroll region with `CSI d`.
+        let stray = "\x1b[?6h\x1b[d";
+        let screen = self.model.screen();
+        place(&mut placed, &cursor, screen, self.region, stray);
         self.pending = placed;
+        self.flush();
+    }
+
+    /// The cursor to save on a screen in a new terminal. Only restoring a
+    /// cursor brings one above the scroll region in origin mode, and the other
+    /// screen can have saved it. No terminal can get it from there without
+    /// some clearing a screen, so the one in use saves it too then.
+    fn saved_cursor(&self, index: usize) -> Option<Cursor> {
+        let (cursor, saved) = (self.cursor(), self.saved[index].clone());
+        let strays = |cursor: &Cursor| cursor.strays(self.region);
+        if index == self.active() && strays(&cursor) && !saved.as_ref().is_some_and(strays) {
+            return Some(cursor);
+        }
+        saved
     }
 
     fn save_cursor(&mut self) {
@@ -613,7 +718,8 @@ impl State {
             self.entered = mode;
         }
         self.pending.push_str(match mode {
-            1049 => "\x1b[?1049h",
+            // `vt100` clears it with no color.
+            1049 => "\x1b[?1049h\x1b[24;27m\x1b[2J",
             _ => "\x1b[?47h",
         });
         self.move_to(cursor);
@@ -712,8 +818,10 @@ impl State {
             let emoji = format!("{}{WIDENS}", cell.contents());
             if width(&emoji) > 1 {
                 if columns > NonZeroU16::MIN && self.wraps {
-                    let moved = format_args!("\x1b[{columns}G\x1b[X\r\n{emoji}");
-                    push(&mut self.pending, moved);
+                    self.settle();
+                    self.pending.push_str("\x1b[X\r");
+                    self.index();
+                    self.pending.push_str(&emoji);
                 }
                 return;
             }
@@ -753,7 +861,6 @@ impl State {
 impl Perform for State {
     fn print(&mut self, character: char) {
         if character == WIDENS {
-            self.last = Some(character);
             return self.widen();
         }
         let set = self.sets.names[usize::from(self.sets.shifted)];
@@ -761,12 +868,15 @@ impl Perform for State {
             '_'..='~' if set == b'0' => GRAPHICS[character as usize - '_' as usize],
             _ => character,
         };
-        self.last = Some(character);
-        if self.draws_plainly() {
-            self.pending.push(character);
-        } else {
-            self.draw_in_room(character, width(&character.to_string()));
+        let width = match character {
+            // Measuring is slow, and most are these.
+            ' '..='~' => 1,
+            _ => width(&character.to_string()),
+        };
+        if width > 0 {
+            self.last = Some(character);
         }
+        self.draw_in_room(character, width);
     }
 
     fn execute(&mut self, control: u8) {
@@ -800,12 +910,16 @@ impl Perform for State {
             ([], b'D') => self.index(),
             ([], b'M') => {
                 self.settle();
-                // `vt100` scrolls the region from the first line above it too.
-                let up = if self.scrolls() { "\x1bM" } else { "\x1b[A" };
-                self.pending.push_str(up);
+                if self.row() == self.margins().0 {
+                    self.scroll(1, 'T');
+                } else {
+                    self.move_up(1);
+                }
             }
-            // `vt100` knows it as controls.
-            ([], b'E') => self.pending.push_str("\r\n"),
+            ([], b'E') => {
+                self.pending.push('\r');
+                self.index();
+            }
             ([], b'H') => {
                 let column = self.column();
                 self.stops.set(column, true);
@@ -822,13 +936,13 @@ impl Perform for State {
     fn csi_dispatch(&mut self, params: &Params, intermediates: &[u8], _ignore: bool, last: char) {
         // A parameter that isn't there is 0, as an empty one is.
         let param = |index| params.iter().nth(index).map_or(0, |param| param[0]);
+        let count = param(0).max(1);
         let drawn = self.last.take();
         match (intermediates, last) {
-            ([], '@' | 'A'..='D' | 'P' | 'X' | 'a') => self.settle(),
+            ([], '@' | 'C' | 'D' | 'P' | 'X' | 'a') => self.settle(),
             // The rest erase nothing on the screen, and the wrap outlasts them.
             ([] | b"?", 'J' | 'K') if param(0) <= 2 => self.settle(),
-            // xterm goes to the first column, and `vt100` stays.
-            ([], 'L' | 'M') if self.scrolls() => self.pending.push('\r'),
+            ([], 'E' | 'F') => self.pending.push('\r'),
             _ => {}
         }
         match (intermediates, last) {
@@ -842,13 +956,29 @@ impl Perform for State {
                     self.inserts = last == 'h';
                 }
             }
-            ([], '@') => self.insert(param(0).max(1)),
+            ([], '@' | 'P') => self.shift(count, last),
+            ([], 'A' | 'F') => self.move_up(count),
+            ([], 'B' | 'E') => self.move_down(count),
+            ([], 'L' | 'M') => {
+                if self.scrolls() {
+                    // xterm goes to the first column, and `vt100` stays.
+                    self.pending.push('\r');
+                    self.scroll(count, last);
+                }
+            }
+            ([], 'S' | 'T') => self.scroll(count, last),
             // `vt100` knows it as `CSI C`.
             ([], 'a') => self.pass("", params, 'C'),
-            ([], 'd') => self.move_to_row(param(0).max(1)),
-            ([], 'e') => self.move_down(param(0).max(1)),
-            ([], 'I') => self.tab(param(0).max(1), true),
-            ([], 'Z') => self.tab(param(0).max(1), false),
+            ([], 'd') => {
+                let (above, last) = self.bounds();
+                self.move_to_row(above.saturating_add(count).min(last));
+            }
+            ([], 'e') => {
+                let (row, (_, last)) = (self.row(), self.bounds());
+                self.move_to_row(row.saturating_add(count).min(last));
+            }
+            ([], 'I') => self.tab(count, true),
+            ([], 'Z') => self.tab(count, false),
             ([], 'g') if param(0) == 0 => {
                 let column = self.column();
                 self.stops.set(column, false);
@@ -862,7 +992,7 @@ impl Perform for State {
             (b"?", 'W') if param(0) == 5 => self.stops = Stops::default(),
             ([], 'b') => {
                 if let Some(character) = drawn {
-                    self.repeat(character, param(0).max(1));
+                    self.repeat(character, count);
                 }
             }
             ([], 'r') => self.set_region(param(0), param(1)),
@@ -898,6 +1028,10 @@ impl Perform for State {
             // With no parameters, this resets each of xterm's key options.
             (b">", 'm') if param(0) == 0 && params.len() == 1 => self.other_keys = 0,
             (b">", 'n') if param(0) == 4 => self.other_keys = 0,
+            ([], 'm') => {
+                self.pass("", params, last);
+                self.flush();
+            }
             ([], _) => self.pass("", params, last),
             (b"?", _) => self.pass("?", params, last),
             (b" ", _) => self.pass("", params, format_args!(" {last}")),
@@ -976,10 +1110,21 @@ fn width(text: &str) -> u16 {
 }
 
 /// Sets the scroll `region`, then puts the cursor at `cursor`, in a terminal
-/// that is [`PLAIN`] and shows `screen`.
-fn place(out: &mut String, cursor: &Cursor, screen: &vt100::Screen, region: Option<(u16, u16)>) {
+/// that is [`PLAIN`] and shows `screen`. `stray` brings it above that region in
+/// origin mode, if it belongs there.
+fn place(
+    out: &mut String,
+    cursor: &Cursor,
+    screen: &vt100::Screen,
+    region: Option<(u16, u16)>,
+    stray: &str,
+) {
     let (rows, columns) = screen.size();
-    let mut row = cursor.row.min(rows.get() - 1);
+    // Origin mode goes no further than the last line of the region.
+    let end = region
+        .filter(|_| cursor.origin)
+        .map_or(rows.get(), |(_, bottom)| bottom);
+    let mut row = cursor.row.min(end - 1);
     let mut column = cursor.column.min(columns.get() - 1);
     // Only drawing the last character of the row again leaves the cursor
     // past it, so that the next one wraps.
@@ -1000,14 +1145,20 @@ fn place(out: &mut String, cursor: &Cursor, screen: &vt100::Screen, region: Opti
     }
     if let Some((top, bottom)) = region {
         push(out, format_args!("\x1b[{top};{bottom}r"));
-        if cursor.origin {
-            row = row.saturating_sub(top - 1);
+    }
+    if cursor.strays(region) {
+        // `CSI H` would stay in the region.
+        push(out, format_args!("{stray}\x1b[{rows}A\x1b[{}G", column + 1));
+        if row > 0 {
+            push(out, format_args!("\x1b[{row}B"));
         }
+    } else {
+        if cursor.origin {
+            out.push_str("\x1b[?6h");
+            row = row.saturating_sub(region.map_or(0, |(top, _)| top - 1));
+        }
+        push(out, format_args!("\x1b[{};{}H", row + 1, column + 1));
     }
-    if cursor.origin {
-        out.push_str("\x1b[?6h");
-    }
-    push(out, format_args!("\x1b[{};{}H", row + 1, column + 1));
     if !cursor.wraps {
         out.push_str("\x1b[?7l");
     }

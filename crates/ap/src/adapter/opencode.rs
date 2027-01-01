@@ -128,22 +128,45 @@ if (!globalThis.apKeepAlive) {
 "#;
 
 /// Has OpenCode start each shell command of an interactive run itself, where
-/// [`HELPER`] has to stay for your terminals. OpenCode 2.5.1 sends the helper a
-/// command as JSON, and starts the command itself when it can't write that. So
-/// this puts a value in the command's environment that JSON refuses, and that is
-/// still the `1` that OpenCode sets there. A command on another machine goes
-/// there as JSON too, and OpenCode doesn't send its own `PATH` with that.
+/// [`HELPER`] has to stay for your terminals. OpenCode 2.5.1 starts a command
+/// itself when it can't start the helper, or can't write the command for it as
+/// JSON. So for a command, this refuses both. While no terminal has started the
+/// helper, `apCommands` counts the commands that are about to start it, and
+/// `spawn` refuses it to them. Otherwise, `OPENCODE_TERMINAL`, which is still the
+/// `1` that OpenCode sets, refuses to become JSON.
 ///
-/// OpenCode loads its system configuration last, so each plugin of yours sees
-/// the environment before this does.
-const START_ITSELF: &str = r#"const unsendable = Object.assign(new String("1"), {
-  toJSON() {
-    throw new Error("ap has OpenCode start shell commands itself")
-  },
-})
+/// OpenCode reads the environment once, right before it asks for the helper, and
+/// after any approval, so that is when a command counts. A command on another
+/// machine goes there as JSON too, and OpenCode doesn't send its own `PATH` with
+/// that. OpenCode loads its system configuration last, so each plugin of yours
+/// sees the environment before this does.
+const START_ITSELF: &str = r#"import { ChildProcess } from "node:child_process"
+const refuse = () => {
+  globalThis.apCommands--
+  throw new Error("ap has OpenCode start shell commands itself")
+}
+if (globalThis.apCommands === undefined) {
+  globalThis.apCommands = 0
+  const { spawn } = ChildProcess.prototype
+  ChildProcess.prototype.spawn = function (options) {
+    const [, command, option] = options.args ?? []
+    const helper = command === "daemon" && option === "--runtime-dir"
+    if (helper && globalThis.apCommands > 0) refuse()
+    return spawn.call(this, options)
+  }
+}
+const unsendable = Object.assign(new String("1"), { toJSON: refuse })
 const startItself = (shell) =>
   shell.hook("create.before", ({ env }) => {
-    if (env.PATH !== undefined) env.OPENCODE_TERMINAL = unsendable
+    if (env.PATH === undefined) return
+    Object.defineProperty(env, "OPENCODE_TERMINAL", {
+      configurable: true,
+      enumerable: true,
+      get: () => {
+        globalThis.apCommands++
+        return unsendable
+      },
+    })
   })
 "#;
 

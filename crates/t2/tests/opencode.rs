@@ -1809,9 +1809,9 @@ fn a_command_in_a_headless_opencode_run_waits_for_no_helper() {
 }
 
 // spec(Run under OpenCode): An interactive run keeps the helper, because OpenCode opens your terminals through it.
-// spec(Run under OpenCode): There, OpenCode starts each shell command itself too, once the helper has started.
+// spec(Run under OpenCode): There, OpenCode starts each shell command itself too, and the helper only once you open a terminal.
 #[test]
-fn a_command_in_an_interactive_opencode_run_waits_for_no_answer_of_the_helper() {
+fn a_command_in_an_interactive_opencode_run_waits_for_no_helper() {
     let scratch = Scratch::new("opencode-terminal");
     let upstream = scratch.root.join("upstream");
     let (_upstream, port) = start_upstream(&upstream);
@@ -1820,7 +1820,14 @@ fn a_command_in_an_interactive_opencode_run_waits_for_no_answer_of_the_helper() 
     run.wait_until("OpenCode's first screen", WITHIN, |shown| {
         plain_text(shown).contains(FIRST_SCREEN)
     });
-    let id = create_session(&scratch, &name, "{}");
+    let commands = |run: &mut Interactive, stopped| {
+        forget_requests(&upstream);
+        let id = create_session(&scratch, &name, "{}");
+        prompt_in(&scratch, run, &name, &id, &self::calls(&calls));
+        check(stopped, &upstream, &calls, &[Some("first"), Some(stopped)]);
+        id
+    };
+    let id = commands(&mut run, "stopped 0 helpers");
     // OpenCode's interface opens a terminal so, which the helper then holds.
     let terminal = format!("/api/experimental/session/{id}/terminal");
     let opened = "tty > /tmp/opened && exec sleep 600";
@@ -1831,9 +1838,7 @@ fn a_command_in_an_interactive_opencode_run_waits_for_no_answer_of_the_helper() 
         let tty = scratch.ap(&["exec", &name, "cat", "/tmp/opened"]);
         tty.stdout.starts_with(b"/dev/pts/")
     });
-    prompt_in(&scratch, &mut run, &name, &id, &self::calls(&calls));
-    let expected = [Some("first"), Some("stopped 1 helpers")];
-    check("interactive", &upstream, &calls, &expected);
+    commands(&mut run, "stopped 1 helpers");
 }
 
 /// A project's `opencode.json` that allows everything, in each way that

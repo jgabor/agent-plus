@@ -153,6 +153,10 @@ fn check(label: &str, confine: bool) -> Result<(), String> {
             .env(KERNEL_VARIABLE, &kernel)
             .env(INIT_VARIABLE, &ap)
             .env(TARGET_VARIABLE, &target)
+            // This test is built for glibc, which opens a file in `/proc` the
+            // first time it gives memory of a thread back. `ap` is built for
+            // musl, which doesn't.
+            .env("MALLOC_TRIM_THRESHOLD_", usize::MAX.to_string())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .status()

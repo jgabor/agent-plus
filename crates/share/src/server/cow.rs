@@ -3935,6 +3935,40 @@ mod tests {
         std::fs::remove_dir_all(&base).unwrap();
     }
 
+    /// A tree holds directories with no record once a power loss took the end
+    /// of `records`. Each of these holds the next, and another with a file in
+    /// it, so a server that starts leaves one to remove the other.
+    #[test]
+    fn removing_a_deep_directory_takes_a_fixed_amount_of_memory_for_each_level() {
+        const LEVELS: usize = 256;
+        let (base, _) = directories("unrecorded");
+        let start = || {
+            let state = std::fs::File::open(&base).unwrap().into();
+            counting_alloc::peak(|| Cow::state(state, None, Owner::of_server()).unwrap()).1
+        };
+        // The first makes the tree.
+        start();
+        let without = start();
+        let tree = base.join("tree");
+        let mut dir: OwnedFd = std::fs::File::open(&tree).unwrap().into();
+        let [deeper, beside] = [b'd', b'e'].map(|name| CString::new([name; 255]).unwrap());
+        for _ in 0..LEVELS {
+            let [next, other] = [&deeper, &beside].map(|name| {
+                sys::mkdirat(dir.as_fd(), name, DIR_MODE).unwrap();
+                sys::open_beneath(dir.as_fd(), name, PATH_FLAGS).unwrap()
+            });
+            sys::create_beneath(other.as_fd(), c"file", libc::O_WRONLY, FILE_MODE).unwrap();
+            dir = next;
+        }
+        let removal = start() - without;
+        assert_eq!(std::fs::read_dir(&tree).unwrap().count(), 0);
+        assert!(
+            removal <= LEVELS * (2 << 10),
+            "the removal took {removal} bytes"
+        );
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
     #[test]
     fn a_removal_and_a_rename_compare_only_the_paths_beneath_theirs() {
         let (base, [root, pending]) = directories("compared");

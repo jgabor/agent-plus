@@ -20,7 +20,7 @@ fn boot_silent_init(init: &str, timeout: Duration) -> (Result<Option<u8>, Error>
     let init = fs::read(guest_binary::build(init)).unwrap();
     let guest = Guest {
         kernel: (&image).into(),
-        init: (&init).into(),
+        init: Box::new(init.clone()),
         files: &[],
         layers: Vec::new(),
         request: None,
@@ -116,7 +116,7 @@ fn a_commands_streams_arrive_whole_and_separate_with_its_status() {
     let init = fs::read(guest_binary::build("output-init")).unwrap();
     let guest = Guest {
         kernel: (&image).into(),
-        init: (&init).into(),
+        init: Box::new(init.clone()),
         files: &[],
         layers: Vec::new(),
         request: Some(ToGuest::Run {

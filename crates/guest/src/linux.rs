@@ -369,7 +369,7 @@ impl System for Linux {
         mount_with("overlay", STACK, "overlay", 0, &options)?;
         // Unmount the first root's tmpfs mounts before moving `/dev`, which
         // would carry `/dev/shm` along with it. `/dev/pts` stays mounted under
-        // `/dev` and moves into `/stack/dev/pts` with it.
+        // `/dev` and moves into the stack's `/dev/pts` with it.
         for mount in MOUNTS.iter().rev() {
             if shared_tmpfs_dir(path(mount.target)).is_some() {
                 // SAFETY: the path is a `&'static CStr`.

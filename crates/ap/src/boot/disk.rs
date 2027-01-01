@@ -3,9 +3,10 @@
 //!
 //! The init is all of `ap`, and a guest runs a part of it. The guest's kernel
 //! reads the init from this disk as it runs, so the guest's memory holds only
-//! what ran of it, and an idle run costs nothing for the rest.
+//! what ran of it. On Linux the disk reads it from `ap`'s own file, so an idle
+//! run costs nothing for the rest. On macOS, where `ap` has the guest's `ap`
+//! inside, its process holds one unpacked copy.
 
-use std::collections::BTreeMap;
 use std::io;
 use std::ops::Range;
 use std::os::fd::RawFd;
@@ -33,13 +34,13 @@ impl InitDisk {
     pub fn new(init: Box<dyn Disk>, files: &[Entry]) -> io::Result<Self> {
         let invalid = |reason: String| io::Error::new(io::ErrorKind::InvalidInput, reason);
         let init_size = init.size()?;
-        let mut root = directory();
+        let mut root = erofs::Dir::empty();
         let program = erofs::Node::File(erofs::File {
             mode: 0o755,
             size: init_size,
             content: Box::new(io::empty()),
         });
-        insert(&mut root, INIT_PATH, program)?;
+        root.put(INIT_PATH, program)?;
         for entry in files {
             let (path, node) = match *entry {
                 Entry::File {
@@ -55,11 +56,13 @@ impl InitDisk {
                     (path, erofs::Node::Symlink(link))
                 }
             };
-            insert(&mut root, path, node)?;
+            if root.put(path, node)?.is_some() {
+                return Err(invalid(format!("the init's disk has two of {path:?}")));
+            }
         }
         let targets = MOUNTS.iter().filter_map(|mount| mount.target.to_str().ok());
         for path in targets.chain([UPPER]) {
-            make_directory(&mut root, path)?;
+            root.make(path)?;
         }
         let mut image = Vec::new();
         let gap = erofs::write_without(root, INIT_PATH.trim_matches('/').as_bytes(), &mut image)
@@ -109,46 +112,6 @@ impl Disk for InitDisk {
     fn descriptor(&self) -> Option<RawFd> {
         self.init.descriptor()
     }
-}
-
-fn directory() -> erofs::Dir {
-    erofs::Dir {
-        mode: 0o755,
-        entries: BTreeMap::new(),
-    }
-}
-
-/// The directory at `path` under `root`, which is made with each one above it
-/// that isn't there.
-fn make_directory<'a>(root: &'a mut erofs::Dir, path: &str) -> io::Result<&'a mut erofs::Dir> {
-    let names = path.split('/').filter(|name| !name.is_empty());
-    let mut at = root;
-    for name in names {
-        let node = (at.entries.entry(name.as_bytes().to_vec()))
-            .or_insert_with(|| erofs::Node::Dir(directory()));
-        let erofs::Node::Dir(next) = node else {
-            return Err(taken(path));
-        };
-        at = next;
-    }
-    Ok(at)
-}
-
-/// Puts `node` at `path` under `root`.
-fn insert(root: &mut erofs::Dir, path: &str, node: erofs::Node) -> io::Result<()> {
-    let (parent, name) = path.rsplit_once('/').unwrap_or(("", path));
-    let parent = make_directory(root, parent)?;
-    match parent.entries.insert(name.as_bytes().to_vec(), node) {
-        None => Ok(()),
-        Some(_) => Err(taken(path)),
-    }
-}
-
-fn taken(path: &str) -> io::Error {
-    io::Error::new(
-        io::ErrorKind::AlreadyExists,
-        format!("the init's disk would hold {path:?} twice"),
-    )
 }
 
 #[cfg(test)]
@@ -214,9 +177,13 @@ mod tests {
             contents: b"file",
         };
         assert_eq!(refused(b"", &[]), "the init is empty");
-        for path in ["init", "/init", "init/below", "tmp"] {
+        for path in ["init", "/init"] {
             let error = refused(b"init", &[file(path)]);
-            assert!(error.contains("twice"), "{path}: {error}");
+            assert!(error.contains("has two of"), "{path}: {error}");
+        }
+        for path in ["init/below", "tmp"] {
+            let error = refused(b"init", &[file(path)]);
+            assert!(error.contains("isn't a directory"), "{path}: {error}");
         }
     }
 }

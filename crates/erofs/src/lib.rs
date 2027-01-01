@@ -26,6 +26,44 @@ pub struct Dir {
     pub entries: BTreeMap<Vec<u8>, Node>,
 }
 
+impl Dir {
+    /// A directory that anyone can read, with nothing in it.
+    pub fn empty() -> Self {
+        Self {
+            mode: 0o755,
+            entries: BTreeMap::new(),
+        }
+    }
+
+    /// The directory at `path` below this one, which it makes, with the
+    /// directories above it, where they are missing. It is an error when
+    /// something else is in the way.
+    pub fn make(&mut self, path: &str) -> io::Result<&mut Dir> {
+        let mut dir = self;
+        for name in path.split('/').filter(|name| !name.is_empty()) {
+            let node = (dir.entries.entry(name.as_bytes().to_vec()))
+                .or_insert_with(|| Node::Dir(Dir::empty()));
+            let Node::Dir(next) = node else {
+                return Err(io::Error::new(
+                    io::ErrorKind::AlreadyExists,
+                    format!("{name:?} in {path:?} isn't a directory"),
+                ));
+            };
+            dir = next;
+        }
+        Ok(dir)
+    }
+
+    /// Puts `node` at `path` below this directory, with the directories above
+    /// it, and returns what was there.
+    pub fn put(&mut self, path: &str, node: Node) -> io::Result<Option<Node>> {
+        let path = path.trim_end_matches('/');
+        let (above, name) = path.rsplit_once('/').unwrap_or(("", path));
+        let above = self.make(above)?;
+        Ok(above.entries.insert(name.as_bytes().to_vec(), node))
+    }
+}
+
 pub enum Node {
     Dir(Dir),
     File(File),

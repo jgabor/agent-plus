@@ -101,7 +101,7 @@ fn boot(compositor: Compositor, args: &[&str], input: &Input) -> Booted {
     argv.extend(args.iter().map(|arg| arg.as_bytes().to_vec()));
     let guest = Guest {
         kernel: (&image).into(),
-        init: (&init).into(),
+        init: Box::new(init.clone()),
         files: &files,
         layers: Vec::new(),
         request: Some(ToGuest::Start(Start {

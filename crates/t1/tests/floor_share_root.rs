@@ -96,7 +96,7 @@ fn share_owner_process() {
     }];
     let guest = Guest {
         kernel: (&kernel).into(),
-        init: (&init).into(),
+        init: Box::new(init.clone()),
         files: &files,
         layers: Vec::new(),
         request: Some(ToGuest::Run {

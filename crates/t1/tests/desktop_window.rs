@@ -188,7 +188,7 @@ impl Machine {
         files.extend(self.compositor.iter().map(desktop::File::entry));
         let guest = Guest {
             kernel: (&self.image).into(),
-            init: (&self.init).into(),
+            init: Box::new(self.init.clone()),
             files: &files,
             layers: Vec::new(),
             request: Some(ToGuest::Start(Start {

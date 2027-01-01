@@ -68,13 +68,6 @@ impl Disk for Vec<u8> {
     }
 }
 
-/// A disk of bytes that the caller keeps.
-impl From<&Vec<u8>> for Box<dyn Disk> {
-    fn from(bytes: &Vec<u8>) -> Self {
-        Box::new(bytes.clone())
-    }
-}
-
 impl Disk for File {
     fn size(&self) -> io::Result<u64> {
         Ok(self.metadata()?.len())

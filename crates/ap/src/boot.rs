@@ -1336,13 +1336,14 @@ fn failed(context: &str, error: io::Error) -> Error {
     Error::Failed(format!("{context}: {error}"))
 }
 
-/// The vsock device, the layers' disks, the shares' devices, the network
-/// device, the desktop's devices, and the host's end of the channel. It all
-/// runs on the vCPU thread, during the guest's exits.
+/// The vsock device, the init's disk, the layers' disks, the shares' devices,
+/// the network device, the desktop's devices, and the host's end of the
+/// channel. It all runs on the vCPU thread, during the guest's exits.
 struct Machine<'vm, F, I> {
     vsock: Vsock,
-    /// Each layer's disk, bottom first, and its interrupt.
+    /// The disk that holds the init, and its interrupt.
     init: (Block, I),
+    /// Each layer's disk, bottom first, and its interrupt.
     disks: Vec<(Block, I)>,
     /// Each share's device, in share order, its interrupt, and the index in
     /// `relays` of its server.

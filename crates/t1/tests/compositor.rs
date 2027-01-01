@@ -41,7 +41,7 @@ fn run(args: &[&str], mut heard: impl FnMut(&str, &Input)) -> (String, Vec<u8>) 
     let argv = ["window"].iter().chain(args);
     let guest = Guest {
         kernel: (&image).into(),
-        init: (&init).into(),
+        init: Box::new(init.clone()),
         files: &files,
         layers: Vec::new(),
         request: Some(ToGuest::Run {

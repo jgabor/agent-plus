@@ -111,7 +111,7 @@ fn a_desktop_s_memory_grows_when_the_init_grows_it_and_not_before() {
     let init = fs::read(guest_binary::build("memory-probe")).unwrap();
     let guest = Guest {
         kernel: (&image).into(),
-        init: (&init).into(),
+        init: Box::new(init.clone()),
         files: &[],
         layers: Vec::new(),
         request: Some(ToGuest::Run {

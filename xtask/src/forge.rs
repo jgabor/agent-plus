@@ -606,7 +606,7 @@ impl Gh {
     }
 
     /// The body of a comment on a commit, if `author` wrote it.
-    pub fn commit_comment(&self, id: &str, author: &str) -> Result<Option<String>, Problem> {
+    pub fn commit_comment(&self, id: u64, author: &str) -> Result<Option<String>, Problem> {
         let Some(value) = self.found(&format!("repos/{{owner}}/{{repo}}/comments/{id}"))? else {
             return Ok(None);
         };

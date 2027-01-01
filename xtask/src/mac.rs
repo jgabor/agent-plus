@@ -89,7 +89,9 @@ pub fn newest(root: &Path, head: &str) -> Result<Option<Record>, Problem> {
             if status.author != owner {
                 continue;
             }
-            let Some((_, id)) = status.link.split_once("#commitcomment-") else {
+            let id =
+                (status.link.split_once("#commitcomment-")).and_then(|(_, id)| id.parse().ok());
+            let Some(id) = id else {
                 continue;
             };
             let Some(body) = gh.commit_comment(id, &owner)? else {

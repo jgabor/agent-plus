@@ -168,9 +168,23 @@ With OpenCode:
   OpenCode can't take, such as a `model` with no provider or a command's
   allowed tools, is left out with a warning that names the file and the
   field. A `model` of `inherit` gets no warning.
-- A skill's folder is installed as it is. A field of its `SKILL.md` that
-  Claude Code acts on and OpenCode ignores, such as its allowed tools, gets a
-  warning.
+- A field of a skill's `SKILL.md` that Claude Code acts on and OpenCode
+  ignores, such as its allowed tools, gets a warning.
+- In a command, a subagent, and a skill's `SKILL.md`, `${CLAUDE_PLUGIN_ROOT}`
+  becomes the path in the guest of the plugin's directory, and
+  `${CLAUDE_PLUGIN_DATA}` that of its data directory. Any other variable stays
+  as it is, such as `${PLUGIN_ROOT}`, or `$CLAUDE_PLUGIN_ROOT` with no braces.
+- In a skill's `SKILL.md`, a path that starts with `../` becomes its path in
+  the guest when it names a file or a folder of the plugin, or goes through a
+  symlink in it. Such a path holds only letters, digits, and `/._-+@%~`, so in
+  `../../scripts/*.sh`, it is `../../scripts/`. A path of only `..` parts, such
+  as `../..`, stays as it is, because it can be about your project. So does any
+  other relative path, and each one in a command or a subagent.
+- A symlink in a skill's folder that leads out of the folder but not out of the
+  plugin, such as `scripts -> ../../scripts`, leads to the same place in the
+  plugin's directory in the guest.
+- Nothing else in a skill's folder changes, so variables and paths in its other
+  files stay as they are.
 - A subagent's tools become permission rules, which the adapter writes with
   those of [`MODE`](mode.md). So a tool that the plugin allows still asks, or
   is refused, as the mode says.

@@ -1907,7 +1907,7 @@ fn an_fsync_through_a_reader_of_a_file_you_replaced_syncs_the_copy_too() {
 /// file, read as `ap` reads them.
 fn recorded_files(pending: &Path) -> BTreeSet<Vec<u8>> {
     let text = fs::read(pending.join("records")).unwrap();
-    let counted = share::records::counted_in(&text, &pending.join("tree"));
+    let counted = share::records::counted_in(&text, &pending.join("tree")).unwrap();
     let mut files = BTreeSet::new();
     for line in text[..counted].split(|&byte| byte == b'\n') {
         let mut words = Words::new(line);

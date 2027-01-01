@@ -1820,7 +1820,7 @@ impl Share<'_> {
     /// The text of those records.
     fn counted(&self) -> io::Result<Vec<u8>> {
         let mut text = self.text(RECORDS)?;
-        text.truncate(records::counted_in(&text, &self.dir.join("tree")));
+        text.truncate(records::counted_in(&text, &self.dir.join("tree"))?);
         Ok(text)
     }
 

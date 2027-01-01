@@ -399,10 +399,11 @@ fn a_damaged_export_says_so() {
     }
     assert!(!machine.store().exists());
 
-    // The last layer, which is the first one that its run can't copy.
+    // The end of the last layer, before the 9 bytes that hold the level it was
+    // compressed at, which no run reads.
     let machine = Machine::new(&scratch, "layer", &exe);
     machine.approve();
-    change(&machine.exe, size - 1);
+    change(&machine.exe, size - 10);
     let approved = &machine.approved();
     let data = machine.ap.root.join("data");
     let mut there = machine.command(&[approved, "-p", "hi"]);

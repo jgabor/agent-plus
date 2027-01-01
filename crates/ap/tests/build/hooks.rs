@@ -427,6 +427,7 @@ fn an_agent_plugins_plugin_s_hooks_are_a_warning_for_codex() {
 // spec(PLUGIN across harnesses): A hook's command from an Antigravity plugin runs in the plugin's folder under Claude Code and Codex too, with `PLUGIN_ROOT` and `PLUGIN_DATA` set, as Antigravity runs it.
 // spec(PLUGIN across harnesses): So `ap` writes a `cd` to that folder before the command, and for Claude Code, which sets neither variable, an `export` of both.
 // spec(PLUGIN across harnesses): A hook handler from an Antigravity plugin with no `type` gets the type `command`, which is Antigravity's default, because Claude Code and Codex load no handler without one.
+// spec(PLUGIN across harnesses): A plugin in Antigravity's format that keeps a `SessionStart` hook under Claude Code or Codex gets a build warning that names the event, because `ap` doesn't translate the hook's answer, and neither harness gives the model the `injectSteps` in it.
 #[test]
 fn an_antigravity_plugin_s_hook_runs_in_its_folder_under_claude_code_and_codex() {
     for (agent, harness, at, before) in hook_folders() {
@@ -442,19 +443,20 @@ fn an_antigravity_plugin_s_hook_runs_in_its_folder_under_claude_code_and_codex()
             tools.join("hooks.json"),
             r#"{"lint": {
                 "Stop": [{"command": "./scripts/lint.sh \"$PLUGIN_DATA\" || true", "timeout": 10}],
+                "SessionStart": [{"command": "./start.sh"}, {"command": "./more.sh"}],
                 "PreToolUse": [{"matcher": "", "hooks": [
                     {"type": "command", "command": "\"$PLUGIN_ROOT\"/check.sh"}]}]}}"#,
         )
         .unwrap();
         let output = scratch.ap(&dir, &["build"]);
         assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
-        // Its `Stop` hook gets none.
-        let warning = tool_hook_warning(harness, "PreToolUse");
-        assert_eq!(
-            stderr(&output),
-            format!("Agentfile:3: warning: {warning}\n"),
-            "{agent}"
-        );
+        // One for each event, and none for its `Stop` hook.
+        let expected = [
+            session_start_warning(harness),
+            tool_hook_warning(harness, "PreToolUse"),
+        ]
+        .map(|warning| format!("Agentfile:3: warning: {warning}\n"));
+        assert_eq!(stderr(&output), expected.concat(), "{agent}");
         let found = plugin_files(&scratch, "notes", line, &at);
         let hooks = extensions::json::parse(&file_text(&found, "hooks/hooks.json")).unwrap();
         let before = before.replace('"', "\\\"");
@@ -462,6 +464,9 @@ fn an_antigravity_plugin_s_hook_runs_in_its_folder_under_claude_code_and_codex()
             r#"{{"hooks": {{
                 "Stop": [{{"hooks": [{{"type": "command", "command":
                     "{before}./scripts/lint.sh \"$PLUGIN_DATA\" || true", "timeout": 10}}]}}],
+                "SessionStart": [{{"hooks": [
+                    {{"type": "command", "command": "{before}./start.sh", "timeout": 30}},
+                    {{"type": "command", "command": "{before}./more.sh", "timeout": 30}}]}}],
                 "PreToolUse": [{{"matcher": "", "hooks": [{{"type": "command", "command":
                     "{before}\"$PLUGIN_ROOT\"/check.sh", "timeout": 30}}]}}]}}}}"#
         ))
@@ -1554,10 +1559,13 @@ pub(super) fn tool_hook_warning(harness: &str, event: &str) -> String {
 }
 
 /// The build warning for the `SessionStart` hooks that the plugin `tools`
-/// keeps for Antigravity.
-pub(super) const SESSION_START_WARNING: &str = "\
-     Antigravity has its own form for a hook's answer, so the plugin `tools`'s `SessionStart` \
-     hooks still run, but one written only for another harness can't give the model context";
+/// keeps for `harness`, whose form for an answer isn't its own.
+pub(super) fn session_start_warning(harness: &str) -> String {
+    format!(
+        "{harness} has its own form for a hook's answer, so the plugin `tools`'s `SessionStart` \
+         hooks still run, but one written only for another harness can't give the model context"
+    )
+}
 
 // spec(PLUGIN under Antigravity): In a plugin rendered for Antigravity, a `SessionStart` group whose matcher, read the same way, doesn't match `startup` is left out with a build warning that names it, because Antigravity runs a `SessionStart` hook only when a conversation starts.
 // spec(PLUGIN under Antigravity): A matcher that is empty, `*`, `startup,resume`, `^startup$`, or `start.*` matches it, and `start(up)?`, which has a group inside a part, doesn't.
@@ -1628,7 +1636,10 @@ fn a_session_start_hook_runs_under_antigravity_when_its_matcher_matches_startup(
             )
         })
         // One for the event, though it keeps many hooks.
-        .chain([format!("Agentfile:3: warning: {SESSION_START_WARNING}\n")])
+        .chain([format!(
+            "Agentfile:3: warning: {}\n",
+            session_start_warning("Antigravity")
+        )])
         .collect();
     assert_eq!(stderr(&output), expected);
     let at = format!("{ANTIGRAVITY_PLUGINS}/tools");

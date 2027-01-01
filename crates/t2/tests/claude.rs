@@ -31,11 +31,11 @@ use t1::remote::Remote;
 
 mod common;
 use common::{
-    Interactive, LATE, LATER, MCP_SERVER, NATIVE_AFTER_HOOKED, NATIVE_HOOKED, NATIVE_SEARCH_HOOKED,
-    NATIVE_TOOL_HOOKED, NEVER, SERVER_SCRIPT, Scratch, TracedTurn, UPSTREAM_LINES, extensions,
-    forget_requests, late_servers, listed, native_hook, native_tool_call, next_run, padded_system,
-    pin, plugin, reaching, rendered, requests, run_with_upstream, start_proxy_upstream,
-    start_upstream,
+    INJECTED, Interactive, LATE, LATER, MCP_SERVER, NATIVE_AFTER_HOOKED, NATIVE_HOOKED,
+    NATIVE_SEARCH_HOOKED, NATIVE_TOOL_HOOKED, NEVER, PLAIN, SERVER_SCRIPT, Scratch, TracedTurn,
+    UPSTREAM_LINES, extensions, forget_requests, late_servers, listed, native_hook,
+    native_tool_call, next_run, padded_system, pin, plugin, reaching, rendered, requests,
+    run_with_upstream, start_proxy_upstream, start_upstream,
 };
 
 /// How long Claude Code may take to start in a guest. A start took 38 to 132
@@ -499,6 +499,7 @@ fn exists(scratch: &Scratch, name: &str, file: &str) -> bool {
 // spec(PLUGIN across harnesses): A `PostToolUse` hook from an Antigravity plugin goes on `PostToolUseFailure` too for Claude Code, so that it also runs after a tool that failed, as in Antigravity.
 // spec(PLUGIN across harnesses): Such a hook on `Glob` or `Grep`, which Claude Code has only in an agent or subagent without `Bash`, or on `webrun`, which Codex has only with some models, runs only there, and gets a build warning that says so.
 // spec(PLUGIN across harnesses): A plugin in Antigravity's format that keeps a hook on `PreToolUse` or `PostToolUse` under Claude Code or Codex gets a build warning that names the event, because a script written only for Antigravity can't read the call, which it gets in `tool_name` and `tool_input` and not in `toolCall`, and can't deny it with a `decision` of `deny`.
+// spec(PLUGIN across harnesses): A plugin in Antigravity's format that keeps a `SessionStart` hook under Claude Code or Codex gets a build warning that names the event, because `ap` doesn't translate the hook's answer, and neither harness gives the model the `injectSteps` in it.
 #[cfg(target_os = "linux")]
 #[test]
 fn claude_code_runs_a_tool_in_the_guest() {
@@ -562,6 +563,11 @@ fn claude_code_runs_a_tool_in_the_guest() {
         .filter(|request| request.contains(r#""type":"tool_result""#))
         .collect();
     assert_eq!(results.len(), 1, "{shown}{kept:?}");
+    // Claude Code's output shows what the plugin's `SessionStart` hooks wrote.
+    // Of that, the model got the plain output, and not the `injectSteps`.
+    assert!(shown.contains(INJECTED), "{shown}");
+    assert!(results[0].contains(PLAIN), "{kept:?}");
+    assert!(!kept.iter().any(|it| it.contains(INJECTED)), "{kept:?}");
 
     // Without `Bash`, it has both, and the plugin's hook on `grep_search` runs.
     assert!(!hooked(NATIVE_SEARCH_HOOKED), "{shown}");

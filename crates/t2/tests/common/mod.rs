@@ -587,13 +587,14 @@ pub fn late_servers(directory: &Path, path: &str, servers: &[(&str, u32)]) {
 /// no `type`. The script writes three lines to [`NATIVE_HOOKED`]: where it
 /// runs, its `PLUGIN_ROOT`, and the data directory. It renames the file into
 /// place whole, because the harness of the run itself runs the hook too, beside
-/// the one a test starts. Its `PreToolUse` hook on `run_command` writes the
-/// call to [`NATIVE_TOOL_HOOKED`], and denies it in Antigravity's form. The one
-/// on `invoke_subagent` makes [`NATIVE_SUBAGENT_HOOKED`], and the one on
-/// `grep_search` makes [`NATIVE_SEARCH_HOOKED`]. Its `PostToolUse` hook on
-/// `run_command` writes what it gets to [`NATIVE_AFTER_HOOKED`], and the one on
-/// `invoke_subagent` makes [`NATIVE_AFTER_SUBAGENT_HOOKED`]. Returns the line
-/// that installs it.
+/// the one a test starts. It answers with [`INJECTED`] in Antigravity's form,
+/// and a second `SessionStart` hook writes [`PLAIN`]. Its `PreToolUse` hook on
+/// `run_command` writes the call to [`NATIVE_TOOL_HOOKED`], and denies it in
+/// Antigravity's form. The one on `invoke_subagent` makes
+/// [`NATIVE_SUBAGENT_HOOKED`], and the one on `grep_search` makes
+/// [`NATIVE_SEARCH_HOOKED`]. Its `PostToolUse` hook on `run_command` writes
+/// what it gets to [`NATIVE_AFTER_HOOKED`], and the one on `invoke_subagent`
+/// makes [`NATIVE_AFTER_SUBAGENT_HOOKED`]. Returns the line that installs it.
 pub fn native_hook(scratch: &Scratch, name: &str) -> &'static str {
     use std::os::unix::fs::PermissionsExt;
     let dir = scratch.root.join(name).join("native");
@@ -604,7 +605,8 @@ pub fn native_hook(scratch: &Scratch, name: &str) -> &'static str {
     fs::write(dir.join(".antigravity-plugin/plugin.json"), manifest).unwrap();
     let deny = r#"echo '{\"decision\": \"deny\", \"reason\": \"No.\"}'"#;
     let hooks = format!(
-        r#"{{"note":{{"SessionStart":[{{"command":"./scripts/start.sh \"$PLUGIN_DATA\""}}],
+        r#"{{"note":{{"SessionStart":[{{"command":"./scripts/start.sh \"$PLUGIN_DATA\""}},
+                {{"command":"echo {PLAIN}"}}],
             "PreToolUse":[{{"matcher":"run_command",
                 "hooks":[{{"command":"cat > {NATIVE_TOOL_HOOKED}; {deny}"}}]}},
                 {{"matcher":"invoke_subagent",
@@ -620,7 +622,8 @@ pub fn native_hook(scratch: &Scratch, name: &str) -> &'static str {
     let script = dir.join("scripts/start.sh");
     let text = format!(
         "#!/bin/sh\nprintf '%s\\n' \"$(pwd)\" \"$PLUGIN_ROOT\" \"$1\" > {NATIVE_HOOKED}.$$\n\
-         mv {NATIVE_HOOKED}.$$ {NATIVE_HOOKED}\n"
+         mv {NATIVE_HOOKED}.$$ {NATIVE_HOOKED}\n\
+         echo '{{\"injectSteps\": [{{\"systemMessage\": {{\"systemMessage\": \"{INJECTED}\"}}}}]}}'\n"
     );
     fs::write(&script, text).unwrap();
     fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
@@ -630,6 +633,11 @@ pub fn native_hook(scratch: &Scratch, name: &str) -> &'static str {
 /// The file in the guest that the `SessionStart` hook of [`native_hook`]
 /// writes.
 pub const NATIVE_HOOKED: &str = "/tmp/native-hooked";
+
+/// The context that the `SessionStart` hooks of [`native_hook`] write, in
+/// `injectSteps` and as plain output.
+pub const INJECTED: &str = "Injected-context.";
+pub const PLAIN: &str = "Plain-context.";
 
 /// Checks that the hook of [`native_hook`] on `run_command`, in the run `name`,
 /// got a call of the harness's `Bash` in the form that Claude Code and Codex

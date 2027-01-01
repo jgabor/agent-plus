@@ -59,7 +59,7 @@
 
 use std::borrow::Cow;
 use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::ffi::OsString;
 use std::fmt;
 use std::fs;
@@ -1020,9 +1020,13 @@ fn build(args: &Args) -> Result<(String, Vec<String>), String> {
                     return Err(at(line, &missing));
                 }
                 elsewhere = again.elsewhere;
-                // What was left out can warn only now.
+                // What was left out can warn only now. A plugin can warn
+                // hundreds of thousands of times, so each is looked up once.
+                let seen: HashSet<(usize, &str)> = (warned.iter())
+                    .map(|warning| (warning.line, &*warning.message))
+                    .collect();
                 let new: Vec<Error> = (again.warnings.into_iter())
-                    .filter(|warning| !warned.contains(warning))
+                    .filter(|warning| !seen.contains(&(warning.line, &*warning.message)))
                     .collect();
                 warn(&new)?;
                 warned.extend(new);

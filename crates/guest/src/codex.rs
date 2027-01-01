@@ -70,11 +70,10 @@ use crate::session::{
     json_line as to_codex, object, options, outlined, prompt_text, reported, string, text, update,
 };
 use acp::{
-    AvailableCommand, Content, Error, Id, MAX_MESSAGE, Message, Notification, OptionKind,
-    PlanEntry, PlanStatus, Priority, Request, SessionUpdate, StopReason, ToolCall, ToolCallUpdate,
-    ToolContent, ToolKind, ToolStatus, TurnUsage, UsageUpdate, Value,
+    AvailableCommand, Content, Error, Id, Message, Notification, OptionKind, PlanEntry, PlanStatus,
+    Priority, Request, SessionUpdate, StopReason, ToolCall, ToolCallUpdate, ToolContent, ToolKind,
+    ToolStatus, TurnUsage, UsageUpdate, Value,
 };
-use extensions::json;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 /// How much of a running command's output an update holds: its last 4 KiB.
@@ -181,7 +180,7 @@ struct Call {
     started: ToolCall,
     output: String,
     /// Whether the host got it without its content, because the line that
-    /// started it was too long.
+    /// started it was too long or too deep.
     bare: bool,
 }
 
@@ -382,13 +381,11 @@ impl Codex {
     /// What one line of Codex's sends: nothing for a line that names a member
     /// twice, as ACP's reader takes no such message.
     fn line(&mut self, line: &[u8]) -> Vec<Out> {
-        let Ok(message) = json::object(line, MAX_MESSAGE) else {
-            let outline = self.lines.outline_deep(line);
-            return outline.map_or(Vec::new(), |outline| self.long_line(&outline));
+        let message = match self.lines.read(line) {
+            Ok(Some(message)) => message,
+            Ok(None) => return Vec::new(),
+            Err(outline) => return self.long_line(&outline),
         };
-        if message.repeated().is_some() {
-            return Vec::new();
-        }
         let params = message.get("params").cloned().unwrap_or(Value::Null);
         // A line whose `method` isn't a string is neither a request nor an
         // answer.

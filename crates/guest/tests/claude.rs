@@ -149,33 +149,36 @@ fn a_call_ends_when_claude_codes_line_that_ends_it_is_too_long() {
 }
 
 // spec(Messages): A longer question is answered as no, and a longer update is dropped.
+// spec(Messages): So is a question of Claude Code's or Codex's that nests that deep as the harness writes it.
 // spec(Turns): A turn ends with the answer to `session/prompt`, which holds ACP's stop reason.
 #[test]
-fn a_question_of_claude_codes_that_is_too_long_is_denied_and_its_turn_ends() {
-    let sent = golden("long");
-    let asks = |message: &&Message| matches!(message, Message::Request { .. });
-    assert_eq!(sent.iter().find(asks), None);
-    let no: Vec<String> = (to_claude("long").iter())
-        .filter_map(|sent| sent.get("response"))
-        .map(|response| extensions::json::line(response).unwrap())
-        .collect();
-    assert_eq!(
-        no,
-        [
-            r#"{"subtype":"success","request_id":"r1","response":{"behavior":"deny","message":"ap couldn't pass this question or its answer on, so it refused this tool call"}}"#,
-            r#"{"subtype":"success","request_id":"r2","response":{"action":"decline"}}"#,
-            r#"{"subtype":"error","request_id":"r3","error":"ap doesn't answer request_user_dialog"}"#,
-        ]
-    );
-    // The turn's end repeats the input that was denied, so it is too long as
-    // well, and still says what the turn took.
-    let Some(Message::Response { result, .. }) = sent.last() else {
-        panic!("the turn didn't end");
-    };
-    assert_eq!(
-        extensions::json::line(result.as_ref().unwrap()).unwrap(),
-        r#"{"stopReason":"end_turn","_meta":{"ap/usage":{"inputTokens":123,"cachedReadTokens":100,"cachedWriteTokens":20,"outputTokens":40,"thoughtTokens":7,"totalTokens":163}}}"#
-    );
+fn a_question_of_claude_codes_that_is_too_long_or_too_deep_is_denied_and_its_turn_ends() {
+    for name in ["long", "deep"] {
+        let sent = golden(name);
+        let asks = |message: &&Message| matches!(message, Message::Request { .. });
+        assert_eq!(sent.iter().find(asks), None);
+        let no: Vec<String> = (to_claude(name).iter())
+            .filter_map(|sent| sent.get("response"))
+            .map(|response| extensions::json::line(response).unwrap())
+            .collect();
+        assert_eq!(
+            no,
+            [
+                r#"{"subtype":"success","request_id":"r1","response":{"behavior":"deny","message":"ap couldn't pass this question or its answer on, so it refused this tool call"}}"#,
+                r#"{"subtype":"success","request_id":"r2","response":{"action":"decline"}}"#,
+                r#"{"subtype":"error","request_id":"r3","error":"ap doesn't answer request_user_dialog"}"#,
+            ]
+        );
+        // The turn's end repeats the input that was denied, so it is too long
+        // or too deep as well, and still says what the turn took.
+        let Some(Message::Response { result, .. }) = sent.last() else {
+            panic!("the turn didn't end");
+        };
+        assert_eq!(
+            extensions::json::line(result.as_ref().unwrap()).unwrap(),
+            r#"{"stopReason":"end_turn","_meta":{"ap/usage":{"inputTokens":123,"cachedReadTokens":100,"cachedWriteTokens":20,"outputTokens":40,"thoughtTokens":7,"totalTokens":163}}}"#
+        );
+    }
 
     // Its ID may be as long as a message, and what it holds may nest deeper
     // than a message may.
@@ -194,42 +197,12 @@ fn a_question_of_claude_codes_that_is_too_long_is_denied_and_its_turn_ends() {
         no.contains(&id) && no.contains(r#""behavior":"deny""#),
         "{no}"
     );
-}
-
-// spec(Messages): So is a question of Claude Code's or Codex's that nests that deep as the harness writes it.
-// spec(Turns): A turn ends with the answer to `session/prompt`, which holds ACP's stop reason.
-// spec(ap acp under Claude Code): The same goes for such a line that nests more than 64 arrays and objects deep.
-#[test]
-fn a_question_of_claude_codes_that_nests_too_deep_is_denied_and_its_turn_ends() {
-    let sent = golden("deep");
-    let asks = |message: &&Message| matches!(message, Message::Request { .. });
-    assert_eq!(sent.iter().find(asks), None);
-    let no: Vec<String> = (to_claude("deep").iter())
-        .filter_map(|sent| sent.get("response"))
-        .map(|response| extensions::json::line(response).unwrap())
-        .collect();
-    assert_eq!(
-        no,
-        [
-            r#"{"subtype":"success","request_id":"r1","response":{"behavior":"deny","message":"ap couldn't pass this question or its answer on, so it refused this tool call"}}"#,
-            r#"{"subtype":"success","request_id":"r2","response":{"action":"decline"}}"#,
-            r#"{"subtype":"error","request_id":"r3","error":"ap doesn't answer request_user_dialog"}"#,
-        ]
-    );
-    // The turn's end repeats the input that was denied, so it nests too deep
-    // as well.
-    assert_eq!(answers(&sent), [Ok(StopReason::EndTurn)]);
-    let size = (updates(&sent).into_iter()).find_map(|update| match update {
-        SessionUpdate::UsageUpdate(usage) => Some(usage.size),
-        _ => None,
-    });
-    assert_eq!(size, Some(0), "the size of the context window stays");
 
     // One that nests as deep as a message may is asked.
     let asked = |arrays: usize| {
-        let input = "[".repeat(arrays) + &"]".repeat(arrays);
+        let deep = "[".repeat(arrays) + &"]".repeat(arrays);
         let question = format!(
-            r#"{{"type":"control_request","request_id":"r","request":{{"subtype":"can_use_tool","tool_name":"Bash","input":{{"command":"[[[["}},"decision_reason":{input},"tool_use_id":"t"}}}}"#
+            r#"{{"type":"control_request","request_id":"r","request":{{"subtype":"can_use_tool","tool_name":"Bash","input":{{"command":"[[[["}},"decision_reason":{deep},"tool_use_id":"t"}}}}"#
         );
         let sent = Claude::new().0.harness_output((question + "\n").as_bytes());
         matches!(sent[..], [Out::Host(_)])
@@ -237,52 +210,69 @@ fn a_question_of_claude_codes_that_nests_too_deep_is_denied_and_its_turn_ends() 
     assert_eq!((asked(62), asked(63)), (true, false));
 }
 
+// spec(ap acp across harnesses): The same goes for such a line that nests more than 64 arrays and objects deep.
+// spec(ap acp across harnesses): A call that Claude Code starts in such a line isn't reported until it ends.
+#[test]
+fn a_call_of_claude_codes_whose_line_nests_too_deep_is_reported_when_it_ends() {
+    let sent = golden("deep");
+    assert_eq!(
+        calls(&sent),
+        [
+            ("toolu_1".to_owned(), ToolStatus::Failed, Some(1)),
+            ("toolu_2".to_owned(), ToolStatus::Pending, Some(0)),
+            ("toolu_2".to_owned(), ToolStatus::Completed, None),
+        ]
+    );
+}
+
 // spec(Messages): An answer that would be longer than 4 MiB is an error that says so instead.
 // spec(ap acp under Claude Code): Where the line in which Claude Code ends a turn is longer than 4 MiB, the context window keeps the size that it had, and an error leaves out each text that is longer than 4 KiB.
 // spec(ap acp under Claude Code): If that leaves none, it holds Claude Code's name for the error, such as `error_max_turns`.
+// spec(ap acp under Claude Code): The same goes for such a line that nests more than 64 arrays and objects deep.
 #[test]
-fn a_prompt_gets_its_answer_when_claude_codes_line_that_ends_the_turn_is_too_long() {
-    let (mut driver, _) = Claude::new();
-    let mut turn = |end: String| {
-        driver.host_message(
+fn a_prompt_gets_its_answer_when_claude_codes_line_that_ends_the_turn_is_too_long_or_too_deep() {
+    let long = format!(r#""{}""#, "x".repeat(acp::MAX_MESSAGE));
+    let deep = "[".repeat(70) + &"]".repeat(70);
+    for denied in [long, deep] {
+        let (mut driver, _) = Claude::new();
+        let mut turn = |end: String| {
+            driver.host_message(
             br#"{"jsonrpc":"2.0","id":1,"method":"session/prompt","params":{"sessionId":"s","prompt":[{"type":"text","text":"hi"}]}}"#,
         );
-        let sent = host_messages(driver.harness_output((end + "\n").as_bytes()));
-        let size = updates(&sent).into_iter().find_map(|update| match update {
-            SessionUpdate::UsageUpdate(usage) => Some(usage.size),
-            _ => None,
-        });
-        let Some(Message::Response { result, .. }) = sent.into_iter().last() else {
-            panic!("the turn didn't end");
+            let sent = host_messages(driver.harness_output((end + "\n").as_bytes()));
+            let size = updates(&sent).into_iter().find_map(|update| match update {
+                SessionUpdate::UsageUpdate(usage) => Some(usage.size),
+                _ => None,
+            });
+            let Some(Message::Response { result, .. }) = sent.into_iter().last() else {
+                panic!("the turn didn't end");
+            };
+            (size, result.err().map(|error| error.message))
         };
-        (size, result.err().map(|error| error.message))
-    };
-    let ends = |window: u64, denied: usize| {
-        let input = "x".repeat(denied);
-        format!(
-            r#"{{"type":"result","subtype":"success","is_error":false,"stop_reason":"end_turn","total_cost_usd":0.1,"modelUsage":{{"claude-opus-5-5":{{"contextWindow":{window}}}}},"permission_denials":[{{"tool_input":{{"command":"{input}"}}}}]}}"#
-        )
-    };
-    assert_eq!(turn(ends(200_000, 1)), (Some(200_000), None));
-    let long = turn(ends(100_000, acp::MAX_MESSAGE));
-    assert_eq!(long, (Some(200_000), None));
+        let ends = |window: u64, input: &str| {
+            format!(
+                r#"{{"type":"result","subtype":"success","is_error":false,"stop_reason":"end_turn","total_cost_usd":0.1,"modelUsage":{{"claude-opus-5-5":{{"contextWindow":{window}}}}},"permission_denials":[{{"tool_input":{{"command":{input}}}}}]}}"#
+            )
+        };
+        assert_eq!(turn(ends(200_000, "0")), (Some(200_000), None));
+        assert_eq!(turn(ends(100_000, &denied)), (Some(200_000), None));
 
-    let long = format!(r#""{}""#, "x".repeat(5000));
-    let fails = |errors: &[&str]| {
-        let errors = errors.join(",");
-        let input = "x".repeat(acp::MAX_MESSAGE);
-        format!(
-            r#"{{"type":"result","subtype":"error_max_turns","is_error":true,"errors":[{errors}],"permission_denials":[{{"tool_input":{{"command":"{input}"}}}}]}}"#
-        )
-    };
-    let mut why = |errors: &[&str]| turn(fails(errors)).1.unwrap();
-    assert_eq!(why(&[&long, r#""too many""#]), "too many");
-    assert_eq!(why(&[&long]), "error_max_turns");
-    let fits = format!(r#""{}""#, "x".repeat(4000));
-    assert_eq!(
-        why(&[fits.as_str(); 1100]),
-        "the answer is longer than 4194304 bytes"
-    );
+        let long = format!(r#""{}""#, "x".repeat(5000));
+        let fails = |errors: &[&str]| {
+            let errors = errors.join(",");
+            format!(
+                r#"{{"type":"result","subtype":"error_max_turns","is_error":true,"errors":[{errors}],"permission_denials":[{{"tool_input":{{"command":{denied}}}}}]}}"#
+            )
+        };
+        let mut why = |errors: &[&str]| turn(fails(errors)).1.unwrap();
+        assert_eq!(why(&[&long, r#""too many""#]), "too many");
+        assert_eq!(why(&[&long]), "error_max_turns");
+        let fits = format!(r#""{}""#, "x".repeat(4000));
+        assert_eq!(
+            why(&[fits.as_str(); 1100]),
+            "the answer is longer than 4194304 bytes"
+        );
+    }
 }
 
 // spec(ap acp across harnesses): | A file that a tool call changed, as a `diff` | Only from `Edit`, `Write`, and `NotebookEdit` | Only from `apply_patch` | Only from `write_file` and `edit_file` | Only from `edit` and `patch` |

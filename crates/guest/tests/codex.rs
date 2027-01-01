@@ -427,7 +427,8 @@ fn each_answer_to_a_question_reaches_codex() {
 }
 
 // spec(Messages): So is a question of Claude Code's or Codex's that nests that deep as the harness writes it.
-// spec(ap acp across harnesses): The same goes for such a line that nests more than 64 arrays and objects deep, and a call that Codex starts in one has no content and no input.
+// spec(ap acp across harnesses): The same goes for such a line that nests more than 64 arrays and objects deep.
+// spec(ap acp across harnesses): Where the line in which Codex starts a tool call nests that deep, the call has no content and no input.
 #[test]
 fn a_question_of_codexs_that_nests_too_deep_is_declined_and_its_call_ends() {
     let sent = golden("deep");

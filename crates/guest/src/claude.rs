@@ -68,8 +68,8 @@ use crate::session::{
     update,
 };
 use acp::{
-    AvailableCommand, Content, Cost, Error, Id, MAX_MESSAGE, Message, Notification, OptionKind,
-    PlanEntry, PlanStatus, Priority, Request, SessionUpdate, StopReason, ToolCall, ToolCallUpdate,
+    AvailableCommand, Content, Cost, Error, Id, Message, Notification, OptionKind, PlanEntry,
+    PlanStatus, Priority, Request, SessionUpdate, StopReason, ToolCall, ToolCallUpdate,
     ToolContent, ToolKind, ToolStatus, TurnUsage, UsageUpdate, Value,
 };
 use extensions::json;
@@ -538,13 +538,11 @@ impl Claude {
     /// What one line of Claude Code's sends. A line that names a member
     /// twice sends nothing, as ACP's reader takes no such message.
     fn line(&mut self, line: &[u8]) -> Vec<Out> {
-        let Ok(message) = json::object(line, MAX_MESSAGE) else {
-            let outline = self.lines.outline_deep(line);
-            return outline.map_or(Vec::new(), |outline| self.long_line(&outline));
+        let message = match self.lines.read(line) {
+            Ok(Some(message)) => message,
+            Ok(None) => return Vec::new(),
+            Err(outline) => return self.long_line(&outline),
         };
-        if message.repeated().is_some() {
-            return Vec::new();
-        }
         let blocks = || blocks(&message);
         match string(&message, "type") {
             Some("system") => self.system(&message),

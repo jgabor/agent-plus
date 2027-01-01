@@ -1419,12 +1419,19 @@ impl Lines {
         lines
     }
 
-    /// The outline of `line`, which is short enough for a message, if it
-    /// nests too deep for [`json::object`] to read, or `None` if it doesn't.
-    pub(crate) fn outline_deep(&self, line: &[u8]) -> Option<Vec<u8>> {
+    /// The message in `line`, which isn't too long for one, or `Err` with its
+    /// outline if it nests too deep to read. It is `None` if `line` isn't a JSON
+    /// object, or names a member twice, as ACP's reader takes no such message.
+    pub(crate) fn read(&self, line: &[u8]) -> Result<Option<Value>, Vec<u8>> {
+        if let Ok(message) = json::object(line, MAX_MESSAGE) {
+            return Ok(message.repeated().is_none().then_some(message));
+        }
         let mut outline = Outline::new(self.outlined);
         outline.read(line);
-        (outline.deepest > json::MAX_DEPTH).then(|| outline.end())
+        match outline.deepest > json::MAX_DEPTH {
+            true => Err(outline.end()),
+            false => Ok(None),
+        }
     }
 }
 
@@ -1453,8 +1460,8 @@ enum Outlined {
 }
 
 /// A line longer than [`MAX_MESSAGE`], read as it comes, or one that nests too
-/// deep to read: its JSON with only the members that a driver names. It doesn't check that the rest of the
-/// line is JSON.
+/// deep to read: its JSON with only the members that a driver names. It
+/// doesn't check that the rest of the line is JSON.
 struct Outline {
     outlined: Outlined,
     kept: Vec<u8>,

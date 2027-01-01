@@ -5832,9 +5832,8 @@ fn shallow(json: &str) -> String {
 
 /// The ID of each request of the harness's that `sent` answers, as JSON, where
 /// `sent` is what a translating driver sent for a line that is too long or
-/// too deep. Each
-/// answer is a no. The harness gets nothing else but the next prompt, and the
-/// host is asked nothing.
+/// too deep. Each answer is a no. The harness gets nothing else but the next
+/// prompt, and the host is asked nothing.
 fn refused(input: &str, sent: &[guest::session::Out]) -> Vec<String> {
     let answer = |line: &[u8]| {
         let answer = extensions::json::object(line.trim_ascii_end(), usize::MAX).unwrap();
@@ -5875,9 +5874,9 @@ fn refused(input: &str, sent: &[guest::session::Out]) -> Vec<String> {
 
 /// The ID of each tool call that `sent` gives a status, and that status, where
 /// `sent` is what a translating driver sent for a line that is too long or
-/// too deep. It
-/// says nothing else of the call, whose start showed more. [`refused`] reads
-/// what the harness gets, and the caller's own check the answer to a prompt.
+/// too deep. It says nothing else of the call, whose start showed more.
+/// [`refused`] reads what the harness gets, and the caller's own check the
+/// answer to a prompt.
 fn statuses(sent: &[guest::session::Out]) -> Vec<(String, acp::ToolStatus)> {
     let status = |out: &guest::session::Out| {
         let message = match out {
@@ -6639,8 +6638,8 @@ struct Coded {
     /// The ID of the thread, once it has started.
     thread: Option<String>,
     /// The turn's tool calls that the host saw start, and that haven't ended,
-    /// by ID. Each says whether it started in a line that was too long, so
-    /// that the host can't see what a question about it would allow.
+    /// by ID. Each says whether it started in a line that was too long or too
+    /// deep, so that the host can't see what a question about it would allow.
     open: BTreeMap<String, bool>,
     /// Whether the line that Codex wrote last was too long, or nested too deep.
     long: bool,

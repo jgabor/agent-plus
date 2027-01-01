@@ -1,29 +1,15 @@
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::net::UnixListener;
 
 use super::hooks::plugin_hooks;
 use super::mcp::mcp_source;
 use super::plugins::claude_plugin;
 use super::*;
+use crate::common::bind;
 use crate::common::linted::{HIDDEN, lines, unreadable_by_link};
 #[cfg(target_os = "linux")]
 use crate::outputs::full;
 use crate::outputs::unread;
-
-/// Binds a Unix socket at `path`, however long the checkout's path is.
-///
-/// A socket address holds about 104 bytes, fewer than a deep checkout's
-/// target directory needs, so this binds through a short link in `/tmp` to the
-/// socket's directory, and removes the link afterwards.
-fn bind(path: &Path) -> UnixListener {
-    let link = PathBuf::from(format!("/tmp/ap-build-{}", std::process::id()));
-    let _ = fs::remove_file(&link);
-    symlink(path.parent().unwrap(), &link).unwrap();
-    let socket = UnixListener::bind(link.join(path.file_name().unwrap()));
-    fs::remove_file(&link).unwrap();
-    socket.unwrap()
-}
 
 // spec(Text values): A missing file is an error, never silently treated as text.
 // spec(Text values): **Bare path.** A value that is one [argument](#arguments) and starts with an unquoted `./`, `../`, `/`, or `~/` is the path of a host file whose content is the text.

@@ -471,28 +471,7 @@ fn a_special_file_of_yours_that_apply_would_remove_gets_one_line() {
     for name in names {
         let path = scratch.share.join(name);
         match name {
-            "run/dev.sock" => {
-                #[cfg(target_os = "linux")]
-                {
-                    let cpath = std::ffi::CString::new(path.to_str().unwrap()).unwrap();
-                    // SAFETY: `cpath` is NUL-terminated, and outlives the call.
-                    let made = unsafe { libc::mknod(cpath.as_ptr(), libc::S_IFSOCK | 0o600, 0) };
-                    assert_eq!(made, 0);
-                }
-                #[cfg(target_os = "macos")]
-                {
-                    // macOS `mknod` rejects `S_IFSOCK`, and `SUN_LEN` is 104
-                    // bytes, so bind through a short symlink in `/tmp`.
-                    let link = PathBuf::from(format!("/tmp/ap-diff-sock-{}", std::process::id()));
-                    let _ = fs::remove_file(&link);
-                    symlink(path.parent().unwrap(), &link).unwrap();
-                    let bound = std::os::unix::net::UnixListener::bind(
-                        link.join(path.file_name().unwrap()),
-                    );
-                    let _ = fs::remove_file(&link);
-                    drop(bound.unwrap());
-                }
-            }
+            "run/dev.sock" => drop(common::bind(&path)),
             _ => common::mkfifo(&path),
         }
     }

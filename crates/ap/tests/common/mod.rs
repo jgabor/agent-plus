@@ -18,7 +18,8 @@ use std::fs;
 use std::io::{self, Read, Write};
 use std::net::TcpListener;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt, symlink};
+use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Output};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -440,6 +441,22 @@ pub fn mkfifo(path: &Path) {
     // SAFETY: the name is a valid C string that outlives the call.
     let made = unsafe { libc::mkfifo(name.as_ptr(), 0o600) };
     assert_eq!(made, 0, "{}", io::Error::last_os_error());
+}
+
+/// Binds a Unix socket at `path`, however long the checkout's path is.
+///
+/// A socket address holds about 104 bytes, fewer than a deep checkout's
+/// target directory needs, so this binds through a short link in `/tmp` to the
+/// socket's directory, and removes the link afterwards.
+pub fn bind(path: &Path) -> UnixListener {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let n = NEXT.fetch_add(1, Ordering::Relaxed);
+    let link = PathBuf::from(format!("/tmp/ap-bind-{}-{n}", std::process::id()));
+    let _ = fs::remove_file(&link);
+    symlink(path.parent().unwrap(), &link).unwrap();
+    let socket = UnixListener::bind(link.join(path.file_name().unwrap()));
+    fs::remove_file(&link).unwrap();
+    socket.unwrap()
 }
 
 /// Opens the FIFO at `path` to write it, once a process has it open to read,

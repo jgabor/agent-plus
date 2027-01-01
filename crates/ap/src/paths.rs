@@ -5,16 +5,22 @@
 use std::ffi::{CStr, CString, OsStr, OsString};
 use std::fs::File;
 use std::io::{self, Write};
-use std::os::fd::{AsRawFd, FromRawFd};
+use std::mem::MaybeUninit;
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Component, Path, PathBuf};
 
-/// Opens a directory only to walk through it.
+/// Opens a directory only to reach what it holds by name, which needs no
+/// permission to list it.
 #[cfg(target_os = "linux")]
-const SEARCH: libc::c_int = libc::O_PATH | libc::O_DIRECTORY;
+pub(crate) const SEARCH: libc::c_int = libc::O_PATH | libc::O_DIRECTORY;
 #[cfg(target_os = "macos")]
-const SEARCH: libc::c_int = libc::O_SEARCH;
+pub(crate) const SEARCH: libc::c_int = libc::O_SEARCH;
+
+/// The current directory, for a call that takes an open one.
+// SAFETY: `AT_FDCWD` is no descriptor that can be closed, and it isn't -1.
+pub(crate) const CWD: BorrowedFd<'static> = unsafe { BorrowedFd::borrow_raw(libc::AT_FDCWD) };
 
 /// A host path from an Agentfile, canonicalized and checked against the
 /// build context.
@@ -149,7 +155,7 @@ impl HostPath {
     }
 
     fn open_at(&self, dir: &File, name: &CStr, flags: libc::c_int) -> io::Result<File> {
-        open_at(dir, name, flags).map_err(|error| match error.raw_os_error() {
+        open_at(dir.as_fd(), name, flags).map_err(|error| match error.raw_os_error() {
             Some(libc::ELOOP) | Some(libc::ENOTDIR) => io::Error::new(
                 error.kind(),
                 format!(
@@ -204,7 +210,7 @@ impl NewFile {
     /// Makes the file, and opens it for writing. Fails if something is there.
     pub fn create(&self) -> io::Result<File> {
         let flags = libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL;
-        open_at(&self.dir, &self.name, flags)
+        open_at(self.dir.as_fd(), &self.name, flags)
     }
 }
 
@@ -218,7 +224,11 @@ pub fn replace_in(dir: &File, name: &CStr, text: &[u8]) -> io::Result<()> {
         temp.extend(name.to_bytes());
         temp.extend(format!(".{}.{id}", std::process::id()).bytes());
         let temp = c_name(&temp)?;
-        match open_at(dir, &temp, libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL) {
+        match open_at(
+            dir.as_fd(),
+            &temp,
+            libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL,
+        ) {
             Ok(file) => break (temp, file),
             // Another writer holds the name, or a killed process left it.
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => id += 1,
@@ -256,7 +266,7 @@ fn unlink_at(dir: &File, name: &CStr) -> io::Result<()> {
 /// there is followed. It doesn't wait for a FIFO's writer.
 pub fn open_in(dir: &File, name: &CStr) -> io::Result<File> {
     let flags = libc::O_RDONLY | libc::O_NONBLOCK | libc::O_NOCTTY;
-    openat(dir, name, flags)
+    openat(dir.as_fd(), name, flags, 0)
 }
 
 /// `file`, which was opened from `path`, if it is a regular file.
@@ -278,7 +288,7 @@ pub fn regular(file: File, path: &Path) -> io::Result<File> {
 pub fn open_beneath(dir: &File, path: &Path) -> io::Result<File> {
     let (parent, name) = parent_beneath(dir, path)?;
     let flags = libc::O_RDONLY | libc::O_NONBLOCK | libc::O_NOCTTY;
-    open_at(&parent, &name, flags)
+    open_at(parent.as_fd(), &name, flags)
 }
 
 /// The directory that holds `path`, reached from `dir` as [`open_beneath`]
@@ -291,7 +301,7 @@ fn parent_beneath(dir: &File, path: &Path) -> io::Result<(File, CString)> {
     let last = c_name(names.next_back().ok_or(io::ErrorKind::NotFound)?)?;
     let mut parent = dir.try_clone()?;
     for name in names {
-        parent = open_at(&parent, &c_name(name)?, SEARCH)?;
+        parent = open_at(parent.as_fd(), &c_name(name)?, SEARCH)?;
     }
     Ok((parent, last))
 }
@@ -301,7 +311,7 @@ fn parent_beneath(dir: &File, path: &Path) -> io::Result<(File, CString)> {
 /// be longer than one call takes.
 pub fn find_beneath(dir: &File, path: &Path) -> io::Result<()> {
     let (parent, last) = parent_beneath(dir, path)?;
-    crate::add::stat_at(&parent, &last).map(drop)
+    stat_at(parent.as_fd(), &last).map(drop)
 }
 
 /// The target of the symlink at `path`, the names beneath `dir`, a directory
@@ -309,23 +319,13 @@ pub fn find_beneath(dir: &File, path: &Path) -> io::Result<()> {
 /// [`open_beneath`] reaches it.
 pub fn symlink_beneath(dir: &File, path: &Path) -> Option<PathBuf> {
     let (parent, last) = parent_beneath(dir, path).ok()?;
-    let mut target = vec![0u8; libc::PATH_MAX as usize];
-    // SAFETY: the descriptor is open, the name is a valid C string, and
-    // `target` has room for the length passed.
-    let len = unsafe {
-        libc::readlinkat(
-            parent.as_raw_fd(),
-            last.as_ptr(),
-            target.as_mut_ptr().cast(),
-            target.len(),
-        )
-    };
-    // A target as long as the buffer may have been cut short, and the
-    // guest's kernel can't follow it either.
-    let len = usize::try_from(len)
-        .ok()
-        .filter(|len| *len < target.len())?;
-    target.truncate(len);
+    let max = libc::PATH_MAX as usize;
+    let target = readlink_at(parent.as_fd(), &last, max).ok()?;
+    // A target as long as `max` may have been cut short, and the guest's
+    // kernel can't follow it either.
+    if target.len() == max {
+        return None;
+    }
     Some(PathBuf::from(OsString::from_vec(target)))
 }
 
@@ -377,7 +377,7 @@ pub fn symlinks_beneath(
             if left.len() > 1
                 && let (Some(below), Some((held @ None, id @ Some(_), _))) =
                     (below, left.last_mut())
-                && let Ok(parent) = open_at(&below, c"..", SEARCH)
+                && let Ok(parent) = open_at(below.as_fd(), c"..", SEARCH)
                 && id_of(&parent) == *id
             {
                 *held = Some(parent);
@@ -446,7 +446,8 @@ fn unreachable(error: &io::Error) -> bool {
 /// Opens the directory `name` in `parent` to list it, unless there is none
 /// that this process can go through.
 fn open_to_list(parent: &File, name: &CStr) -> io::Result<Option<File>> {
-    let through = || open_at(&open_at(parent, name, SEARCH)?, c".", SEARCH);
+    let parent = parent.as_fd();
+    let through = || open_at(open_at(parent, name, SEARCH)?.as_fd(), c".", SEARCH);
     match open_at(parent, name, libc::O_RDONLY | libc::O_DIRECTORY) {
         Ok(dir) => Ok(Some(dir)),
         Err(error) => match through() {
@@ -464,24 +465,79 @@ thread_local! {
 
 /// Opens `name` in `dir` with `flags`, refusing a symlink there. A file that
 /// this makes gets the mode that `File::create` gives one.
-fn open_at(dir: &File, name: &CStr, flags: libc::c_int) -> io::Result<File> {
-    openat(dir, name, flags | libc::O_NOFOLLOW)
+pub(crate) fn open_at(dir: BorrowedFd, name: &CStr, flags: libc::c_int) -> io::Result<File> {
+    openat(dir, name, flags | libc::O_NOFOLLOW, 0o666)
 }
 
-/// Opens `name` in `dir` with `flags`, as [`open_at`] does, following a
-/// symlink there unless `flags` refuses one.
-fn openat(dir: &File, name: &CStr, flags: libc::c_int) -> io::Result<File> {
+/// Opens `name` in `dir` with `flags`, following a symlink there unless
+/// `flags` refuses one. A file that this makes gets `mode`, less the umask.
+pub(crate) fn openat(
+    dir: BorrowedFd,
+    name: &CStr,
+    flags: libc::c_int,
+    mode: libc::c_uint,
+) -> io::Result<File> {
     #[cfg(test)]
     OPENS.set(OPENS.get() + 1);
     let flags = flags | libc::O_CLOEXEC;
-    // SAFETY: the descriptor is open, and the name is a valid C string
-    // that outlives the call.
-    let fd = unsafe { libc::openat(dir.as_raw_fd(), name.as_ptr(), flags, 0o666) };
+    // SAFETY: the descriptor is open, or `CWD`, and the name is a valid C
+    // string that outlives the call.
+    let fd = unsafe { libc::openat(dir.as_raw_fd(), name.as_ptr(), flags, mode) };
     if fd < 0 {
         return Err(io::Error::last_os_error());
     }
     // SAFETY: `openat` returned a new descriptor that nothing else owns.
     Ok(unsafe { File::from_raw_fd(fd) })
+}
+
+/// The status of `name` in `dir`, as itself if it is a symlink.
+pub(crate) fn stat_at(dir: BorrowedFd, name: &CStr) -> io::Result<libc::stat> {
+    let mut stat = MaybeUninit::<libc::stat>::uninit();
+    // SAFETY: the descriptor is open, the name is a valid C string, and
+    // `stat` has room for the result.
+    let done = unsafe {
+        libc::fstatat(
+            dir.as_raw_fd(),
+            name.as_ptr(),
+            stat.as_mut_ptr(),
+            libc::AT_SYMLINK_NOFOLLOW,
+        )
+    };
+    if done != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: `fstatat` succeeded, so it filled `stat`.
+    Ok(unsafe { stat.assume_init() })
+}
+
+/// The status of what is open as `fd`.
+pub(crate) fn fstat(fd: BorrowedFd) -> io::Result<libc::stat> {
+    let mut stat = MaybeUninit::<libc::stat>::uninit();
+    // SAFETY: the descriptor is open, and `stat` has room for the result.
+    if unsafe { libc::fstat(fd.as_raw_fd(), stat.as_mut_ptr()) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: `fstat` succeeded, so it filled `stat`.
+    Ok(unsafe { stat.assume_init() })
+}
+
+/// The first `max` bytes of the target of the symlink `name` in `dir`, or on
+/// Linux, of `dir` itself when `name` is empty and `O_PATH` opened `dir`.
+pub(crate) fn readlink_at(dir: BorrowedFd, name: &CStr, max: usize) -> io::Result<Vec<u8>> {
+    let mut target = vec![0; max];
+    // SAFETY: the descriptor is open, the name is a valid C string, and
+    // `target` has room for the length passed.
+    let len = unsafe {
+        libc::readlinkat(
+            dir.as_raw_fd(),
+            name.as_ptr(),
+            target.as_mut_ptr().cast(),
+            target.len(),
+        )
+    };
+    let len = usize::try_from(len).map_err(|_| io::Error::last_os_error())?;
+    target.truncate(len);
+    Ok(target)
 }
 
 /// What tells the open directory `dir` from another one that takes its path:
@@ -502,7 +558,7 @@ pub fn directory_id(dir: &File) -> io::Result<String> {
 /// filesystem doesn't say. The standard library can't tell with musl.
 #[cfg(target_os = "linux")]
 fn created(file: &File) -> io::Result<Option<(i64, u32)>> {
-    let mut stat = std::mem::MaybeUninit::<libc::statx>::zeroed();
+    let mut stat = MaybeUninit::<libc::statx>::zeroed();
     // SAFETY: the descriptor is open, the name is a valid C string, and
     // `statx` writes one `struct statx` through the pointer.
     let read = unsafe {

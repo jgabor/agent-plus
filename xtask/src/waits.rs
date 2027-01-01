@@ -44,7 +44,7 @@ const DECIDES: [&str; 13] = [
 /// The rest of `xtask/src/`, which runs what those decide, measures, or
 /// reports. A test fails while a file is on neither list.
 #[cfg(test)]
-const RUNS: [&str; 23] = [
+const RUNS: [&str; 24] = [
     "xtask/src/bench.rs",
     "xtask/src/bisect.rs",
     "xtask/src/dist.rs",
@@ -56,6 +56,7 @@ const RUNS: [&str; 23] = [
     "xtask/src/json.rs",
     "xtask/src/limit.rs",
     "xtask/src/lock.rs",
+    "xtask/src/mac.rs",
     "xtask/src/main.rs",
     "xtask/src/merge.rs",
     "xtask/src/mirror.rs",

@@ -103,6 +103,9 @@ const UPPER_OS: [i64; 3] = [16, 28, 29];
 /// the path of the one that runs `xtask` as `CARGO`, because rustup would find
 /// no toolchain in the step's new home.
 const HOST_CARGO: i64 = 29;
+/// The step that judges the Mac's record. It gets the path of a file with the
+/// record as `MAC_RECORD`.
+const HOSTS: i64 = 30;
 /// How long a step may run before it is stopped, and fails. The slowest step
 /// that spends no money takes about a minute, and the longest `timeout` that a
 /// step gives one command is 15 minutes, which this leaves to report its own
@@ -123,6 +126,15 @@ pub const PROVIDERS: [(&str, &str); 3] = [
 /// Each provider's paid-check key, by the provider's name.
 pub type Keys = BTreeMap<&'static str, String>;
 
+/// What the nightly job gives the steps, and no other walk has.
+#[derive(Default)]
+pub struct Given {
+    pub keys: Keys,
+    /// The newest record of a Mac's run, for step [`HOSTS`]. It is empty when
+    /// there is none, and `None` when nothing looked or the look failed.
+    pub mac: Option<String>,
+}
+
 struct Step {
     id: i64,
     name: String,
@@ -132,6 +144,15 @@ struct Step {
     floor: Option<String>,
     /// The provider whose key the step needs, and the variable it comes in.
     spend: Option<(&'static str, &'static str)>,
+}
+
+impl Step {
+    /// The key that the step gets, if it spends and there is one, with the
+    /// variable it comes in.
+    fn key<'a>(&self, given: &'a Given) -> Option<(&'static str, &'a str)> {
+        let (provider, name) = self.spend?;
+        Some((name, given.keys.get(provider)?))
+    }
 }
 
 /// A named group of steps, and the `ap` commands it delivers.
@@ -178,7 +199,7 @@ pub fn run(named: Option<&str>) -> Result<Verdict, Problem> {
         })
         .transpose()?;
     let _hold = lock::shared(&root)?;
-    let outcomes = walk(&root, &Keys::new(), only, |line| println!("{line}"))?;
+    let outcomes = walk(&root, &Given::default(), only, |line| println!("{line}"))?;
     if let Some(id) = only {
         let passed = outcomes.iter().any(|o| o.id == id && o.state == "pass");
         return Ok(if passed { Verdict::Pass } else { Verdict::Fail });
@@ -191,15 +212,15 @@ pub fn run(named: Option<&str>) -> Result<Verdict, Problem> {
 /// How many steps pass, and how many there are, for a caller whose stdout is
 /// its result. The caller holds the activity lock.
 pub fn count(root: &Path) -> Result<(usize, usize), Problem> {
-    Ok(tally(&outcomes(root, &Keys::new())?))
+    Ok(tally(&outcomes(root, &Given::default())?))
 }
 
 /// Each step's result in journey order, for a caller whose stdout is its
 /// result. The caller holds the activity lock. A step that spends money runs
-/// only with its provider's key in `keys`, and only it sees that key, under
+/// only with its provider's key in `given`, and only it sees that key, under
 /// the provider's variable in [`PROVIDERS`].
-pub fn outcomes(root: &Path, keys: &Keys) -> Result<Vec<Outcome>, Problem> {
-    walk(root, keys, None, |line| eprintln!("{line}"))
+pub fn outcomes(root: &Path, given: &Given) -> Result<Vec<Outcome>, Problem> {
+    walk(root, given, None, |line| eprintln!("{line}"))
 }
 
 /// The milestones, in roadmap order.
@@ -227,7 +248,7 @@ pub fn tally(outcomes: &[Outcome]) -> (usize, usize) {
 /// Runs every step, or with `only`, that step and the steps it needs.
 fn walk(
     root: &Path,
-    keys: &Keys,
+    given: &Given,
     only: Option<i64>,
     report: impl Fn(&str),
 ) -> Result<Vec<Outcome>, Problem> {
@@ -258,10 +279,7 @@ fn walk(
         if spends {
             spending.insert(step.id);
         }
-        let given = step
-            .spend
-            .and_then(|(provider, name)| Some((name, keys.get(provider)?.as_str())));
-        let word = if (step.spend.is_some() && given.is_none())
+        let word = if (step.spend.is_some() && step.key(given).is_none())
             || !step.needs.iter().all(|need| passed.contains(need))
         {
             "skip"
@@ -697,7 +715,7 @@ fn run_step(
     bin: &Path,
     copies: &Copies,
     step: &Step,
-    key: Option<(&str, &str)>,
+    given: &Given,
     limit: u64,
 ) -> Result<bool, Problem> {
     if let Some(floor) = &step.floor
@@ -735,8 +753,16 @@ fn run_step(
         .env("HOME", &home)
         .env("XDG_CACHE_HOME", &cache)
         .env("PATH", format!("{}:/usr/bin:/bin", bin.display()));
-    if let Some((name, key)) = key {
+    if let Some((name, key)) = step.key(given) {
         command.env(name, key);
+    }
+    if step.id == HOSTS
+        && let Some(record) = &given.mac
+    {
+        let path = directory.join("mac.toml");
+        fs::write(&path, record)
+            .map_err(|e| Problem(format!("couldn't write {}: {e}", path.display())))?;
+        command.env("MAC_RECORD", path);
     }
     if step.id == HOST_CARGO
         && let Some(cargo) = env::var_os("CARGO")
@@ -878,8 +904,8 @@ fn floor_check_exists(root: &Path, floor: &str) -> Result<bool, Problem> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::{
-        FAKES, FLOORS, READS, UPPER_OS, fetched_cache_files, prepare_cache, read_steps, reads,
-        step_processes,
+        FAKES, FLOORS, HOSTS, READS, UPPER_OS, fetched_cache_files, needed, prepare_cache,
+        read_steps, reads, step_processes,
     };
     use crate::{base, gate, score, workspace};
     use std::collections::HashSet;
@@ -1119,6 +1145,17 @@ pub(crate) mod tests {
         ids.sort_unstable();
         assert_eq!(ids, ["10", "11", "12", "13", "14", "15"]);
         assert!(listed.contains(&("15", "15", "00:09 timeout 900 y")));
+    }
+
+    /// A merge can't read the Mac's record, so its walk has to leave the step
+    /// out, as it does each step that needs one that spends.
+    #[test]
+    fn the_step_that_judges_the_mac_s_record_spends() {
+        let steps = read_steps(&workspace::root().unwrap()).unwrap();
+        let needed = needed(steps, HOSTS).unwrap();
+        let hosts = needed.last().unwrap();
+        assert_eq!(hosts.script, "harness/journey/30-hosts.sh");
+        assert!(needed.iter().any(|step| step.spend.is_some()));
     }
 
     #[test]

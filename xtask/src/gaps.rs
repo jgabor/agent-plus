@@ -135,7 +135,7 @@ pub fn run(json: bool) -> Result<Verdict, Problem> {
     if let Some(mut clock) = lock_clock() {
         clock.phase(Some("journey"));
     }
-    let outcomes = journey::outcomes(&root, &journey::Keys::new())?;
+    let outcomes = journey::outcomes(&root, &journey::Given::default())?;
     drop(hold);
     let walked_steps = if let Some(mut clock) = lock_clock() {
         clock.phase(None);

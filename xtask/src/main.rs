@@ -21,6 +21,7 @@ mod json;
 mod ledger;
 mod limit;
 mod lock;
+mod mac;
 mod merge;
 mod mirror;
 mod mutation;

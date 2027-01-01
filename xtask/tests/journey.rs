@@ -7,6 +7,7 @@ use std::fs;
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 mod common;
 
@@ -1596,4 +1597,100 @@ fn step_13_fails_when_its_agentfile_names_no_model() {
         "{}",
         stderr(&output)
     );
+}
+
+/// Runs step 30 on a Mac's record, or with none, and returns whether it passed
+/// and what it said.
+fn hosts(name: &str, record: Option<&str>) -> (bool, String) {
+    let dir = new_dir(name);
+    let path = dir.join("mac.toml");
+    let mut step = Command::new("/bin/sh");
+    step.arg(scripts().join("30-hosts.sh"))
+        .current_dir(&dir)
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .env("HOME", &dir);
+    if let Some(record) = record {
+        fs::write(&path, record).unwrap();
+        step.env("MAC_RECORD", &path);
+    }
+    let output = step.output().unwrap();
+    (output.status.success(), stderr(&output))
+}
+
+/// A Mac's record that ended `seconds` ago, in which the tests and each of
+/// `steps` passed.
+fn mac_record(seconds: u64, steps: &[u32]) -> String {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    let steps: String = (steps.iter())
+        .map(|step| format!("{step} = \"pass\"\n"))
+        .collect();
+    format!(
+        "commit = \"c\"\nended = {}\ntests = \"pass\"\n\n[steps]\n{steps}\n[budgets]\nboot_ms = 30\n",
+        now.as_secs() - seconds
+    )
+}
+
+/// The steps before Release's in the repository's own journey.
+fn before_release() -> Vec<u32> {
+    let text = fs::read_to_string(scripts().join("../journey.toml")).unwrap();
+    text.split("[[")
+        .filter(|table| table.starts_with("step]]"))
+        .filter(|table| !table.contains("\nmilestone = \"Release\"\n"))
+        .map(|table| {
+            let (_, rest) = table.split_once("\nid = ").unwrap();
+            rest.lines().next().unwrap().parse().unwrap()
+        })
+        .collect()
+}
+
+#[test]
+fn step_30_takes_a_mac_s_record_for_36_hours() {
+    let steps = before_release();
+    let (passed, said) = hosts("hosts-fresh", Some(&mac_record(36 * 3600 - 600, &steps)));
+    assert!(passed, "{said}");
+    let (passed, said) = hosts("hosts-old", Some(&mac_record(36 * 3600, &steps)));
+    assert!(!passed);
+    assert_eq!(
+        said,
+        "the Mac's record is 36 hours old, and the limit is 36 hours\n"
+    );
+}
+
+#[test]
+fn step_30_names_each_thing_that_a_mac_s_record_lacks() {
+    let steps = before_release();
+    let (passed, said) = hosts("hosts-unread", None);
+    assert!(!passed);
+    assert_eq!(
+        said,
+        "MAC_RECORD is empty, so nothing could look for a Mac's record\n"
+    );
+    let (passed, said) = hosts("hosts-none", Some(""));
+    assert!(!passed);
+    assert_eq!(said, "found no record of a Mac's run on main\n");
+    let bad = mac_record(50 * 3600, &steps)
+        .replace("tests = \"pass\"", "tests = \"fail\"")
+        .replace("\n3 = \"pass\"", "\n3 = \"fail\"")
+        .replace("\n13 = \"pass\"", "\n13 = \"skip\"")
+        .replace("\n28 = \"pass\"", "");
+    let (passed, said) = hosts("hosts-bad", Some(&bad));
+    assert!(!passed);
+    assert_eq!(
+        said,
+        "the Mac's record is 50 hours old, and the limit is 36 hours\nthe Mac's tests didn't pass\nstep 3 didn't pass on the Mac: fail\nstep 13 didn't pass on the Mac: skip\nstep 28 didn't pass on the Mac: not in its record\n"
+    );
+}
+
+/// A step that the journey gains is needed too, and Release's own steps, which
+/// no record here has, aren't.
+#[test]
+fn step_30_takes_its_steps_from_the_journey() {
+    let (passed, said) = hosts("hosts-steps", Some(&mac_record(0, &[])));
+    assert!(!passed);
+    let expected: String = before_release()
+        .iter()
+        .map(|step| format!("step {step} didn't pass on the Mac: not in its record\n"))
+        .collect();
+    assert_eq!(said, expected);
 }

@@ -12,43 +12,49 @@ fn main() {
         println!("nothing is checked, because {error}");
         return;
     }
-    mac::ends_within_a_minute();
+    mac::fails_unless_done();
     for (name, check) in mac::CHECKS {
         // AppKit lets go of what a check used when the pool ends.
         objc2::rc::autoreleasepool(|_| check(name));
         println!("{name} ... ok");
     }
+    mac::DONE.store(true, std::sync::atomic::Ordering::Relaxed);
 }
 
 #[cfg(target_os = "macos")]
 mod mac {
     use std::cell::{Cell, RefCell};
-    use std::mem;
+    use std::io;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
     use std::thread;
     use std::time::Duration;
+    use std::{mem, ptr};
 
     use dispatch2::DispatchQueue;
-    use objc2::rc::Retained;
+    use objc2::rc::{Retained, autoreleasepool};
     use objc2::runtime::{Imp, Sel};
-    use objc2::{AllocAnyThread, MainThreadMarker, sel};
+    use objc2::{AllocAnyThread, MainThreadMarker, MainThreadOnly, sel};
     use objc2_app_kit::{
         NSApplication, NSBitmapFormat, NSBitmapImageRep, NSColorSpace, NSDeviceRGBColorSpace,
-        NSView, NSWindow,
+        NSEventMask, NSView, NSWindow,
     };
     use objc2_core_foundation::{CFRunLoop, kCFRunLoopDefaultMode};
-    use objc2_foundation::{NSRect, NSSize};
+    use objc2_foundation::{NSDefaultRunLoopMode, NSRect, NSSize};
     use window::{Pixels, Window};
 
     type Check = fn(&str);
 
     /// Each check, and its name, which is its window's title.
-    pub const CHECKS: [(&str, Check); 4] = [
+    pub const CHECKS: [(&str, Check); 8] = [
+        ("a screen that its memory doesn't hold is refused", refused),
         ("the picture is the screen, at its size and scaled", picture),
         ("a change draws its own part again", change),
         ("you close the window", you_close),
         ("its caller closes the window", caller_closes),
+        ("a close ends a loop that waits for an event", close_wakes),
+        ("quit closes the window, and not the process", quit),
+        ("a dropped window lets go of the screen", dropped),
     ];
 
     const WIDTH: u32 = 320;
@@ -60,8 +66,8 @@ mod mac {
     // SAFETY: the vector never grows, so its `WIDTH` by `HEIGHT` pixels stay
     // where they are until it is dropped.
     unsafe impl Pixels for Memory {
-        fn pixels(&self) -> *const u8 {
-            self.0.as_ptr().cast()
+        fn pixels(&self) -> *const [u8] {
+            ptr::slice_from_raw_parts(self.0.as_ptr().cast(), self.0.len() * 4)
         }
     }
 
@@ -88,8 +94,21 @@ mod mac {
         (((x * 7 + y * 13) % 256) << 16) | ((y % 256) << 8) | (x % 256)
     }
 
-    /// The program fails if a window never closes, and never hangs.
-    pub fn ends_within_a_minute() {
+    /// Whether every check passed.
+    pub static DONE: AtomicBool = AtomicBool::new(false);
+
+    /// The program fails if a window never closes, and never hangs. It fails
+    /// too if AppKit ends it before every check passed, with a status of 0.
+    pub fn fails_unless_done() {
+        extern "C" fn ended() {
+            if !DONE.load(Ordering::Relaxed) {
+                eprintln!("the program ended before every check passed");
+                // SAFETY: the call takes a plain integer.
+                unsafe { libc::_exit(1) };
+            }
+        }
+        // SAFETY: `ended` can run at any exit, and calls no `exit` itself.
+        assert_eq!(unsafe { libc::atexit(ended) }, 0);
         thread::spawn(|| {
             thread::park_timeout(Duration::from_secs(60));
             eprintln!("a check didn't end within a minute");
@@ -116,7 +135,7 @@ mod mac {
     }
 
     /// What AppKit draws when it is asked for a view's picture, as colors by
-    /// row.
+    /// row, with how opaque each is in the top byte.
     struct Picture {
         width: u32,
         colors: Vec<u32>,
@@ -130,7 +149,7 @@ mod mac {
             let bitmap = unsafe {
                 NSBitmapImageRep::initWithBitmapDataPlanes_pixelsWide_pixelsHigh_bitsPerSample_samplesPerPixel_hasAlpha_isPlanar_colorSpaceName_bitmapFormat_bytesPerRow_bitsPerPixel(
                     NSBitmapImageRep::alloc(),
-                    std::ptr::null_mut(),
+                    ptr::null_mut(),
                     size.width as isize,
                     size.height as isize,
                     8,
@@ -155,7 +174,7 @@ mod mac {
                 std::slice::from_raw_parts(bitmap.bitmapData(), (width * height * 4) as usize)
             };
             let colors = (bytes.as_chunks().0.iter())
-                .map(|&[red, green, blue, _]| u32::from_be_bytes([0, red, green, blue]))
+                .map(|&[red, green, blue, alpha]| u32::from_be_bytes([alpha, red, green, blue]))
                 .collect();
             Self { width, colors }
         }
@@ -166,13 +185,27 @@ mod mac {
             let under = |at: u32, window: u32, screen: u32| (2 * at + 1) * screen / (2 * window);
             for (at, color) in (0..).zip(&self.colors) {
                 let (x, y) = (at % self.width, at / self.width);
-                let expected = screen.get(under(x, self.width, WIDTH), under(y, height, HEIGHT));
+                let expected =
+                    0xff00_0000 | screen.get(under(x, self.width, WIDTH), under(y, height, HEIGHT));
                 assert!(
                     *color == expected,
-                    "{color:06x} isn't {expected:06x} at {x}, {y} of {}x{height}",
+                    "{color:08x} isn't {expected:08x} at {x}, {y} of {}x{height}",
                     self.width
                 );
             }
+        }
+    }
+
+    fn refused(name: &str) {
+        let large = (u32::MAX, u32::MAX);
+        for size in [(WIDTH, HEIGHT + 1), (WIDTH, HEIGHT - 1), large, (0, 0)] {
+            let memory = match size {
+                (0, 0) => Arc::new(Memory(Vec::new())),
+                _ => Memory::placed(),
+            };
+            let refused = Window::open(name, size, memory).err();
+            let kind = refused.map(|error| error.kind());
+            assert_eq!(kind, Some(io::ErrorKind::InvalidInput), "{size:?}");
         }
     }
 
@@ -276,11 +309,56 @@ mod mac {
     }
 
     fn you_close(name: &str) {
-        let (window, _appkits) = open(name, &Memory::placed());
         // What a click on the window's close button calls.
-        let title = name.to_string();
-        DispatchQueue::main().exec_async(move || titled(&title).performClose(None));
+        closes(name, |appkits| appkits.performClose(None));
+    }
+
+    fn quit(name: &str) {
+        // What Quit in the Dock calls, and AppKit would end the process.
+        closes(name, |appkits| {
+            NSApplication::sharedApplication(appkits.mtm()).terminate(None);
+        });
+    }
+
+    /// The loop goes on until `act`, which it runs, closes the window.
+    fn closes(name: &str, act: fn(&NSWindow)) {
+        let (window, _appkits) = open(name, &Memory::placed());
+        let acted = Arc::new(AtomicBool::new(false));
+        let (title, acts) = (name.to_string(), acted.clone());
+        DispatchQueue::main().exec_async(move || {
+            acts.store(true, Ordering::Relaxed);
+            act(&titled(&title));
+        });
         window.wait();
+        assert!(acted.load(Ordering::Relaxed), "the loop ended on its own");
+    }
+
+    /// The loop looks at whether it has to end only after an event.
+    fn close_wakes(name: &str) {
+        let (window, _appkits) = open(name, &Memory::placed());
+        let app = NSApplication::sharedApplication(MainThreadMarker::new().unwrap());
+        let next = || {
+            // SAFETY: the mode is one that Foundation has.
+            let mode = unsafe { NSDefaultRunLoopMode };
+            let ours = NSEventMask::ApplicationDefined;
+            app.nextEventMatchingMask_untilDate_inMode_dequeue(ours, None, mode, true)
+        };
+        while next().is_some() {}
+        window.handle().close();
+        hear();
+        assert!(next().is_some(), "no event ends the loop");
+    }
+
+    fn dropped(name: &str) {
+        let memory = Memory::placed();
+        autoreleasepool(|_| {
+            let (_window, appkits) = open(name, &memory);
+            Picture::of(&appkits.contentView().unwrap()).assert_shows(&memory);
+        });
+        // AppKit lets go of what it drew from as its loop goes on.
+        while Arc::strong_count(&memory) > 1 {
+            autoreleasepool(|_| hear());
+        }
     }
 
     fn caller_closes(name: &str) {

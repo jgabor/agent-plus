@@ -17,9 +17,10 @@ objc2-foundation = { version = "0.3.2", default-features = false, features = ["N
 
 # What reads AppKit's own picture of a window back.
 [target.'cfg(target_os = "macos")'.dev-dependencies]
+libc = "0.2"
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSBitmapImageRep", "NSColorSpace", "NSImageRep"] }
 objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["CFRunLoop"] }
-objc2-foundation = { version = "0.3.2", default-features = false, features = ["NSArray", "NSEnumerator"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["NSArray", "NSDate", "NSEnumerator", "NSRunLoop"] }
 
 # AppKit works only on a process's main thread, and libtest gives each test a
 # thread of its own, so this program has its own `main`.

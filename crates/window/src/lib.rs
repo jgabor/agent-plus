@@ -15,7 +15,7 @@
 //! On Linux, this crate is empty.
 #![cfg(target_os = "macos")]
 
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::BTreeMap;
 use std::ffi::c_void;
 use std::io;
@@ -28,9 +28,9 @@ use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
 use objc2_app_kit::{
-    NSApplication, NSApplicationActivationPolicy, NSBackingStoreType, NSEvent,
-    NSEventModifierFlags, NSEventType, NSGraphicsContext, NSView, NSWindow, NSWindowDelegate,
-    NSWindowStyleMask,
+    NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate,
+    NSApplicationTerminateReply, NSBackingStoreType, NSEvent, NSEventModifierFlags, NSEventType,
+    NSGraphicsContext, NSView, NSWindow, NSWindowDelegate, NSWindowStyleMask,
 };
 use objc2_core_foundation::CFRetained;
 use objc2_core_graphics::{
@@ -38,7 +38,9 @@ use objc2_core_graphics::{
     CGImageAlphaInfo, CGImageByteOrderInfo, CGInterpolationQuality, CGSessionCopyCurrentDictionary,
     kCGColorSpaceSRGB,
 };
-use objc2_foundation::{NSNotification, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString};
+use objc2_foundation::{
+    NSNotification, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString,
+};
 
 /// The bytes of a pixel, which are blue, green, red, and one that means
 /// nothing.
@@ -49,11 +51,10 @@ const PIXEL: usize = 4;
 ///
 /// # Safety
 ///
-/// [`pixels`](Self::pixels) has to give the same address each time. All of
-/// the screen's bytes have to be readable there until this is dropped. Their
-/// values can change at any time.
+/// [`pixels`](Self::pixels) has to give the same bytes each time. They have
+/// to be readable until this is dropped, and can change at any time.
 pub unsafe trait Pixels: Send + Sync + 'static {
-    fn pixels(&self) -> *const u8;
+    fn pixels(&self) -> *const [u8];
 }
 
 /// Says whether there is a desktop that a window can open on, which is one
@@ -72,6 +73,8 @@ thread_local! {
     /// The windows that are open, by number, on the main thread, where a
     /// [`Handle`] finds its own.
     static OPEN: RefCell<BTreeMap<u64, Retained<View>>> = const { RefCell::new(BTreeMap::new()) };
+    /// What answers Quit, which AppKit itself doesn't hold.
+    static QUIT: OnceCell<Retained<Quit>> = const { OnceCell::new() };
 }
 
 /// A window, on the main thread. Dropping it closes it.
@@ -83,14 +86,32 @@ pub struct Window {
 impl Window {
     /// Opens a window titled `title`, which shows the screen that `pixels`
     /// holds, `size` pixels wide and high. No display shows it before
-    /// [`Window::show`]. With no desktop, the error's kind is `NotFound`.
+    /// [`Window::show`]. With no desktop, the error's kind is `NotFound`, and
+    /// when `pixels` isn't exactly that large, it is `InvalidInput`.
     pub fn open(title: &str, size: (u32, u32), pixels: Arc<dyn Pixels>) -> io::Result<Self> {
         let Some(main) = MainThreadMarker::new() else {
             return Err(io::Error::other("a window opens only on the main thread"));
         };
+        let bytes = (size.0 as usize)
+            .checked_mul(size.1 as usize)
+            .and_then(|count| count.checked_mul(PIXEL));
+        if bytes != Some(pixels.pixels().len()) || bytes == Some(0) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "a window's memory has to hold its screen, and no more",
+            ));
+        }
         find_desktop()?;
         // AppKit has to know of the process before its first window.
-        NSApplication::sharedApplication(main);
+        let app = NSApplication::sharedApplication(main);
+        QUIT.with(|quit| {
+            let quit = quit.get_or_init(|| {
+                let quit = Quit::alloc(main).set_ivars(());
+                // SAFETY: this is `NSObject`'s own initializer.
+                unsafe { msg_send![super(quit), init] }
+            });
+            app.setDelegate(Some(ProtocolObject::from_ref(&**quit)));
+        });
         static NUMBER: AtomicU64 = AtomicU64::new(0);
         let shown = Shown {
             number: NUMBER.fetch_add(1, Ordering::Relaxed),
@@ -137,7 +158,8 @@ impl Window {
         }
     }
 
-    /// Shows the window on the display, in front, with the keyboard.
+    /// Shows the window on the display, in front, and asks for the keyboard,
+    /// which macOS may leave with the app that has it.
     pub fn show(&self) {
         let app = NSApplication::sharedApplication(self.window.mtm());
         // A program with no bundle can't have the keyboard until it says that
@@ -148,7 +170,8 @@ impl Window {
         app.activate();
     }
 
-    /// Runs the window until you close it or [`Handle::close`] does.
+    /// Runs the window until you close it, or quit the app that it makes of
+    /// the process, or [`Handle::close`] closes it.
     pub fn wait(self) {
         let app = NSApplication::sharedApplication(self.window.mtm());
         // Another window that closes ends the loop too.
@@ -198,11 +221,7 @@ impl Handle {
 
     /// Closes the window, if it is still open.
     pub fn close(&self) {
-        self.on_main(|view| {
-            if let Some(window) = view.window() {
-                window.close();
-            }
-        });
+        self.on_main(View::close);
     }
 
     /// Runs `act` on the main thread, if the window is open then.
@@ -277,7 +296,39 @@ define_class!(
     }
 );
 
+define_class!(
+    // SAFETY: `NSObject` can have subclasses, and this one has no `Drop`.
+    #[unsafe(super = NSObject)]
+    #[thread_kind = MainThreadOnly]
+    #[name = "AgentPlusQuit"]
+    struct Quit;
+
+    // SAFETY: the protocol asks for nothing.
+    unsafe impl NSObjectProtocol for Quit {}
+
+    // SAFETY: the signature is the protocol's.
+    unsafe impl NSApplicationDelegate for Quit {
+        /// AppKit would end the process, and everything else that it does.
+        /// Quit closes the windows, and leaves the rest to the caller.
+        #[unsafe(method(applicationShouldTerminate:))]
+        fn should_terminate(&self, _app: &NSApplication) -> NSApplicationTerminateReply {
+            let open: Vec<_> = OPEN.with_borrow(|open| open.values().cloned().collect());
+            for view in open {
+                view.close();
+            }
+            NSApplicationTerminateReply::TerminateCancel
+        }
+    }
+);
+
 impl View {
+    /// Closes the view's window.
+    fn close(&self) {
+        if let Some(window) = self.window() {
+            window.close();
+        }
+    }
+
     /// Draws the screen into the view. AppKit keeps what is drawn to the part
     /// that it asked for.
     fn draw(&self) {
@@ -302,7 +353,7 @@ impl View {
             CGDataProvider::with_data(
                 held.cast(),
                 pixels.pixels().cast(),
-                width * height * PIXEL,
+                pixels.pixels().len(),
                 Some(release),
             )
         };

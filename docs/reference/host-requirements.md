@@ -17,9 +17,10 @@ has the KVM and x86_64 CPU checks, and links here for the others.
 | Linux x86_64 | v0.1.0 | Read and write access to `/dev/kvm` |
 | macOS 15 or newer on Apple Silicon | v0.1.0 | Hypervisor.framework, and an `ap` signed with its entitlement |
 
-v0.1.0 isn't out yet. It will support these two hosts. A preview may come
-before it, for Linux x86_64, on the
-[releases page](https://github.com/jgabor/agent-plus/releases).
+v0.1.0 isn't out yet. It will support these two hosts. A preview for Linux
+x86_64 may come before it. The
+[releases page](https://github.com/jgabor/agent-plus/releases) has each
+preview that is out.
 
 After v0.1.0, `ap` will run on two more hosts. Linux arm64 will need read
 and write access to `/dev/kvm`, and Windows x86_64 will need Windows

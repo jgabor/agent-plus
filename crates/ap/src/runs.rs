@@ -3338,6 +3338,11 @@ mod tests {
                 an_attach_like(&xterm, &format!("{line}\x1b[80G{emoji}"), "yz");
             }
         }
+        // Outside the region, `CSI L` and `CSI M` do nothing, though not in `avt`.
+        for (row, next) in [(1, "\x1b[L"), (1, "\x1b[M"), (9, "\x1b[L"), (9, "\x1b[M")] {
+            let before = format!("{lines}\x1b[3;5r\x1b[{row};4H\x1b[41m");
+            an_attach_like(&before, &format!("{before}{next}"), "yz");
+        }
         // Each line gets the color of its time.
         for before in [
             "\x1b[24H\x1b[41m\n\x1b[42m\n\x1b[m\n\x1b[43m\x1b7\x1b[m\x1b8\n",
@@ -3346,6 +3351,7 @@ mod tests {
             // wide character that it splits.
             "text\x1b[41m\r\x1b[2P",
             "text\x1b[41m\r\x1b[99P",
+            "text\x1b[41m\x1b[3G\x1b[99P",
             "a中b\x1b[41m\x1b[2G\x1b[P",
             "a中b\x1b[41m\x1b[3G\x1b[P",
         ] {

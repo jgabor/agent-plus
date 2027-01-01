@@ -844,13 +844,13 @@ impl Proxy {
                 }
             }
         }
-        // The guest never finished its handshake.
+        // The guest never finished its handshake, or reset the connection,
+        // which the stack then dropped without a word.
         self.waiting.retain(|waiting| {
-            let late = now.duration_since(waiting.since) >= ACCEPT_WAIT;
-            if late {
+            if now.duration_since(waiting.since) >= ACCEPT_WAIT {
                 stack.abandon(waiting.flow);
             }
-            !late
+            stack.is_opening(&waiting.flow)
         });
     }
 

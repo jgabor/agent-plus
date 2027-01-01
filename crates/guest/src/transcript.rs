@@ -1191,10 +1191,11 @@ mod tests {
         }
     }
 
-    /// A session of `format` from before the run, which the run's command line
-    /// resumes: where it is, its home, its name there, and its file's name.
-    fn resumed(format: SessionFormat) -> ((Sessions, Sessions), Follower, String) {
-        let (sessions, home) = Sessions::of_codex("command-line");
+    /// What [`Sessions::of_codex`] makes for the test `test`, what follows a run
+    /// whose command line resumes a session of `format` there, and the path of
+    /// that session's file.
+    fn resumed(test: &str, format: SessionFormat) -> ((Sessions, Sessions), Follower, String) {
+        let (sessions, home) = Sessions::of_codex(test);
         fs::create_dir_all(sessions.0.join("2026/12/22")).unwrap();
         let (name, command) = match format {
             SessionFormat::Codex => (format!("2026/12/22/{OTHER}"), "resume"),
@@ -1214,7 +1215,7 @@ mod tests {
     #[test]
     fn what_a_resumed_run_writes_before_the_guest_looks_is_read() {
         for format in [SessionFormat::Claude, SessionFormat::Codex] {
-            let ((sessions, _home), mut follower, name) = resumed(format);
+            let ((sessions, _home), mut follower, name) = resumed("resumes", format);
             // The harness reads the session, and adds to it before the guest
             // acts on that.
             fs::read(sessions.0.join(&name)).unwrap();
@@ -1230,7 +1231,7 @@ mod tests {
     #[test]
     fn what_another_run_adds_to_a_resumed_session_first_is_read_too() {
         for format in [SessionFormat::Claude, SessionFormat::Codex] {
-            let ((sessions, _home), mut follower, name) = resumed(format);
+            let ((sessions, _home), mut follower, name) = resumed("resumes-late", format);
             another_run_adds(&sessions, &mut follower, &name, SAID);
             fs::read(sessions.0.join(&name)).unwrap();
             let changes = closed(&mut follower, &[name.rsplit('/').next().unwrap()]);

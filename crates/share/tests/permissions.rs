@@ -841,7 +841,7 @@ fn a_rule_matches_paths_the_way_the_host_filesystem_does() {
     assert!(server.wait().unwrap().success());
 }
 
-// spec(PERMISSIONS): On vfat, a `-` rule also covers a new name that could open as its path, such as `se cret`, which opens as `secret` too when vfat is mounted with `nonumtail`.
+// spec(PERMISSIONS): On vfat, a `-` rule for a path in ASCII also covers a new name that could open as that path, such as `se cret`, which opens as `secret` too when vfat is mounted with `nonumtail`.
 #[test]
 fn a_rule_covers_each_new_name_that_vfat_could_open_as_its_path() {
     // Mounting vfat takes root, so the server takes the filesystem beneath

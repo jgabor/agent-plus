@@ -5,11 +5,9 @@
 use agentfile::ignorable;
 use caseless::Caseless;
 #[cfg(target_os = "linux")]
-use std::borrow::Cow;
+use std::collections::BTreeSet;
 use std::ffi::{CStr, CString, OsStr};
 use std::io;
-#[cfg(target_os = "linux")]
-use std::iter::repeat_n;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Component, Path, PathBuf};
@@ -425,22 +423,6 @@ fn vfat_read(name: &[u8]) -> Vec<u8> {
     vfat_unescaped(&name[..end.map_or(0, |last| last + 1)])
 }
 
-/// `name` with a NUL, which no name has, for each byte that could be part of a
-/// letter outside ASCII, an `i`, or a `_`. In a character set that isn't UTF-8,
-/// each byte outside ASCII can have another case, and a code page that lacks
-/// its letter has a `_` for it. Some have an `i` there, as 0xDD is in
-/// `iso8859-9`, and 0xA9 0xA5 is in `cp949`. The kernel takes them for no other
-/// ASCII letter, except in its Mac character sets, which tell no two letters
-/// apart.
-#[cfg(target_os = "linux")]
-fn vfat_letters(name: &[u8]) -> String {
-    let letters = name.iter().map(|&byte| match byte {
-        b'i' | b'I' | b'_' | 0x80.. => '\0',
-        _ => char::from(byte),
-    });
-    letters.collect()
-}
-
 /// The name of a new entry on vfat, to tell which names the entry can open as.
 #[cfg(target_os = "linux")]
 pub(crate) struct VfatName {
@@ -448,8 +430,9 @@ pub(crate) struct VfatName {
     /// What a short name is cut from: the long one without spaces, and with a
     /// `_` for each character that it can't have.
     short: Vec<u8>,
-    /// Whether it can have escapes, which name letters in any character set.
-    escaped: bool,
+    /// Whether the two are UTF-8, and no escape names a letter of another
+    /// character set.
+    utf8: bool,
 }
 
 #[cfg(target_os = "linux")]
@@ -462,33 +445,32 @@ impl VfatName {
             byte => byte,
         });
         let short = short.collect();
-        let escaped = name.contains(&b':');
-        Self {
-            long,
-            short,
-            escaped,
-        }
+        let utf8 = str::from_utf8(&long).is_ok() && !name.contains(&b':');
+        Self { long, short, utf8 }
     }
 
     /// Whether the entry can open as `name`, by its long name or its short one.
     pub(crate) fn opens(&self, name: &[u8]) -> bool {
         let name = vfat_read(name);
-        // A letter of UTF-8 is more than one in another character set, and so
-        // is more than one `_`.
-        let replaced = name.is_ascii() && name.contains(&b'_') && !self.long.is_ascii();
         let names = [&self.long, &self.short, &name];
-        let [long, short, name] = match names.map(|name| str::from_utf8(name)) {
-            [Ok(long), Ok(short), Ok(name)] if !self.escaped && !replaced => {
-                [long, short, name].map(Cow::Borrowed)
+        if self.utf8
+            && let [Ok(long), Ok(short), Ok(name)] = names.map(|name| str::from_utf8(name))
+        {
+            let folded = |name: &str| fold_undotted(name.replace(VFAT_I, "i").as_bytes());
+            return folded(long) == folded(name) || vfat_shortens(short, name);
+        }
+        // In another character set, a byte outside ASCII can be any letter, so
+        // each is a NUL here, which no name has.
+        let letter = |&byte: &u8| {
+            if byte.is_ascii() {
+                char::from(byte)
+            } else {
+                '\0'
             }
-            _ => names.map(|name| Cow::Owned(vfat_letters(name))),
         };
-        let folded = |name: &str| {
-            let mut folded = fold_undotted(name.replace(VFAT_I, "i").as_bytes());
-            folded.dedup_by(|a, b| *a == 0 && *b == 0);
-            folded
-        };
-        folded(&long) == folded(&name) || vfat_shortens(&short, &name)
+        let [long, short, name] = names.map(|name| name.iter().map(letter).collect::<String>());
+        let [whole, other] = [&long, &name].map(|name| name.trim_end_matches('.'));
+        vfat_cuts(whole, other, usize::MAX) || vfat_shortens(&short, &name)
     }
 }
 
@@ -509,6 +491,7 @@ fn vfat_shortens(long: &str, short: &str) -> bool {
     let (base, extension) = (long.rsplit_once('.'))
         .filter(|(base, extension)| !extension.is_empty() && !base.trim_matches('.').is_empty())
         .unwrap_or((long, ""));
+    let base = &base.replace('.', "");
     let (short, short_extension) = short.split_once('.').unwrap_or((short, ""));
     let tailed = |(kept, tail): (&str, &str)| {
         let at = kept.len().checked_sub(4);
@@ -523,42 +506,55 @@ fn vfat_shortens(long: &str, short: &str) -> bool {
         && (vfat_cuts(base, short, 8) || short.rsplit_once('~').is_some_and(tailed))
 }
 
-/// Whether `short` is what fits of `long` in `room` bytes of a short name,
-/// which has no dots. A letter outside ASCII takes one byte or two in a code
-/// page, or is a `_` if the code page lacks it. A run of NULs in one is for any
-/// run of them in the other.
+/// Whether `short` is what fits of `long` in `room` bytes of a short name. A
+/// letter outside ASCII takes one byte or two in a code page, and is a `_` if
+/// the code page lacks it, or one for each of its bytes in a character set that
+/// isn't UTF-8. A NUL is a byte in such a set. It can have another case, or be
+/// an `i`, as 0xDD is in `iso8859-9`. With the byte after it, it can be one
+/// letter, such as the `i` that 0xA9 0xA5 is in `cp949`, and that byte can be
+/// in ASCII. The kernel takes no letter for another one in ASCII, except in its
+/// Mac character sets, which tell no two letters apart.
 #[cfg(target_os = "linux")]
 fn vfat_cuts(long: &str, short: &str, room: usize) -> bool {
-    let most = |c: char| if c.is_ascii() { 1 } else { 2 };
-    let kept = long.chars().filter(|&c| c != '.');
-    // A code page lacks each letter that is two UTF-16 units, and has a `_` for
-    // each unit.
-    let kept = kept.flat_map(|c| match c.len_utf16() {
-        1 => repeat_n(c, 1),
-        units => repeat_n('_', units),
-    });
-    let mut left = kept.peekable();
+    let short: Vec<char> = short.chars().collect();
+    let width = short.iter().map(|c| if c.is_ascii() { 1 } else { 2 });
+    let width: usize = width.sum();
     let lower = |c| {
         let c = if VFAT_I.contains(&c) { 'i' } else { c };
         c.to_lowercase()
     };
-    let (mut least, mut width, mut last) = (0, 0, None);
-    for c in short.chars() {
-        width += most(c);
-        if c == '\0' && last == Some(c) {
-            continue;
+    let same = |from, to| match from {
+        '\0' => matches!(to, '\0' | 'i' | 'I' | '_'),
+        _ => lower(from).eq(lower(to)),
+    };
+    // Where in `short` the letters so far can end.
+    let mut ends = BTreeSet::from([0]);
+    let mut last = None;
+    for from in long.chars() {
+        // The 8 bytes of a whole base take half of a letter that doesn't fit.
+        let wide = room != 8 && (from == '\0' || !from.is_ascii());
+        if ends.contains(&short.len()) && width + if wide { 2 } else { 1 } > room {
+            break;
         }
-        last = Some(c);
-        least += 1;
-        let same = |from: char| lower(from).eq(lower(c)) || c == '_' && !from.is_ascii();
-        if !left.next().is_some_and(same) {
-            return false;
+        let bytes = if from.is_ascii() { 0 } else { from.len_utf8() };
+        let mut next = BTreeSet::new();
+        for &end in &ends {
+            if short.get(end).is_some_and(|&to| same(from, to)) {
+                next.insert(end + 1);
+            }
+            let lacks = short[end..].iter().take(bytes).take_while(|&&to| to == '_');
+            next.extend((1..=lacks.count()).map(|count| end + count));
+            let trails = from == '\0' || from >= '@' && short[..end].ends_with(&['_']);
+            if last == Some('\0') && trails {
+                next.insert(end);
+            }
         }
-        while c == '\0' && left.next_if_eq(&c).is_some() {}
+        ends = next;
+        last = Some(from);
     }
-    // The 8 bytes of a whole base take half of a letter that doesn't fit.
-    let fits = |c| if room == 8 { 1 } else { most(c) };
-    least <= room && left.next().is_none_or(|next| width + fits(next) > room)
+    // How many bytes a NUL takes there isn't known.
+    let least = short.iter().filter(|&&c| c != '\0').count();
+    least <= room && ends.contains(&short.len())
 }
 
 /// The protected entry that a new entry `name` can open as on vfat, as git
@@ -852,6 +848,24 @@ mod tests {
             ("caf\u{e9}".as_bytes(), "caf__~1", true),
             ("a\u{e9}bcdefg".as_bytes(), "a__bcdef", true),
             ("caf\u{e9}".as_bytes(), "caf\u{f3}", false),
+            ("caf\u{e9}_b".as_bytes(), "caf___b", true),
+            // A letter of UTF-8 is an `i` or a `_` for no other reason.
+            ("my_d\u{fc}r".as_bytes(), "my_dir", false),
+            ("ap\u{e9}key".as_bytes(), "api_key", false),
+            // A letter of two bytes that doesn't fit is cut off whole, but for
+            // the last byte of a base.
+            ("my_ke\u{5bc6}".as_bytes(), "my_ke~1", true),
+            ("abc_i\u{5bc6}x".as_bytes(), "abc_i~1", true),
+            ("_\u{5bc6}x".as_bytes(), "_0000~1", true),
+            ("abcde\u{21041}".as_bytes(), "abcde~1", true),
+            (b"abcde:ac00", "abcde~1", true),
+            (b"abcde\xb0\xa1", "abcde~1", true),
+            (b"sec.ab\xb0\xa1", "sec.ab", true),
+            (b"abcd\xb0\xa1", "abcd~1", false),
+            // In `cp949`, 0x81 and an `A` are one letter.
+            (b"api\x81Akeys", "api_keys", true),
+            (b"api\x81Akeys", "api_ke~1", true),
+            (b"confi\x80g", "config", false),
         ] {
             let read = VfatName::new(new);
             assert_eq!(read.opens(name.as_bytes()), opens, "{new:?} as {name:?}");

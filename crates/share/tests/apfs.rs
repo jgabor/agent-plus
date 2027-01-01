@@ -1,5 +1,6 @@
 //! Names that APFS opens as one file fold alike under [`share::fold_dir`],
-//! including names with U+0345 (combining ypogegrammeni) and another mark.
+//! including each letter with case, and names with U+0345 (combining
+//! ypogegrammeni) and another mark.
 
 #![cfg(target_os = "macos")]
 

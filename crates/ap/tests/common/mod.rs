@@ -7,6 +7,8 @@ pub mod erofs;
 pub mod fake_run;
 pub mod git_server;
 pub mod linted;
+#[cfg(target_os = "linux")]
+pub mod refused_call;
 pub mod repo;
 #[cfg(target_os = "linux")]
 pub mod starts;

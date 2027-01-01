@@ -29,6 +29,8 @@ use std::thread;
 #[cfg(target_os = "linux")]
 use common::linted::HIDDEN;
 #[cfg(target_os = "linux")]
+use common::refused_call::refuse_call;
+#[cfg(target_os = "linux")]
 use common::starts::stopped;
 #[cfg(target_os = "linux")]
 use common::{Started, open_once_read, wait_until};
@@ -825,6 +827,10 @@ fn a_run_with_network_asks_nothing_and_checks_the_merged_rules() {
     refused(
         &scratch.ap(&["run", "closed", "--network=example.com", "-p", "hi"], &[]),
         "`--network=example.com`: a `NETWORK` rule starts with `+` or `-`",
+    );
+    refused(
+        &scratch.ap(&["run", "closed", "--network=+0.0.0.0/0", "-p", "hi"], &[]),
+        "`+0.0.0.0/0` leaves no private `/16` for the resolver's pool",
     );
     past_checks(&scratch.ap(
         &[
@@ -2807,49 +2813,6 @@ fn a_run_with_ro_and_rw_directory_shares_gets_past_its_checks() {
     past_checks(&scratch.ap(&["run", "modes", "-p", "hi"], &[]));
 }
 
-/// Makes this process, and each one it starts, see a kernel without
-/// Landlock, whose first call the kernel then doesn't know.
-#[cfg(target_os = "linux")]
-fn hide_landlock() -> std::io::Result<()> {
-    let refused = libc::SECCOMP_RET_ERRNO | libc::ENOSYS as u32;
-    // SAFETY: these only build instructions.
-    let mut filter = unsafe {
-        [
-            // The call's number, which is the first word that a filter reads.
-            libc::BPF_STMT((libc::BPF_LD | libc::BPF_W | libc::BPF_ABS) as u16, 0),
-            libc::BPF_JUMP(
-                (libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K) as u16,
-                libc::SYS_landlock_create_ruleset as u32,
-                0,
-                1,
-            ),
-            libc::BPF_STMT((libc::BPF_RET | libc::BPF_K) as u16, refused),
-            libc::BPF_STMT(
-                (libc::BPF_RET | libc::BPF_K) as u16,
-                libc::SECCOMP_RET_ALLOW,
-            ),
-        ]
-    };
-    let program = libc::sock_fprog {
-        len: filter.len() as u16,
-        filter: filter.as_mut_ptr(),
-    };
-    // SAFETY: both calls match the kernel's signatures, and `program` and the
-    // filter it points to outlive the last one, which copies them.
-    let installed = unsafe {
-        libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) == 0
-            && libc::prctl(
-                libc::PR_SET_SECCOMP,
-                libc::SECCOMP_MODE_FILTER,
-                &raw const program,
-            ) == 0
-    };
-    match installed {
-        true => Ok(()),
-        false => Err(std::io::Error::last_os_error()),
-    }
-}
-
 // spec(Host requirements): On Linux, a run with a share or persisted state needs Linux 5.19 or newer with Landlock on.
 // spec(Host requirements): Without it, the run fails before the harness starts, and the error says what it needs.
 #[cfg(target_os = "linux")]
@@ -2864,8 +2827,10 @@ fn a_run_with_a_share_or_persisted_state_needs_landlock() {
     ] {
         scratch.build(name, &format!("{RUNNABLE}{instruction}"));
         let mut command = scratch.command(&["run", name, "-p", "hi"], &[]);
-        // SAFETY: `hide_landlock` only makes system calls.
-        unsafe { command.pre_exec(hide_landlock) };
+        // A kernel without Landlock doesn't know its first call.
+        let hide = || refuse_call(libc::SYS_landlock_create_ruleset, libc::ENOSYS);
+        // SAFETY: `refuse_call` only makes system calls.
+        unsafe { command.pre_exec(hide) };
         let output = command.output().unwrap();
         match needs {
             true => refused(&output, "needs Linux 5.19 or newer with Landlock on"),

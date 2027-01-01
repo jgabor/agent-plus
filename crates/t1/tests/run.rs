@@ -36,8 +36,11 @@ mod drawn;
 #[expect(dead_code, reason = "a push needs only some of this module")]
 #[path = "../../ap/tests/common/git_server.rs"]
 mod git_server;
+#[path = "../../ap/tests/common/refused_call.rs"]
+mod refused_call;
 
 use git_server::{Access, GitServer};
+use refused_call::refuse_call;
 
 /// The status `ap run` exits with when it fails before the harness starts.
 const FAILED: i32 = 125;
@@ -876,16 +879,19 @@ fn every_process_in_the_vm_can_read_an_env_value() {
     );
 }
 
-// spec(NETWORK): When `+` IP rules leave no private `/16` for the pool, the run fails.
 #[test]
 fn what_the_network_process_says_shows_before_ap_run_s_own_message() {
-    let scratch = scratch("no-pool");
-    // A `+` IP rule that meets every private block leaves the resolver no pool.
-    scratch.build("closed", &fake("NETWORK +0.0.0.0/0\n"));
-    let output = scratch.ap(&["run", "closed", "-p", PROMPT]);
+    let scratch = scratch("unconfined");
+    scratch.build("closed", &fake(""));
+    let mut command = run_command(&scratch, "closed", PROMPT, &[]);
+    // The network process can't confine itself without `seccomp`.
+    let refuse = || refuse_call(libc::SYS_seccomp, libc::EPERM);
+    // SAFETY: `refuse_call` only makes system calls.
+    unsafe { command.pre_exec(refuse) };
+    let output = command.output().unwrap();
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.code(), Some(FAILED), "{stderr}");
-    let said = "ap: every private IPv4 block meets a `+` IP rule, so the resolver has no pool\n";
+    let said = "ap: the network process stopped: ";
     let own = "ap: can't start the network process: ";
     let at = |text| stderr.find(text).unwrap_or_else(|| panic!("{stderr}"));
     assert!(at(said) < at(own), "{stderr}");

@@ -65,9 +65,10 @@ pub const LOGIN_STATE: &str = "/home/agent/.claude/.claude.json";
 const LOGIN_STATE_LOCK: &str = "/home/agent/.claude/.claude.json.lock";
 
 /// The most bytes of a `SKILL.md` that Claude Code 2.1.323 loads, from a
-/// plugin or from its own skills directory. It skips a skill with a longer
-/// one, and says so only in its debug log.
-pub fn longest_skill_md(in_plugin: bool) -> usize {
+/// plugin or from its own skills directory, and of a plugin's command or
+/// subagent. It skips one with a longer file, and says so only in its debug
+/// log.
+pub fn longest_component(in_plugin: bool) -> usize {
     if in_plugin { 1 << 20 } else { 1_000_000 }
 }
 

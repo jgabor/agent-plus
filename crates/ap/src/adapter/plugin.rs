@@ -1251,6 +1251,16 @@ fn agents(
     })
 }
 
+/// How many bytes the file of `agent`, which has `size` in `plugin`, has once
+/// it is in Claude Code's form, or `size` for any other harness, which has no
+/// limit.
+pub fn agent_size(harness: Harness, plugin: &Plugin, agent: &Agent, size: usize) -> usize {
+    let front = (harness == Harness::Claude).then(|| claude_front(agent, plugin));
+    front.flatten().map_or(size, |(front, _)| {
+        front.len() + size.saturating_sub(agent.body)
+    })
+}
+
 /// The name of `agent`'s file, without the folders it is in.
 fn agent_file(agent: &Agent) -> &str {
     agent.file.rsplit('/').next().unwrap_or(&agent.file)

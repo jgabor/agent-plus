@@ -3942,8 +3942,8 @@ mod tests {
     }
 
     /// A tree holds directories with no record once a power loss took the end
-    /// of `records`. Each of these holds the next, and another with a file in
-    /// it, so a server that starts leaves one to remove the other.
+    /// of `records`. Each of these holds the next one, and another with a file
+    /// in it, which can be left at every level while the server goes deeper.
     #[test]
     fn removing_a_deep_directory_takes_a_fixed_amount_of_memory_for_each_level() {
         const LEVELS: usize = 256;

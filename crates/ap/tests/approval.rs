@@ -92,15 +92,11 @@ impl Scratch {
         drop(command);
         let reader = thread::spawn(move || {
             let mut screen = Vec::new();
-            let mut buffer = [0; 4096];
-            loop {
-                match master.read(&mut buffer) {
-                    Ok(0) => break,
-                    Ok(n) => screen.extend_from_slice(&buffer[..n]),
-                    // Linux reports the other end closing as an error.
-                    Err(_) => break,
-                }
-            }
+            // Linux reports the other end closing as an error, and a read that
+            // began before the last output can return it first. A second read
+            // returns the rest.
+            let _ = master.read_to_end(&mut screen);
+            let _ = master.read_to_end(&mut screen);
             String::from_utf8_lossy(&screen).replace("\r\n", "\n")
         });
         let status = child.wait().unwrap();

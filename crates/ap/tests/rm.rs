@@ -814,6 +814,43 @@ fn a_record_that_can_t_be_read_stops_no_rm_or_reset() {
     assert!(runs.log("lost").unwrap().is_some());
 }
 
+// spec(ap rm): An agent's record that `ap` can't read, as after a power loss, never stops `ap rm` of that agent.
+// spec(Build): While the store has an agent's record that `ap` can't read, `ap rm` and a rebuild that changes the agent free no layer, because that agent may need it.
+// spec(Build): They warn on standard error, and name each such agent.
+#[test]
+fn an_agent_s_record_that_can_t_be_read_can_go_and_others_keep_its_layers() {
+    let scratch = Scratch::new("damaged-agent");
+    for name in ["broken", "other"] {
+        let dir = scratch.project(name, SIMPLE, name);
+        scratch.build(&dir, SIMPLE_GRANTS);
+        sign_in(&scratch.store(), name);
+    }
+    // The `ADD` layer, which no other agent uses.
+    let own = ["broken", "other"].map(|name| scratch.digests(name)[2].clone());
+    let record = scratch.store().join("agents/broken");
+    fs::write(&record, [0; 40]).unwrap();
+
+    let output = scratch.ap(&["rm", "other"]);
+
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    let said = stderr(&output);
+    assert!(said.starts_with("ap: warning: agent broken: "), "{said}");
+    assert!(said.contains("no layer was freed"), "{said}");
+    assert_eq!(said.lines().count(), 1, "{said}");
+    assert!(own.iter().all(|layer| scratch.has_layer(layer)));
+    assert!(!scratch.store().join("agents/other").exists());
+
+    let output = scratch.ap(&["rm", "broken"]);
+
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert_eq!(stderr(&output), "");
+    assert!(!record.exists());
+    assert!(!scratch.store().join("state/broken").exists());
+    // Its own layer goes, and the one that `ap rm other` left.
+    assert!(!scratch.has_layer(&own[0]));
+    assert!(!scratch.has_layer(&own[1]));
+}
+
 /// Records a finished run of `agent` with one copy-on-write share, and
 /// returns its name and the share's pending directory. The share has no
 /// changes yet.

@@ -467,7 +467,12 @@ directory) and writes an image into the local store.
   agent already has history for the new path, or a run is active there,
   that history stays, and the old path keeps its own. If the new directory
   is under the old one, history and pending changes for paths already under
-  the new one stay. Another agent's history and pending changes stay.
+  the new one stay. Another agent's history and pending changes stay. When `ap`
+  can't read the record of the agent that has the name, `ap build` is an error,
+  and `ap build --replace` replaces the record. It then keeps the agent's
+  persisted state, and moves no history or pending changes, because it can't
+  tell which directory the agent was built from. It says so in a warning on
+  standard error.
 - **Layers.** The agent's lowest layers are those of its tier's OS image.
   `AGENT` produces one layer, and so does each `ADD`, `REPO`, `SKILL`,
   `PLUGIN`, and `MCP <source>`. `SYSTEM`, `PROMPT`, `MODEL`, `EFFORT`,
@@ -500,14 +505,17 @@ directory) and writes an image into the local store.
   build is storing layers, they also free every other layer that nothing needs,
   such as one that a failed or killed build stored. While a run of an image with
   no local Agentfile starts, they free no layer, and a later `ap rm`, or a later
-  rebuild that changes the agent, frees what they left. `ap build` also removes
-  what a killed `ap build` left unfinished in the download cache, and keeps what
-  another build is still fetching. The build goes on when it can't remove
-  something there, and prints nothing about it. Only you can read a store that
-  `ap` makes, because its directory has mode `0700`. `ap` makes each missing
-  directory above it with that mode too, and a directory that is already there
-  keeps its mode. `ap` makes the download cache's directory in the same way, so
-  only you can read a cache that `ap` makes.
+  rebuild that changes the agent, frees what they left. While the store has an
+  agent's record that `ap` can't read, `ap rm` and a rebuild that changes the
+  agent free no layer, because that agent may need it. They warn on standard
+  error, and name each such agent. `ap build` also removes what a killed `ap
+  build` left unfinished in the download cache, and keeps what another build is
+  still fetching. The build goes on when it can't remove something there, and
+  prints nothing about it. Only you can read a store that `ap` makes, because
+  its directory has mode `0700`. `ap` makes each missing directory above it with
+  that mode too, and a directory that is already there keeps its mode. `ap`
+  makes the download cache's directory in the same way, so only you can read a
+  cache that `ap` makes.
 - **Lockfile.** `ap build` writes `Agentfile.lock` next to the Agentfile. It
   records the resolved harness version and digest, the OS image digest, the
   commit for every source, and the digest of every file `ap`
@@ -1311,6 +1319,9 @@ An agent that you build under a removed agent's name never gets the state that
 `ap rm` kept, or left when it was killed, because `ap build` removes that state
 first. While a run of the removed agent is active and the store has its state,
 `ap build` names each active run on standard error and exits 1.
+
+An agent's record that `ap` can't read, as after a power loss, never stops
+`ap rm` of that agent.
 
 A run's record that `ap` can't read in full, as after a power loss, never stops
 `ap rm` or `ap reset`. If the record still says which agent the run started,

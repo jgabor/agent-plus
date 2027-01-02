@@ -1579,7 +1579,10 @@ impl Execs {
                 FromRun::Stdout(bytes) => writer.write_all(bytes),
                 _ => Ok(()),
             });
-            let _ = writer.shutdown(Shutdown::Both);
+            // One at a time, because macOS shuts down neither way at once if
+            // the other end has ended what it sends.
+            let _ = writer.shutdown(Shutdown::Write);
+            let _ = writer.shutdown(Shutdown::Read);
         });
         // While the window is full, or the guest's answer is awaited,
         // nothing reads `connection`, so another thread watches it for a
@@ -1587,7 +1590,7 @@ impl Execs {
         if let Ok(watched) = connection.try_clone() {
             let (execs, window) = (Arc::clone(&self), Arc::clone(&window));
             thread::spawn(move || {
-                wait_for(&watched, 0);
+                wait_for_failure(&watched);
                 window.close();
                 execs.clients().remove(&id);
             });
@@ -1678,10 +1681,8 @@ fn accept_within(listener: &TcpListener, wait: Duration) -> Option<TcpStream> {
     }
 }
 
-/// Waits until `socket` has one of `events`, or fails, as when its other
-/// end resets it, or is shut down both ways. With no `events`, its other end
-/// ending what it sends isn't enough, so a half-closed connection still
-/// passes what is left. It reads nothing.
+/// Waits until `socket` has one of `events`. Linux also returns once it fails,
+/// or is shut down both ways. It reads nothing.
 fn wait_for(socket: &impl AsRawFd, events: libc::c_short) {
     let mut watched = libc::pollfd {
         fd: socket.as_raw_fd(),
@@ -1702,17 +1703,39 @@ pub(crate) fn wait_for_hang_up(socket: &impl AsRawFd) {
 }
 
 /// Waits until the other end of `socket` hangs up, or this end shuts down.
-/// It reads nothing, so what waits in the socket stays for its reader. macOS
-/// has no `POLLRDHUP`, and its `poll` sleeps through a hang-up, so this asks
-/// kqueue. With no kqueue to ask, it returns, as if the other end had hung
-/// up.
+/// It reads nothing, so what waits in the socket stays for its reader.
 #[cfg(target_os = "macos")]
 pub(crate) fn wait_for_hang_up(socket: &impl AsRawFd) {
+    wait_for_end(socket, libc::EVFILT_READ);
+}
+
+/// Waits until `socket` fails, as when its other end resets it, or this end
+/// shuts it down both ways. Its other end ending what it sends isn't enough,
+/// so a half-closed connection still passes what is left. It reads nothing.
+#[cfg(target_os = "linux")]
+fn wait_for_failure(socket: &impl AsRawFd) {
+    wait_for(socket, 0);
+}
+
+/// Waits until `socket` fails, as when its other end resets it, or this end
+/// ends what it sends. Its other end ending what it sends isn't enough, so a
+/// half-closed connection still passes what is left. It reads nothing.
+#[cfg(target_os = "macos")]
+fn wait_for_failure(socket: &impl AsRawFd) {
+    wait_for_end(socket, libc::EVFILT_WRITE);
+}
+
+/// Waits until `socket` can pass nothing more the way of `filter`, which is
+/// `EVFILT_READ` or `EVFILT_WRITE`. macOS has no `POLLRDHUP`, and its `poll`
+/// sleeps through a hang-up and a reset, so this asks kqueue. With no kqueue
+/// to ask, it returns, as if that way had ended.
+#[cfg(target_os = "macos")]
+fn wait_for_end(socket: &impl AsRawFd, filter: i16) {
     let Ok(queue) = kqueue() else { return };
     // With `EV_CLEAR`, it tells of what comes, and not of what still waits.
-    let hang_up = libc::kevent {
+    let end = libc::kevent {
         ident: socket.as_raw_fd() as libc::uintptr_t,
-        filter: libc::EVFILT_READ,
+        filter,
         flags: libc::EV_ADD | libc::EV_CLEAR,
         fflags: 0,
         data: 0,
@@ -1723,12 +1746,12 @@ pub(crate) fn wait_for_hang_up(socket: &impl AsRawFd) {
     // Asked for once, because asking again tells of what still waits.
     let mut asked = 1;
     loop {
-        // SAFETY: the kernel reads `hang_up`, and writes `event`, which both
+        // SAFETY: the kernel reads `end`, and writes `event`, which both
         // outlive the call.
         let got = unsafe {
             libc::kevent(
                 queue.as_raw_fd(),
-                &hang_up,
+                &end,
                 asked,
                 &mut event,
                 1,
@@ -4474,7 +4497,6 @@ mod tests {
 
     /// The next message the run process reads for a command: its id, tag,
     /// and body.
-    #[cfg(target_os = "linux")]
     fn for_exec(run: &mut UnixStream) -> (u32, u8, Vec<u8>) {
         let (tag, body) = read_frame(run).unwrap().unwrap();
         assert_eq!(tag, FOR_EXEC);
@@ -4483,15 +4505,19 @@ mod tests {
         (u32::from_le_bytes(*id), *tag, body.to_vec())
     }
 
-    /// A callback bound on a free port, its port, and its socket's inode.
-    #[cfg(target_os = "linux")]
-    fn callback() -> (TcpListener, u16, u64) {
-        use std::os::unix::fs::MetadataExt;
+    /// A callback bound on a free port, and its port.
+    fn callback() -> (TcpListener, u16) {
         let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
         let port = listener.local_addr().unwrap().port();
+        (listener, port)
+    }
+
+    /// The inode of `listener`'s socket.
+    #[cfg(target_os = "linux")]
+    fn inode(listener: &TcpListener) -> u64 {
+        use std::os::unix::fs::MetadataExt;
         let socket = format!("/proc/self/fd/{}", listener.as_raw_fd());
-        let inode = std::fs::metadata(socket).unwrap().ino();
-        (listener, port, inode)
+        std::fs::metadata(socket).unwrap().ino()
     }
 
     /// Whether the TCP socket with this inode is still open. Another socket
@@ -4511,7 +4537,8 @@ mod tests {
     #[test]
     fn a_callback_forwards_one_connection_as_it_is_and_refuses_the_next() {
         let (execs, mut run) = execs();
-        let (listener, port, inode) = callback();
+        let (listener, port) = callback();
+        let inode = inode(&listener);
         execs.forward_one(listener, port, CALLBACK_WAIT);
         let mut browser = TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port)).unwrap();
 
@@ -4562,7 +4589,8 @@ mod tests {
     fn a_callback_that_gets_no_connection_in_time_is_closed() {
         assert_eq!(CALLBACK_WAIT, Duration::from_secs(5 * 60));
         let (execs, mut run) = execs();
-        let (listener, port, inode) = callback();
+        let (listener, port) = callback();
+        let inode = inode(&listener);
         execs.forward_one(listener, port, Duration::from_millis(100));
         // A guard against a hang, far past the slowest run.
         let guard = Instant::now() + Duration::from_secs(60);
@@ -4577,11 +4605,10 @@ mod tests {
         assert_eq!(sent, b"");
     }
 
-    #[cfg(target_os = "linux")]
     #[test]
     fn a_callback_whose_browser_fails_resets_the_guest_s_connection() {
         let (execs, mut run) = execs();
-        let (listener, port, _) = callback();
+        let (listener, port) = callback();
         execs.forward_one(listener, port, CALLBACK_WAIT);
         let browser = TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port)).unwrap();
         let (id, tag, _) = for_exec(&mut run);
@@ -4590,26 +4617,17 @@ mod tests {
         assert_eq!(for_exec(&mut run), (id, HUNG_UP, Vec::new()));
     }
 
-    /// How many bytes wait unread in this process's connection on the host's
-    /// loopback from port `peer` to port `port`.
-    #[cfg(target_os = "linux")]
-    fn unread(port: u16, peer: u16) -> u32 {
-        let (local, remote) = (
-            format!("0100007F:{port:04X}"),
-            format!("0100007F:{peer:04X}"),
-        );
-        let table = std::fs::read_to_string("/proc/self/net/tcp").unwrap();
-        let line = table
-            .lines()
-            .map(|line| line.split_whitespace().collect::<Vec<_>>())
-            .find(|columns| columns.get(1) == Some(&&*local) && columns.get(2) == Some(&&*remote))
-            .unwrap();
-        let (_, rx) = line[4].split_once(':').unwrap();
-        u32::from_str_radix(rx, 16).unwrap()
+    /// How many bytes wait unread in `connection`.
+    fn unread(connection: &TcpStream) -> libc::c_int {
+        let mut count = 0;
+        // SAFETY: `FIONREAD` writes one `c_int`, which outlives the call.
+        let asked =
+            unsafe { libc::ioctl(connection.as_raw_fd(), libc::FIONREAD as _, &raw mut count) };
+        assert_eq!(asked, 0);
+        count
     }
 
     /// Closes `connection` so that its other end reads a reset.
-    #[cfg(target_os = "linux")]
     fn reset(connection: TcpStream) {
         let linger = libc::linger {
             l_onoff: 1,
@@ -4629,16 +4647,16 @@ mod tests {
         drop(connection);
     }
 
-    #[cfg(target_os = "linux")]
     #[test]
     fn a_browser_that_fails_while_the_guest_takes_nothing_ends_the_relay() {
         let (execs, mut run) = execs();
         // A guard against a hang, far past the slowest run.
         run.set_read_timeout(Some(Duration::from_secs(60))).unwrap();
-        let (listener, port, _) = callback();
-        execs.forward_one(listener, port, CALLBACK_WAIT);
+        let (listener, port) = callback();
         let mut browser = TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port)).unwrap();
-        let peer = browser.local_addr().unwrap().port();
+        let (connection, _) = listener.accept().unwrap();
+        let relayed = connection.try_clone().unwrap();
+        thread::spawn(move || execs.forward(connection, port));
         let (id, tag, _) = for_exec(&mut run);
         assert_eq!(tag, EXEC);
         // The guest takes nothing, so the window fills, one byte a message.
@@ -4649,7 +4667,7 @@ mod tests {
         // The relay reads one more byte, and waits for room to send it.
         browser.write_all(b"y").unwrap();
         let guard = Instant::now() + Duration::from_secs(60);
-        while unread(port, peer) > 0 {
+        while unread(&relayed) > 0 {
             assert!(Instant::now() < guard, "the relay never read");
             thread::yield_now();
         }
@@ -4657,13 +4675,12 @@ mod tests {
         assert_eq!(for_exec(&mut run), (id, HUNG_UP, Vec::new()));
     }
 
-    #[cfg(target_os = "linux")]
     #[test]
     fn a_browser_that_fails_after_its_request_while_the_guest_answers_nothing_ends_the_relay() {
         let (execs, mut run) = execs();
         // A guard against a hang, far past the slowest run.
         run.set_read_timeout(Some(Duration::from_secs(60))).unwrap();
-        let (listener, port, _) = callback();
+        let (listener, port) = callback();
         execs.forward_one(listener, port, CALLBACK_WAIT);
         let mut browser = TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port)).unwrap();
         let (id, tag, _) = for_exec(&mut run);
@@ -4678,15 +4695,50 @@ mod tests {
         assert_eq!(for_exec(&mut run), (id, HUNG_UP, Vec::new()));
     }
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_wait_for_a_failure_outlasts_a_half_close_and_ends_as_this_end_shuts_down() {
+        let (listener, port) = callback();
+        let mut browser = TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port)).unwrap();
+        let (mut connection, _) = listener.accept().unwrap();
+        browser.write_all(b"x").unwrap();
+        browser.shutdown(Shutdown::Write).unwrap();
+        // The half-close has come before the wait starts.
+        wait_for_hang_up(&connection);
+        let watched = connection.try_clone().unwrap();
+        let (tell, told) = mpsc::channel();
+        let waiting = thread::spawn(move || {
+            tell.send(this_thread()).unwrap();
+            wait_for_failure(&watched);
+        });
+        let waiter = told.recv().unwrap();
+        // A guard against a hang, far past the slowest run.
+        let guard = Instant::now() + Duration::from_secs(60);
+        // It waits in `kevent`, as a wait for a child does.
+        while !waits_for_a_child(waiter) {
+            assert!(!waiting.is_finished(), "a half-close ended the wait");
+            assert!(Instant::now() < guard, "the wait never started");
+            thread::yield_now();
+        }
+        connection.shutdown(Shutdown::Write).unwrap();
+        while !waiting.is_finished() {
+            assert!(Instant::now() < guard, "the wait outlasted the shutdown");
+            thread::yield_now();
+        }
+        // The wait read nothing.
+        let mut left = Vec::new();
+        connection.read_to_end(&mut left).unwrap();
+        assert_eq!(left, b"x");
+    }
+
     // spec(PORT): When the harness exits, the run's end waits for what the server sent on each forwarded connection to reach your client, for 5 seconds at most.
-    #[cfg(target_os = "linux")]
     #[test]
     fn a_relay_hangs_up_on_the_guest_only_once_the_client_has_the_last_answer() {
         let (execs, mut run) = execs();
         // A guard against a hang, far past the slowest run.
         let guard = Some(Duration::from_secs(60));
         run.set_read_timeout(guard).unwrap();
-        let (listener, port, _) = callback();
+        let (listener, port) = callback();
         execs.forward_one(listener, port, CALLBACK_WAIT);
         let mut browser = TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port)).unwrap();
         browser.set_read_timeout(guard).unwrap();

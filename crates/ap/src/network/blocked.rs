@@ -396,7 +396,6 @@ mod tests {
     }
 
     // spec(Run): It lists each host once, and at most 100 hosts, and then says that it left others out.
-    #[cfg(target_os = "linux")]
     #[test]
     fn a_run_lists_each_host_once_and_at_most_100() {
         let (mine, theirs) = super::super::link().unwrap();
@@ -456,7 +455,6 @@ mod tests {
         assert_eq!(hosts.len(), 100, "{text}");
     }
 
-    #[cfg(target_os = "linux")]
     #[test]
     fn a_report_that_didn_t_fit_is_sent_the_next_time() {
         let (mine, theirs) = super::super::link().unwrap();
@@ -488,7 +486,6 @@ mod tests {
     }
 
     // spec(ap logs): On a host with URL rules, the rule can also be the request path, or, for traffic that isn't HTTP, the host's URL rules.
-    #[cfg(target_os = "linux")]
     #[test]
     fn a_request_denied_on_your_host_names_what_denied_it() {
         let (mine, theirs) = super::super::link().unwrap();
@@ -548,7 +545,6 @@ mod tests {
     }
 
     // spec(Run): It leaves out what a host's URL rules refuse because it isn't HTTP, UDP included.
-    #[cfg(target_os = "linux")]
     #[test]
     fn traffic_that_url_rules_refuse_as_not_http_is_no_blocked_host() {
         let (mine, theirs) = super::super::link().unwrap();
@@ -589,7 +585,6 @@ mod tests {
     }
 
     // spec(Run): Where no rule for a host alone would allow what it blocked, such as a request that a `-` URL rule denies, it says so.
-    #[cfg(target_os = "linux")]
     #[test]
     fn a_denied_request_gets_a_rule_only_where_the_rule_would_allow_it() {
         let (mine, theirs) = super::super::link().unwrap();
@@ -723,7 +718,6 @@ mod tests {
 
     // spec(Run): Where no rule for a host alone would allow what it blocked, such as a request that a `-` URL rule denies, it says so.
     // spec(Run): Where a host or URL rule, or a harness host, would allow a connection to cloud metadata or a local address that the default `-` denies, it gives the same reason as `ap logs`, cloud metadata or a local address.
-    #[cfg(target_os = "linux")]
     #[test]
     fn a_name_refused_at_your_host_s_own_address_names_a_local_address() {
         let (mine, theirs) = super::super::link().unwrap();

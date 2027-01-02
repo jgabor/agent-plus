@@ -566,7 +566,6 @@ pub(super) mod tests {
     }
 
     /// The lines of the decisions in `log`, which holds nothing else.
-    #[cfg(target_os = "linux")]
     pub(in super::super) fn lines(mut log: File) -> Vec<String> {
         std::io::Seek::rewind(&mut log).unwrap();
         let mut lines = Vec::new();
@@ -631,7 +630,6 @@ pub(super) mod tests {
     }
 
     // spec(ap logs): Where a host or URL rule, or a harness host, would allow a connection to a cloud metadata address that the default `-` denies, the rule is cloud metadata.
-    #[cfg(target_os = "linux")]
     #[test]
     fn a_name_refused_at_cloud_metadata_names_cloud_metadata() {
         use std::os::fd::AsRawFd;
@@ -680,7 +678,6 @@ pub(super) mod tests {
     }
 
     // spec(ap logs): Where a host or URL rule, or a harness host, would allow a connection to a local address that isn't cloud metadata, and the default `-` denies it, the rule is a local address.
-    #[cfg(target_os = "linux")]
     #[test]
     fn a_name_refused_at_a_local_address_names_a_local_address() {
         use std::os::fd::AsRawFd;

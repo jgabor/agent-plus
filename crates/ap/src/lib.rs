@@ -14,6 +14,7 @@ use std::net::{Ipv4Addr, TcpListener};
 #[cfg(target_os = "macos")]
 use std::os::fd::{FromRawFd, OwnedFd};
 use std::os::unix::process::CommandExt;
+use std::path::PathBuf;
 use std::process::Command;
 
 pub mod adapter;
@@ -182,6 +183,21 @@ fn bind_only(address: Ipv4Addr, port: u16, reuse: bool) -> io::Result<OwnedFd> {
 #[cfg(target_os = "macos")]
 pub fn not_on_macos() -> io::Error {
     io::Error::new(io::ErrorKind::Unsupported, "ap doesn't run on macOS yet")
+}
+
+/// The program that this process runs, to start again as another of the run's
+/// processes. On Linux, it is the same program even once an update has
+/// replaced its file.
+#[cfg(target_os = "linux")]
+pub fn own_program() -> io::Result<PathBuf> {
+    Ok("/proc/self/exe".into())
+}
+
+/// The program that this process runs, to start again as another of the run's
+/// processes.
+#[cfg(target_os = "macos")]
+pub fn own_program() -> io::Result<PathBuf> {
+    std::env::current_exe()
 }
 
 /// A running guest. The real implementation is the VMM, and lanes that need

@@ -18,9 +18,9 @@
 //! network, has one in [`confine_network`], or in
 //! [`confine_network_connecting`] once it may connect out.
 //!
-//! macOS has no seccomp. There, [`confine`] puts the process in macOS's
-//! sandbox, which refuses what it doesn't allow with an error, and the other
-//! processes have no profile yet.
+//! macOS has no seccomp. There, [`confine`] and [`confine_network`] put the
+//! process in macOS's sandbox, which refuses what it doesn't allow with an
+//! error, and the other processes have no profile yet.
 
 #[cfg(target_os = "macos")]
 use std::ffi::c_char;
@@ -432,6 +432,13 @@ fn open_rule() -> Rule {
 /// standard output too, a socket to `ap run`, where it reports what it
 /// blocked. It makes no socket, so nothing it does reaches past the link and
 /// `ap run`.
+#[cfg_attr(
+    not(any(target_os = "linux", test)),
+    expect(
+        dead_code,
+        reason = "macOS has no filter, and only tests use this there"
+    )
+)]
 fn network_rules(link: RawFd) -> Vec<Rule> {
     let mut rules = vec![Rule::AllowIf(RECVFROM, 0, vec![link as u32])];
     rules.extend(network_common_rules(link));
@@ -605,7 +612,7 @@ fn supported() -> io::Result<()> {
         true => Ok(()),
         false => Err(io::Error::new(
             io::ErrorKind::Unsupported,
-            "ap can't confine a process on this host yet, only on Linux x86_64",
+            "ap can't confine this process on this host yet, only on Linux x86_64",
         )),
     }
 }
@@ -624,10 +631,10 @@ pub fn confine(readable: &[RawFd]) -> io::Result<()> {
     install(&rules(pid, tid, readable))
 }
 
-/// What a process that runs a guest may do in macOS's sandbox: nothing that
-/// the sandbox has a name for. That leaves it its threads, its memory, the
-/// descriptors that it holds, and the VM that it already made, whose vCPU
-/// runs, and whose interrupts arrive, as before.
+/// What a process that runs a guest, or its network, may do in macOS's
+/// sandbox: nothing that the sandbox has a name for. That leaves it its
+/// threads, its memory, the descriptors that it holds, and the VM that it
+/// already made, whose vCPU runs, and whose interrupts arrive, as before.
 #[cfg(target_os = "macos")]
 const PROFILE: &std::ffi::CStr = c"(version 1)(deny default)";
 
@@ -638,6 +645,12 @@ const PROFILE: &std::ffi::CStr = c"(version 1)(deny default)";
 /// sandbox already can't enter another, so this fails there.
 #[cfg(target_os = "macos")]
 pub fn confine(_readable: &[RawFd]) -> io::Result<()> {
+    enter_sandbox()
+}
+
+/// Puts this process in a sandbox with [`PROFILE`].
+#[cfg(target_os = "macos")]
+fn enter_sandbox() -> io::Result<()> {
     let mut error = std::ptr::null_mut();
     // SAFETY: the profile is a C string, and the call sets `error` to null or
     // to a C string, which is freed once, after its last use.
@@ -696,8 +709,18 @@ impl Filter {
 /// Confines the network process, which has one thread, for the rest of its
 /// life. Call it once its stack is set up. Frames come from `link`, and go
 /// back on it.
+#[cfg(target_os = "linux")]
 pub fn confine_network(link: RawFd) -> io::Result<()> {
     install(&network_rules(link))
+}
+
+/// Confines the network process for the rest of its life. Call it once its
+/// stack is set up. As in [`confine`], the sandbox leaves the process every
+/// descriptor that it holds, and not `_link` alone, and this fails in a
+/// process that is in a sandbox already.
+#[cfg(target_os = "macos")]
+pub fn confine_network(_link: RawFd) -> io::Result<()> {
+    enter_sandbox()
 }
 
 /// Confines the network process as [`confine_network`] does, but lets it
@@ -779,7 +802,8 @@ const PANICKED: i32 = 101;
 /// Starts this program again to panic with `panic`, and checks that it
 /// exits as a Rust program does once its panic unwinds, and says `panic`.
 /// It asks Rust for a backtrace if `backtrace` is set, and for none
-/// otherwise. A function the test puts in `.init_array` asks
+/// otherwise. A function the test puts in `.init_array`, or in
+/// `__mod_init_func` on macOS, asks
 /// [`panics_with`] in that process, and if so, confines it, or starts the
 /// process that confines itself, and panics with [`panic_status`], before
 /// the test harness starts a thread the filter wasn't made for.
@@ -843,10 +867,22 @@ pub fn own_process(body: impl FnOnce() -> i32) -> ! {
 /// Whether this process's program runs under the name `program`, as `ap`
 /// names each process it starts. It reads `/proc`, because Rust may not
 /// have read the arguments yet in a function in `.init_array`.
+#[cfg(target_os = "linux")]
 #[doc(hidden)]
 pub fn started_as(program: &str) -> bool {
     let cmdline = std::fs::read("/proc/self/cmdline").unwrap();
     cmdline.starts_with(format!("{program}\0").as_bytes())
+}
+
+/// Whether this process's program runs under the name `program`, as `ap`
+/// names each process it starts. On macOS, Rust asks the system for the
+/// arguments, which has them from the start.
+#[cfg(target_os = "macos")]
+#[doc(hidden)]
+pub fn started_as(program: &str) -> bool {
+    std::env::args_os()
+        .next()
+        .is_some_and(|name| name == program)
 }
 
 #[cfg(test)]
@@ -932,12 +968,13 @@ mod tests {
     #[test]
     fn every_filter_says_that_the_host_is_not_supported() {
         for confined in [
-            // A Mac has this one, and it would confine every other test.
+            // A Mac has these two, and each would confine every other test.
             #[cfg(target_os = "linux")]
             confine(&[]),
+            #[cfg(target_os = "linux")]
+            confine_network(0),
             confine_share_server(0, Changes::Nothing, &[], None),
             share_times_filter(0).install(),
-            confine_network(0),
             confine_network_connecting(0),
         ] {
             let error = confined.unwrap_err();
@@ -1499,6 +1536,7 @@ mod tests {
     /// only thread, as the network process is in `ap`.
     #[used]
     #[cfg_attr(target_os = "linux", unsafe(link_section = ".init_array"))]
+    #[cfg_attr(target_os = "macos", unsafe(link_section = "__DATA,__mod_init_func"))]
     static PANICKING_PROCESS: extern "C" fn() = panicking_process;
 
     extern "C" fn panicking_process() {
@@ -1506,8 +1544,11 @@ mod tests {
             return;
         }
         own_process(|| {
-            let threads = std::fs::read_dir("/proc/self/task").unwrap().count();
-            assert_eq!(threads, 1, "the network process has threads it doesn't own");
+            #[cfg(target_os = "linux")]
+            {
+                let threads = std::fs::read_dir("/proc/self/task").unwrap().count();
+                assert_eq!(threads, 1, "the network process has threads it doesn't own");
+            }
             confine_network(0).unwrap();
             panic_status(PANIC)
         });
@@ -1516,9 +1557,7 @@ mod tests {
     /// A panic says which thread panicked, which takes the thread's id. The
     /// network process panics when it can't write to its standard error,
     /// which can be a terminal that closed. A backtrace reads this program's
-    /// file, so the process asks for none. Only Linux runs the process
-    /// before the test harness.
-    #[cfg(target_os = "linux")]
+    /// file, so the process asks for none.
     #[test]
     fn a_confined_network_process_reports_its_panic() {
         check_panic(PANIC, false);
@@ -1526,7 +1565,6 @@ mod tests {
 
     /// A test's program runs under the name it was started with, and
     /// under no other, such as a name that only starts that one.
-    #[cfg(target_os = "linux")]
     #[test]
     fn a_process_is_started_as_its_first_argument() {
         let first = std::env::args().next().unwrap();

@@ -129,6 +129,8 @@ use std::io::{self, BufRead, Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
 use std::num::NonZeroU16;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+#[cfg(target_os = "macos")]
+use std::os::unix::fs::MetadataExt;
 use std::os::unix::fs::{DirBuilderExt, symlink};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
@@ -302,8 +304,9 @@ pub fn bind(dir: &Path, store_root: &Path, run: &str) -> io::Result<UnixListener
     }
     let [socket, link] = socket_paths(dir, store_root, run);
     let opened = File::open(dir).map_err(at(dir))?;
-    let listener =
-        UnixListener::bind(short_path(&opened, &socket_name(run))).map_err(at(&socket))?;
+    let listener = short_path(&opened, &socket_name(run))
+        .and_then(UnixListener::bind)
+        .map_err(at(&socket))?;
     // One can be a link to the other, and then holds the socket already.
     if dir.canonicalize().map_err(at(dir))? != found.canonicalize().map_err(at(&found))? {
         symlink(&socket, &link).map_err(at(&link))?;
@@ -315,7 +318,7 @@ pub fn bind(dir: &Path, store_root: &Path, run: &str) -> io::Result<UnixListener
 pub fn connect(store_root: &Path, run: &str) -> io::Result<UnixStream> {
     // The path names the open directory, so it must stay open.
     let opened = File::open(found_dir(store_root))?;
-    UnixStream::connect(short_path(&opened, &socket_name(run)))
+    UnixStream::connect(short_path(&opened, &socket_name(run))?)
 }
 
 /// The name of the socket of the run with this name.
@@ -325,8 +328,18 @@ fn socket_name(run: &str) -> String {
 
 /// A path to `name` in the open directory `dir` that is short whatever the
 /// directory's own path is, because a socket's path must fit in 108 bytes.
-pub fn short_path(dir: &File, name: &str) -> PathBuf {
-    PathBuf::from(format!("/proc/self/fd/{}/{name}", dir.as_raw_fd()))
+#[cfg(target_os = "linux")]
+pub fn short_path(dir: &File, name: &str) -> io::Result<PathBuf> {
+    Ok(format!("/proc/self/fd/{}/{name}", dir.as_raw_fd()).into())
+}
+
+/// A path to `name` in the open directory `dir` that is short whatever the
+/// directory's own path is, because a socket's path must fit in 104 bytes.
+/// macOS finds a file there by the numbers of its volume and its inode.
+#[cfg(target_os = "macos")]
+pub fn short_path(dir: &File, name: &str) -> io::Result<PathBuf> {
+    let found = dir.metadata()?;
+    Ok(format!("/.vol/{}/{}/{name}", found.dev(), found.ino()).into())
 }
 
 /// One of the layers `ap run` sends: its digest, and the instruction that
@@ -1690,11 +1703,61 @@ pub(crate) fn wait_for_hang_up(socket: &impl AsRawFd) {
     wait_for(socket, libc::POLLRDHUP);
 }
 
-/// macOS has no `POLLRDHUP`, and no stand-in for it yet. `ap run` fails
-/// there before it serves `ap exec`, so nothing waits here, and this
-/// returns at once, as if the other end had hung up.
+/// Waits until the other end of `socket` hangs up, or this end shuts down.
+/// It reads nothing, so what waits in the socket stays for its reader. macOS
+/// has no `POLLRDHUP`, and its `poll` sleeps through a hang-up, so this asks
+/// kqueue. With no kqueue to ask, it returns, as if the other end had hung
+/// up.
 #[cfg(target_os = "macos")]
-pub(crate) fn wait_for_hang_up(_socket: &impl AsRawFd) {}
+pub(crate) fn wait_for_hang_up(socket: &impl AsRawFd) {
+    let Ok(queue) = kqueue() else { return };
+    // With `EV_CLEAR`, it tells of what comes, and not of what still waits.
+    let hang_up = libc::kevent {
+        ident: socket.as_raw_fd() as libc::uintptr_t,
+        filter: libc::EVFILT_READ,
+        flags: libc::EV_ADD | libc::EV_CLEAR,
+        fflags: 0,
+        data: 0,
+        udata: std::ptr::null_mut(),
+    };
+    // SAFETY: all zeroes is a valid `kevent`.
+    let mut event: libc::kevent = unsafe { std::mem::zeroed() };
+    // Asked for once, because asking again tells of what still waits.
+    let mut asked = 1;
+    loop {
+        // SAFETY: the kernel reads `hang_up`, and writes `event`, which both
+        // outlive the call.
+        let got = unsafe {
+            libc::kevent(
+                queue.as_raw_fd(),
+                &hang_up,
+                asked,
+                &mut event,
+                1,
+                std::ptr::null(),
+            )
+        };
+        asked = 0;
+        match got {
+            1 if event.flags & (libc::EV_EOF | libc::EV_ERROR) == 0 => {}
+            -1 if io::Error::last_os_error().kind() == io::ErrorKind::Interrupted => {}
+            _ => return,
+        }
+    }
+}
+
+/// A new queue of the kernel's events.
+#[cfg(target_os = "macos")]
+fn kqueue() -> io::Result<OwnedFd> {
+    // SAFETY: `kqueue` takes nothing, and returns a new descriptor or -1.
+    let queue = unsafe { libc::kqueue() };
+    if queue < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: the kernel just returned this descriptor, and nothing else
+    // owns it.
+    Ok(unsafe { OwnedFd::from_raw_fd(queue) })
+}
 
 /// Asks for this process to be killed when the thread that started it
 /// ends.
@@ -1707,10 +1770,21 @@ fn die_with_parent() -> io::Result<()> {
     Ok(())
 }
 
-/// macOS has no `PR_SET_PDEATHSIG`, and no stand-in for it yet.
+/// Has this process exit when its parent does, however that ends. macOS has
+/// no `PR_SET_PDEATHSIG`, so a thread waits for it, which macOS's sandbox
+/// lets go on.
 #[cfg(target_os = "macos")]
 fn die_with_parent() -> io::Result<()> {
-    Err(crate::not_on_macos())
+    // SAFETY: `getppid` takes nothing, and returns a plain integer.
+    let parent = unsafe { libc::getppid() } as u32;
+    let wait = thread::Builder::new().spawn(move || {
+        // A wait that fails ends this process too, because nothing else
+        // would once its parent has gone.
+        let _ = wait_for_exit(parent, None);
+        // SAFETY: `_exit` ends the process at once, and takes an integer.
+        unsafe { libc::_exit(FAILED_STATUS.into()) }
+    });
+    wait.map(drop)
 }
 
 /// Leaves to `ap run` the signals that the terminal's keys and its hangup
@@ -2202,10 +2276,15 @@ fn resume_paused() {
     // Held while it signals, so none of them is reaped meanwhile.
     let paused = PAUSED_WITH.lock().unwrap_or_else(PoisonError::into_inner);
     for pid in paused.iter() {
-        // SAFETY: `kill` takes and returns plain integers. `SIGCONT` does
-        // nothing to a process that runs.
-        unsafe { libc::kill(*pid as libc::pid_t, libc::SIGCONT) };
+        resume(*pid);
     }
+}
+
+/// Resumes the process `pid`, in case it is suspended.
+fn resume(pid: u32) {
+    // SAFETY: `kill` takes and returns plain integers. `SIGCONT` does nothing
+    // to a process that runs.
+    unsafe { libc::kill(pid as libc::pid_t, libc::SIGCONT) };
 }
 
 /// Reads `stream` until its other end hangs up, and calls `resume` first
@@ -2241,6 +2320,14 @@ static PAUSED_WITH: Mutex<Vec<u32>> = Mutex::new(Vec::new());
 pub fn pauses_with(pid: u32) {
     let mut paused = PAUSED_WITH.lock().unwrap_or_else(PoisonError::into_inner);
     paused.push(pid);
+}
+
+/// Tells the run's [`cleanup`] process, which reads `lifeline`, which are the
+/// run's other processes. If this fails, it has gone, and resumes none.
+pub fn tell_cleanup(mut lifeline: &io::PipeWriter) {
+    let paused = PAUSED_WITH.lock().unwrap_or_else(PoisonError::into_inner);
+    let pids: Vec<u8> = paused.iter().flat_map(|pid| pid.to_ne_bytes()).collect();
+    let _ = lifeline.write_all(&pids);
 }
 
 /// Waits for `child`, one of the run's other processes, to exit, and reaps
@@ -2352,17 +2439,10 @@ pub fn wait_for_exit(pid: u32, deadline: Option<Instant>) -> io::Result<bool> {
 /// stays its own. It returns whether the child exited by `deadline`, and
 /// waits as long as the child takes without one. Darwin's `waitid` returns
 /// for a stop too, and takes no timeout, so this asks kqueue, which tells of
-/// an exit alone.
+/// an exit alone. It can wait for this process's parent too.
 #[cfg(target_os = "macos")]
 pub fn wait_for_exit(pid: u32, deadline: Option<Instant>) -> io::Result<bool> {
-    // SAFETY: `kqueue` takes nothing, and returns a new descriptor or -1.
-    let queue = unsafe { libc::kqueue() };
-    if queue < 0 {
-        return Err(io::Error::last_os_error());
-    }
-    // SAFETY: the kernel just returned this descriptor, and nothing else
-    // owns it.
-    let queue = unsafe { OwnedFd::from_raw_fd(queue) };
+    let queue = kqueue()?;
     let exit = libc::kevent {
         ident: pid as libc::uintptr_t,
         filter: libc::EVFILT_PROC,
@@ -2388,7 +2468,7 @@ pub fn wait_for_exit(pid: u32, deadline: Option<Instant>) -> io::Result<bool> {
         let error = io::Error::last_os_error();
         match got {
             0 => return Ok(false),
-            // A child that has exited already is gone from kqueue's view,
+            // One that has exited already is gone from kqueue's view,
             // which says so with `ESRCH`.
             1 if event.flags & libc::EV_ERROR == 0 || { event.data } == libc::ESRCH as isize => {
                 return Ok(true);
@@ -2554,10 +2634,16 @@ fn pass_to_exec(input: &Input, id: u32, tag: u8, body: &[u8]) -> Result<(), Erro
 /// write to the pipe, it removes all of them, so a run whose `ap run` was
 /// killed leaves none. It has left the job of `ap run`, so it never lets
 /// through the stops that [`spawn_past_stops`] held back.
+///
+/// On macOS, the run process ends itself once its `ap run` has gone, which it
+/// can't do while job control suspends it. So there, this process resumes the
+/// run's other processes then, and exits only after that.
 pub fn cleanup(args: &[OsString]) -> u8 {
     let [socket, link, directories @ ..] = args else {
         return 2;
     };
+    #[cfg(target_os = "macos")]
+    let resuming = resume_after_ap_run();
     // What arrives doesn't matter, only that nothing more can.
     let _ = io::copy(&mut io::stdin(), &mut io::sink());
     let gone = |removed: io::Result<()>| match removed {
@@ -2570,10 +2656,35 @@ pub fn cleanup(args: &[OsString]) -> u8 {
     for directory in directories {
         all &= gone(::store::remove_tree(directory));
     }
+    #[cfg(target_os = "macos")]
+    if let Ok(resuming) = resuming {
+        let _ = resuming.join();
+    }
     match all {
         true => 0,
         false => 1,
     }
+}
+
+/// Takes the ids that [`tell_cleanup`] sends on standard input, in one write,
+/// and starts a thread that resumes each once this process's parent, `ap run`,
+/// has gone.
+#[cfg(target_os = "macos")]
+fn resume_after_ap_run() -> io::Result<thread::JoinHandle<()>> {
+    // Room for far more processes than a run has.
+    let mut ids = [0; 1024];
+    let read = io::stdin().read(&mut ids)?;
+    // SAFETY: `getppid` takes nothing, and returns a plain integer.
+    let parent = unsafe { libc::getppid() } as u32;
+    thread::Builder::new().spawn(move || {
+        // An orphan's parent is launchd, which never exits.
+        if parent != 1 {
+            let _ = wait_for_exit(parent, None);
+        }
+        for id in ids[..read].as_chunks().0 {
+            resume(u32::from_ne_bytes(*id));
+        }
+    })
 }
 
 pub(crate) fn push_frame(message: &mut Vec<u8>, tag: u8, body: &[u8]) {
@@ -2685,7 +2796,6 @@ mod tests {
     }
 
     /// The size of the terminal of an interactive run in a test.
-    #[cfg(target_os = "linux")]
     const SIZE: Size = Size {
         rows: 24,
         columns: 80,
@@ -2693,7 +2803,6 @@ mod tests {
 
     /// The screen that a terminal of `size` shows once it has drawn `shown`,
     /// as the escape sequences that draw it again.
-    #[cfg(target_os = "linux")]
     fn drawn_at(size: Size, shown: &[u8]) -> String {
         let (rows, columns) = dimensions(size);
         let mut terminal = vt100::Parser::new(rows, columns, 0);
@@ -2704,7 +2813,6 @@ mod tests {
     /// Reads an attach's messages until one that holds `last` of the run's
     /// output, and returns what came before it, each a piece of standard
     /// output.
-    #[cfg(target_os = "linux")]
     fn read_until(attach: &mut UnixStream, last: &[u8]) -> Vec<Vec<u8>> {
         let mut pieces = Vec::new();
         loop {
@@ -2716,7 +2824,6 @@ mod tests {
         }
     }
 
-    #[cfg(target_os = "linux")]
     #[test]
     fn an_attach_draws_the_screen_then_gets_the_output_and_its_keys_reach_the_harness() {
         let (keys, mut harness) = UnixStream::pair().unwrap();
@@ -2747,7 +2854,6 @@ mod tests {
         );
     }
 
-    #[cfg(target_os = "linux")]
     #[test]
     fn an_attach_to_the_alternate_screen_draws_the_normal_screen_behind_it() {
         let (keys, _harness) = UnixStream::pair().unwrap();
@@ -2772,7 +2878,6 @@ mod tests {
 
     /// What an `ap attach` gets first of an interactive run in a terminal of
     /// [`SIZE`] whose harness has written `before`.
-    #[cfg(target_os = "linux")]
     fn drawn_after(before: &str) -> String {
         let (keys, _harness) = UnixStream::pair().unwrap();
         let (execs, _run) = execs_with(Some(keys));
@@ -2793,7 +2898,6 @@ mod tests {
     /// written `after` too. `avt` says what each terminal is like: both of
     /// its screens, its cursor and saved cursors, its modes, and what it has
     /// read of a sequence that hasn't ended.
-    #[cfg(target_os = "linux")]
     #[track_caller]
     fn an_attach_between(before: &str, after: &str) {
         an_attach_like(before, before, after);
@@ -2801,7 +2905,6 @@ mod tests {
 
     /// As [`an_attach_between`], where `avt` isn't like xterm after `before`,
     /// and is after `xterm`.
-    #[cfg(target_os = "linux")]
     #[track_caller]
     fn an_attach_like(xterm: &str, before: &str, after: &str) {
         let terminal = |shown: &str| {
@@ -2820,7 +2923,6 @@ mod tests {
     /// U+FE0F can widen the character before it. In the last column, there is
     /// no room for that, so the emoji goes on the next line.
     // spec(ap attach): When `ap attach` attaches to an interactive run, its terminal shows the harness's whole screen at once, as `ap run`'s terminal shows it.
-    #[cfg(target_os = "linux")]
     #[test]
     fn an_attach_shows_an_emoji_that_did_not_fit_in_the_last_column() {
         const EMOJI: &str = "\u{2764}\u{fe0f}";
@@ -2865,7 +2967,6 @@ mod tests {
     }
 
     // spec(ap attach): Its terminal also takes the scroll region, origin mode, G0 and G1 character sets, and saved cursor that the harness has set, so that later output draws there as it does in `ap run`'s terminal.
-    #[cfg(target_os = "linux")]
     #[test]
     fn an_attach_gets_the_scroll_region_and_origin_mode() {
         an_attach_between(
@@ -2895,7 +2996,6 @@ mod tests {
     /// The cursor waits past the last column of a line that was erased since
     /// it was saved, which shows no underline there, and isn't inverse.
     // spec(ap attach): When `ap attach` attaches to an interactive run, its terminal shows the harness's whole screen at once, as `ap run`'s terminal shows it.
-    #[cfg(target_os = "linux")]
     #[test]
     fn an_attach_shows_no_underline_in_the_last_column_of_an_erased_line() {
         let full = "x".repeat(80);
@@ -2915,7 +3015,6 @@ mod tests {
 
     /// The cursor waits past the last column, on a character or where one was
     /// erased.
-    #[cfg(target_os = "linux")]
     #[test]
     fn an_attach_shows_later_text_in_the_default_colors_after_a_soft_reset() {
         let full = "x".repeat(80);
@@ -2932,14 +3031,12 @@ mod tests {
     }
 
     /// The model keeps 32 parameters of a sequence, and uses them.
-    #[cfg(target_os = "linux")]
     #[test]
     fn an_attach_gets_a_color_that_has_more_parameters_than_fit() {
         let drawn = drawn_after(&format!("\x1b[{}31mred", "31;".repeat(40)));
         assert!(drawn.contains("\x1b[31mred"), "{drawn:?}");
     }
 
-    #[cfg(target_os = "linux")]
     #[test]
     fn a_new_size_ends_the_scroll_region_that_an_attach_gets() {
         let (keys, _harness) = UnixStream::pair().unwrap();
@@ -2955,7 +3052,6 @@ mod tests {
     }
 
     /// The next character wraps where a cursor was saved past the last column.
-    #[cfg(target_os = "linux")]
     #[test]
     fn a_new_height_keeps_the_wrap_of_the_saved_cursor_that_an_attach_gets() {
         let (keys, _harness) = UnixStream::pair().unwrap();
@@ -2971,7 +3067,6 @@ mod tests {
 
     /// More rows bring back those that had scrolled off, so what was drawn
     /// moves down, and a cursor that was saved there moves with it.
-    #[cfg(target_os = "linux")]
     #[test]
     fn a_new_size_moves_the_saved_cursor_that_an_attach_gets() {
         let last = |sizes: &[u16], before: &str, after: &str| {
@@ -3003,7 +3098,6 @@ mod tests {
     }
 
     // spec(ap attach): When `ap attach` attaches to an interactive run, its terminal shows the harness's whole screen at once, as `ap run`'s terminal shows it.
-    #[cfg(target_os = "linux")]
     #[test]
     fn an_attach_shows_the_lines_that_esc_d_and_esc_e_moved_to() {
         an_attach_between("one\x1bDtwo\x1bEthree", "\x1bDfour\x1bEfive");
@@ -3021,7 +3115,6 @@ mod tests {
     }
 
     // spec(ap attach): Its terminal also takes the tab stops, autowrap, insert mode, mouse encoding, alternate scroll, and color scheme reports that the harness has set.
-    #[cfg(target_os = "linux")]
     #[test]
     fn an_attach_gets_the_tab_stops() {
         for (before, after) in [
@@ -3068,7 +3161,6 @@ mod tests {
     }
 
     // spec(ap attach): Its terminal also takes the tab stops, autowrap, insert mode, mouse encoding, alternate scroll, and color scheme reports that the harness has set.
-    #[cfg(target_os = "linux")]
     #[test]
     fn an_attach_gets_autowrap_that_is_off_and_what_it_cut_off() {
         let long = format!("{}end", "x".repeat(90));
@@ -3118,7 +3210,6 @@ mod tests {
     /// character wraps, as in xterm. `avt` keeps the wrap for some of these, so
     /// it gets the cursor put where xterm has it.
     // spec(ap attach): When `ap attach` attaches to an interactive run, its terminal shows the harness's whole screen at once, as `ap run`'s terminal shows it.
-    #[cfg(target_os = "linux")]
     #[test]
     fn an_attach_moves_and_erases_from_the_last_column_after_a_full_line() {
         let full = "x".repeat(80);
@@ -3176,7 +3267,6 @@ mod tests {
 
     /// In xterm, `CSI b` repeats a character only right after it was drawn.
     // spec(ap attach): When `ap attach` attaches to an interactive run, its terminal shows the harness's whole screen at once, as `ap run`'s terminal shows it.
-    #[cfg(target_os = "linux")]
     #[test]
     fn an_attach_shows_no_repeats_of_a_character_from_before_another_sequence() {
         an_attach_like("abbbb", "ab\x1b[3b", "yz");
@@ -3211,7 +3301,6 @@ mod tests {
     }
 
     // spec(ap attach): When `ap attach` attaches to an interactive run, its terminal shows the harness's whole screen at once, as `ap run`'s terminal shows it.
-    #[cfg(target_os = "linux")]
     #[test]
     fn an_attach_moves_to_the_rows_and_columns_that_xterm_does() {
         let region = "\x1b[5;10r\x1b[3;7H";
@@ -3247,7 +3336,6 @@ mod tests {
     }
 
     // spec(ap attach): When `ap attach` attaches to an interactive run, its terminal shows the harness's whole screen at once, as `ap run`'s terminal shows it.
-    #[cfg(target_os = "linux")]
     #[test]
     fn an_attach_shows_that_esc_m_scrolls_nothing_outside_the_scroll_region() {
         let lines = "first\x1b[3Htop\x1b[5Hlast\x1b[24Hbelow\x1b[3;5r";
@@ -3262,7 +3350,6 @@ mod tests {
     }
 
     // spec(ap attach): When `ap attach` attaches to an interactive run, its terminal shows the harness's whole screen at once, as `ap run`'s terminal shows it.
-    #[cfg(target_os = "linux")]
     #[test]
     fn an_attach_shows_inserted_blanks_in_the_background_color() {
         for (xterm, before) in [
@@ -3290,7 +3377,6 @@ mod tests {
     }
 
     // spec(ap attach): When `ap attach` attaches to an interactive run, its terminal shows the harness's whole screen at once, as `ap run`'s terminal shows it.
-    #[cfg(target_os = "linux")]
     #[test]
     fn an_attach_shows_what_scrolls_in_in_the_background_color() {
         let full = "x".repeat(80);
@@ -3384,7 +3470,6 @@ mod tests {
     }
 
     // spec(ap attach): When `ap attach` attaches to an interactive run, its terminal shows the harness's whole screen at once, as `ap run`'s terminal shows it.
-    #[cfg(target_os = "linux")]
     #[test]
     fn an_attach_moves_up_and_down_to_the_edges_that_xterm_does() {
         for mode in ["\x1b[5;10r", "\x1b[5;10r\x1b[?6h", ""] {
@@ -3400,7 +3485,6 @@ mod tests {
     }
 
     // spec(ap attach): Its terminal also takes the scroll region, origin mode, G0 and G1 character sets, and saved cursor that the harness has set, so that later output draws there as it does in `ap run`'s terminal.
-    #[cfg(target_os = "linux")]
     #[test]
     fn an_attach_gets_a_cursor_restored_above_the_scroll_region() {
         let full = "x".repeat(80);
@@ -3454,7 +3538,6 @@ mod tests {
     /// `State::saved_cursor` says why the attach doesn't restore such a cursor
     /// from the other screen.
     // spec(ap attach): But if the cursor is above the scroll region in origin mode by then, and only the other screen has saved one there, its terminal saves the cursor itself on the screen in use.
-    #[cfg(target_os = "linux")]
     #[test]
     fn an_attach_saves_a_cursor_that_only_the_other_screen_saved_above_the_region() {
         for (save, restore) in [("\x1b7", "\x1b8"), ("\x1b[s", "\x1b[u")] {
@@ -3478,7 +3561,6 @@ mod tests {
     }
 
     // spec(ap attach): Its terminal also takes the tab stops, autowrap, insert mode, mouse encoding, alternate scroll, and color scheme reports that the harness has set.
-    #[cfg(target_os = "linux")]
     #[test]
     fn an_attach_gets_insert_mode_and_what_it_moved() {
         for (before, after) in [
@@ -3507,7 +3589,6 @@ mod tests {
     }
 
     // spec(ap attach): Its terminal also takes the scroll region, origin mode, G0 and G1 character sets, and saved cursor that the harness has set, so that later output draws there as it does in `ap run`'s terminal.
-    #[cfg(target_os = "linux")]
     #[test]
     fn an_attach_gets_the_character_sets_and_what_they_drew() {
         an_attach_between("\x1b(0lqk\x1b(B lqk \x1b(0x", "tqu\x1b(Btqu");
@@ -3529,7 +3610,6 @@ mod tests {
     }
 
     // spec(ap attach): Its terminal also takes the scroll region, origin mode, G0 and G1 character sets, and saved cursor that the harness has set, so that later output draws there as it does in `ap run`'s terminal.
-    #[cfg(target_os = "linux")]
     #[test]
     fn an_attach_gets_the_saved_cursor() {
         for (save, restore) in [
@@ -3566,7 +3646,6 @@ mod tests {
         an_attach_between(&format!("\x1b[2H{short}\x1b[H{full}\x1b[S"), "\x1b8home");
     }
 
-    #[cfg(target_os = "linux")]
     #[test]
     fn an_attach_shows_each_screen_whatever_mode_switched_to_it() {
         for mode in [47, 1047, 1049] {
@@ -3599,7 +3678,6 @@ mod tests {
     }
 
     // spec(ap attach): A sequence that the harness has begun and not ended, such as a title or an image, goes on there, but one that is longer than 8 KiB by then shows nothing there.
-    #[cfg(target_os = "linux")]
     #[test]
     fn an_attach_goes_on_with_a_string_that_has_not_ended() {
         for (begun, rest) in [
@@ -3632,7 +3710,6 @@ mod tests {
 
     // spec(ap attach): A sequence that holds an image for kitty goes on there even if it is longer, because no terminal gets any of it before it is whole.
     // spec(ap attach): So does a DCS, such as a Sixel image, for the same reason.
-    #[cfg(target_os = "linux")]
     #[test]
     fn an_attach_in_the_middle_of_a_sequence_that_is_held_gets_all_of_it() {
         for (start, length, rest) in [
@@ -3668,7 +3745,6 @@ mod tests {
     /// What a terminal reports, as what it is sent sets it: `vte` reads each
     /// sequence, the kitty keyboard protocol says what its own do, and xterm
     /// has one mouse encoding at a time.
-    #[cfg(target_os = "linux")]
     #[derive(Default, Debug, PartialEq)]
     struct Reports {
         alternate: usize,
@@ -3683,11 +3759,9 @@ mod tests {
     }
 
     /// Synchronized output has no time limit here, because none is sent.
-    #[cfg(target_os = "linux")]
     #[derive(Default)]
     struct Never;
 
-    #[cfg(target_os = "linux")]
     impl vte::ansi::Timeout for Never {
         fn set_timeout(&mut self, _: Duration) {}
 
@@ -3698,7 +3772,6 @@ mod tests {
         }
     }
 
-    #[cfg(target_os = "linux")]
     impl Reports {
         fn after(shown: &str) -> Reports {
             let mut reports = Reports::default();
@@ -3731,7 +3804,6 @@ mod tests {
         }
     }
 
-    #[cfg(target_os = "linux")]
     impl vte::ansi::Handler for Reports {
         fn set_private_mode(&mut self, mode: vte::ansi::PrivateMode) {
             self.set(mode, true);
@@ -3782,7 +3854,6 @@ mod tests {
     }
 
     // spec(ap attach): Its terminal also takes the kitty keyboard protocol, modifyOtherKeys, and focus reports that the harness has turned on, so that your keys reach the harness in the form it expects.
-    #[cfg(target_os = "linux")]
     #[test]
     fn an_attach_gets_the_keyboard_protocol_modify_other_keys_and_focus_reports() {
         for before in [
@@ -3827,7 +3898,6 @@ mod tests {
     }
 
     // spec(ap attach): Its terminal also takes the tab stops, autowrap, insert mode, mouse encoding, alternate scroll, and color scheme reports that the harness has set.
-    #[cfg(target_os = "linux")]
     #[test]
     fn an_attach_gets_the_mouse_encoding_alternate_scroll_and_color_scheme_reports() {
         for before in [
@@ -3856,7 +3926,6 @@ mod tests {
         }
     }
 
-    #[cfg(target_os = "linux")]
     #[test]
     fn a_resize_reaches_the_harness_s_screen_and_the_run() {
         let (keys, mut harness) = UnixStream::pair().unwrap();
@@ -3891,7 +3960,6 @@ mod tests {
         assert_eq!(drawn_at(size, &pieces.concat()), drawn_at(size, &shown));
     }
 
-    #[cfg(target_os = "linux")]
     #[test]
     fn an_attach_gets_the_output_it_has_not_taken_once_the_run_ends() {
         let (execs, _run) = execs();
@@ -3929,7 +3997,6 @@ mod tests {
     }
 
     // spec(ap attach): If `ap attach` falls too far behind the run's output, it says so on standard error and exits with status 125, and the run goes on.
-    #[cfg(target_os = "linux")]
     #[test]
     fn an_attach_that_falls_behind_is_cut_off_and_the_run_goes_on() {
         let (execs, _run) = execs();
@@ -4383,14 +4450,12 @@ mod tests {
 
     /// `Execs` with no `ap exec`, for a headless run, and the run process's
     /// end of its stream.
-    #[cfg(target_os = "linux")]
     fn execs() -> (Arc<Execs>, UnixStream) {
         execs_with(None)
     }
 
     /// `Execs` as [`execs`] makes them, for an interactive run in a
     /// terminal of [`SIZE`] if it has `keys`.
-    #[cfg(target_os = "linux")]
     fn execs_with(keys: Option<UnixStream>) -> (Arc<Execs>, UnixStream) {
         let (to_run, run) = UnixStream::pair().unwrap();
         let (writing, written) = mpsc::channel();

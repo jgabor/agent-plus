@@ -27,12 +27,22 @@ ap build --approve=grants fake </dev/null >/dev/null
 prompt="Say what you can see."
 
 # Runs the agent headless into `$1`, and fails unless `ap run` exits with
-# the fake harness's status. The timeout stops a run that hangs, and with it
-# the VM that its `ap run` holds.
+# the fake harness's status. The watchdog kills an `ap run` that hangs, and
+# its VM stops with it.
 run() {
   status=0
-  timeout -k 10 120 ap run fake -p "$prompt" </dev/null >"$1" 2>"$1.err" ||
-    status=$?
+  ap run fake -p "$prompt" </dev/null >"$1" 2>"$1.err" &
+  run=$!
+  (
+    sleep 120 &
+    # Now, so that it names this `sleep`.
+    # shellcheck disable=SC2064
+    trap "kill $!" TERM
+    wait $! && kill -KILL "$run"
+  ) &
+  watchdog=$!
+  wait "$run" || status=$?
+  kill "$watchdog" 2>/dev/null || true
   if [ "$status" -ne 3 ]; then
     echo "ap run fake -p \"$prompt\" exited $status, not the harness's 3:" >&2
     cat "$1" "$1.err" >&2

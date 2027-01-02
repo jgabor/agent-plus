@@ -17,7 +17,7 @@
 
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, ToSocketAddrs};
-use std::os::fd::{AsRawFd, OwnedFd};
+use std::os::fd::{AsFd, AsRawFd, OwnedFd};
 use std::os::unix::net::UnixDatagram;
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
@@ -86,7 +86,7 @@ pub fn answer_lookups(socket: OwnedFd, answers: bool, mut keeper: Option<Keeper>
     let started = thread::Builder::new().spawn(move || {
         let mut buffer = [0; LONGEST_SENT + 1];
         loop {
-            let len = match socket.recv(&mut buffer) {
+            let len = match super::secrets::receive(socket.as_fd(), &mut buffer) {
                 Ok(0) => break,
                 Ok(len) => len,
                 // The network process ended with an answer unread. The
@@ -368,7 +368,6 @@ mod tests {
 
     /// Asks `localhost` on a link to [`answer_lookups`], reports a host,
     /// and returns whether an answer came, and the reports.
-    #[cfg(target_os = "linux")]
     fn ask_and_report(answers: bool) -> (bool, Reports) {
         let (mine, theirs) = super::super::link().unwrap();
         let lookups = answer_lookups(theirs, answers, None);
@@ -382,7 +381,6 @@ mod tests {
         (answered, lookups.reports(Duration::from_secs(5)))
     }
 
-    #[cfg(target_os = "linux")]
     #[test]
     fn a_network_that_reaches_nothing_gets_no_lookups() {
         let (answered, reports) = ask_and_report(true);
@@ -395,7 +393,6 @@ mod tests {
         assert_eq!(reports.blocked.len(), 1, "{reports:?}");
     }
 
-    #[cfg(target_os = "linux")]
     #[test]
     fn a_decision_the_network_process_reports_reaches_the_run_s_log() {
         let args: Vec<std::ffi::OsString> =

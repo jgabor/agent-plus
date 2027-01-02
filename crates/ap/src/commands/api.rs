@@ -100,7 +100,7 @@ fn serve() -> Result<libc::c_int, String> {
     {
         return Err(at(&socket)(error));
     }
-    let short = runs::short_path(&opened, SOCKET);
+    let short = runs::short_path(&opened, SOCKET).map_err(at(&socket))?;
     let listener = Arc::new(bind(&short).map_err(at(&socket))?);
     if let Err(error) = output::write(format!("{}\n", socket.display())) {
         let _ = fs::remove_file(&socket);

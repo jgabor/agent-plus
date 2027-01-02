@@ -16,8 +16,6 @@ use ap::boot::{self, Guest, Report};
 use ap::fetch;
 use ap::store::Store;
 use std::env;
-#[cfg(target_os = "macos")]
-use std::ffi::c_char;
 use std::ffi::c_int;
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
@@ -28,6 +26,8 @@ use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
 use std::process::{self, Command, ExitStatus, Stdio};
 use std::time::Duration;
+#[cfg(target_os = "macos")]
+use t1::sandboxed as confined;
 use t1::{guest_binary, kernel, target};
 use vmm::deadline::Deadline;
 
@@ -49,10 +49,6 @@ const TARGET_CONTENTS: &str = "a host file the VMM doesn't need";
 unsafe extern "C" {
     fn fork() -> c_int;
     fn _exit(status: c_int) -> !;
-    /// Whether macOS's sandbox denies `pid` this operation, or with a null
-    /// one, whether `pid` is in a sandbox. Another process may ask.
-    #[cfg(target_os = "macos")]
-    fn sandbox_check(pid: c_int, operation: *const c_char, filter: c_int, ...) -> c_int;
 }
 
 /// What the confined process tries, once its guest is running.
@@ -277,24 +273,6 @@ fn confined(pid: u32) -> bool {
         threads += 1;
     }
     threads > 1
-}
-
-/// Whether macOS denies `pid` what the floor says. A sandbox holds every
-/// thread of its process.
-#[cfg(target_os = "macos")]
-fn confined(pid: u32) -> bool {
-    [
-        c"process-fork",
-        c"process-exec*",
-        c"network-outbound",
-        c"network-bind",
-        c"file-read-data",
-        c"file-write-data",
-    ]
-    .iter()
-    // SAFETY: the operation is a C string that outlives the call, and with no
-    // filter, the call reads no more arguments.
-    .all(|operation| unsafe { sandbox_check(pid as c_int, operation.as_ptr(), 0) } == 1)
 }
 
 /// An output that has no room, and its reader. A program that writes to it

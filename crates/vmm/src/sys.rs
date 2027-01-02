@@ -2,6 +2,8 @@
 
 use std::ffi::{c_int, c_ulong, c_void};
 use std::io;
+#[cfg(target_os = "macos")]
+use std::os::fd::RawFd;
 use std::os::fd::{AsRawFd, BorrowedFd};
 use std::ptr;
 use std::time::Duration;
@@ -71,6 +73,21 @@ unsafe extern "C" {
     pub fn signal(signum: c_int, handler: usize) -> usize;
     pub fn _exit(status: c_int) -> !;
     fn setsockopt(fd: c_int, level: c_int, name: c_int, value: *const c_void, len: u32) -> c_int;
+}
+
+#[cfg(target_os = "macos")]
+unsafe extern "C" {
+    fn getpeername(fd: c_int, address: *mut c_void, len: *mut u32) -> c_int;
+}
+
+/// Whether `socket` is connected, so that its other end is still open.
+#[cfg(target_os = "macos")]
+pub fn connected(socket: RawFd) -> bool {
+    // Room for the longest address, a `struct sockaddr_storage`.
+    let mut address = [0_u64; 16];
+    let mut len = size_of_val(&address) as u32;
+    // SAFETY: the call writes at most `len` bytes to `address`.
+    unsafe { getpeername(socket, address.as_mut_ptr().cast(), &raw mut len) == 0 }
 }
 
 // What only KVM needs.

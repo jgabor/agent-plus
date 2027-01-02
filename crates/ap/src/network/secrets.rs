@@ -6,6 +6,11 @@
 use std::fmt;
 use std::io;
 use std::os::fd::{AsRawFd, BorrowedFd};
+#[cfg(target_os = "macos")]
+use std::os::unix::net::UnixDatagram;
+use std::time::Duration;
+#[cfg(target_os = "macos")]
+use std::time::Instant;
 
 use agentfile::Harness;
 use net::Swap;
@@ -260,15 +265,31 @@ fn take<'a>(bytes: &mut &'a [u8]) -> Option<&'a [u8]> {
     Some(taken)
 }
 
+/// Sends one message on `socket`, and waits for room for it.
 fn send(socket: BorrowedFd, message: &[u8]) -> io::Result<()> {
-    // SAFETY: `message` is valid for the bytes the call reads.
-    let sent = unsafe {
-        libc::send(
-            socket.as_raw_fd(),
-            message.as_ptr().cast(),
-            message.len(),
-            libc::MSG_NOSIGNAL,
-        )
+    let sent = loop {
+        // SAFETY: `message` is valid for the bytes the call reads.
+        let sent = unsafe {
+            libc::send(
+                socket.as_raw_fd(),
+                message.as_ptr().cast(),
+                message.len(),
+                libc::MSG_NOSIGNAL,
+            )
+        };
+        // Linux waits in the call. macOS says that there is no room instead,
+        // until there is, or the other end closes.
+        let full = cfg!(target_os = "macos")
+            && sent == -1
+            && io::Error::last_os_error().raw_os_error() == Some(libc::ENOBUFS);
+        if !full {
+            break sent;
+        }
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "macOS has no call that waits for room in a datagram socket"
+        )]
+        std::thread::sleep(Duration::from_millis(1));
     };
     match sent {
         -1 => Err(io::Error::last_os_error()),
@@ -280,7 +301,8 @@ fn send(socket: BorrowedFd, message: &[u8]) -> io::Result<()> {
 }
 
 /// Reads the next message on `socket` into `buffer`, and returns its length,
-/// or 0 once the other end has closed.
+/// or 0 once the other end has closed. It waits as the socket's timeout says.
+#[cfg(target_os = "linux")]
 pub(super) fn receive(socket: BorrowedFd, buffer: &mut [u8]) -> io::Result<usize> {
     loop {
         // SAFETY: `buffer` has room for the bytes the call writes.
@@ -300,11 +322,32 @@ pub(super) fn receive(socket: BorrowedFd, buffer: &mut [u8]) -> io::Result<usize
     }
 }
 
+/// How long a wait on macOS lasts before it looks at whether the other end
+/// has closed, which doesn't end the wait.
+#[cfg(target_os = "macos")]
+const LOOK_EVERY: Duration = Duration::from_millis(50);
+
+/// Reads the next message on `socket` into `buffer`, and returns its length,
+/// or 0 once the other end has closed. It waits as the socket's timeout says.
+#[cfg(target_os = "macos")]
+pub(super) fn receive(socket: BorrowedFd, buffer: &mut [u8]) -> io::Result<usize> {
+    let timeout = UnixDatagram::from(socket.try_clone_to_owned()?).read_timeout()?;
+    let deadline = timeout.map(|timeout| Instant::now() + timeout);
+    loop {
+        if let Some(read) = super::proxy::recv(socket.as_raw_fd(), buffer)? {
+            return Ok(read);
+        }
+        if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+        guest::linux::readable_within(socket, LOOK_EVERY.as_millis() as libc::c_int)?;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[cfg(target_os = "linux")]
     #[test]
     fn an_injection_reads_back_as_it_was_sent() {
         let injection = Injection {

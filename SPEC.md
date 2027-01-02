@@ -697,23 +697,25 @@ directory) and writes an image into the local store.
   question makes its lines single-width and single-height, even when the guest
   made them double, and they stay so after it. The question turns off any left
   and right margins that the guest set, and they stay off after it. The first
-  key you type answers it, and reaches nothing else. While it is open, the
-  harness's output waits, so that nothing draws over the question. Past 1 MiB of
-  it, the question closes as a no. What your terminal sends on its own, such as
-  the reply to a guest's query or a report of the focus or the mouse, doesn't
-  answer the question, and is dropped while it is open. What you type in the
-  form of one, such as F3 with a modifier on some terminals, counts as one. When
-  the harness makes your terminal send keys as sequences of the kitty keyboard
-  protocol or modifyOtherKeys, `y` and `Y` still say yes, and `y` with Ctrl or
-  Alt still says no. Neither the release or repeat of a key that such a sequence
-  reports, nor a modifier or a lock key pressed alone, answers the question. One
-  question is open at a time, and a request that arrives while one is open is
-  dropped. A program in the guest that starts to ask to open a URL, and hasn't
-  finished asking 5 seconds later, is refused, so it blocks other requests to
-  open one for 5 seconds at most. On yes, `ap` starts your host's opener,
-  `xdg-open` on Linux, with the URL as its one argument and no shell. On macOS,
-  the opener is `open`. `ap run` opens nothing when it has no terminal, or when
-  the run is headless, because then it reads none of your
+  key you type answers it, and reaches nothing else. What came from your
+  terminal before the question showed doesn't answer it, and goes to the
+  harness. Past 1 MiB of that, the question closes as a no. While it is open,
+  the harness's output waits, so that nothing draws over the question. Past 1
+  MiB of it, the question closes as a no. What your terminal sends on its own,
+  such as the reply to a guest's query or a report of the focus or the mouse,
+  doesn't answer the question, and is dropped while it is open. What you type in
+  the form of one, such as F3 with a modifier on some terminals, counts as one.
+  When the harness makes your terminal send keys as sequences of the kitty
+  keyboard protocol or modifyOtherKeys, `y` and `Y` still say yes, and `y` with
+  Ctrl or Alt still says no. Neither the release or repeat of a key that such a
+  sequence reports, nor a modifier or a lock key pressed alone, answers the
+  question. One question is open at a time, and a request that arrives while one
+  is open is dropped. A program in the guest that starts to ask to open a URL,
+  and hasn't finished asking 5 seconds later, is refused, so it blocks other
+  requests to open one for 5 seconds at most. On yes, `ap` starts your host's
+  opener, `xdg-open` on Linux, with the URL as its one argument and no shell. On
+  macOS, the opener is `open`. `ap run` opens nothing when it has no terminal,
+  or when the run is headless, because then it reads none of your
   keys. <!-- waived: vendor -->Sign-in pages often redirect to a local callback
   (`http://localhost:<port>` or `http://127.0.0.1:<port>`). When the URL names
   such a callback as its `redirect_uri`, as the harness's own sign-in page and

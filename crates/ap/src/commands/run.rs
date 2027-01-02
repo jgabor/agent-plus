@@ -137,7 +137,7 @@ use std::io::{self, IsTerminal, Read, Write};
 use std::mem::MaybeUninit;
 use std::net::{Shutdown, TcpListener};
 use std::ops::Range;
-use std::os::fd::{AsFd, AsRawFd, OwnedFd, RawFd};
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd, RawFd};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::os::unix::net::UnixStream;
@@ -193,6 +193,10 @@ const DEFAULT_SIZE: Size = Size {
 /// How much of what you type goes to the run at a time.
 const KEYS: usize = 4096;
 
+/// The least that the input queue of a terminal holds, which is macOS's. With
+/// less than this in it, the terminal has nothing more that waits for room.
+const QUEUE: usize = 1024;
+
 /// `Ctrl-]`, the key that leaves an interactive `ap attach`, as a terminal
 /// sends it unless the harness has asked for keys in another form.
 const LEAVE: u8 = 0x1d;
@@ -205,8 +209,9 @@ const BEL: u8 = 0x07;
 const ESCAPE_TIME: Duration = Duration::from_millis(50);
 
 /// The most of the guest's output that is held back while `ap run` asks you
-/// about a URL. Past it, the question closes as a no. It is also the most
-/// that [`HeldBack`] holds.
+/// about a URL. Past it, the question closes as a no, as it does past this
+/// much of what you typed before it. It is also the most that [`HeldBack`]
+/// holds.
 const HELD: usize = 1 << 20;
 
 /// The flags SPEC.md gives `ap run` that aren't built yet.
@@ -1700,9 +1705,10 @@ fn restore(modes: &libc::termios) {
 
 /// Passes what you type to the run, until your input ends. The run goes on,
 /// and ends when the harness does. With `end`, the end of your input is
-/// passed on too. While `asking` has a question open, your first key answers
-/// it instead, and so does the end of your input, as a no. That key's repeats
-/// and release, which come after it, aren't passed on either. With `left`,
+/// passed on too. While `asking` has a question open, the first key that you
+/// type after it showed answers it instead, as [`Asking::read`] says, and so
+/// does the end of your input, as a no. That key's repeats and release, which
+/// come after it, aren't passed on either. With `left`,
 /// `Ctrl-]` passes on what you typed before it, sets `left`, and hangs up on
 /// the run.
 pub(super) fn pass_keys(
@@ -1711,36 +1717,31 @@ pub(super) fn pass_keys(
     asking: Option<Arc<Asking>>,
     left: Option<&'static AtomicBool>,
 ) {
+    // SAFETY: nothing closes standard input while `ap` runs.
+    let input = unsafe { BorrowedFd::borrow_raw(libc::STDIN_FILENO) };
+    if let Some(asking) = &asking {
+        asking.lock().input = Some(input);
+    }
     thread::spawn(move || {
-        let mut keys = [0; KEYS];
         let mut leaving = Keys::default();
-        let mut stdin = io::stdin();
         loop {
-            let count = match stdin.read(&mut keys) {
-                Ok(0) => {
+            let typed = match &asking {
+                Some(asking) => asking.read(input),
+                None => read(input),
+            };
+            let typed = match typed {
+                Ok(typed) if typed.is_empty() => {
                     if end {
                         let mut writer = writer.lock().unwrap_or_else(PoisonError::into_inner);
                         let _ = runs::send_end_of_input(&mut *writer);
                     }
                     break;
                 }
-                Ok(count) => count,
-                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                Ok(typed) => typed,
                 Err(_) => break,
             };
-            if let Some(asking) = &asking
-                && asking.answer(&keys[..count])
-            {
-                // A full read can have more behind it.
-                if asking.may_have_key() && count < keys.len() && !more_comes() {
-                    asking.answer_no();
-                }
-                continue;
-            }
-            let passed = asking.as_ref().map(|asking| asking.passes(&keys[..count]));
-            let typed = passed.as_deref().unwrap_or(&keys[..count]);
-            let leave = left.and_then(|left| Some((left, leaving.read(typed).leave?)));
-            let typed = leave.map_or(typed, |(_, at)| &typed[..at]);
+            let leave = left.and_then(|left| Some((left, leaving.read(&typed).leave?)));
+            let typed = leave.map_or(&typed[..], |(_, at)| &typed[..at]);
             let mut writer = writer.lock().unwrap_or_else(PoisonError::into_inner);
             if !typed.is_empty() && runs::send_input(&mut *writer, typed).is_err() {
                 break;
@@ -1758,16 +1759,49 @@ pub(super) fn pass_keys(
     });
 }
 
-/// Whether your terminal sends more within [`ESCAPE_TIME`].
-fn more_comes() -> bool {
-    let mut stdin = libc::pollfd {
-        fd: libc::STDIN_FILENO,
-        events: libc::POLLIN,
-        revents: 0,
-    };
-    let timeout = ESCAPE_TIME.as_millis() as libc::c_int;
-    // SAFETY: `stdin` is one valid `pollfd`, which outlives the call.
-    unsafe { libc::poll(&mut stdin, 1, timeout) != 0 }
+/// Reads what comes next from `input`, up to [`KEYS`] bytes, and nothing at
+/// its end. No buffer of `ap`'s keeps more, so all that waits is in `input`.
+fn read(input: BorrowedFd) -> io::Result<Vec<u8>> {
+    let mut bytes = vec![0; KEYS];
+    loop {
+        // SAFETY: `bytes` is valid for its whole length.
+        let count =
+            unsafe { libc::read(input.as_raw_fd(), bytes.as_mut_ptr().cast(), bytes.len()) };
+        if let Ok(count) = usize::try_from(count) {
+            bytes.truncate(count);
+            return Ok(bytes);
+        }
+        let error = io::Error::last_os_error();
+        if error.kind() != io::ErrorKind::Interrupted {
+            return Err(error);
+        }
+    }
+}
+
+/// Whether a [`read`] of `input` has something to return within `time`, or
+/// waits until it has. This is `select`, because on macOS, `poll` can't wait
+/// for `/dev/tty`.
+fn comes(input: BorrowedFd, time: Option<Duration>) -> bool {
+    let fd = input.as_raw_fd();
+    loop {
+        let mut time = time.map(|time| libc::timeval {
+            tv_sec: time.as_secs() as _,
+            tv_usec: time.subsec_micros() as _,
+        });
+        let time = (time.as_mut()).map_or(std::ptr::null_mut(), std::ptr::from_mut);
+        let mut ready = MaybeUninit::uninit();
+        // SAFETY: `FD_ZERO` fills the set, `FD_SET` panics past its end, and
+        // `select` takes it, and a time that may be null. Both outlive it.
+        let count = unsafe {
+            libc::FD_ZERO(ready.as_mut_ptr());
+            libc::FD_SET(fd, ready.as_mut_ptr());
+            let none = std::ptr::null_mut();
+            libc::select(fd + 1, ready.as_mut_ptr(), none, none, time)
+        };
+        if count >= 0 || io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
+            return count != 0;
+        }
+    }
 }
 
 /// Tells what you type from what your terminal sends on its own, which is its
@@ -2522,6 +2556,17 @@ struct Asked<O, E> {
     opening: Opening,
     /// What has come from your terminal, whether or not a question was open.
     keys: Keys,
+    /// Your terminal, once [`pass_keys`] reads it, which it does only under
+    /// this lock.
+    input: Option<BorrowedFd<'static>>,
+    /// Whether [`pass_keys`] waits for your terminal, and not for the harness.
+    idle: bool,
+    /// Whether it is to take what you typed before the open question, which
+    /// waited in your terminal when that showed.
+    waits: bool,
+    /// What you typed before a question showed, until [`pass_keys`] passes it
+    /// on.
+    before: VecDeque<u8>,
     /// What forwards the callback of a URL you said yes to.
     forwarding: Option<Arc<runs::Execs>>,
     stdout: O,
@@ -2560,6 +2605,10 @@ impl<O: Write, E: Write> Asking<O, E> {
         Asking(Mutex::new(Asked {
             opening: Opening::default(),
             keys: Keys::default(),
+            input: None,
+            idle: false,
+            waits: false,
+            before: VecDeque::new(),
             forwarding,
             stdout,
             stderr,
@@ -2646,18 +2695,58 @@ impl<O: Write, E: Write> Asking<O, E> {
         }
     }
 
-    /// Takes the next `bytes` from your terminal, and returns whether a
-    /// question was open. The first key in them answers it, and the rest is
-    /// dropped. Between a new size of your terminal and [`Self::redraw`], any
-    /// key is a no, because you may not have seen all of the question.
-    fn answer(&self, bytes: &[u8]) -> bool {
-        let mut asked = self.lock();
+    /// Reads what comes next from your terminal, `input`, for the harness, and
+    /// nothing at its end. Answers the open question, if there is one, with
+    /// the first key that you type after it showed. What you typed before that
+    /// answers nothing, and goes to the harness.
+    fn read(&self, input: BorrowedFd) -> io::Result<Vec<u8>> {
+        loop {
+            let mut asked = self.lock();
+            asked.idle = false;
+            if std::mem::take(&mut asked.waits) {
+                asked.take_before();
+            }
+            if !asked.before.is_empty() {
+                let count = asked.before.len().min(KEYS);
+                return Ok(asked.before.drain(..count).collect());
+            }
+            if !comes(input, Some(Duration::ZERO)) {
+                asked.idle = true;
+                drop(asked);
+                comes(input, None);
+                continue;
+            }
+            let bytes = read(input)?;
+            if bytes.is_empty() {
+                return Ok(bytes);
+            }
+            match Self::take(asked, &bytes) {
+                Some(passes) if passes.is_empty() => {}
+                Some(passes) => return Ok(passes),
+                // A full read can have more behind it.
+                None => {
+                    if self.may_have_key() && bytes.len() < KEYS && !comes(input, Some(ESCAPE_TIME))
+                    {
+                        self.answer_no();
+                    }
+                }
+            }
+        }
+    }
+
+    /// Takes the next `bytes` from your terminal, and returns what of them goes
+    /// to the harness, or `None` if a question was open. Then the first key in
+    /// them answers it, and the rest is dropped. Between a new size of your
+    /// terminal and [`Self::redraw`], any key is a no, because you may not have
+    /// seen all of the question.
+    fn take(mut asked: MutexGuard<'_, Asked<O, E>>, bytes: &[u8]) -> Option<Vec<u8>> {
         let open = asked.opening.is_open();
         asked.keys.asking = open;
         let key = asked.keys.read(bytes).key;
-        if let Some(key) = key
-            && open
-        {
+        if !open {
+            return Some(asked.passes(bytes));
+        }
+        if let Some(key) = key {
             let shown = asked.drawn_for == (asked.terminal)();
             if !shown {
                 // The answer then clears it from where it is now.
@@ -2665,22 +2754,7 @@ impl<O: Write, E: Write> Asking<O, E> {
             }
             Self::close(asked, if shown { key } else { ESC });
         }
-        open
-    }
-
-    /// What of `bytes`, which [`Self::answer`] took last, goes to the
-    /// harness: all but the repeats and the release of the key that answered
-    /// the last question.
-    fn passes(&self, bytes: &[u8]) -> Vec<u8> {
-        let asked = self.lock();
-        let mut passes = Vec::with_capacity(bytes.len());
-        let mut from = 0;
-        for answered in &asked.keys.typed.answered {
-            passes.extend_from_slice(&bytes[from..answered.start]);
-            from = answered.end;
-        }
-        passes.extend_from_slice(&bytes[from..]);
-        passes
+        None
     }
 
     /// Whether a question is open, and what your terminal sent last can be a
@@ -2690,15 +2764,15 @@ impl<O: Write, E: Write> Asking<O, E> {
         asked.opening.is_open() && asked.keys.may_be_key()
     }
 
-    /// Counts what your terminal sent last as the key, which is a no.
+    /// Counts what your terminal sent last as the key, which is a no, unless
+    /// another question has opened since.
     fn answer_no(&self) {
         let mut asked = self.lock();
-        if asked.opening.is_open() {
+        // It is counted, so what comes next doesn't count it again.
+        if std::mem::take(&mut asked.keys.since_asked) && asked.opening.is_open() {
             asked.keys.answered = Some(Pressed::Unnamed);
-            // It is counted, so what comes next doesn't count it again.
-            asked.keys.since_asked = false;
+            Self::close(asked, ESC);
         }
-        Self::close(asked, ESC);
     }
 
     /// Answers the open question, if there is one, with `key`. On yes, the
@@ -2727,12 +2801,68 @@ impl<O: Write, E: Write> Asking<O, E> {
 }
 
 impl<O: Write, E: Write> Asked<O, E> {
-    /// Draws the question that was just opened, which says `question`.
+    /// Draws the question that was just opened, which says `question`. What
+    /// waits in your terminal once it shows is what you typed before it. A
+    /// thread that waits for that takes it, and one that waits for the harness
+    /// can't.
     fn draw_new(&mut self, question: String, too_long: Option<String>) {
         self.question = question;
         self.too_long = too_long;
         self.keys.since_asked = false;
         self.draw();
+        match self.input {
+            Some(input) if self.idle => self.waits = comes(input, Some(Duration::ZERO)),
+            _ => self.take_before(),
+        }
+    }
+
+    /// Takes what waits in your terminal as what you typed before the open
+    /// question. It still reads every byte, so that a reply which goes on
+    /// after it is a reply. Once that is as much as a terminal's queue can
+    /// hold, your terminal may have had to wait to send the rest, so this gives
+    /// it the time to. Past [`HELD`] bytes, the question closes as a no.
+    fn take_before(&mut self) {
+        let mut taken = 0;
+        while let Some(input) = self.input
+            && self.opening.is_open()
+            && comes(
+                input,
+                Some(if taken < QUEUE {
+                    Duration::ZERO
+                } else {
+                    ESCAPE_TIME
+                }),
+            )
+        {
+            if self.before.len() > HELD {
+                self.close(0);
+                break;
+            }
+            // The end of your input, or an error, comes again after this.
+            let Ok(bytes @ [_, ..]) = read(input).as_deref() else {
+                break;
+            };
+            taken += bytes.len();
+            self.keys.asking = false;
+            self.keys.read(bytes);
+            self.before.extend(self.passes(bytes));
+        }
+        self.keys.since_asked = false;
+        self.keys.before_asked = true;
+    }
+
+    /// What of `bytes`, which [`Self::keys`] read last, goes to the harness:
+    /// all but the repeats and the release of the key that answered the last
+    /// question.
+    fn passes(&self, bytes: &[u8]) -> Vec<u8> {
+        let mut passes = Vec::with_capacity(bytes.len());
+        let mut from = 0;
+        for answered in &self.keys.typed.answered {
+            passes.extend_from_slice(&bytes[from..answered.start]);
+            from = answered.end;
+        }
+        passes.extend_from_slice(&bytes[from..]);
+        passes
     }
 
     /// Draws the open question on the bottom rows of your terminal, for the
@@ -4939,6 +5069,7 @@ mod tests {
     use std::cell::RefCell;
     use std::fs;
     use std::net::{Ipv4Addr, TcpStream};
+    use std::os::fd::IntoRawFd;
     use std::os::unix::fs::PermissionsExt;
     use std::os::unix::net::UnixListener;
     use std::rc::Rc;
@@ -5821,6 +5952,18 @@ mod tests {
         }
     }
 
+    impl<O: Write, E: Write> Asking<O, E> {
+        /// Takes the next `bytes` from your terminal, and returns whether a
+        /// question was open.
+        fn answer(&self, bytes: &[u8]) -> bool {
+            Self::take(self.lock(), bytes).is_none()
+        }
+
+        fn passes(&self, bytes: &[u8]) -> Vec<u8> {
+            self.lock().passes(bytes)
+        }
+    }
+
     // spec(Run): The question shows the URL escaped as approval prompts are (see [Grants](#grants)), on one line at the bottom of your terminal, and no is the default.
     // spec(Run): While it is open, the harness's output waits, so that nothing draws over the question.
     #[test]
@@ -6625,6 +6768,96 @@ mod tests {
             assert_eq!(run.answered().as_deref(), Some(option));
             assert!(!asking.answer(b"y"));
         }
+    }
+
+    /// A called run's question, which opens on a terminal that `input` stands
+    /// for, and that terminal. With `idle`, [`pass_keys`] waits for you to type,
+    /// and otherwise for the harness to read.
+    fn asked_while(
+        input: impl Into<OwnedFd>,
+        idle: bool,
+    ) -> (Asking<Sent, Sent>, BorrowedFd<'static>, Arc<CalledRun>) {
+        let input = input.into().into_raw_fd();
+        // SAFETY: nothing closes it, or owns it any more.
+        let input = unsafe { BorrowedFd::borrow_raw(input) };
+        let asking = Asking::new(Sent::default(), Sent::default(), None, || (SIZE, 0));
+        let mut asked = asking.lock();
+        (asked.input, asked.idle) = (Some(input), idle);
+        drop(asked);
+        let run = Arc::default();
+        asking.ask_called(called_question(&run));
+        (asking, input, run)
+    }
+
+    // spec(Run): What came from your terminal before the question showed doesn't answer it, and goes to the harness.
+    // spec(Agents calling agents): When the first run is an interactive `ap run`, a called run's questions are asked on the bottom line of its terminal, as the question to open a URL is (see [Run](#run)).
+    #[test]
+    fn what_waits_when_a_question_opens_goes_to_the_harness_and_only_a_later_key_answers() {
+        let long = [b"y".repeat(3 * KEYS), b"\x1b[?1;2$y".to_vec()].concat();
+        let waiting: [&[u8]; 7] = [
+            b"y",
+            b"yes, y\r",
+            b"\x1b[200~y\ry\x1b[201~",
+            // The `y` key in the kitty keyboard protocol, a terminal's reply,
+            // and Esc, which is also the start of one.
+            b"\x1b[121u\x1b[121;1:3u",
+            b"\x1b[?1;2$y",
+            b"n\x1b",
+            &long,
+        ];
+        for waiting in waiting {
+            for idle in [false, true] {
+                let (mut terminal, input) = UnixStream::pair().unwrap();
+                terminal.write_all(waiting).unwrap();
+                let (asking, input, run) = asked_while(input, idle);
+                let mut passed = Vec::new();
+                while passed.len() < waiting.len() {
+                    passed.extend(asking.read(input).unwrap());
+                    assert_eq!(run.answered(), None, "{waiting:?} {idle}");
+                }
+                assert_eq!(passed, waiting, "{idle}");
+
+                terminal.write_all(b"y").unwrap();
+                terminal.shutdown(Shutdown::Write).unwrap();
+                assert_eq!(asking.read(input).unwrap(), b"");
+                let answer = run.answered();
+                assert_eq!(answer.as_deref(), Some("allow_once"), "{waiting:?} {idle}");
+            }
+        }
+    }
+
+    // spec(Run): Past 1 MiB of that, the question closes as a no.
+    #[test]
+    fn a_question_closes_as_a_no_when_what_waits_before_it_has_no_end() {
+        let (asking, _, run) = asked_while(File::open("/dev/zero").unwrap(), false);
+        assert_eq!(run.answered().as_deref(), Some("reject_once"));
+        let waits = asking.lock().before.len();
+        assert!((HELD + 1..=HELD + KEYS).contains(&waits), "{waits}");
+        // The harness hasn't read any of it, so the next one closes too, and
+        // takes no more.
+        let next = Arc::default();
+        asking.ask_called(called_question(&next));
+        assert_eq!(next.answered().as_deref(), Some("reject_once"));
+        assert_eq!(asking.lock().before.len(), waits);
+    }
+
+    // spec(Run): What came from your terminal before the question showed doesn't answer it, and goes to the harness.
+    #[test]
+    fn a_key_that_was_read_before_a_question_opened_doesn_t_answer_it() {
+        let asking = Asking::new(Sent::default(), Sent::default(), None, || (SIZE, 0));
+        let (first, second) = (Arc::default(), Arc::default());
+        // You press Esc, which could start a reply, so it waits for the rest.
+        asking.ask_called(called_question(&first));
+        assert!(asking.answer(b"\x1b"));
+        assert!(asking.may_have_key());
+        // Meanwhile, the question closes, and another opens.
+        asking.show(false, &vec![b'x'; HELD + 1]);
+        assert_eq!(first.answered().as_deref(), Some("reject_once"));
+        asking.ask_called(called_question(&second));
+        asking.answer_no();
+        assert_eq!(second.answered(), None);
+        assert!(asking.answer(b"y"));
+        assert_eq!(second.answered().as_deref(), Some("allow_once"));
     }
 
     // spec(Run): What you type in the form of one, such as F3 with a modifier on some terminals, counts as one.

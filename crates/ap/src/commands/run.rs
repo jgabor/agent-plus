@@ -1556,9 +1556,9 @@ impl ap::window::Desktop for ToDesktop {
         let _ = runs::send_keymap(&mut *writer, keymap);
     }
 
-    fn select_layout(&self, index: u32) {
+    fn select_layout(&self, index: u32, locked: u32) {
         let mut writer = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        let _ = runs::send_layout(&mut *writer, index);
+        let _ = runs::send_layout(&mut *writer, index, locked);
     }
 
     fn send(&self, device: vmm::input::Kind, events: &[vmm::input::Event]) {

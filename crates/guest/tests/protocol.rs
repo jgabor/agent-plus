@@ -387,8 +387,14 @@ fn every_message_survives_the_wire() {
         ToGuest::Keymap(Vec::new()),
         ToGuest::Time(Duration::ZERO),
         ToGuest::Time(Duration::from_nanos(u64::MAX)),
-        ToGuest::Layout(0),
-        ToGuest::Layout(u32::MAX),
+        ToGuest::Layout {
+            index: 0,
+            locked: 16,
+        },
+        ToGuest::Layout {
+            index: u32::MAX,
+            locked: u32::MAX,
+        },
         session(start(None)),
         session(without_files(without_authority(start(None)))),
         driven(
@@ -520,7 +526,9 @@ fn an_exec_is_its_arguments_after_its_terminal_s_size() {
         frame(&[TIME, 1, 0, 0, 0, 0, 0, 0]),
         frame(&[TIME, 1, 0, 0, 0, 0, 0, 0, 0, 0]),
         frame(&[LAYOUT, 1, 0, 0]),
-        frame(&[LAYOUT, 1, 0, 0, 0, 0]),
+        frame(&[LAYOUT, 1, 0, 0, 0]),
+        frame(&[LAYOUT, 1, 0, 0, 0, 16, 0, 0]),
+        frame(&[LAYOUT, 1, 0, 0, 0, 16, 0, 0, 0, 0]),
     ] {
         assert!(
             matches!(to_guest(bad.clone()), Err(ProtocolError::Malformed)),

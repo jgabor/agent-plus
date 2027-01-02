@@ -546,19 +546,19 @@ impl Input {
     }
 
     /// Queues a request to select the layout at `index`, from 0, of the
-    /// keymap last queued, as your session selects it, unless it is
-    /// selected already. It goes where a stop does, and waits for nothing.
-    /// Computer use types in that layout from then on, as [`Input::keymap`]
-    /// says.
-    pub fn select_layout(&self, index: u32) -> Result<(), Error> {
+    /// keymap last queued, and to lock the modifiers of `locked`, a mask of
+    /// the keymap's, as your session has them. It goes each time, because a
+    /// key that computer use presses can change a lock too. It goes where a
+    /// stop does, and waits for nothing. Computer use types in that layout
+    /// from then on, as [`Input::keymap`] says.
+    pub fn select_layout(&self, index: u32, locked: u32) -> Result<(), Error> {
         let mut kept = self.kept();
-        if index == kept.index {
-            return Ok(());
+        if index != kept.index {
+            let layout = (kept.keymap.as_deref()).and_then(|text| Layout::from_keymap(text, index));
+            kept.index = index;
+            kept.layout = Arc::new(layout.unwrap_or_default());
         }
-        let layout = (kept.keymap.as_deref()).and_then(|text| Layout::from_keymap(text, index));
-        kept.index = index;
-        kept.layout = Arc::new(layout.unwrap_or_default());
-        self.stop(&[ToGuest::Layout(index)])
+        self.stop(&[ToGuest::Layout { index, locked }])
     }
 
     fn kept(&self) -> MutexGuard<'_, Kept> {
@@ -597,8 +597,8 @@ impl crate::window::Desktop for Arc<Input> {
         let _ = Input::keymap(self, keymap);
     }
 
-    fn select_layout(&self, index: u32) {
-        let _ = Input::select_layout(self, index);
+    fn select_layout(&self, index: u32, locked: u32) {
+        let _ = Input::select_layout(self, index, locked);
     }
 
     fn send(&self, device: Kind, events: &[InputEvent]) {
@@ -3089,17 +3089,24 @@ mod tests {
         input.keymap(&keymap).unwrap();
         input.keymap(&[]).unwrap();
         // And the layout of it you select.
-        input.select_layout(2).unwrap();
-        // What the desktop has already doesn't go again, and leaves the
-        // layout selected.
+        input.select_layout(2, 16).unwrap();
+        // A keymap that the desktop has already doesn't go again, and leaves
+        // the layout selected. The layout does, with the locks.
         input.keymap(&[]).unwrap();
-        input.select_layout(2).unwrap();
+        input.select_layout(2, 16).unwrap();
         let parts = [
             ToGuest::Keymap(keymap[..MAX_OUTPUT].to_vec()),
             ToGuest::Keymap(b"k".to_vec()),
             ToGuest::Keymap(Vec::new()),
             ToGuest::Keymap(Vec::new()),
-            ToGuest::Layout(2),
+            ToGuest::Layout {
+                index: 2,
+                locked: 16,
+            },
+            ToGuest::Layout {
+                index: 2,
+                locked: 16,
+            },
         ];
         assert_eq!(*lock(&input.stops), frames(&parts));
         assert!(input.keymap(&vec![b'k'; MAX_KEYMAP + 1]).is_err());
@@ -5491,7 +5498,7 @@ mod tests {
             key <AC01> { symbols[1]= [ 0x71 ], symbols[2]= [ 0x61 ] }; }; };";
         input.keymap(keymap.as_bytes()).unwrap();
         assert_eq!(typed("q"), Ok(vec![pressed(1), pressed(0)]));
-        input.select_layout(1).unwrap();
+        input.select_layout(1, 0).unwrap();
         assert_eq!(typed("a"), Ok(vec![pressed(1), pressed(0)]));
         input.keymap(keymap.as_bytes()).unwrap();
         assert_eq!(typed("a"), Ok(vec![pressed(1), pressed(0)]));
@@ -5499,7 +5506,7 @@ mod tests {
         assert_eq!(typed("q"), Ok(vec![pressed(1), pressed(0)]));
         // With no keymap that `ap` can read, it stays the default.
         input.keymap(b"").unwrap();
-        input.select_layout(1).unwrap();
+        input.select_layout(1, 0).unwrap();
         assert_eq!(*input.layout(), Layout::default());
     }
 

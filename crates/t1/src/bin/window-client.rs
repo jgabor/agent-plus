@@ -27,7 +27,8 @@
 //!   keymap the client last got, in the layout of it last selected: a
 //!   letter or a digit of Latin-1 as itself, `Escape`, `Control_L`, and
 //!   `ISO_Level3_Shift` as their numbers, another keysym as XKB text gives
-//!   it, or `?`.
+//!   it, or `?`. While modifiers are locked, such as Num Lock, ` locked
+//!   <mask>` follows, as the compositor last gave their mask.
 //! - `keymap <layout>` for each keymap it gets once it has said `shown`,
 //!   with the name of the keymap's first layout, which a keymap starts at.
 //! - `layout <layout>` each time the compositor selects another layout of
@@ -168,6 +169,8 @@ mod client {
         /// The layout of the keymap that the compositor last selected, by
         /// its index from 0.
         layout: u32,
+        /// The mask of the modifiers that the compositor last said are locked.
+        locked: u32,
         /// Whether the client has said `shown` at the size it asks for now.
         said_shown: bool,
         pointer: (f64, f64),
@@ -422,9 +425,10 @@ mod client {
                     say(&format!("keymap {}", layout(&ctx.state.keymap, 0)));
                 }
             }
-            wl_keyboard::Event::Modifiers(modifiers) if modifiers.group != ctx.state.layout => {
-                ctx.state.layout = modifiers.group;
-                if ctx.state.said_shown {
+            wl_keyboard::Event::Modifiers(modifiers) => {
+                ctx.state.locked = modifiers.mods_locked;
+                let before = mem::replace(&mut ctx.state.layout, modifiers.group);
+                if ctx.state.said_shown && modifiers.group != before {
                     say(&format!(
                         "layout {}",
                         layout(&ctx.state.keymap, modifiers.group)
@@ -435,7 +439,15 @@ mod client {
                 let pressed = key.state == wl_keyboard::KeyState::Pressed;
                 let keysym = keysym(&ctx.state.keymap, key.key, ctx.state.layout)
                     .unwrap_or_else(|| "?".into());
-                say(&format!("key {} {} {keysym}", key.key, u8::from(pressed)));
+                let locked = match ctx.state.locked {
+                    0 => String::new(),
+                    mask => format!(" locked {mask}"),
+                };
+                say(&format!(
+                    "key {} {} {keysym}{locked}",
+                    key.key,
+                    u8::from(pressed)
+                ));
                 ctx.state.key_released |= !pressed;
             }
             _ => {}

@@ -33,6 +33,8 @@ pub const XWAYLAND_DIRECTORY: &str = "/run/ap-xwayland";
 /// which the compositor reads. Only root can write there.
 pub const KEYMAP: &str = "/run/ap-keymap";
 /// Where the init keeps the index, from 0, of the layout of [`KEYMAP`] that
-/// you selected, as decimal text, which the compositor reads with it. With
-/// none there, the keymap's first is selected. Only root can write there.
+/// you selected, and the mask of the keymap's modifiers that you have locked,
+/// such as Num Lock, as decimal text with a space between them. The
+/// compositor reads it with the keymap. With none there, the keymap's first
+/// is selected, and nothing is locked. Only root can write there.
 pub const LAYOUT: &str = "/run/ap-layout";

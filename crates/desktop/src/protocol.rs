@@ -108,8 +108,8 @@ pub enum ToCompositor {
     },
     /// Takes the keymap that the init keeps at [`crate::KEYMAP`]
     /// again, or the default layout when there is none there, and selects
-    /// the layout of it that the init keeps at [`crate::LAYOUT`], or
-    /// its first when there is none there.
+    /// the layout of it that the init keeps at [`crate::LAYOUT`], with the
+    /// locks kept there, or its first when there is none there.
     Keymap,
     /// Types this text, of at most [`MAX_TEXT`] bytes, with no NUL, whatever
     /// keys the keyboard layout has. A line feed is the Return key, and a tab

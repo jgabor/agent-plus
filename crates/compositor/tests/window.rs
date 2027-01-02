@@ -649,12 +649,13 @@ impl Desktop for Shown {
         self.take_keymap();
     }
 
-    fn select_layout(&self, index: u32) {
-        fs::write(&self.layout, index.to_string()).unwrap();
+    fn select_layout(&self, index: u32, locked: u32) {
+        fs::write(&self.layout, format!("{index} {locked}")).unwrap();
         self.take_keymap();
     }
 }
 
+// spec(Run): On Linux, the desktop's Num Lock and Caps Lock become as they are in your session when the window gets your keyboard, when you click in it, and when either changes while it has your keyboard.
 #[test]
 fn the_locks_of_your_session_are_those_of_the_desktop_in_its_window() {
     let reached = Directory::new("compositor-locks");

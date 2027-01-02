@@ -66,6 +66,7 @@ impl Inodes {
         }
     }
 
+    #[cfg_attr(target_os = "macos", expect(dead_code, reason = "no share has copies"))]
     /// Has the files `one` and `other`, each a filesystem and an inode, trade
     /// numbers.
     pub fn trade(&mut self, one: (u64, u64), other: (u64, u64)) {
@@ -74,6 +75,7 @@ impl Inodes {
         self.traded.insert(other, numbers[0]);
     }
 
+    #[cfg_attr(target_os = "macos", expect(dead_code, reason = "no share has copies"))]
     /// Gives `file`, a filesystem and an inode, a number that no file had.
     pub fn renew(&mut self, file: (u64, u64)) {
         self.traded.insert(file, (RENEWED, self.renewed));

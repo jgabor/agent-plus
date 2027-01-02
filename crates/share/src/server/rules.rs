@@ -41,18 +41,21 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{CStr, CString};
 use std::io;
 use std::ops::ControlFlow;
-use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
+use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
+use std::rc::Rc;
+
+use unicode_normalization::UnicodeNormalization;
 
 use super::cow::{Cow, Layer};
 use super::paths::{Paths, Place, names};
 use super::{
-    Answer, BATCH_FORGET, CREATE, FORGET, LINK, LOOKUP, MKDIR, MKNOD, MSDOS, OPEN, OPENDIR,
+    Answer, BATCH_FORGET, CREATE, FORGET, Held, LINK, LOOKUP, MKDIR, MKNOD, MSDOS, OPEN, OPENDIR,
     READLINK, REMOVEXATTR, RENAME, RENAME2, RMDIR, ROOT, Request, SETATTR, SETXATTR, SYMLINK,
     UNLINK, VFAT, VfatName, aliased, beneath, entry_name, errno, filesystem, fold_bytes, forgets,
     join, two_names, u32_at, u64_at, visit_entries, writes,
 };
 use crate::root::{cut_dots, fold_undotted, msdos_name, msdos_opens};
-use crate::{Rule, sys};
+use crate::{Rule, abi, sys};
 
 thread_local! {
     /// What runs each time the rules on this thread have looked up a name in a
@@ -67,11 +70,6 @@ thread_local! {
 pub fn when_a_rule_compares(hook: Option<Box<dyn FnMut()>>) {
     COMPARING.with(|comparing| *comparing.borrow_mut() = hook);
 }
-
-/// `FS_IOC_GETFLAGS` (`_IOR('f', 1, long)`) and `FS_CASEFOLD_FL`, from
-/// `<linux/fs.h>`.
-const FS_IOC_GETFLAGS: libc::c_long = 0x8008_6601;
-const FS_CASEFOLD_FL: libc::c_int = 0x4000_0000;
 
 /// The filesystem type of exFAT, from `<linux/magic.h>`.
 const EXFAT_SUPER_MAGIC: u32 = 0x2011_bab0;
@@ -114,6 +112,12 @@ enum Match {
     /// As [`msdos_name`] keeps them, which is case-insensitively if it `folds`
     /// them, as msdos doesn't when mounted with `nocase`.
     Msdos { folds: bool },
+    /// As macOS's do, which matches names that Unicode says are the same, and
+    /// case-insensitively if it `folds` them. Each of its filesystems has a
+    /// table of its own for letters outside ASCII. So a rule that denies a path
+    /// also covers each new name that any of them could open as it, and one
+    /// that allows its path covers only one that each of them does.
+    Mac { folds: bool },
     /// In a way that the server can't tell when it starts, because it can't
     /// search the directory, or can't list it and finds nothing there that
     /// shows it. The agent could open it later, so a rule that denies its path
@@ -190,15 +194,18 @@ impl Tree {
             // new one match as those in the one above it do.
             Ok((_, device)) if above == Some(device) => None,
             Ok((dir, _)) => {
-                let folds = is_case_insensitive(dir, only, self.beneath.keys());
-                Some(match (filesystem(dir), folds) {
+                let mac = sys::folds_case(dir).map(|folds| Match::Mac { folds });
+                let folds = || is_case_insensitive(dir, only, self.beneath.keys());
+                Some(mac.unwrap_or_else(|| match (filesystem(dir), folds()) {
                     (Some(EXFAT_SUPER_MAGIC), _) => Match::Exfat,
                     (_, None) => Match::Unknown,
                     (Some(VFAT), Some(folds)) => Match::Vfat { folds },
                     (Some(MSDOS), Some(folds)) => Match::Msdos { folds },
                     (_, Some(true)) => Match::Folded,
+                    // Names can match there in a way the probe doesn't try.
+                    (_, Some(false)) if cfg!(target_os = "macos") => Match::Unknown,
                     (_, Some(false)) => Match::Exact,
-                })
+                }))
             }
         };
         let Ok((dir, device)) = dir else { return true };
@@ -237,7 +244,7 @@ impl Covers<'_> {
 /// The entry at a path, `None` if there is none, or the error that opening it
 /// gave. So a request fails with the error only if it needs a name there. An
 /// entry that is no directory has no names beneath it.
-type Directory = Result<Option<OwnedFd>, i32>;
+type Directory = Result<Option<Rc<OwnedFd>>, i32>;
 
 /// What the rules have at a path.
 struct At<'a> {
@@ -268,7 +275,7 @@ impl<'a> At<'a> {
 
     /// What the rules have at `name` in this directory, whose names don't match
     /// byte for byte, and the entry there.
-    fn covers(&self, name: &[u8]) -> Result<(Vec<Covers<'a>>, Option<OwnedFd>), i32> {
+    fn covers(&self, name: &[u8]) -> Result<(Vec<Covers<'a>>, Option<Held>), i32> {
         // You can replace the file while its name is compared with those of the
         // rules, so that it seems to be another file than theirs.
         for _ in 0..3 {
@@ -294,7 +301,7 @@ impl<'a> At<'a> {
         // Where the server can't tell, a casefolded directory could fold it too.
         let folded = |name: &[u8]| match self.matching {
             Match::Exfat => fold_undotted(name),
-            Match::Unknown => fold_bytes(name),
+            Match::Unknown | Match::Mac { folds: true } => fold_bytes(name),
             matching => spelled(matching, name),
         };
         let new = matches!(this, Part::Named(_))
@@ -341,11 +348,7 @@ fn open_dir(dir: BorrowedFd, path: &[u8]) -> Directory {
         b"" => c".".to_owned(),
         path => CString::new(path).map_err(|_| libc::EINVAL)?,
     };
-    found(sys::open_beneath(
-        dir,
-        &path,
-        libc::O_PATH | libc::O_DIRECTORY,
-    ))
+    found(sys::open_beneath(dir, &path, sys::BASE)).map(|dir| dir.map(Rc::new))
 }
 
 /// `name` as a directory keeps it whose names match as `matching` says. Names
@@ -356,14 +359,26 @@ fn spelled(matching: Match, name: &[u8]) -> Vec<u8> {
         Match::Folded | Match::Vfat { folds: true } => fold_bytes(name),
         Match::Exfat => cut_dots(name).to_ascii_lowercase(),
         Match::Msdos { folds } => msdos_name(name, folds),
+        Match::Mac { folds: true } => composed(name).to_ascii_lowercase(),
+        Match::Mac { folds: false } => composed(name),
         Match::Exact | Match::Vfat { folds: false } | Match::Unknown => name.to_vec(),
     }
+}
+
+/// `name` with each letter and its accents as one character, if there is one.
+fn composed(name: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(name.len());
+    for chunk in name.utf8_chunks() {
+        out.extend(chunk.valid().nfc().collect::<String>().into_bytes());
+        out.extend(chunk.invalid());
+    }
+    out
 }
 
 /// What `name` is in `dir`, whose names match as `matching` says, and the entry
 /// there. While that is open, the filesystem gives its number to no other, and
 /// it no other number, as vfat and exFAT do once the kernel forgets it.
-fn part(matching: Match, dir: &Directory, name: &[u8]) -> Result<(Part, Option<OwnedFd>), i32> {
+fn part(matching: Match, dir: &Directory, name: &[u8]) -> Result<(Part, Option<Held>), i32> {
     #[cfg(test)]
     super::tests::COMPARED.set(super::tests::COMPARED.get() + 1);
     let named = || (Part::Named(spelled(matching, name)), None);
@@ -371,12 +386,10 @@ fn part(matching: Match, dir: &Directory, name: &[u8]) -> Result<(Part, Option<O
     let (Some(dir), Ok(path)) = (dir, CString::new(name)) else {
         return Ok(named());
     };
-    let flags = libc::O_PATH | libc::O_NOFOLLOW;
-    let Some(entry) = found(sys::open_beneath(dir.as_fd(), &path, flags))? else {
-        return Ok(named());
-    };
-    Ok(match found(sys::fstat(entry.as_fd()))? {
-        Some(stat) if !aliased(&stat) => (Part::Inode(stat.st_dev, stat.st_ino), Some(entry)),
+    Ok(match found(sys::hold(dir.as_fd(), &path))? {
+        Some((entry, stat)) if !aliased(&stat) => {
+            (Part::Inode(stat.st_dev, stat.st_ino), Some(entry))
+        }
         _ => named(),
     })
 }
@@ -418,23 +431,7 @@ pub(super) fn named_at(opcode: u32) -> Option<usize> {
 /// Whether a rename trades its two names.
 fn exchanges(request: &Request) -> bool {
     let flags = u32_at(request.body, 8).filter(|_| request.opcode == RENAME2);
-    flags.is_some_and(|flags| flags & libc::RENAME_EXCHANGE != 0)
-}
-
-/// Whether `dir` carries `FS_CASEFOLD_FL`, as ext4, f2fs, and tmpfs casefold
-/// directories do. Runs before the server is confined.
-fn casefold_flag(dir: BorrowedFd) -> bool {
-    let mut flags: libc::c_int = 0;
-    // SAFETY: `FS_IOC_GETFLAGS` writes a single `c_int` to `flags`.
-    let ok = unsafe {
-        libc::syscall(
-            libc::SYS_ioctl,
-            dir.as_raw_fd(),
-            FS_IOC_GETFLAGS,
-            &raw mut flags,
-        )
-    };
-    ok == 0 && flags & FS_CASEFOLD_FL != 0
+    flags.is_some_and(|flags| flags & abi::RENAME_EXCHANGE != 0)
 }
 
 /// Probes whether `dir` resolves `name` with its ASCII case flipped to the
@@ -455,16 +452,13 @@ fn probe_entry(dir: BorrowedFd, name: &CStr) -> Option<bool> {
         })
         .collect();
     let flipped = CString::new(flipped).ok()?;
-    let flags = libc::O_PATH | libc::O_NOFOLLOW;
-    let first = sys::open_beneath(dir, name, flags).ok()?;
-    let first = sys::fstat(first.as_fd()).ok()?;
+    let (_held, first) = sys::hold(dir, name).ok()?;
     if aliased(&first) {
         return None;
     }
-    match sys::open_beneath(dir, &flipped, flags) {
+    match sys::hold(dir, &flipped) {
         Err(error) if error.raw_os_error() == Some(libc::ENOENT) => Some(false),
-        Ok(second) => {
-            let second = sys::fstat(second.as_fd()).ok()?;
+        Ok((_held, second)) => {
             if (second.st_dev, second.st_ino) != (first.st_dev, first.st_ino) {
                 return Some(false);
             }
@@ -503,7 +497,7 @@ fn is_case_insensitive<'a>(
     mut names: impl Iterator<Item = &'a Vec<u8>>,
 ) -> Option<bool> {
     if let Ok(opened) = sys::open_beneath(dir, c".", libc::O_RDONLY | libc::O_DIRECTORY) {
-        if casefold_flag(opened.as_fd()) {
+        if sys::casefold_flag(opened.as_fd()) {
             return Some(true);
         }
         let probed = probe_dir(opened.as_fd(), only);
@@ -557,7 +551,7 @@ impl Rules {
         above: &At,
         path: &[u8],
         trees: Vec<Covers<'a>>,
-        dir: Option<OwnedFd>,
+        dir: Option<Held>,
     ) -> At<'a> {
         let winners = [0, 1].map(|access| {
             let own = trees.iter().map(|covers| covers.winner(access));
@@ -570,7 +564,10 @@ impl Rules {
         let dir = match (&self.root, above.matching, matching) {
             (_, _, Match::Exact) => Ok(None),
             (Some(root), Match::Exact, _) => open_dir(root.as_fd(), path),
-            _ => Ok(dir),
+            _ => match dir {
+                Some(dir) => found(sys::directory(&Rc::new(dir))),
+                None => Ok(None),
+            },
         };
         At {
             trees,

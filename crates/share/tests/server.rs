@@ -2,8 +2,6 @@
 //! process: each request is a FUSE request as a guest's kernel, or a guest
 //! that took its kernel over, would send it.
 
-#![cfg(target_os = "linux")]
-
 mod guest;
 
 use guest::*;
@@ -236,6 +234,8 @@ fn a_file_share_shows_its_file_and_nothing_beside_it() {
     let guests = [
         Guest::file(&tree.root, "hello.txt", Mode::ReadOnly),
         Guest::file(&tree.root, "hello.txt", Mode::ReadWrite),
+        // A Mac serves no copy-on-write share yet.
+        #[cfg(target_os = "linux")]
         Guest::cow_file(&tree.root, "hello.txt", &tree.base.join("pending")),
     ];
     for mut guest in guests {

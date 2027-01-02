@@ -6,10 +6,10 @@
 use share::{Mode, Root, Server};
 use std::collections::{BTreeMap, BTreeSet};
 use std::env;
-use std::ffi::{CStr, CString};
+use std::ffi::CString;
 use std::fs::{self, File};
 use std::io;
-use std::os::fd::{AsRawFd, OwnedFd};
+use std::os::fd::OwnedFd;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::os::unix::net::UnixStream;
@@ -66,6 +66,7 @@ pub const S_IFLNK: u32 = 0o120_000;
 pub const S_IFDIR: u32 = 0o040_000;
 pub const S_IFREG: u32 = 0o100_000;
 
+#[cfg(target_os = "linux")]
 /// Whether this process has one thread. The filter a server installs
 /// confines every thread of its process, so a thread of the test harness
 /// would die at its next call that the filter refuses.
@@ -73,6 +74,7 @@ fn alone() -> bool {
     fs::read_dir("/proc/self/task").unwrap().count() == 1
 }
 
+#[cfg(target_os = "linux")]
 /// The body of a server's process, which a test starts by running its own
 /// program again with `var` set. A function in `.init_array` calls this
 /// before the test harness starts, so that the process has one thread, as
@@ -88,6 +90,7 @@ pub fn server_process(var: &str, serve: impl FnOnce(String) -> u8) {
     });
 }
 
+#[cfg(target_os = "linux")]
 /// A call that moves this process into a new user namespace, and into the
 /// other new namespaces `flags` names, where this process's user and group
 /// have the uid and gid `inside`. The call allocates nothing, so a forked
@@ -111,8 +114,9 @@ pub fn user_namespace(
     }
 }
 
+#[cfg(target_os = "linux")]
 /// Writes `data` to `path` without allocating.
-fn write_proc(path: &CStr, data: &[u8]) -> io::Result<()> {
+fn write_proc(path: &std::ffi::CStr, data: &[u8]) -> io::Result<()> {
     // SAFETY: both pointers are valid for the lengths given, and the
     // descriptor is closed before returning.
     unsafe {
@@ -425,8 +429,9 @@ impl Guest {
 
 impl Drop for Guest {
     fn drop(&mut self) {
-        // Closing the relay ends the server's loop.
-        let (mine, _) = UnixStream::pair().unwrap();
+        // Closing the relay ends the server's loop. macOS makes no relay over
+        // a socket whose other end is closed.
+        let (mine, _theirs) = UnixStream::pair().unwrap();
         self.relay = Relay::new(OwnedFd::from(mine), Deadline::after(Duration::ZERO)).unwrap();
         if let Some(server) = self.server.take() {
             server.join().unwrap();
@@ -858,7 +863,10 @@ impl Synced {
 pub fn make_special(path: &Path, mode: u32) {
     let path = CString::new(path.as_os_str().as_bytes()).unwrap();
     // SAFETY: `path` is NUL-terminated and outlives the call.
-    assert_eq!(unsafe { libc::mknod(path.as_ptr(), mode, 0) }, 0);
+    assert_eq!(
+        unsafe { libc::mknod(path.as_ptr(), mode as libc::mode_t, 0) },
+        0
+    );
 }
 
 /// The device and inode of the file at `path`.
@@ -922,6 +930,7 @@ impl Guest {
         (guest, synced)
     }
 
+    #[cfg(target_os = "linux")]
     /// A guest of a server of `root`, and what the server syncs and the
     /// steps of its moves, in order, with each path from `dir`.
     pub fn logging(root: Root, dir: &Path) -> (Self, Log) {
@@ -930,7 +939,7 @@ impl Guest {
         let dir = dir.canonicalize().unwrap();
         let guest = Self::made(move || {
             share::when_a_descriptor_syncs(Some(Box::new(move |fd| {
-                let path = format!("/proc/self/fd/{}", fd.as_raw_fd());
+                let path = format!("/proc/self/fd/{}", std::os::fd::AsRawFd::as_raw_fd(&fd));
                 let path = fs::read_link(path).unwrap();
                 let path = path.strip_prefix(&dir).unwrap_or(&path);
                 synced.add(format!("sync {}", path.display()));

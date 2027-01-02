@@ -22,25 +22,38 @@
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
-use std::ffi::{CStr, CString};
+use std::ffi::{CStr, CString, OsStr};
 use std::io;
-use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd, RawFd};
-use std::os::unix::fs::OpenOptionsExt;
+#[cfg(target_os = "linux")]
+use std::os::fd::RawFd;
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
+use std::os::unix::ffi::OsStrExt;
+use std::path::Path;
 use std::rc::Rc;
 
+#[cfg(target_os = "linux")]
 use vmm::confine::Changes;
 
+#[cfg(target_os = "macos")]
+use crate::macos::{cow, namespace};
+#[cfg(target_os = "linux")]
 use crate::namespace;
+#[cfg(target_os = "linux")]
+use crate::root::HOLDERS;
 pub use crate::root::vfat_name;
-use crate::root::{
-    HOLDERS, Place, VfatName, bare, bare_entry, fold_bytes, is_dot_git, msdos_entry,
-};
-use crate::sys;
-use crate::{Mode, Root};
+use crate::root::{Place, VfatName, bare, bare_entry, fold_bytes, is_dot_git, msdos_entry};
+use crate::sys::{self, Held, Stat, descriptors};
+use crate::{Mode, Root, abi};
+#[cfg(target_os = "linux")]
 use landlock::Access;
 
+#[cfg(target_os = "linux")]
 mod cow;
 mod inodes;
+#[cfg_attr(
+    target_os = "macos",
+    expect(dead_code, reason = "only a copy-on-write share uses all of it")
+)]
 mod paths;
 mod rules;
 
@@ -118,7 +131,9 @@ const STATFS: u32 = 17;
 const RELEASE: u32 = 18;
 const FSYNC: u32 = 20;
 const SETXATTR: u32 = 21;
+#[cfg(target_os = "linux")]
 const GETXATTR: u32 = 22;
+#[cfg(target_os = "linux")]
 const LISTXATTR: u32 = 23;
 const REMOVEXATTR: u32 = 24;
 const FLUSH: u32 = 25;
@@ -183,7 +198,7 @@ impl Place {
     fn of_file(self, name: &[u8], mode: u32) -> Place {
         let dot_git = is_dot_git(name);
         match self.of(name) {
-            Place::Git { .. } if dot_git && !is(mode, libc::S_IFDIR) => Place::Fixed,
+            Place::Git { .. } if dot_git && !is(mode, abi::S_IFDIR) => Place::Fixed,
             place => place,
         }
     }
@@ -201,14 +216,9 @@ impl Place {
     /// second name with no second link, as vfat gives `.git` the short name
     /// `GIT~1`. `stat` is the entry's, if it is there. The caller holds the
     /// entry open, so that no other file takes its inode number.
-    fn known_as<'a>(
-        self,
-        directory: BorrowedFd,
-        name: &'a CStr,
-        stat: Option<&libc::stat>,
-    ) -> &'a [u8] {
-        let id = |stat: &libc::stat| (stat.st_dev, stat.st_ino);
-        let same = |stat: &libc::stat| {
+    fn known_as<'a>(self, directory: BorrowedFd, name: &'a CStr, stat: Option<&Stat>) -> &'a [u8] {
+        let id = |stat: &Stat| (stat.st_dev, stat.st_ino);
+        let same = |stat: &Stat| {
             (self.names().map(str::as_bytes)).find(|name| {
                 sys::stat_entry(directory, name).is_ok_and(|found| id(&found) == id(stat))
             })
@@ -243,18 +253,14 @@ impl Place {
     /// git directory, so nothing the agent wrote becomes one, or leads to
     /// one.
     fn takes(self, name: &[u8], mode: u32) -> bool {
-        let leads = is(mode, libc::S_IFDIR) || is(mode, libc::S_IFLNK);
+        let leads = is(mode, abi::S_IFDIR) || is(mode, abi::S_IFLNK);
         !leads || self.of(name) == Place::Plain
     }
 }
 
-/// The entry `name` in `directory`, opened with `O_PATH`, and what `fstat`
-/// says of it.
-fn entry_at(directory: BorrowedFd, name: &CStr) -> Result<(OwnedFd, libc::stat), i32> {
-    let flags = libc::O_PATH | libc::O_NOFOLLOW;
-    let fd = sys::open_beneath(directory, name, flags).map_err(errno)?;
-    let stat = sys::fstat(fd.as_fd()).map_err(errno)?;
-    Ok((fd, stat))
+/// The entry `name` in `directory`, held, and what `fstat` says of it.
+fn entry_at(directory: BorrowedFd, name: &CStr) -> Result<(Held, Stat), i32> {
+    sys::hold(directory, name).map_err(errno)
 }
 
 /// The type of filesystem that `directory` is on, from `<linux/magic.h>`, or
@@ -306,7 +312,7 @@ fn made_as<'a>(directory: BorrowedFd, name: &'a CStr) -> &'a [u8] {
 /// Whether `directory` holds the entry `name`, of any kind. An entry that
 /// can't be looked for counts as held.
 fn holds(directory: BorrowedFd, name: &CStr) -> bool {
-    let found = sys::open_beneath(directory, name, libc::O_PATH | libc::O_NOFOLLOW);
+    let found = sys::stat_entry(directory, name.to_bytes());
     !matches!(found, Err(error) if error.raw_os_error() == Some(libc::ENOENT))
 }
 
@@ -321,12 +327,13 @@ fn visit_entries<T>(
     mut visit: impl FnMut(&CStr) -> std::ops::ControlFlow<T>,
 ) -> Option<Option<T>> {
     let mut raw = vec![0; chunk];
+    let listing = sys::Listing::default();
     let mut offset = 0;
     for batch in 0.. {
         if batches.is_some_and(|limit| batch >= limit) {
             return Some(None);
         }
-        let len = sys::read_directory(directory, &mut raw, offset).ok()?;
+        let len = listing.read(directory, &mut raw, offset).ok()?;
         if len == 0 {
             return Some(None);
         }
@@ -363,8 +370,8 @@ fn folded_entries(directory: BorrowedFd) -> Option<BTreeSet<&'static str>> {
 
 /// A host file the guest has looked up.
 struct Node {
-    /// The file itself, opened with `O_PATH`, so it reads nothing.
-    fd: Rc<OwnedFd>,
+    /// The file itself, held so that it reads nothing.
+    fd: Rc<Held>,
     /// The directory it was found in, and its name there, which opening it
     /// for reading starts from.
     parent: Rc<OwnedFd>,
@@ -384,10 +391,10 @@ struct Node {
 }
 
 impl Node {
-    /// Refuses a change in place to the file, which `fd` has open, when it
-    /// is fixed or has another name.
-    fn changes(&self, fd: BorrowedFd) -> Result<(), i32> {
-        if self.place == Place::Fixed || aliased(&sys::fstat(fd).map_err(errno)?) {
+    /// Refuses a change in place to the file, whose attributes `stat` reads,
+    /// when it is fixed or has another name.
+    fn changes(&self, stat: impl FnOnce() -> io::Result<Stat>) -> Result<(), i32> {
+        if self.place == Place::Fixed || aliased(&stat().map_err(errno)?) {
             return Err(libc::EPERM);
         }
         Ok(())
@@ -400,17 +407,18 @@ struct Renaming {
     from: (Rc<OwnedFd>, Place, CString),
     into: (Rc<OwnedFd>, Place, CString),
     flags: u32,
-    /// The file that moves, held open so that no other takes its inode
-    /// number.
-    _source: OwnedFd,
+    /// The file that moves, held so that no other takes its inode number.
+    _source: Held,
     /// The file at the new name, if there is one.
-    target: Option<OwnedFd>,
+    target: Option<(Held, Stat)>,
 }
 
 /// A file or a directory the guest has open.
 struct Handle {
     fd: OwnedFd,
     node: u64,
+    /// What a listing of a directory keeps from one request to the next.
+    listing: sys::Listing,
 }
 
 /// The one file that a file share shows, and no other that its name comes
@@ -418,16 +426,14 @@ struct Handle {
 struct Only {
     /// Its name in the share's root.
     name: CString,
-    /// The file, opened with `O_PATH`.
-    file: OwnedFd,
+    /// The file, held.
+    file: Held,
 }
 
 impl Only {
     fn new(root: &OwnedFd, name: CString) -> io::Result<Self> {
-        let flags = libc::O_PATH | libc::O_NOFOLLOW;
-        let file = sys::open_beneath(root.as_fd(), &name, flags)?;
-        let mode = sys::fstat(file.as_fd())?.st_mode;
-        if is(mode, libc::S_IFDIR) || is(mode, libc::S_IFLNK) {
+        let (file, stat) = sys::hold(root.as_fd(), &name)?;
+        if is(stat.st_mode, abi::S_IFDIR) || is(stat.st_mode, abi::S_IFLNK) {
             return Err(io::Error::other("a file share's file isn't a file"));
         }
         Ok(Self { name, file })
@@ -441,10 +447,10 @@ struct Share {
     read_only: bool,
     /// For a file share, the file it shows.
     only: Option<Only>,
-    /// `/proc/self/fd`, opened with `O_PATH` before the process is
-    /// confined, so the server can read where a file it holds is now. The
-    /// root already leads there, by `..`, so it reaches nothing more.
-    descriptors: OwnedFd,
+    /// What the server reads where a file it holds is now from. On Linux, it
+    /// is `/proc/self/fd`, opened before the process is confined. The root
+    /// already leads there, by `..`, so it reaches nothing more.
+    descriptors: sys::Descriptors,
     nodes: BTreeMap<u64, Node>,
     /// The node each host file has, by device and inode.
     known: BTreeMap<(u64, u64), u64>,
@@ -477,7 +483,7 @@ enum Served {
 }
 
 /// The request's fields that every answer depends on.
-struct Request<'a> {
+pub(crate) struct Request<'a> {
     opcode: u32,
     unique: u64,
     node: u64,
@@ -487,7 +493,7 @@ struct Request<'a> {
     body: &'a [u8],
 }
 
-type Answer = Result<Vec<u8>, i32>;
+pub(crate) type Answer = Result<Vec<u8>, i32>;
 
 fn errno(error: io::Error) -> i32 {
     error.raw_os_error().unwrap_or(libc::EIO)
@@ -511,7 +517,7 @@ const NOBODY: u32 = 65534;
 /// group appear as the agent's. Every other owner appears as `nobody`, as
 /// in a user namespace, so none of them passes for the agent.
 #[derive(Clone, Copy)]
-struct Owner {
+pub(crate) struct Owner {
     uid: u32,
     gid: u32,
 }
@@ -527,7 +533,7 @@ impl Owner {
         }
     }
 
-    fn guest(self, stat: &libc::stat) -> (u32, u32) {
+    fn guest(self, stat: &Stat) -> (u32, u32) {
         let one = |host: u32, mine: u32| if host == mine { AGENT } else { NOBODY };
         (one(stat.st_uid, self.uid), one(stat.st_gid, self.gid))
     }
@@ -562,7 +568,7 @@ fn beneath(path: &[u8], dir: &[u8]) -> bool {
 }
 
 /// `struct fuse_attr`.
-fn attr(stat: &libc::stat, owner: Owner) -> Vec<u8> {
+fn attr(stat: &Stat, owner: Owner) -> Vec<u8> {
     let mut out = Vec::with_capacity(88);
     out.extend(stat.st_ino.to_le_bytes());
     out.extend((stat.st_size as u64).to_le_bytes());
@@ -591,7 +597,7 @@ fn attr(stat: &libc::stat, owner: Owner) -> Vec<u8> {
 
 /// `struct fuse_entry_out` or `struct fuse_attr_out`, with no time to
 /// cache, so the guest asks again each time and sees the host's changes.
-fn entry(node: u64, stat: &libc::stat, owner: Owner) -> Vec<u8> {
+fn entry(node: u64, stat: &Stat, owner: Owner) -> Vec<u8> {
     let mut out = Vec::with_capacity(128);
     out.extend(node.to_le_bytes());
     out.extend([0; 32]);
@@ -599,7 +605,7 @@ fn entry(node: u64, stat: &libc::stat, owner: Owner) -> Vec<u8> {
     out
 }
 
-fn attr_out(stat: &libc::stat, owner: Owner) -> Vec<u8> {
+fn attr_out(stat: &Stat, owner: Owner) -> Vec<u8> {
     let mut out = vec![0; 16];
     out.extend(attr(stat, owner));
     out
@@ -612,7 +618,7 @@ fn open_out(handle: u64) -> Vec<u8> {
 }
 
 fn is(mode: u32, kind: u32) -> bool {
-    mode & libc::S_IFMT == kind
+    mode & abi::S_IFMT == kind
 }
 
 /// A name the guest looks up, which must name one entry of a directory.
@@ -636,27 +642,23 @@ fn two_names(body: &[u8]) -> Result<(CString, CString), i32> {
 }
 
 /// The flags of a guest's open that reach the host. The rest can't apply to
-/// a file that exists, or are the server's to choose. Access mode 3 asks
-/// for both permissions and grants neither, and the server's filter
-/// refuses it, so the server reads and writes instead. The guest's kernel
-/// still lets that file do neither. The filter also refuses `O_TRUNC`, so
-/// the server empties the file through its descriptor.
+/// a file that exists, or are the server's to choose. The server's filter
+/// refuses access mode 3, so the server reads and writes instead. The guest's
+/// kernel still lets that file do neither. The filter also refuses `O_TRUNC`,
+/// so the server empties the file through its descriptor.
 fn open_flags(flags: i32) -> i32 {
-    let access = match flags & libc::O_ACCMODE {
-        libc::O_ACCMODE => libc::O_RDWR,
-        access => access,
-    };
-    access | flags & libc::O_APPEND | libc::O_NOFOLLOW | libc::O_NONBLOCK
+    let flags = abi::host_flags(flags & (abi::O_ACCMODE | abi::O_APPEND));
+    flags | libc::O_NOFOLLOW | libc::O_NONBLOCK
 }
 
 fn writes(flags: i32) -> bool {
-    flags & libc::O_ACCMODE != libc::O_RDONLY || flags & (libc::O_TRUNC | libc::O_APPEND) != 0
+    flags & abi::O_ACCMODE != 0 || flags & (abi::O_TRUNC | abi::O_APPEND) != 0
 }
 
 /// Whether a file can't change in place because it has another name, which
 /// may be a protected one the guest hasn't looked up.
-fn aliased(stat: &libc::stat) -> bool {
-    !is(stat.st_mode, libc::S_IFDIR) && stat.st_nlink > 1
+fn aliased(stat: &Stat) -> bool {
+    !is(stat.st_mode, abi::S_IFDIR) && stat.st_nlink > 1
 }
 
 /// A time from `SETATTR`, or the one that leaves it as it is.
@@ -686,15 +688,10 @@ fn lock_of(body: &[u8]) -> Result<libc::flock, i32> {
         Ok(end) if end < start => return Err(libc::EINVAL),
         Ok(end) => end - start + 1,
     };
-    let kind = match kind {
-        0 => libc::F_RDLCK,
-        1 => libc::F_WRLCK,
-        2 => libc::F_UNLCK,
-        _ => return Err(libc::EINVAL),
-    };
+    let kind = abi::host_lock(kind).ok_or(libc::EINVAL)?;
     // SAFETY: `struct flock` is plain data, valid when zeroed.
     let mut lock: libc::flock = unsafe { std::mem::zeroed() };
-    lock.l_type = kind as i16;
+    lock.l_type = kind;
     lock.l_whence = libc::SEEK_SET as i16;
     lock.l_start = start;
     lock.l_len = len;
@@ -711,16 +708,6 @@ fn busy(error: io::Error, wait: bool) -> i32 {
     }
 }
 
-/// `/proc/self/fd`, opened with `O_PATH`. Open it before the process is
-/// confined, because the filter refuses an open by a path from the top.
-fn descriptors() -> io::Result<OwnedFd> {
-    let open = std::fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_PATH | libc::O_DIRECTORY)
-        .open("/proc/self/fd")?;
-    Ok(open.into())
-}
-
 impl Share {
     fn new(
         root: OwnedFd,
@@ -730,14 +717,14 @@ impl Share {
         owner: Owner,
     ) -> io::Result<Self> {
         let stat = sys::fstat(root.as_fd())?;
-        if !is(stat.st_mode, libc::S_IFDIR) {
+        if !is(stat.st_mode, abi::S_IFDIR) {
             return Err(io::Error::from_raw_os_error(libc::ENOTDIR));
         }
         let only = file.map(|name| Only::new(&root, name)).transpose()?;
         let descriptors = descriptors()?;
         let root = Rc::new(root);
         let node = Node {
-            fd: Rc::clone(&root),
+            fd: sys::held(&root),
             parent: Rc::clone(&root),
             name: c".".to_owned(),
             mode: stat.st_mode,
@@ -796,7 +783,7 @@ impl Share {
             // An `rw` share has no extended attributes.
             SETXATTR | REMOVEXATTR => return Some(libc::ENOSYS),
             CREATE | MKDIR => makes(None),
-            SYMLINK => makes(Some(libc::S_IFLNK)),
+            SYMLINK => makes(Some(abi::S_IFLNK)),
             LINK => self.links(node, body).map(drop),
             UNLINK | RMDIR => self.removes(node, body).map(drop),
             RENAME => self.renames(node, body, false).map(drop),
@@ -816,55 +803,85 @@ impl Share {
     /// it does.
     fn directory(&self, node: u64) -> Result<(Rc<OwnedFd>, Place), i32> {
         let found = self.node(node)?;
-        if !is(found.mode, libc::S_IFDIR) {
+        if !is(found.mode, abi::S_IFDIR) {
             return Err(libc::ENOTDIR);
         }
-        self.served(&found.fd)?;
+        let directory = self.reached(found)?;
         let place = match found.place {
-            Place::Plain if !self.read_only && bare(|entry| holds(found.fd.as_fd(), entry)) => {
+            Place::Plain if !self.read_only && bare(|entry| holds(directory.as_fd(), entry)) => {
                 Place::Bare
             }
             place => place,
         };
-        Ok((Rc::clone(&found.fd), place))
+        Ok((directory, place))
+    }
+
+    /// The descriptor of the directory `found`, while it is beneath the root.
+    fn reached(&self, found: &Node) -> Result<Rc<OwnedFd>, i32> {
+        let directory = sys::directory(&found.fd).map_err(errno);
+        self.served_from(&directory, (found.device, found.inode))?;
+        directory
     }
 
     /// Refuses a directory that the host has moved out from under the
     /// root, as if it were gone. The identity of each directory above it is
     /// read in turn, by a path of `..` names, until the root, or the top of
     /// the host's tree. Every so many directories, the walk opens the one it
-    /// reached, with `O_PATH`, and goes on from there. While the host moves
+    /// reached, and goes on from there. While the host moves
     /// a directory the walk has passed, a path can lead past the root, so a
     /// walk that fails is made again, opening each directory it reaches. A
     /// directory with no search permission can't be walked up from, so for
     /// one the guest knows, its name shows where it is, once in each walk.
-    fn served(&self, directory: &OwnedFd) -> Result<(), i32> {
+    fn served(&self, directory: &Rc<OwnedFd>) -> Result<(), i32> {
         if directory.as_raw_fd() == self.root.as_raw_fd() {
             return Ok(());
         }
-        self.walk_up(directory, sys::MOST_LEVELS)
-            .or_else(|_| self.walk_up(directory, 1))
+        self.served_from(&Ok(Rc::clone(directory)), file_id(directory.as_fd())?)
     }
 
-    /// The walk that `served` makes from `directory`, which opens the
-    /// directory it reached every `most` directories.
-    fn walk_up(&self, directory: &OwnedFd, most: usize) -> Result<(), i32> {
+    /// Refuses a directory as [`Share::served`] does: the file `id`, and the
+    /// descriptor of it, or the error that opening it gave.
+    fn served_from(&self, directory: &Result<Rc<OwnedFd>, i32>, id: (u64, u64)) -> Result<(), i32> {
+        let directory = match directory {
+            Ok(directory) if directory.as_raw_fd() == self.root.as_raw_fd() => return Ok(()),
+            Ok(directory) => Ok(directory.as_fd()),
+            Err(error) => Err(*error),
+        };
+        self.walk_up(directory, id, sys::MOST_LEVELS)
+            .or_else(|_| self.walk_up(directory, id, 1))
+    }
+
+    /// The walk that `served` makes from `directory`, the file `here`, which
+    /// opens the directory it reached every `most` directories.
+    fn walk_up(
+        &self,
+        directory: Result<BorrowedFd, i32>,
+        mut here: (u64, u64),
+        most: usize,
+    ) -> Result<(), i32> {
         let root = self.node(ROOT)?;
         let root = (root.device, root.inode);
-        let mut here = file_id(directory.as_fd())?;
         // What the walk goes up from, if not `directory`, and how far above
         // it `here` is.
         let mut above: Option<Rc<OwnedFd>> = None;
         let mut levels = 0;
         let mut named = Vec::new();
         while here != root {
-            let from = above.as_deref().map_or(directory.as_fd(), AsFd::as_fd);
-            if levels == most {
-                let up = Rc::new(sys::above(from, levels).map_err(errno)?);
-                (here, above, levels) = (file_id(up.as_fd())?, Some(up), 0);
-                continue;
-            }
-            let next = match sys::stat_above(from, levels + 1).map_err(errno) {
+            let from = match &above {
+                Some(above) => Ok(above.as_fd()),
+                None => directory,
+            };
+            let up = match levels == most {
+                true => match from.and_then(|from| sys::above(from, levels).map_err(errno)) {
+                    Ok(up) => {
+                        (here, above, levels) = (file_id(up.as_fd())?, Some(Rc::new(up)), 0);
+                        continue;
+                    }
+                    Err(error) => Err(error),
+                },
+                false => from.and_then(|from| sys::stat_above(from, levels + 1).map_err(errno)),
+            };
+            let next = match up {
                 Ok(up) => {
                     levels += 1;
                     GOING_UP.with(|going_up| going_up.borrow_mut().as_mut().map(|hook| hook()));
@@ -874,9 +891,8 @@ impl Share {
                     named.push(here);
                     let found = self.known.get(&here).and_then(|node| self.nodes.get(node));
                     let found = found.ok_or(libc::EACCES)?;
-                    let flags = libc::O_PATH | libc::O_NOFOLLOW;
-                    let fd = sys::open_beneath(found.parent.as_fd(), &found.name, flags);
-                    if file_id(fd.map_err(errno)?.as_fd())? != here {
+                    let (_, stat) = entry_at(found.parent.as_fd(), &found.name)?;
+                    if (stat.st_dev, stat.st_ino) != here {
                         return Err(libc::ENOENT);
                     }
                     (above, levels) = (Some(Rc::clone(&found.parent)), 0);
@@ -893,7 +909,7 @@ impl Share {
     }
 
     /// A file's attributes, as the guest sees them.
-    fn shown(&self, mut stat: libc::stat) -> Result<libc::stat, i32> {
+    fn shown(&self, mut stat: Stat) -> Result<Stat, i32> {
         let mut inodes = self.inodes.borrow_mut();
         stat.st_ino = inodes.shown(stat.st_dev, stat.st_ino)?;
         Ok(stat)
@@ -902,12 +918,27 @@ impl Share {
     /// A node's attributes, while it is beneath the root.
     fn getattr(&self, node: u64) -> Answer {
         let found = self.node(node)?;
-        match is(found.mode, libc::S_IFDIR) {
-            true => self.served(&found.fd)?,
+        match is(found.mode, abi::S_IFDIR) {
+            true => {
+                let directory = sys::directory(&found.fd).map_err(errno);
+                self.served_from(&directory, (found.device, found.inode))?;
+            }
             false => self.still_beneath(found)?,
         }
-        let stat = sys::fstat(found.fd.as_fd()).map_err(errno)?;
-        Ok(attr_out(&self.shown(stat)?, self.owner))
+        let stat = sys::stat(&found.fd).or_else(|error| {
+            // A file that couldn't be opened to hold it, and has no name left,
+            // can still be open.
+            let handle = self.handles.values().find(|handle| handle.node == node);
+            handle.map_or(Err(error), |handle| sys::fstat(handle.fd.as_fd()))
+        });
+        Ok(attr_out(&self.shown(stat.map_err(errno)?)?, self.owner))
+    }
+
+    /// The file `found`, held again by the name it was last found by, if that
+    /// still leads to it beneath the root.
+    fn named(&self, found: &Node) -> Result<Held, i32> {
+        self.served(&found.parent)?;
+        still_the_file(&found.fd, &found.parent, &found.name)
     }
 
     /// Refuses a file node that the host has moved out from under the
@@ -929,20 +960,22 @@ impl Share {
         if found.unlinked {
             return Ok(());
         }
-        let path = |fd: BorrowedFd| {
-            let number = CString::new(fd.as_raw_fd().to_string()).map_err(|_| libc::EIO)?;
-            sys::readlink(self.descriptors.as_fd(), &number).map_err(errno)
+        let path = |fd: &OwnedFd| sys::path(&self.descriptors, fd.as_fd()).map_err(errno);
+        let file = match (sys::path_of(&self.descriptors, &found.fd), &named) {
+            (Ok(file), _) => file,
+            // macOS gives no path to a file whose last name it knew is gone.
+            (Err(_), Err(libc::EACCES)) => return Err(libc::EACCES),
+            (Err(error), _) => return Err(errno(error)),
         };
-        let file = path(found.fd.as_fd())?;
         if served.is_ok() && matches!(named, Err(libc::EACCES)) {
-            let parent = path(found.parent.as_fd())?;
+            let parent = path(&found.parent)?;
             let parent = parent.strip_suffix(b"/").unwrap_or(&parent);
             let there = [parent, b"/", found.name.to_bytes()].concat();
             if file == there {
                 return Ok(());
             }
         }
-        let root = path(self.root.as_fd())?;
+        let root = path(&self.root)?;
         let root = root.strip_suffix(b"/").unwrap_or(&root);
         let rest = file
             .strip_prefix(root)
@@ -960,7 +993,14 @@ impl Share {
     fn add_handle(&mut self, fd: OwnedFd, node: u64) -> u64 {
         let handle = self.next_handle;
         self.next_handle += 1;
-        self.handles.insert(handle, Handle { fd, node });
+        self.handles.insert(
+            handle,
+            Handle {
+                fd,
+                node,
+                listing: sys::Listing::default(),
+            },
+        );
         handle
     }
 
@@ -980,17 +1020,16 @@ impl Share {
     }
 
     /// Gives the guest a node for `name` in `directory`, and answers with
-    /// its entry. `fd` is the file, with `O_PATH`, and `place` is the
-    /// directory's. A file the server knows keeps its node, and a fixed one
+    /// its entry. `file` is the file, held, and what `fstat` says of it, and
+    /// `place` is the directory's. A file the server knows keeps its node, and a fixed one
     /// stays fixed, whichever name it is found by.
     fn remember(
         &mut self,
         directory: Rc<OwnedFd>,
         place: Place,
         name: CString,
-        fd: OwnedFd,
+        (fd, stat): (Held, Stat),
     ) -> Answer {
-        let stat = sys::fstat(fd.as_fd()).map_err(errno)?;
         let shown = self.shown(stat)?;
         // An `ro` share refuses every write, whatever a name is.
         let known_as = match self.read_only {
@@ -1006,7 +1045,7 @@ impl Share {
                 // A file opens from the name it was last found by, and its
                 // descriptor shows where that name is. A directory has one
                 // name, and its children hold its descriptor.
-                if !is(node.mode, libc::S_IFDIR) {
+                if !is(node.mode, abi::S_IFDIR) {
                     node.fd = Rc::new(fd);
                 }
                 node.parent = directory;
@@ -1049,8 +1088,9 @@ impl Share {
             }
             // The file that was checked is the one the guest gets.
             let fd = still_the_file(&only.file, &self.root, &name)?;
+            let stat = sys::stat(&fd).map_err(errno)?;
             let (root, place) = (Rc::clone(&self.root), self.node(ROOT)?.place);
-            return self.remember(root, place, name, fd);
+            return self.remember(root, place, name, (fd, stat));
         }
         let (directory, place) = self.directory(parent)?;
         self.found(directory, place, name)
@@ -1059,9 +1099,8 @@ impl Share {
     /// Answers with the entry for `name` in `directory`, whose place is
     /// `place`.
     fn found(&mut self, directory: Rc<OwnedFd>, place: Place, name: CString) -> Answer {
-        let flags = libc::O_PATH | libc::O_NOFOLLOW;
-        let fd = sys::open_beneath(directory.as_fd(), &name, flags).map_err(errno)?;
-        self.remember(directory, place, name, fd)
+        let file = entry_at(directory.as_fd(), &name)?;
+        self.remember(directory, place, name, file)
     }
 
     fn forget(&mut self, node: u64, count: u64) {
@@ -1084,11 +1123,11 @@ impl Share {
     /// one the share protects.
     fn opens(&self, node: u64, flags: i32) -> Result<&Node, i32> {
         let found = self.node(node)?;
-        if !is(found.mode, libc::S_IFREG) {
+        if !is(found.mode, abi::S_IFREG) {
             return Err(libc::EINVAL);
         }
         if writes(flags) {
-            found.changes(found.fd.as_fd())?;
+            found.changes(|| sys::stat(&found.fd))?;
         }
         Ok(found)
     }
@@ -1100,9 +1139,9 @@ impl Share {
         // the file is truncated only once it is known to be this one.
         let fd = self.reopen(found, open_flags(flags))?;
         if writes(flags) {
-            found.changes(fd.as_fd())?;
+            found.changes(|| sys::fstat(fd.as_fd()))?;
         }
-        if flags & libc::O_TRUNC != 0 {
+        if flags & abi::O_TRUNC != 0 {
             sys::ftruncate(fd.as_fd(), 0).map_err(errno)?;
         }
         Ok(open_out(self.add_handle(fd, node)))
@@ -1110,12 +1149,12 @@ impl Share {
 
     fn opendir(&mut self, node: u64) -> Answer {
         let found = self.node(node)?;
-        if !is(found.mode, libc::S_IFDIR) {
+        if !is(found.mode, abi::S_IFDIR) {
             return Err(libc::ENOTDIR);
         }
-        self.served(&found.fd)?;
+        let directory = self.reached(found)?;
         let flags = libc::O_RDONLY | libc::O_DIRECTORY;
-        let fd = sys::open_beneath(found.fd.as_fd(), c".", flags).map_err(errno)?;
+        let fd = sys::open_beneath(directory.as_fd(), c".", flags).map_err(errno)?;
         Ok(open_out(self.add_handle(fd, node)))
     }
 
@@ -1136,7 +1175,7 @@ impl Share {
     /// mounted on, and for an entry the server can't read the attributes of.
     fn readdir(&self, body: &[u8]) -> Answer {
         let handle = self.handle(body)?;
-        self.served(&self.node(handle.node)?.fd)?;
+        self.reached(self.node(handle.node)?)?;
         let fd = handle.fd.as_fd();
         let offset = u64_at(body, 8).ok_or(libc::EINVAL)?;
         let size = (u32_at(body, 16).ok_or(libc::EINVAL)? as usize).min(MAX_READ);
@@ -1144,7 +1183,7 @@ impl Share {
         // A file in an overlayfs can be on the filesystem of its layer.
         let layered = is_on(fd, OVERLAYFS_SUPER_MAGIC);
         let mut raw = vec![0; size];
-        let len = sys::read_directory(fd, &mut raw, offset).map_err(errno)?;
+        let len = (handle.listing.read(fd, &mut raw, offset)).map_err(errno)?;
         let mut out = Vec::new();
         let mut at = 0;
         // `struct linux_dirent64`: inode, offset, record length, type, name.
@@ -1194,10 +1233,10 @@ impl Share {
 
     fn readlink(&self, node: u64) -> Answer {
         let found = self.node(node)?;
-        if !is(found.mode, libc::S_IFLNK) {
+        if !is(found.mode, abi::S_IFLNK) {
             return Err(libc::EINVAL);
         }
-        sys::readlink(found.fd.as_fd(), c"").map_err(errno)
+        sys::target(&found.fd).map_err(errno)
     }
 
     fn statfs(&self) -> Answer {
@@ -1234,8 +1273,8 @@ impl Share {
         let (directory, place) = self.makes(parent, &name, None)?;
         // A file that was there is truncated only once it is known not to be
         // a fixed one.
-        let truncate = flags & libc::O_TRUNC != 0;
-        let flags = open_flags(flags) | flags & libc::O_EXCL;
+        let truncate = flags & abi::O_TRUNC != 0;
+        let flags = open_flags(flags) | abi::host_flags(flags & abi::O_EXCL);
         let fd = sys::create_beneath(directory.as_fd(), &name, flags, mode & !umask & 0o7777)
             .map_err(errno)?;
         let stat = sys::fstat(fd.as_fd()).map_err(errno)?;
@@ -1264,7 +1303,7 @@ impl Share {
     /// Refuses a change through an open file that is fixed, or has gained
     /// another name since it was opened.
     fn changes(&self, handle: &Handle) -> Result<(), i32> {
-        self.node(handle.node)?.changes(handle.fd.as_fd())
+        (self.node(handle.node)?).changes(|| sys::fstat(handle.fd.as_fd()))
     }
 
     /// `struct fuse_write_in`, then the data.
@@ -1287,7 +1326,7 @@ impl Share {
         if valid & (FATTR_UID | FATTR_GID) != 0 {
             return Err(libc::EPERM);
         }
-        found.changes(found.fd.as_fd())?;
+        found.changes(|| sys::stat(&found.fd))?;
         Ok(found)
     }
 
@@ -1298,7 +1337,7 @@ impl Share {
         let word = |at| u32_at(body, at).ok_or(libc::EINVAL);
         let valid = word(0)?;
         let found = self.sets(node, valid)?;
-        let directory = is(found.mode, libc::S_IFDIR);
+        let directory = is(found.mode, abi::S_IFDIR);
         let mut own = None;
         let fd = if valid & FATTR_FH != 0 {
             let handle = self.handle(body.get(8..).ok_or(libc::EINVAL)?)?;
@@ -1310,8 +1349,8 @@ impl Share {
             let open = || {
                 if directory {
                     let flags = libc::O_RDONLY | libc::O_DIRECTORY;
-                    self.served(&found.fd).and_then(|()| {
-                        sys::open_beneath(found.fd.as_fd(), c".", flags).map_err(errno)
+                    self.reached(found).and_then(|directory| {
+                        sys::open_beneath(directory.as_fd(), c".", flags).map_err(errno)
                     })
                 } else {
                     let access = match valid & FATTR_SIZE {
@@ -1338,14 +1377,14 @@ impl Share {
                 // shows where it is.
                 (Err(libc::EACCES), Some(kept)) if valid & FATTR_SIZE == 0 => {
                     if node != ROOT {
-                        self.reopen(found, libc::O_PATH | libc::O_NOFOLLOW)?;
+                        self.named(found)?;
                     }
                     kept.as_fd()
                 }
                 (opened, _) => OwnedFd::as_fd(own.insert(opened?)),
             }
         };
-        found.changes(fd)?;
+        found.changes(|| sys::fstat(fd))?;
         if valid & FATTR_SIZE != 0 {
             sys::ftruncate(fd, field(16)?).map_err(errno)?;
         }
@@ -1369,8 +1408,8 @@ impl Share {
         if let Some(mode) = mode {
             // Opening a directory again takes searching it too.
             let needed = match directory {
-                true => libc::S_IRUSR | libc::S_IXUSR,
-                false => libc::S_IRUSR,
+                true => 0o500,
+                false => 0o400,
             };
             let found = self.nodes.get_mut(&node).ok_or(libc::ESTALE)?;
             found.kept = match mode & needed == needed {
@@ -1399,7 +1438,7 @@ impl Share {
         if target.is_empty() {
             return Err(libc::ENOENT);
         }
-        let (directory, place) = self.makes(parent, &name, Some(libc::S_IFLNK))?;
+        let (directory, place) = self.makes(parent, &name, Some(abi::S_IFLNK))?;
         sys::symlinkat(target, directory.as_fd(), &name).map_err(errno)?;
         self.found(directory, place, name)
     }
@@ -1410,7 +1449,7 @@ impl Share {
     fn links(&self, parent: u64, body: &[u8]) -> Result<(&Node, CString, Rc<OwnedFd>, Place), i32> {
         let found = self.node(u64_at(body, 0).ok_or(libc::EINVAL)?)?;
         let name = entry_name(body.get(8..).ok_or(libc::EINVAL)?)?;
-        if found.place == Place::Fixed || is(found.mode, libc::S_IFDIR) {
+        if found.place == Place::Fixed || is(found.mode, abi::S_IFDIR) {
             return Err(libc::EPERM);
         }
         let (directory, place) = self.makes(parent, &name, Some(found.mode))?;
@@ -1422,19 +1461,22 @@ impl Share {
         self.served(&found.parent)?;
         let inode = (found.device, found.inode);
         sys::linkat(found.parent.as_fd(), &found.name, directory.as_fd(), &name).map_err(errno)?;
-        let flags = libc::O_PATH | libc::O_NOFOLLOW;
-        let fd = sys::open_beneath(directory.as_fd(), &name, flags).map_err(errno)?;
+        let (fd, stat) = entry_at(directory.as_fd(), &name)?;
         // The old name may have moved on to another file since its lookup.
-        if file_id(fd.as_fd())? != inode {
+        if (stat.st_dev, stat.st_ino) != inode {
             let _ = sys::unlinkat(directory.as_fd(), &name, 0);
             return Err(libc::ESTALE);
         }
-        self.remember(directory, place, name, fd)
+        self.remember(directory, place, name, (fd, stat))
     }
 
     /// `UNLINK` or `RMDIR`: the name, its directory, and the file there,
-    /// opened with `O_PATH`, unless the share protects it.
-    fn removes(&self, parent: u64, body: &[u8]) -> Result<(CString, Rc<OwnedFd>, OwnedFd), i32> {
+    /// held, unless the share protects it.
+    fn removes(
+        &self,
+        parent: u64,
+        body: &[u8],
+    ) -> Result<(CString, Rc<OwnedFd>, (Held, Stat)), i32> {
         let name = entry_name(body)?;
         let (directory, place) = self.directory(parent)?;
         let file = entry_at(directory.as_fd(), &name);
@@ -1443,8 +1485,7 @@ impl Share {
             return Err(libc::EPERM);
         }
         // A file that can't be opened may be a protected one, so it stays.
-        let (file, _) = file?;
-        Ok((name, directory, file))
+        Ok((name, directory, file?))
     }
 
     fn remove(&mut self, parent: u64, body: &[u8], flags: i32) -> Answer {
@@ -1463,7 +1504,7 @@ impl Share {
             true => (u32_at(body, 8).ok_or(libc::EINVAL)?, body.get(16..)),
             false => (0, body.get(8..)),
         };
-        if flags & !(libc::RENAME_NOREPLACE | libc::RENAME_EXCHANGE) != 0 {
+        if flags & !(abi::RENAME_NOREPLACE | abi::RENAME_EXCHANGE) != 0 {
             return Err(libc::EINVAL);
         }
         let (old, new) = two_names(names.ok_or(libc::EINVAL)?)?;
@@ -1481,7 +1522,7 @@ impl Share {
             return Err(libc::EPERM);
         }
         // An exchange makes no name, but it moves the entry at `new` out.
-        let exchange = flags & libc::RENAME_EXCHANGE != 0;
+        let exchange = flags & abi::RENAME_EXCHANGE != 0;
         let refused = match exchange {
             true => into_place.keeps(new_as),
             false => into_place.completes(into.as_fd(), new_as),
@@ -1509,7 +1550,7 @@ impl Share {
             into: (into, into_place, new),
             flags,
             _source: source,
-            target: target.map(|(target, _)| target),
+            target,
         })
     }
 
@@ -1522,7 +1563,7 @@ impl Share {
             target,
         } = self.renames(parent, body, with_flags)?;
         sys::renameat2(from.as_fd(), &old, into.as_fd(), &new, flags).map_err(errno)?;
-        let exchange = flags & libc::RENAME_EXCHANGE != 0;
+        let exchange = flags & abi::RENAME_EXCHANGE != 0;
         // A rename that replaces a file removes one of its names.
         if let Some(replaced) = target
             && !exchange
@@ -1540,11 +1581,13 @@ impl Share {
 
     /// Marks the node of `file`, a file the agent just removed a name of
     /// beneath the root, if that was its last.
-    fn unlinked(&mut self, file: OwnedFd) {
-        let Ok(stat) = sys::fstat(file.as_fd()) else {
-            return;
+    fn unlinked(&mut self, (file, stat): (Held, Stat)) {
+        let left = match sys::stat(&file) {
+            Ok(stat) => stat.st_nlink != 0,
+            // A file that couldn't be opened to hold it is found by its name.
+            Err(error) => error.raw_os_error() != Some(libc::ENOENT),
         };
-        if stat.st_nlink != 0 {
+        if left {
             return;
         }
         if let Some(node) = self.known_mut(&stat) {
@@ -1553,7 +1596,7 @@ impl Share {
     }
 
     /// The node of the file `stat` is, if the guest knows it.
-    fn known_mut(&mut self, stat: &libc::stat) -> Option<&mut Node> {
+    fn known_mut(&mut self, stat: &Stat) -> Option<&mut Node> {
         let node = self.known.get(&(stat.st_dev, stat.st_ino))?;
         self.nodes.get_mut(node)
     }
@@ -1567,7 +1610,7 @@ impl Share {
         let Some(node) = self.known_mut(&stat) else {
             return;
         };
-        if !is(node.mode, libc::S_IFDIR) {
+        if !is(node.mode, abi::S_IFDIR) {
             node.fd = Rc::new(fd);
         }
         node.parent = Rc::clone(directory);
@@ -1605,7 +1648,7 @@ impl Share {
     fn lock_file(&mut self, node: u64, owner: u64) -> Result<BorrowedFd<'_>, i32> {
         if !self.locks.contains_key(&(node, owner)) {
             let found = self.node(node)?;
-            if !is(found.mode, libc::S_IFREG) {
+            if !is(found.mode, abi::S_IFREG) {
                 return Err(libc::EINVAL);
             }
             let flags = libc::O_NOFOLLOW | libc::O_NONBLOCK;
@@ -1631,9 +1674,9 @@ impl Share {
         let flags = u32_at(body, 40).ok_or(libc::EINVAL)?;
         let mut lock = lock_of(body)?;
         if flags & LK_FLOCK != 0 {
-            let operation = match i32::from(lock.l_type) {
-                libc::F_RDLCK => libc::LOCK_SH,
-                libc::F_WRLCK => libc::LOCK_EX,
+            let operation = match abi::guest_lock(lock.l_type) {
+                abi::F_RDLCK => libc::LOCK_SH,
+                abi::F_WRLCK => libc::LOCK_EX,
                 _ => libc::LOCK_UN,
             };
             sys::flock(handle.fd.as_fd(), operation | libc::LOCK_NB)
@@ -1660,7 +1703,7 @@ impl Share {
         };
         let mut out = (lock.l_start as u64).to_le_bytes().to_vec();
         out.extend((end as u64).to_le_bytes());
-        out.extend(u32::from(lock.l_type as u16).to_le_bytes());
+        out.extend(abi::guest_lock(lock.l_type).to_le_bytes());
         out.extend(0u32.to_le_bytes());
         Ok(out)
     }
@@ -1731,11 +1774,10 @@ fn init(body: &[u8]) -> Answer {
 /// directory along it that holds what git finds a bare repository by is a
 /// git directory.
 fn root_place(root: &OwnedFd) -> Place {
-    let link = format!("/proc/self/fd/{}", root.as_raw_fd());
-    let Ok(path) = std::fs::read_link(link) else {
-        return Place::Plain;
-    };
-    Place::at_path(&path)
+    let path = descriptors().and_then(|descriptors| sys::path(&descriptors, root.as_fd()));
+    path.map_or(Place::Plain, |path| {
+        Place::at_path(Path::new(OsStr::from_bytes(&path)))
+    })
 }
 
 impl Server {
@@ -1802,6 +1844,7 @@ impl Server {
 
     /// The directories the server reaches files beneath, and what it does
     /// there, in share order.
+    #[cfg(target_os = "linux")]
     pub(crate) fn access(&self) -> Vec<(BorrowedFd<'_>, Access)> {
         let mut access = Vec::new();
         for share in &self.shares {
@@ -1833,6 +1876,7 @@ impl Server {
 
     /// What the server changes once it is confined. Only an `rw` share's
     /// server changes modes and times itself.
+    #[cfg(target_os = "linux")]
     pub(crate) fn changes(&self) -> Changes {
         let changes = |share: &Served| match share {
             Served::Direct(share) if share.read_only => Changes::Nothing,
@@ -1845,6 +1889,7 @@ impl Server {
 
     /// The sockets of the processes that set the times of the copy-on-write
     /// shares' copies.
+    #[cfg(target_os = "linux")]
     pub(crate) fn times(&self) -> Vec<RawFd> {
         let cow = self.shares.iter().flat_map(|share| match share {
             Served::CopyOnWrite(share) => share.times(),
@@ -1923,7 +1968,7 @@ impl Server {
         };
         let (error, payload) = match result {
             Ok(payload) => (0, payload),
-            Err(error) => (-error, Vec::new()),
+            Err(error) => (-abi::guest_error(error), Vec::new()),
         };
         let mut out = Vec::with_capacity(OUT_HEADER + payload.len());
         out.extend(((OUT_HEADER + payload.len()) as u32).to_le_bytes());
@@ -1949,13 +1994,11 @@ fn parse(bytes: &[u8]) -> Option<Request<'_>> {
     })
 }
 
-/// `name` in `directory`, opened with `O_PATH`, or `ESTALE` unless it is
-/// still `file`, such as a file share's, which a file the host put in its
-/// place isn't.
-fn still_the_file(file: &OwnedFd, directory: &OwnedFd, name: &CStr) -> Result<OwnedFd, i32> {
-    let flags = libc::O_PATH | libc::O_NOFOLLOW;
-    let found = sys::open_beneath(directory.as_fd(), name, flags).map_err(errno)?;
-    match file_id(found.as_fd())? == file_id(file.as_fd())? {
+/// `name` in `directory`, held, or `ESTALE` unless it is still `file`, such as
+/// a file share's, which a file the host put in its place isn't.
+fn still_the_file(file: &Held, directory: &OwnedFd, name: &CStr) -> Result<Held, i32> {
+    let (found, stat) = entry_at(directory.as_fd(), name)?;
+    match (stat.st_dev, stat.st_ino) == sys::id(file).map_err(errno)? {
         true => Ok(found),
         false => Err(libc::ESTALE),
     }
@@ -2074,12 +2117,12 @@ mod tests {
     /// The server's filter kills it for an `openat` with `O_TRUNC`.
     #[test]
     fn open_flags_leaves_o_trunc_out() {
-        for access in [libc::O_RDONLY, libc::O_WRONLY, libc::O_RDWR] {
-            let flags = access | libc::O_APPEND;
-            assert_eq!(
-                super::open_flags(flags | libc::O_TRUNC),
-                flags | libc::O_NOFOLLOW | libc::O_NONBLOCK
-            );
+        let guest = [0, 1, 2];
+        let host = [libc::O_RDONLY, libc::O_WRONLY, libc::O_RDWR];
+        for (guest, host) in guest.into_iter().zip(host) {
+            let flags = guest | super::abi::O_APPEND | super::abi::O_TRUNC;
+            let opened = host | libc::O_APPEND | libc::O_NOFOLLOW | libc::O_NONBLOCK;
+            assert_eq!(super::open_flags(flags), opened);
         }
     }
 }

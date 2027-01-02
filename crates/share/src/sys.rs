@@ -1,39 +1,34 @@
-//! The system calls the share server makes on files, each one exactly the
-//! call its filter allows. None takes a path that can leave a descriptor,
-//! but [`above`] and [`stat_above`], which only go up and read no more than
-//! a directory's attributes, and [`open_held`], which leads only to a file
-//! the process holds already. [`memory_file`] is for the process that starts
-//! the server.
+//! The system calls the share server makes on files. None takes a path that
+//! can leave a descriptor, but [`above`] and [`stat_above`], which only go up
+//! and read no more than a directory's attributes, and those in the host's own
+//! module, which lead only to a file the process holds already. On Linux, each
+//! is exactly the call its filter allows. [`memory_file`] is for the process
+//! that starts the server.
 
-use std::ffi::{CStr, CString, c_long};
-use std::fs::File;
+use std::ffi::{CStr, CString};
 use std::io;
-use std::mem::MaybeUninit;
-use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
 
-fn check(result: c_long) -> io::Result<c_long> {
-    match result {
-        -1 => Err(io::Error::last_os_error()),
-        value => Ok(value),
-    }
-}
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "macos")]
+mod macos;
 
-/// A new file of `len` zero bytes, in memory, which no program runs.
-pub fn memory_file(name: &CStr, flags: libc::c_uint, len: usize) -> io::Result<File> {
-    // SAFETY: the name is a C string that outlives the call, and the call
-    // takes only it and plain integers.
-    let fd = unsafe { libc::memfd_create(name.as_ptr(), libc::MFD_CLOEXEC | flags) };
-    if fd < 0 {
-        return Err(io::Error::last_os_error());
-    }
-    // SAFETY: the descriptor is new, and nothing else owns it.
-    let file = File::from(unsafe { OwnedFd::from_raw_fd(fd) });
-    file.set_len(len as u64)?;
-    Ok(file)
+#[cfg(target_os = "linux")]
+pub use linux::*;
+#[cfg(target_os = "macos")]
+pub use macos::*;
+
+/// Holds `name` beneath `directory`, following no symlink on the way or at
+/// the end, and returns what `fstat` says of it. It reads nothing.
+pub fn hold(directory: BorrowedFd, name: &CStr) -> io::Result<(Held, Stat)> {
+    let (above, last) = walk(directory, name)?;
+    let from = above.as_ref().map_or(directory, AsFd::as_fd);
+    hold_entry(from, last.as_c_str())
 }
 
 /// Opens `name` beneath `directory`, following no symlink on the way. With
-/// `O_PATH`, a symlink at the end opens as itself.
+/// Linux's `O_PATH`, a symlink at the end opens as itself.
 pub fn open_beneath(directory: BorrowedFd, name: &CStr, flags: i32) -> io::Result<OwnedFd> {
     let (above, last) = walk(directory, name)?;
     let from = above.as_ref().map_or(directory, AsFd::as_fd);
@@ -70,17 +65,15 @@ pub fn create_beneath(
 /// that does so every 8 to 12 directories is the cheapest.
 pub const MOST_LEVELS: usize = 12;
 
-/// The directory `levels` above `directory`, opened with `O_PATH`, so it
+/// The directory `levels` above `directory`, opened so that it
 /// reads nothing. Above the top of the tree is the top itself.
 pub fn above(directory: BorrowedFd, levels: usize) -> io::Result<OwnedFd> {
-    up(levels, |path| {
-        openat(directory, path, libc::O_PATH | libc::O_DIRECTORY, 0)
-    })
+    up(levels, |path| openat(directory, path, BASE, 0))
 }
 
 /// What `fstat` says of the directory that [`above`] opens, read without
 /// opening it.
-pub fn stat_above(directory: BorrowedFd, levels: usize) -> io::Result<libc::stat> {
+pub fn stat_above(directory: BorrowedFd, levels: usize) -> io::Result<Stat> {
     up(levels, |path| statat(directory, path))
 }
 
@@ -88,28 +81,11 @@ pub fn stat_above(directory: BorrowedFd, levels: usize) -> io::Result<libc::stat
 /// opening it. A symlink is read as itself. Neither the filter nor Landlock
 /// checks the name, and it shows no more than `fstat` after an `O_PATH`
 /// open, which Landlock doesn't check either.
-pub fn stat_entry(directory: BorrowedFd, name: &[u8]) -> io::Result<libc::stat> {
+pub fn stat_entry(directory: BorrowedFd, name: &[u8]) -> io::Result<Stat> {
     if name.contains(&b'/') {
         return Err(io::Error::from_raw_os_error(libc::EXDEV));
     }
     statat(directory, component(name)?.as_c_str())
-}
-
-fn statat(directory: BorrowedFd, path: &CStr) -> io::Result<libc::stat> {
-    let mut stat = MaybeUninit::<libc::stat>::uninit();
-    // SAFETY: `path` is NUL-terminated, and the kernel fills `stat`, which
-    // is its `struct stat` on x86_64.
-    check(unsafe {
-        libc::syscall(
-            libc::SYS_newfstatat,
-            directory.as_raw_fd(),
-            path.as_ptr(),
-            stat.as_mut_ptr(),
-            libc::AT_SYMLINK_NOFOLLOW,
-        )
-    })?;
-    // SAFETY: the call succeeded, so it wrote the whole struct.
-    Ok(unsafe { stat.assume_init() })
 }
 
 /// Calls `call` with a path of `levels` names, each `..`.
@@ -146,16 +122,18 @@ fn walk(directory: BorrowedFd, name: &CStr) -> io::Result<(Option<OwnedFd>, Comp
     for next in components {
         let from = above.as_ref().map_or(directory, AsFd::as_fd);
         let step = component(last)?;
-        let flags = libc::O_PATH | libc::O_DIRECTORY;
-        above = Some(openat(from, step.as_c_str(), flags, 0)?);
+        above = Some(openat(from, step.as_c_str(), BASE, 0)?);
         last = next;
     }
     Ok((above, component(last)?))
 }
 
+/// The longest component that a name may have, on each host.
+const NAME_MAX: usize = 255;
+
 /// One component of a name, NUL-terminated, and no longer than the kernel
 /// takes.
-struct Component([u8; libc::NAME_MAX as usize + 1]);
+struct Component([u8; NAME_MAX + 1]);
 
 impl Component {
     fn as_c_str(&self) -> &CStr {
@@ -169,9 +147,9 @@ fn component(name: &[u8]) -> io::Result<Component> {
         b".." => libc::EXDEV,
         // It came from a `CStr`, so it holds no NUL.
         name if name.contains(&0) => libc::EINVAL,
-        name if name.len() > libc::NAME_MAX as usize => libc::ENAMETOOLONG,
+        name if name.len() > NAME_MAX => libc::ENAMETOOLONG,
         name => {
-            let mut component = Component([0; libc::NAME_MAX as usize + 1]);
+            let mut component = Component([0; NAME_MAX + 1]);
             component.0[..name.len()].copy_from_slice(name);
             return Ok(component);
         }
@@ -198,80 +176,6 @@ fn openat(directory: BorrowedFd, name: &CStr, flags: i32, mode: u32) -> io::Resu
     }
 }
 
-/// Opens the file `fd` has open again, as a new open file description, by
-/// its link in `descriptors`, the process's `/proc/self/fd`. Landlock
-/// checks the file it leads to, as for any other open.
-pub fn open_held(descriptors: BorrowedFd, fd: BorrowedFd, flags: i32) -> io::Result<OwnedFd> {
-    let number = CString::new(fd.as_raw_fd().to_string())
-        .map_err(|_| io::Error::from_raw_os_error(libc::EINVAL))?;
-    open(descriptors, &number, flags, 0)
-}
-
-/// The `openat` call, which follows a symlink at the end unless `flags`
-/// asks it not to.
-fn open(directory: BorrowedFd, name: &CStr, flags: i32, mode: u32) -> io::Result<OwnedFd> {
-    let flags = flags | libc::O_CLOEXEC;
-    // SAFETY: `name` is NUL-terminated and outlives the call, which returns
-    // a new descriptor or -1.
-    let fd = check(unsafe {
-        libc::syscall(
-            libc::SYS_openat,
-            directory.as_raw_fd(),
-            name.as_ptr(),
-            flags,
-            mode,
-        )
-    })?;
-    // SAFETY: the descriptor is new, and nothing else owns it.
-    Ok(unsafe { OwnedFd::from_raw_fd(fd as i32) })
-}
-
-fn is_symlink(directory: BorrowedFd, name: &CStr) -> bool {
-    let found = openat(directory, name, libc::O_PATH, 0);
-    found
-        .and_then(|fd| fstat(fd.as_fd()))
-        .is_ok_and(|stat| stat.st_mode & libc::S_IFMT == libc::S_IFLNK)
-}
-
-pub fn fstat(fd: BorrowedFd) -> io::Result<libc::stat> {
-    let mut stat = MaybeUninit::<libc::stat>::uninit();
-    // SAFETY: the kernel fills `stat`, which is its `struct stat` on x86_64.
-    check(unsafe { libc::syscall(libc::SYS_fstat, fd.as_raw_fd(), stat.as_mut_ptr()) })?;
-    // SAFETY: the call succeeded, so it wrote the whole struct.
-    Ok(unsafe { stat.assume_init() })
-}
-
-pub fn fstatfs(fd: BorrowedFd) -> io::Result<libc::statfs> {
-    let mut stat = MaybeUninit::<libc::statfs>::uninit();
-    // SAFETY: the kernel fills `stat`, which is its `struct statfs`.
-    check(unsafe { libc::syscall(libc::SYS_fstatfs, fd.as_raw_fd(), stat.as_mut_ptr()) })?;
-    // SAFETY: the call succeeded, so it wrote the whole struct.
-    Ok(unsafe { stat.assume_init() })
-}
-
-/// The target of the symlink `name` in `directory`, or with an empty
-/// name, of the symlink that `directory` is, opened with `O_PATH`.
-pub fn readlink(directory: BorrowedFd, name: &CStr) -> io::Result<Vec<u8>> {
-    let mut target = vec![0; libc::PATH_MAX as usize];
-    // SAFETY: the name is NUL-terminated, and `target` has room for the
-    // length passed.
-    let len = check(unsafe {
-        libc::syscall(
-            libc::SYS_readlinkat,
-            directory.as_raw_fd(),
-            name.as_ptr(),
-            target.as_mut_ptr(),
-            target.len(),
-        )
-    })? as usize;
-    // A target as long as the buffer may have been cut short.
-    if len == target.len() {
-        return Err(io::Error::from_raw_os_error(libc::ENAMETOOLONG));
-    }
-    target.truncate(len);
-    Ok(target)
-}
-
 pub fn pread(fd: BorrowedFd, buffer: &mut [u8], offset: u64) -> io::Result<usize> {
     let offset = i64::try_from(offset).map_err(|_| io::Error::from_raw_os_error(libc::EINVAL))?;
     // SAFETY: `buffer` has room for the length passed.
@@ -283,206 +187,10 @@ pub fn pread(fd: BorrowedFd, buffer: &mut [u8], offset: u64) -> io::Result<usize
             offset,
         )
     };
-    check(len as c_long).map(|len| len as usize)
+    usize::try_from(len).map_err(|_| io::Error::last_os_error())
 }
 
-/// Reads directory entries from `offset` on, as `getdents64` gives them.
-pub fn read_directory(fd: BorrowedFd, buffer: &mut [u8], offset: u64) -> io::Result<usize> {
-    let offset = i64::try_from(offset).map_err(|_| io::Error::from_raw_os_error(libc::EINVAL))?;
-    // SAFETY: lseek takes no pointer.
-    check(unsafe { libc::lseek(fd.as_raw_fd(), offset, libc::SEEK_SET) } as c_long)?;
-    // SAFETY: `buffer` has room for the length passed.
-    let len = check(unsafe {
-        libc::syscall(
-            libc::SYS_getdents64,
-            fd.as_raw_fd(),
-            buffer.as_mut_ptr(),
-            buffer.len(),
-        )
-    })?;
-    Ok(len as usize)
-}
-
-pub fn pwrite(fd: BorrowedFd, data: &[u8], offset: u64) -> io::Result<usize> {
-    let offset = i64::try_from(offset).map_err(|_| io::Error::from_raw_os_error(libc::EINVAL))?;
-    // SAFETY: `data` holds the length passed.
-    let len = check(unsafe {
-        libc::syscall(
-            libc::SYS_pwrite64,
-            fd.as_raw_fd(),
-            data.as_ptr(),
-            data.len(),
-            offset,
-        )
-    })?;
-    Ok(len as usize)
-}
-
-pub fn ftruncate(fd: BorrowedFd, size: u64) -> io::Result<()> {
-    let size = i64::try_from(size).map_err(|_| io::Error::from_raw_os_error(libc::EINVAL))?;
-    // SAFETY: this call takes no pointer.
-    check(unsafe { libc::syscall(libc::SYS_ftruncate, fd.as_raw_fd(), size) }).map(drop)
-}
-
-pub fn fchmod(fd: BorrowedFd, mode: u32) -> io::Result<()> {
-    // SAFETY: this call takes no pointer.
-    check(unsafe { libc::syscall(libc::SYS_fchmod, fd.as_raw_fd(), mode) }).map(drop)
-}
-
-/// Sets the access and change times of the file `fd` is, and never of a
-/// path: the name it passes is always null.
-pub fn futimens(fd: BorrowedFd, times: &[libc::timespec; 2]) -> io::Result<()> {
-    // SAFETY: `times` is two `struct timespec`s, which outlive the call.
-    check(unsafe {
-        libc::syscall(
-            libc::SYS_utimensat,
-            fd.as_raw_fd(),
-            std::ptr::null::<libc::c_char>(),
-            times.as_ptr(),
-            0,
-        )
-    })
-    .map(drop)
-}
-
-pub fn fallocate(fd: BorrowedFd, mode: i32, offset: u64, len: u64) -> io::Result<()> {
-    let bad = || io::Error::from_raw_os_error(libc::EINVAL);
-    let offset = i64::try_from(offset).map_err(|_| bad())?;
-    let len = i64::try_from(len).map_err(|_| bad())?;
-    // SAFETY: this call takes no pointer.
-    check(unsafe { libc::syscall(libc::SYS_fallocate, fd.as_raw_fd(), mode, offset, len) })
-        .map(drop)
-}
-
-pub fn fsync(fd: BorrowedFd, data_only: bool) -> io::Result<()> {
-    let call = match data_only {
-        true => libc::SYS_fdatasync,
-        false => libc::SYS_fsync,
-    };
-    // SAFETY: this call takes no pointer.
-    check(unsafe { libc::syscall(call, fd.as_raw_fd()) }).map(drop)
-}
-
-/// Syncs all that the filesystem of the file `fd` holds.
-pub fn syncfs(fd: BorrowedFd) -> io::Result<()> {
-    // SAFETY: this call takes no pointer.
-    check(unsafe { libc::syscall(libc::SYS_syncfs, fd.as_raw_fd()) }).map(drop)
-}
-
-/// Makes the directory `name` in `directory`. A name is one entry, so
-/// nothing is made anywhere else.
-pub fn mkdirat(directory: BorrowedFd, name: &CStr, mode: u32) -> io::Result<()> {
-    // SAFETY: `name` is NUL-terminated and outlives the call.
-    check(unsafe {
-        libc::syscall(
-            libc::SYS_mkdirat,
-            directory.as_raw_fd(),
-            name.as_ptr(),
-            mode,
-        )
-    })
-    .map(drop)
-}
-
-pub fn unlinkat(directory: BorrowedFd, name: &CStr, flags: i32) -> io::Result<()> {
-    // SAFETY: `name` is NUL-terminated and outlives the call.
-    check(unsafe {
-        libc::syscall(
-            libc::SYS_unlinkat,
-            directory.as_raw_fd(),
-            name.as_ptr(),
-            flags,
-        )
-    })
-    .map(drop)
-}
-
-/// Makes the special file `name` in `directory`, of `mode`'s kind.
-pub fn mknodat(directory: BorrowedFd, name: &CStr, mode: u32, rdev: u64) -> io::Result<()> {
-    // SAFETY: `name` is NUL-terminated and outlives the call.
-    check(unsafe {
-        libc::syscall(
-            libc::SYS_mknodat,
-            directory.as_raw_fd(),
-            name.as_ptr(),
-            mode,
-            rdev,
-        )
-    })
-    .map(drop)
-}
-
-pub fn symlinkat(target: &CStr, directory: BorrowedFd, name: &CStr) -> io::Result<()> {
-    // SAFETY: both names are NUL-terminated and outlive the call.
-    check(unsafe {
-        libc::syscall(
-            libc::SYS_symlinkat,
-            target.as_ptr(),
-            directory.as_raw_fd(),
-            name.as_ptr(),
-        )
-    })
-    .map(drop)
-}
-
-/// Links `old` in `from` as `new` in `to`. A symlink is linked as itself.
-pub fn linkat(from: BorrowedFd, old: &CStr, to: BorrowedFd, new: &CStr) -> io::Result<()> {
-    // SAFETY: both names are NUL-terminated and outlive the call.
-    check(unsafe {
-        libc::syscall(
-            libc::SYS_linkat,
-            from.as_raw_fd(),
-            old.as_ptr(),
-            to.as_raw_fd(),
-            new.as_ptr(),
-            0,
-        )
-    })
-    .map(drop)
-}
-
-pub fn renameat2(
-    from: BorrowedFd,
-    old: &CStr,
-    to: BorrowedFd,
-    new: &CStr,
-    flags: u32,
-) -> io::Result<()> {
-    // SAFETY: both names are NUL-terminated and outlive the call.
-    check(unsafe {
-        libc::syscall(
-            libc::SYS_renameat2,
-            from.as_raw_fd(),
-            old.as_ptr(),
-            to.as_raw_fd(),
-            new.as_ptr(),
-            flags,
-        )
-    })
-    .map(drop)
-}
-
-/// An open file description lock: `F_OFD_SETLK` or `F_OFD_GETLK`, which
-/// never waits.
-pub fn ofd_lock(fd: BorrowedFd, command: i32, lock: &mut libc::flock) -> io::Result<()> {
-    // SAFETY: `lock` is a `struct flock`, which outlives the call.
-    check(unsafe {
-        libc::syscall(
-            libc::SYS_fcntl,
-            fd.as_raw_fd(),
-            command,
-            lock as *mut libc::flock,
-        )
-    })
-    .map(drop)
-}
-
-pub fn flock(fd: BorrowedFd, operation: i32) -> io::Result<()> {
-    // SAFETY: this call takes no pointer.
-    check(unsafe { libc::syscall(libc::SYS_flock, fd.as_raw_fd(), operation) }).map(drop)
-}
-
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
     use std::fs::{self, File};

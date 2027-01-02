@@ -308,9 +308,10 @@ const MODIFIERS: [(&str, [&str; 2]); 4] = [
     ("super", ["Super_L", "Super_R"]),
 ];
 /// Each XKB keysym name, and its keysym in hexadecimal after a space, a line
-/// each, in the names' byte order. They are every name in libxkbcommon
-/// 1.13.3's `xkbcommon-keysyms.h`, without `XKB_KEY_`. The notices in that
-/// header are in `keysyms.txt.LICENSE`.
+/// each, in the names' byte order. A keysym that is older than Unicode's for
+/// its character has that character's code point after another space. They are
+/// every name in libxkbcommon 1.13.3's `xkbcommon-keysyms.h`, without
+/// `XKB_KEY_`. The notices in that header are in `keysyms.txt.LICENSE`.
 const KEYSYMS: &str = include_str!("keysyms.txt");
 /// The keymap that the guest's desktop starts with, as libxkbcommon writes
 /// it: the US layout of a `pc105` keyboard in Debian 13's `xkb-data`. Its
@@ -354,7 +355,6 @@ fn character_keysym(character: char) -> Option<u32> {
 /// keysym in one of the last two ways when its list has no name for it.
 /// `NoSymbol` and `VoidSymbol` give none.
 fn keysym(name: &str) -> Option<u32> {
-    let hexadecimal = |digits| u32::from_str_radix(digits, 16).ok();
     let keysym = listed(name).or_else(|| match name.split_at_checked(1)? {
         ("U", digits) => match hexadecimal(digits)? {
             latin @ (0x20..=0x7e | 0xa0..=0xff) => Some(latin),
@@ -376,14 +376,34 @@ fn listed(name: &str) -> Option<u32> {
         let end = after
             .find('\n')
             .map_or(rest.len(), |at| before.len() + at + 1);
-        let (known, keysym) = rest[start..end].trim_end().split_once(' ')?;
+        let mut words = rest[start..end].split_whitespace();
+        let (known, keysym) = (words.next()?, words.next()?);
         rest = match name.cmp(known) {
-            Ordering::Equal => return u32::from_str_radix(keysym, 16).ok(),
+            Ordering::Equal => return hexadecimal(keysym),
             Ordering::Less => &rest[..start],
             Ordering::Greater => &rest[end..],
         };
     }
     None
+}
+
+/// The other keysym of the character that `keysym` gives, if [`KEYSYMS`] has an
+/// older one than Unicode's for it: `U0456` for `Ukrainian_i`, and the other
+/// way around.
+fn twin(keysym: u32) -> Option<u32> {
+    KEYSYMS.lines().find_map(|line| {
+        let mut numbers = line.split(' ').skip(1).filter_map(hexadecimal);
+        let (older, unicode) = (numbers.next()?, 0x100_0000 | numbers.next()?);
+        if keysym == older {
+            Some(unicode)
+        } else {
+            (keysym == unicode).then_some(older)
+        }
+    })
+}
+
+fn hexadecimal(digits: &str) -> Option<u32> {
+    u32::from_str_radix(digits, 16).ok()
 }
 
 fn key(code: u16, value: i32) -> Event {
@@ -610,7 +630,8 @@ impl Layout {
     /// `Shift_L`, or `Super_L` alone in this layout, or else `Control_R`,
     /// `Alt_R`, `Shift_R`, or `Super_R`. Any other is the XKB name of a
     /// keysym that a key gives in this layout, which presses the keys it is
-    /// held with first. Once Shift's key is held, and AltGr's isn't, a key
+    /// held with first. If none gives it, one that gives the other keysym of
+    /// its character is pressed. Once Shift's key is held, and AltGr's isn't, a key
     /// that gives the keysym with only Shift wins over one that gives it
     /// alone. A key that two names press is pressed once. Fails with the
     /// reason, and no events, for a name with no key.
@@ -629,7 +650,9 @@ impl Layout {
         for name in keys.split('+') {
             let pressed = match MODIFIERS.iter().find(|(known, _)| *known == name) {
                 Some((_, sides)) => sides.iter().find_map(|side| alone(keysym(side)?)),
-                None => keysym(name).and_then(|keysym| given(keysym, &codes)),
+                None => keysym(name).and_then(|keysym| {
+                    given(keysym, &codes).or_else(|| given(twin(keysym)?, &codes))
+                }),
             };
             let pressed = pressed.ok_or_else(|| format!("no key is named {name:?}"))?;
             for code in pressed {

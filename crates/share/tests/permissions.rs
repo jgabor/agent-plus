@@ -96,6 +96,7 @@ fn run_mounts(args: String) -> u8 {
         "confined" => serve_confined_casefold(mount),
         "run" => {
             check_casefold_shares(mount);
+            check_unlisted_casefold_directories(mount);
             0
         }
         other => panic!("unexpected casefold mode {other}"),
@@ -381,6 +382,75 @@ fn check_casefold_shares(mount: &Path) {
     assert_eq!(guest.read_file("blind/ci/KEY"), Err(EACCES));
     drop(guest);
     fs::set_permissions(&blind, fs::Permissions::from_mode(0o700)).unwrap();
+}
+
+/// Gives up every capability that this thread has, so that modes bind it, and
+/// each thread it starts, as they do a user.
+fn drop_capabilities() {
+    // `struct __user_cap_header_struct`, and two `struct
+    // __user_cap_data_struct`s, as version 3 of capabilities reads them.
+    let (header, none) = ([0x2008_0522_u32, 0], [0_u32; 6]);
+    // SAFETY: the call reads both arrays, which outlive it.
+    let set = unsafe { libc::syscall(libc::SYS_capset, header.as_ptr(), none.as_ptr()) };
+    assert_eq!(set, 0, "{}", std::io::Error::last_os_error());
+}
+
+/// Casefolded directories that the server's user can go through but not list.
+fn check_unlisted_casefold_directories(mount: &Path) {
+    drop_capabilities();
+    let root = mount.join("unlisted");
+    fs::create_dir(&root).unwrap();
+    for name in ["shown", "blind"] {
+        make_casefold_dir(&root.join(name));
+    }
+    for file in ["shown/key", "blind/1", "blind/linked", "blind/other"] {
+        fs::write(root.join(file), file).unwrap();
+    }
+    fs::hard_link(root.join("blind/linked"), root.join("second")).unwrap();
+    for name in ["shown", "blind"] {
+        let mode = fs::Permissions::from_mode(0o311);
+        fs::set_permissions(root.join(name), mode).unwrap();
+        let listed = fs::read_dir(root.join(name)).map(drop);
+        assert_eq!(listed.unwrap_err().raw_os_error(), Some(libc::EACCES));
+    }
+    let rules = [
+        ("-read:4", "shown/key"),
+        ("-write:4", "shown/.env"),
+        ("-read:4", "blind/1"),
+        ("-read:4", "blind/linked"),
+        ("-write:4", "blind/.env"),
+        ("-write:4", "blind/caf\u{00e9}"),
+        ("-write:4", "blind/:0065"),
+    ];
+    let mut guest = ruled(direct(&root, Mode::ReadWrite), &rules);
+    for (path, spelling) in [
+        ("shown/key", "shown/KEY"),
+        ("blind/1", "blind/\u{200b}1"),
+        ("blind/linked", "blind/LINKED"),
+    ] {
+        assert!(root.join(spelling).exists(), "{spelling:?} isn't {path:?}");
+        assert_eq!(guest.read_file(path), Err(EACCES), "{path:?}");
+        assert_eq!(guest.read_file(spelling), Err(EACCES), "{spelling:?}");
+    }
+    assert_eq!(guest.read_file("blind/OTHER"), Ok(b"blind/other".to_vec()));
+    for (directory, path, spelling) in [
+        ("shown", ".env", ".ENV"),
+        ("shown", ".env", ".e\u{00ad}nv"),
+        ("blind", ".env", ".ENV"),
+        ("blind", ".env", ".e\u{00ad}nv"),
+        ("blind", "caf\u{00e9}", "CAF\u{00c9}"),
+        ("blind", "caf\u{00e9}", "cafe\u{0301}"),
+        ("blind", ":0065", ":00\u{200b}65"),
+    ] {
+        let at = guest.walk(directory).unwrap();
+        let made = guest.create(at, spelling.as_bytes(), 0).map(drop);
+        assert_eq!(made, Err(EACCES), "{spelling:?} in {directory}");
+        // The filesystem is the oracle: it opens the two as one file.
+        let [path, spelling] = [path, spelling].map(|name| root.join(directory).join(name));
+        fs::write(&path, "").unwrap();
+        assert!(spelling.exists(), "{spelling:?} isn't {path:?}");
+        fs::remove_file(&path).unwrap();
+    }
 }
 
 /// Mounts filesystems of other types beneath a directory that ignores case, in
@@ -1284,6 +1354,62 @@ fn a_rule_covers_each_case_of_a_new_name_in_a_directory_closed_at_the_start() {
         let directory = guest.walk("outer").unwrap();
         let made = guest.create(directory, b"sec ret", 0).map(drop);
         assert_eq!(made, refused, "on exFAT, closed: {closed}");
+    }
+}
+
+// spec(PERMISSIONS): The same holds in a directory that your user can go through but not list when the run starts, unless a file that a rule names there shows whether case matters.
+// spec(PERMISSIONS): In both, a `-` rule for a path outside ASCII also covers a new name that differs from it only in case, such as `CAFÉ` for `café`.
+#[test]
+fn a_rule_covers_each_case_of_a_new_name_in_a_directory_that_can_t_be_listed() {
+    for (mode, shown) in [(0o311, false), (0o311, true), (0, false)] {
+        let step = format!("mode: {mode:o}, shown: {shown}");
+        let tree = Tree::new(&format!("permissions-unlisted-{mode:o}-{shown}"));
+        let blind = tree.root.join("blind");
+        fs::create_dir_all(blind.join("1")).unwrap();
+        // `ap` tells by letters in ASCII alone, which the first two don't have.
+        for file in ["\u{00e9}", "\u{00c9}", "KEPT"] {
+            fs::write(blind.join(file), file).unwrap();
+        }
+        if shown {
+            fs::write(blind.join("kept"), "kept").unwrap();
+        }
+        let set_mode = |mode| fs::set_permissions(&blind, fs::Permissions::from_mode(mode));
+        set_mode(mode).unwrap();
+        let rules = [
+            ("-read:4", "blind/\u{00e9}"),
+            ("-read:4", "blind/kept"),
+            ("-write:4", "blind/.env"),
+            ("-write:4", "blind/caf\u{00e9}"),
+            ("-write:4", "blind/1"),
+            ("+write:5", "blind/1/free"),
+        ];
+        let mut guest = ruled(direct(&tree.root, Mode::ReadWrite), &rules);
+        set_mode(0o311).unwrap();
+        // Two files whose names differ only in case have their own rules.
+        assert_eq!(guest.read_file("blind/\u{00e9}"), Err(EACCES), "{step}");
+        let other = guest.read_file("blind/\u{00c9}");
+        assert_eq!(other, Ok("\u{00c9}".into()), "{step}");
+        assert_eq!(
+            guest.read_file("blind/KEPT"),
+            Ok(b"KEPT".to_vec()),
+            "{step}"
+        );
+        let refused = if shown { Ok(()) } else { Err(EACCES) };
+        for (directory, name, expected) in [
+            ("blind", ".env", Err(EACCES)),
+            ("blind", ".ENV", refused),
+            ("blind", "caf\u{00e9}", Err(EACCES)),
+            ("blind", "CAF\u{00c9}", refused),
+            ("blind", "other", Ok(())),
+            ("blind/1", "FREE", Err(EACCES)),
+            ("blind/1", "free", Ok(())),
+        ] {
+            let directory = guest.walk(directory).unwrap();
+            let made = guest.create(directory, name.as_bytes(), 0).map(drop);
+            assert_eq!(made, expected, "{name}, {step}");
+        }
+        drop(guest);
+        set_mode(0o700).unwrap();
     }
 }
 

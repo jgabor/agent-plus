@@ -3746,6 +3746,39 @@ fn resume_start(harness: agentfile::Harness, name: &str) -> String {
     lines
 }
 
+// spec(PERSIST): `ap run --resume <agent>` resumes the harness's latest session for that directory, by session ID, so a headless session counts too.
+#[test]
+fn a_claude_code_session_with_half_of_a_surrogate_pair_is_one_to_resume() {
+    let [id, ..] = IDS;
+    let name = format!("{id}.jsonl");
+    let prompt = claude_message(id, RESUMED_IN);
+    let half = prompt.replacen("\"hi\"", r#""hi \ud83d""#, 1);
+    assert_ne!(half, prompt);
+    // What Claude Code 2.1.323 writes before the first prompt for a hook that
+    // names the session, and for one that adds context when it starts.
+    let title = format!(
+        r#"{{"type":"custom-title","customTitle":"t \ud83d","sessionId":"{id}"}}{}"#,
+        "\n"
+    );
+    let context = format!(
+        r#"{{"parentUuid":null,"isSidechain":false,"attachment":{{"type":"hook_additional_context","content":["ctx \ud83d end"],"hookName":"SessionStart","toolUseID":"SessionStart","hookEvent":"SessionStart"}},"type":"attachment","cwd":"{RESUMED_IN}","sessionId":"{id}"}}{}"#,
+        "\n"
+    );
+    for held in [
+        half,
+        format!("{title}{prompt}"),
+        format!("{context}{prompt}"),
+    ] {
+        let found = ap::adapter::session(
+            agentfile::Harness::Claude,
+            name.as_bytes(),
+            held.as_bytes(),
+            RESUMED_IN,
+        );
+        assert_eq!(found.as_deref(), Some(id), "{held}");
+    }
+}
+
 // spec(PERSIST across harnesses): Under Claude Code and Codex, the latest session for `ap run --resume` is the one whose session file changed last, because each harness appends to that file as the session goes on.
 // spec(PERSIST under Antigravity): Under Antigravity, the latest session for `ap run --resume` is the `<id>.db` SQLite database in the run's history that changed last, counting its `-wal` file when it holds a change.
 // spec(PERSIST under Antigravity): `ap` reads no conversation's directory, so `ap run --resume` resumes the latest conversation in that history, whatever directory in it the conversation ran in, and passes `--resume <id>` to `agy`.

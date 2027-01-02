@@ -855,9 +855,10 @@ directory) and writes an image into the local store.
   types in the keyboard layout that you selected, or in the one that your input
   method uses, alone or with Shift, the right Option key, or both. There, the
   right Option key is AltGr, the left one is Alt, Command is Super, Clear is Num
-  Lock, and Help is Insert. While you hold Command, the desktop hears each key
-  but a modifier released at once, because macOS doesn't say when you release
-  it. A dead key stays dead if XKB has a dead key for the accent that it adds to
+  Lock, and Help is Insert. A key has the position in the desktop that it has on
+  your keyboard. While you hold Command, the desktop hears each key but a
+  modifier released at once, because macOS doesn't say when you release it. A
+  dead key stays dead if XKB has a dead key for the accent that it adds to
   letters, and any other types what it types before a space. If it adds more
   than one accent, it is the one that most letters get, or the first in Unicode
   of those that as many get. A key that types more than one character at once

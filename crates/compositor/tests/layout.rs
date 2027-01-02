@@ -728,26 +728,30 @@ fn typed_on_a_mac(layout: &str) -> BTreeMap<u16, Vec<(mac::Typed, Option<&'stati
     keys.collect()
 }
 
-/// The keymap that the window on a Mac makes of `typed`.
-fn of_a_mac(typed: &BTreeMap<u16, Vec<(mac::Typed, Option<&str>)>>) -> xkb::Keymap {
+/// The keymap that the window on a Mac makes of `typed`, for an ISO keyboard or
+/// for another.
+fn of_a_mac(typed: &BTreeMap<u16, Vec<(mac::Typed, Option<&str>)>>, iso: bool) -> xkb::Keymap {
     let layout = |key, shift, option| {
         typed[&key][usize::from(shift) + 2 * usize::from(option)]
             .0
             .clone()
     };
-    let (text, refused) = mac::keymap(Some(&layout));
+    let (text, refused) = mac::keymap(Some(&layout), iso);
     assert_eq!(refused, None);
     common::compiled(&text)
 }
 
 /// What the key of a Mac with the virtual key code `key` gives in `keymap`,
-/// with the keys of `held` pressed first.
-fn on_a_mac(keymap: &xkb::Keymap, held: &[u16], key: u16) -> Keysym {
+/// with the keys of `held` pressed first, on an ISO keyboard or on another.
+fn on_a_mac(keymap: &xkb::Keymap, iso: bool, held: &[u16], key: u16) -> Keysym {
     let mut state = xkb::State::new(keymap);
     for held in held {
-        state.update_key(keycode(mac::position(*held).unwrap()), KeyDirection::Down);
+        state.update_key(
+            keycode(mac::position(*held, iso).unwrap()),
+            KeyDirection::Down,
+        );
     }
-    state.key_get_one_sym(keycode(mac::position(key).unwrap()))
+    state.key_get_one_sym(keycode(mac::position(key, iso).unwrap()))
 }
 
 const MAC_SHIFT: u16 = 0x38;
@@ -758,9 +762,10 @@ const MAC_CAPS_LOCK: u16 = 0x39;
 // spec(Run): A dead key stays dead if XKB has a dead key for the accent that it adds to letters, and any other types what it types before a space.
 #[test]
 fn a_mac_s_layout_types_in_the_desktop_what_it_types_on_the_mac() {
-    for (name, layout) in MACS {
+    let keyboards = MACS.map(|mac| [(mac, false), (mac, true)]);
+    for ((name, layout), iso) in keyboards.into_iter().flatten() {
         let typed = typed_on_a_mac(layout);
-        let keymap = of_a_mac(&typed);
+        let keymap = of_a_mac(&typed, iso);
         for (key, _) in mac::CHARACTERS {
             let held = [
                 &[][..],
@@ -769,7 +774,7 @@ fn a_mac_s_layout_types_in_the_desktop_what_it_types_on_the_mac() {
                 &[MAC_SHIFT, MAC_RIGHT_OPTION],
             ];
             for (held, (typed, dead)) in held.into_iter().zip(&typed[&key]) {
-                let given = on_a_mac(&keymap, held, key);
+                let given = on_a_mac(&keymap, iso, held, key);
                 let expected = match (dead, typed.text.chars().next()) {
                     (Some(name), _) => xkb::keysym_from_name(name, xkb::KEYSYM_NO_FLAGS),
                     (None, Some(character)) => xkb::utf32_to_keysym(u32::from(character)),
@@ -786,10 +791,10 @@ fn a_mac_s_layout_types_in_the_desktop_what_it_types_on_the_mac() {
             };
             if alone.text != shifted.text && alone.text.to_uppercase() == shifted.text {
                 let mut state = xkb::State::new(&keymap);
-                let lock = keycode(mac::position(MAC_CAPS_LOCK).unwrap());
+                let lock = keycode(mac::position(MAC_CAPS_LOCK, iso).unwrap());
                 state.update_key(lock, KeyDirection::Down);
                 state.update_key(lock, KeyDirection::Up);
-                let given = state.key_get_utf8(keycode(mac::position(key).unwrap()));
+                let given = state.key_get_utf8(keycode(mac::position(key, iso).unwrap()));
                 assert_eq!(given, caps.text, "{key:#x} with Caps Lock in {name}");
             }
         }
@@ -803,7 +808,7 @@ fn a_mac_s_layout_types_in_the_desktop_what_it_types_on_the_mac() {
 // spec(Run): While you hold Command, the desktop hears each key but a modifier released at once, because macOS doesn't say when you release it.
 #[test]
 fn a_mac_s_keys_that_linux_names_otherwise_have_their_place() {
-    let keymap = of_a_mac(&typed_on_a_mac(MACS[0].1));
+    let keymap = of_a_mac(&typed_on_a_mac(MACS[0].1), false);
     // `kVK_RightOption`, `kVK_Option`, `kVK_Command`, `kVK_RightCommand`,
     // `kVK_ANSI_KeypadClear`, and `kVK_Help`.
     for (key, keysym) in [
@@ -814,7 +819,7 @@ fn a_mac_s_keys_that_linux_names_otherwise_have_their_place() {
         (0x47, Keysym::Num_Lock),
         (0x72, Keysym::Insert),
     ] {
-        assert_eq!(on_a_mac(&keymap, &[], key), keysym, "{key:#x}");
+        assert_eq!(on_a_mac(&keymap, false, &[], key), keysym, "{key:#x}");
     }
     // A modifier is a key that changes what the keymap's modifiers are, and
     // no lock is held.
@@ -828,13 +833,14 @@ fn a_mac_s_keys_that_linux_names_otherwise_have_their_place() {
     }
 }
 
-// The US keymap's author knows nothing of a Mac, and its keys are where a US
-// keyboard has them.
+// The authors of the US and the German keymap know nothing of a Mac, and their
+// keys are where an ANSI and an ISO keyboard have them.
+// spec(Run): A key has the position in the desktop that it has on your keyboard.
 #[test]
 fn a_mac_s_keys_are_where_linux_has_them() {
     let us = common::compiled(include_str!("../../vmm/src/us.xkb"));
     let typed = typed_on_a_mac(MACS[0].1);
-    let mac_s = of_a_mac(&typed);
+    let mac_s = of_a_mac(&typed, false);
     for (key, code) in mac::CHARACTERS {
         // A US keyboard lacks the keys that only ISO and JIS keyboards have.
         if matches!(code, 86 | 89 | 124) {
@@ -846,6 +852,28 @@ fn a_mac_s_keys_are_where_linux_has_them() {
         let shifted = state.key_get_utf8(keycode(code));
         let expected = [&typed[&key][0].0.text, &typed[&key][1].0.text];
         assert_eq!([&alone, &shifted], expected, "{key:#x}");
+    }
+    let german = keymap("de", "", "");
+    let typed = typed_on_a_mac(MACS[1].1);
+    let on_iso = of_a_mac(&typed, true);
+    for (key, _) in mac::CHARACTERS {
+        let code = mac::position(key, true).unwrap();
+        // A German keyboard lacks the keys that only a JIS one has.
+        if matches!(code, 89 | 124) {
+            continue;
+        }
+        for held in [&[][..], &[KEY_LEFTSHIFT]] {
+            let [given, expected] = [&on_iso, &german].map(|keymap| {
+                let mut state = state(keymap, 0);
+                for held in held {
+                    state.update_key(keycode(*held), KeyDirection::Down);
+                }
+                state.key_get_one_sym(keycode(code))
+            });
+            let same = given == expected
+                || given.key_char().is_some() && given.key_char() == expected.key_char();
+            assert!(same, "{key:#x} with {held:?}: {given:?}, not {expected:?}");
+        }
     }
     // The names that an agent's `key` presses have the same keys too, but for
     // the right Alt, which is AltGr.
@@ -866,12 +894,15 @@ fn a_mac_s_keys_are_where_linux_has_them() {
         assert_eq!(given, expected, "{code}");
     }
     // A key has one place, and a place one key.
-    let keys: Vec<_> = (mac::CHARACTERS.into_iter())
-        .chain(mac::NAMED.map(|(key, code, _)| (key, code)))
-        .collect();
-    assert!(keys.iter().all(|(_, code)| KEYS.contains(code)));
-    let (macs, codes): (BTreeSet<_>, BTreeSet<_>) = keys.iter().copied().unzip();
-    assert_eq!([macs.len(), codes.len()], [keys.len(); 2]);
+    for iso in [false, true] {
+        let keys: Vec<_> = (mac::CHARACTERS.iter().map(|(key, _)| *key))
+            .chain(mac::NAMED.map(|(key, ..)| key))
+            .map(|key| (key, mac::position(key, iso).unwrap()))
+            .collect();
+        assert!(keys.iter().all(|(_, code)| KEYS.contains(code)));
+        let (macs, codes): (BTreeSet<_>, BTreeSet<_>) = keys.iter().copied().unzip();
+        assert_eq!([macs.len(), codes.len()], [keys.len(); 2]);
+    }
 }
 
 // spec(Run): A dead key stays dead if XKB has a dead key for the accent that it adds to letters, and any other types what it types before a space.
@@ -918,7 +949,7 @@ fn a_mac_s_key_that_xkb_has_no_keysym_for_types_what_it_can() {
         (0x41, ..) => typed(","),
         _ => typed(""),
     };
-    let (text, refused) = mac::keymap(Some(&layout));
+    let (text, refused) = mac::keymap(Some(&layout), false);
     assert_eq!(refused, None);
     // A control character has no keysym to name.
     assert!(!text.contains("U0010"), "{text}");
@@ -944,7 +975,7 @@ fn a_mac_s_key_that_xkb_has_no_keysym_for_types_what_it_can() {
         (0x41, &[], "KP_Separator"),
     ] {
         let expected = xkb::keysym_from_name(keysym, xkb::KEYSYM_NO_FLAGS);
-        let given = on_a_mac(&keymap, held, key);
+        let given = on_a_mac(&keymap, false, held, key);
         assert_eq!(given, expected, "{key:#x} with {held:x?}");
     }
 }
@@ -963,12 +994,12 @@ fn a_mac_s_greek_and_cyrillic_letters_compose() {
             text: letter(key).map(String::from).unwrap_or_default(),
             accent: None,
         };
-        let keymap = common::compiled(&mac::keymap(Some(&layout)).0);
+        let keymap = common::compiled(&mac::keymap(Some(&layout), false).0);
         for (key, _) in mac::CHARACTERS {
             // Unicode has no capital of the final sigma.
             if let Some(letter) = letter(key).filter(|letter| *letter != '\u{3a2}') {
                 let expected = xkb::utf32_to_keysym(u32::from(letter));
-                assert_eq!(on_a_mac(&keymap, &[], key), expected, "{letter}");
+                assert_eq!(on_a_mac(&keymap, false, &[], key), expected, "{letter}");
             }
         }
     }
@@ -982,7 +1013,7 @@ fn a_mac_s_layout_with_no_keys_leaves_the_desktop_its_default() {
         None,
         Some(&nothing as &dyn Fn(u16, bool, bool) -> mac::Typed),
     ] {
-        let (keymap, refused) = mac::keymap(layout);
+        let (keymap, refused) = mac::keymap(layout, false);
         // An empty keymap is what asks for the default layout.
         assert_eq!(keymap, "");
         let why = refused.expect("you hear why");
@@ -1000,6 +1031,6 @@ fn no_mac_s_keymap_is_past_what_the_guest_takes() {
         text: char::MAX.to_string(),
         accent: None,
     };
-    let (keymap, _) = mac::keymap(Some(&widest));
+    let (keymap, _) = mac::keymap(Some(&widest), false);
     assert!(keymap.len() < MAX_KEYMAP / 8, "{}", keymap.len());
 }

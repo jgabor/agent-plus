@@ -52,7 +52,7 @@ mod mac {
         NSNotificationName, NSPoint, NSRect, NSSize, NSString,
     };
     use vmm::input::{Event, Kind, Layout};
-    use window::keymap::CHARACTERS;
+    use window::keymap::{CHARACTERS, position};
     use window::{Desktop, Pixels, Window};
 
     type Check = fn(&str);
@@ -649,6 +649,20 @@ mod mac {
         .unwrap()
     }
 
+    /// Types of keyboards that Apple made, one ANSI and one ISO.
+    const ANSI: i64 = 40;
+    const ISO: i64 = 41;
+
+    /// A press that came from a keyboard of the type `keyboard`, which macOS
+    /// then has as the one that you last typed on.
+    fn pressed_on(keyboard: i64, key: u16, flags: usize) -> Retained<NSEvent> {
+        let pressed = CGEvent::new_keyboard_event(None, key, true);
+        CGEvent::set_flags(pressed.as_deref(), CGEventFlags(flags as u64));
+        let field = CGEventField::KeyboardEventKeyboardType;
+        CGEvent::set_integer_value_field(pressed.as_deref(), field, keyboard);
+        NSEvent::eventWithCGEvent(&pressed.unwrap()).unwrap()
+    }
+
     const DOWN: NSEventType = NSEventType::KeyDown;
     const UP: NSEventType = NSEventType::KeyUp;
     const FLAGS: NSEventType = NSEventType::FlagsChanged;
@@ -656,18 +670,44 @@ mod mac {
     const COMMAND: usize = NSEventModifierFlags::Command.0 | 0x8;
 
     fn keys(name: &str) {
+        pressed_on(ANSI, 0x00, 0);
         let (_window, appkits, heard) = heard(name);
         let send = |kind, code, flags, repeat| {
             appkits.sendEvent(&key_event(&appkits, kind, code, flags, repeat));
         };
-        // `kVK_ANSI_A`, `kVK_ISO_Section`, `kVK_LeftArrow`, and `kVK_F20`, and
-        // Linux's `KEY_A`, `KEY_102ND`, `KEY_LEFT`, and `KEY_F20`.
-        for (key, code) in [(0x00, 30), (0x0a, 86), (0x7b, 105), (0x5a, 190)] {
-            send(DOWN, key, 0, false);
-            send(DOWN, key, 0, true);
-            send(UP, key, 0, false);
-            assert_eq!(heard.take(), [Key(code, 1), Key(code, 0)], "{key:#x}");
+        // `kVK_ANSI_A`, `kVK_LeftArrow`, and `kVK_F20`, and Linux's `KEY_A`,
+        // `KEY_LEFT`, and `KEY_F20`. Then `kVK_ANSI_Grave` and
+        // `kVK_ISO_Section`, and Linux's `KEY_GRAVE` and `KEY_102ND`, which an
+        // ISO keyboard has the other way around.
+        let same = [(0x00, 30), (0x7b, 105), (0x5a, 190)];
+        for (keyboard, swapped) in [
+            (ANSI, [(0x32, 41), (0x0a, 86)]),
+            (ISO, [(0x32, 86), (0x0a, 41)]),
+        ] {
+            pressed_on(keyboard, 0x00, 0);
+            for (key, code) in same.into_iter().chain(swapped) {
+                send(DOWN, key, 0, false);
+                send(DOWN, key, 0, true);
+                send(UP, key, 0, false);
+                let mut sent = heard.take();
+                // The first key from another keyboard brings its keymap.
+                sent.retain(|sent| !matches!(sent, Keymap(_)));
+                assert_eq!(sent, [Key(code, 1), Key(code, 0)], "{key:#x}");
+            }
         }
+        // A key that you hold on one keyboard while you type on another.
+        send(DOWN, 0x32, 0, false);
+        heard.take();
+        pressed_on(ANSI, 0x00, 0);
+        send(DOWN, 0x00, 0, false);
+        let sent = heard.take();
+        assert!(
+            matches!(sent[..], [Key(86, 0), Keymap(_), Key(30, 1)]),
+            "{sent:?}"
+        );
+        send(UP, 0x32, 0, false);
+        send(UP, 0x00, 0, false);
+        assert_eq!(heard.take(), [Key(30, 0)]);
         // A key that another window saw go down, and one that has no place.
         send(UP, 0x00, 0, false);
         send(DOWN, 0x3f, 0, false);
@@ -775,6 +815,13 @@ mod mac {
     }
 
     fn layout(name: &str) {
+        for keyboard in [ANSI, ISO] {
+            layout_on(keyboard, &format!("{name}: {keyboard}"));
+        }
+    }
+
+    fn layout_on(keyboard: i64, name: &str) {
+        pressed_on(keyboard, 0x00, 0);
         let heard = Heard::default();
         let (_window, appkits) = open_on(name, &Memory::placed(), heard.clone());
         let keymap = heard.take_keymap();
@@ -785,8 +832,9 @@ mod mac {
         // accent of a dead key. Each is at most one character in most layouts.
         let (shift, option) = (NSEventModifierFlags::Shift, NSEventModifierFlags::Option);
         let (mut typed, mut dead) = (0, 0);
-        for (key, code) in CHARACTERS {
-            let event = key_event(&appkits, DOWN, key, 0, false);
+        for (key, _) in CHARACTERS {
+            let event = pressed_on(keyboard, key, 0);
+            let code = position(key, keyboard == ISO).unwrap();
             let keysyms = keysyms(&keymap, code);
             let held = [NSEventModifierFlags::empty(), shift, option, shift | option];
             for (at, held) in held.into_iter().enumerate() {
@@ -805,9 +853,7 @@ mod mac {
                 };
                 // A dead key's event has no characters of its own.
                 if ["`", "´", "^", "~", "¨"].contains(&&*text) {
-                    let pressed = CGEvent::new_keyboard_event(None, key, true);
-                    CGEvent::set_flags(pressed.as_deref(), CGEventFlags(held.0 as u64));
-                    let pressed = NSEvent::eventWithCGEvent(&pressed.unwrap()).unwrap();
+                    let pressed = pressed_on(keyboard, key, held.0);
                     let waits = pressed.characters().unwrap().is_empty();
                     assert_eq!(keysym.starts_with("dead_"), waits, "{key:#x} at {at}");
                 }

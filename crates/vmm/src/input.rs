@@ -1198,7 +1198,7 @@ mod tests {
         }
     }
 
-    // spec(OS): XKB has two keysyms for some characters, such as `Ukrainian_i` and `U0456`, and `key` presses the keys for the other one if none give the one it takes.
+    // spec(OS): Instead of refusing a keysym, `key` presses the keys for the other one of its character, if one of the two is Unicode's, such as `U0456`, and the other is an older one that XKB doesn't deprecate, such as `Ukrainian_i`.
     #[test]
     fn a_key_goes_by_either_keysym_of_its_character() {
         let with = |keysyms: &str| {
@@ -1219,13 +1219,20 @@ mod tests {
                 }
             }
         }
-        // Each keeps its own key where both have one, and the keypad's `=`
-        // isn't the other keysym of `=`.
+        // Each keeps its own key where both have one.
         let both = with("[ U0456, Ukrainian_i ]");
         assert_eq!(both.key_events("U0456").unwrap().len(), 2);
         assert_eq!(both.key_events("Ukrainian_i").unwrap().len(), 4);
-        assert!(both.key_events("KP_Equal").is_err());
-        assert!(both.key_events("Ukrainian_yi").is_err());
+        // The keypad's keysyms, and the ones that XKB deprecates, aren't the
+        // other ones of the characters that these keys give.
+        let others = with("[ U2022, U20A9 ]");
+        for name in ["KP_1", "KP_Space", "enfilledcircbullet", "Korean_Won"] {
+            let refused = Err(format!("no key is named {name:?}"));
+            assert_eq!(others.key_events(name), refused);
+        }
+        for name in ["1", "space", "U2022", "U20A9"] {
+            assert!(others.key_events(name).is_ok(), "{name}");
+        }
     }
 
     #[test]

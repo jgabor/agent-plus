@@ -39,8 +39,8 @@ pub fn listen_outward() -> io::Result<(TcpListener, SocketAddr)> {
         BufReader::new(stdout).read_line(&mut port)?;
     }
     let port = port.trim_end().parse().map_err(io::Error::other)?;
-    // The relay ends when its standard input does, so it gets this process's
-    // end to keep, however this process ends.
+    // The relay ends when its standard input does, so this process holds the
+    // other end until it ends, however it does.
     std::mem::forget(relay.stdin.take());
     Ok((listener, SocketAddr::new(address, port)))
 }

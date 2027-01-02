@@ -1465,7 +1465,7 @@ impl Lines {
 /// `json` with U+FFFD for each `\u` escape that is half of a surrogate pair
 /// without the other, as JavaScript's `toWellFormed` gives it.
 /// `JSON.stringify` writes such a half only as an escape.
-pub(crate) fn whole_pairs(json: &[u8]) -> Cow<'_, [u8]> {
+pub fn whole_pairs(json: &[u8]) -> Cow<'_, [u8]> {
     let unit = |json: &[u8], at: usize| {
         let digits = json.get(at..at + 6)?.strip_prefix(b"\\u")?;
         u32::from_str_radix(str::from_utf8(digits).ok()?, 16).ok()

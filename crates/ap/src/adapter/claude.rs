@@ -32,7 +32,7 @@ use agentfile::{Auth, Effort, Mode, Settings};
 use extensions::json::string as json_string;
 use extensions::json::{self, Layout, Value};
 use extensions::mcp::{Server, Transport};
-use guest::session::SERVERS_WITHIN;
+use guest::session::{SERVERS_WITHIN, whole_pairs};
 
 use super::{
     ContextPart, DownloadFormat, InstallFile, Loading, PreparedRun, RunContext, SessionLock,
@@ -95,13 +95,14 @@ pub(super) fn session_files(directory: &str) -> guest::protocol::SessionFiles {
 /// each line. Its first message from you, a line whose `type` is `user`,
 /// names the session in `sessionId` and the directory in `cwd`. A line
 /// before it must be an object with a `type`, and a line that `head` cuts
-/// off doesn't count.
+/// off doesn't count. A prompt, a hook's context, and a title can each hold
+/// half of a surrogate pair, which [`whole_pairs`] makes readable.
 pub fn session(name: &[u8], head: &[u8], directory: &str) -> Option<String> {
     let id = name.strip_suffix(b".jsonl").filter(|id| super::uuid(id))?;
     let id = std::str::from_utf8(id).ok()?;
     let complete = &head[..=head.iter().rposition(|byte| *byte == b'\n')?];
     for line in complete.split_inclusive(|byte| *byte == b'\n') {
-        let line = super::session_line(line, None)?;
+        let line = super::session_line(&whole_pairs(line), None)?;
         if line.get("type")?.as_str()? != "user" {
             continue;
         }

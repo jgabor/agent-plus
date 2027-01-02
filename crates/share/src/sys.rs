@@ -190,19 +190,39 @@ pub fn pread(fd: BorrowedFd, buffer: &mut [u8], offset: u64) -> io::Result<usize
     usize::try_from(len).map_err(|_| io::Error::last_os_error())
 }
 
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use std::fs::{self, File};
+    use std::os::fd::FromRawFd;
     use std::os::unix::fs::symlink;
     use std::path::Path;
 
+    /// The flags to open each name with.
+    #[cfg(target_os = "linux")]
+    const FLAGS: [i32; 5] = [
+        libc::O_RDONLY,
+        libc::O_RDONLY | libc::O_NOFOLLOW,
+        libc::O_RDONLY | libc::O_DIRECTORY,
+        libc::O_PATH | libc::O_NOFOLLOW,
+        libc::O_PATH | libc::O_DIRECTORY,
+    ];
+    #[cfg(target_os = "macos")]
+    const FLAGS: [i32; 5] = [
+        libc::O_RDONLY,
+        libc::O_RDONLY | libc::O_NOFOLLOW,
+        libc::O_RDONLY | libc::O_DIRECTORY,
+        libc::O_EVTONLY | libc::O_NOFOLLOW,
+        BASE,
+    ];
+
     /// The kernel's own `openat2`, staying beneath `directory` and
     /// following no symlink, which the walk must match.
+    #[cfg(target_os = "linux")]
     fn oracle(directory: BorrowedFd, name: &CStr, flags: i32) -> io::Result<OwnedFd> {
         let how = [(flags | libc::O_CLOEXEC) as u64, 0, 0x02 | 0x04 | 0x08];
         // SAFETY: `name` and `how`, a `struct open_how`, outlive the call.
-        let fd = check(unsafe {
+        let fd = linux::check(unsafe {
             libc::syscall(
                 libc::SYS_openat2,
                 directory.as_raw_fd(),
@@ -213,6 +233,29 @@ mod tests {
         })?;
         // SAFETY: the descriptor is new, and nothing else owns it.
         Ok(unsafe { OwnedFd::from_raw_fd(fd as i32) })
+    }
+
+    /// The kernel's own walk, staying beneath `directory` and following no
+    /// symlink, which the server's must match.
+    #[cfg(target_os = "macos")]
+    fn oracle(directory: BorrowedFd, name: &CStr, flags: i32) -> io::Result<OwnedFd> {
+        // From `<sys/fcntl.h>`, in macOS 26 and newer.
+        const O_RESOLVE_BENEATH: i32 = 0x1000;
+        // It takes only one of the flags that follow no symlink.
+        let flags = flags & !libc::O_NOFOLLOW | libc::O_CLOEXEC;
+        let flags = flags | libc::O_NOFOLLOW_ANY | O_RESOLVE_BENEATH;
+        // SAFETY: `name` is NUL-terminated and outlives the call.
+        match unsafe { libc::openat(directory.as_raw_fd(), name.as_ptr(), flags, 0o600) } {
+            -1 => Err(match io::Error::last_os_error() {
+                // Its error for a path that leaves the directory.
+                error if error.raw_os_error() == Some(libc::ENOTCAPABLE) => {
+                    io::Error::from_raw_os_error(libc::EXDEV)
+                }
+                error => error,
+            }),
+            // SAFETY: the descriptor is new, and nothing else owns it.
+            fd => Ok(unsafe { OwnedFd::from_raw_fd(fd) }),
+        }
     }
 
     fn outcome(opened: io::Result<OwnedFd>) -> Result<(u64, u64), i32> {
@@ -226,7 +269,7 @@ mod tests {
     }
 
     #[test]
-    fn opening_beneath_a_directory_matches_openat2() {
+    fn opening_beneath_a_directory_matches_the_kernel_s_walk() {
         let base = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../target/sys-test")
             .join(std::process::id().to_string());
@@ -262,13 +305,6 @@ mod tests {
             "/etc/hostname",
             "",
         ];
-        let flags = [
-            libc::O_RDONLY,
-            libc::O_RDONLY | libc::O_NOFOLLOW,
-            libc::O_RDONLY | libc::O_DIRECTORY,
-            libc::O_PATH | libc::O_NOFOLLOW,
-            libc::O_PATH | libc::O_DIRECTORY,
-        ];
         // A component as long as the kernel takes, and one longer.
         let long = ["x".repeat(255), "x".repeat(256)];
         let long = long
@@ -277,7 +313,7 @@ mod tests {
         let mut checked = 0;
         for name in names.map(str::to_owned).into_iter().chain(long) {
             let name = CString::new(name).unwrap();
-            for flags in flags {
+            for flags in FLAGS {
                 let walked = outcome(open_beneath(root.as_fd(), &name, flags));
                 let expected = outcome(oracle(root.as_fd(), &name, flags));
                 assert_eq!(walked, expected, "{name:?} {flags:#o}");
@@ -296,6 +332,11 @@ mod tests {
             "dir/",
             "../made",
         ] {
+            // macOS has its own error for a new file's name that ends in a
+            // slash, which no request holds.
+            if cfg!(target_os = "macos") && name.ends_with('/') {
+                continue;
+            }
             let name = CString::new(name).unwrap();
             let flags = libc::O_WRONLY | libc::O_EXCL;
             let walked = outcome(create_beneath(root.as_fd(), &name, flags, 0o600));
@@ -311,6 +352,6 @@ mod tests {
             checked += 1;
         }
         let _ = fs::remove_dir_all(&base);
-        assert_eq!(checked, 144);
+        assert_eq!(checked, if cfg!(target_os = "macos") { 140 } else { 144 });
     }
 }

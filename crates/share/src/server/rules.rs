@@ -936,7 +936,7 @@ mod tests {
             })
         };
 
-        let trade = compared(|| rename(&mut rules, b"a", b"c", libc::RENAME_EXCHANGE));
+        let trade = compared(|| rename(&mut rules, b"a", b"c", abi::RENAME_EXCHANGE));
         assert_eq!(
             paths(&rules),
             ["c", "a", "c/in-a", "a/in-c", "c/in-a", "a/found"]

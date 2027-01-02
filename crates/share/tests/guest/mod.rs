@@ -742,6 +742,12 @@ pub fn protected_tree(label: &str) -> Tree {
     tree
 }
 
+/// The host's kinds of a file lock.
+#[allow(clippy::unnecessary_cast, reason = "they are `c_int`s on Linux")]
+pub const READ_LOCK: libc::c_short = libc::F_RDLCK as libc::c_short;
+#[allow(clippy::unnecessary_cast, reason = "they are `c_int`s on Linux")]
+pub const WRITE_LOCK: libc::c_short = libc::F_WRLCK as libc::c_short;
+
 /// Whether the host can't take a lock of `kind` on the whole file now.
 pub fn host_locked(path: &Path, kind: i16) -> bool {
     let file = File::options().read(true).write(true).open(path).unwrap();
@@ -757,7 +763,7 @@ pub fn host_locked(path: &Path, kind: i16) -> bool {
         )
     };
     assert_eq!(got, 0);
-    lock.l_type != libc::F_UNLCK as i16
+    matches!(lock.l_type, READ_LOCK | WRITE_LOCK)
 }
 
 pub const EACCES: i32 = 13;
@@ -863,10 +869,8 @@ impl Synced {
 pub fn make_special(path: &Path, mode: u32) {
     let path = CString::new(path.as_os_str().as_bytes()).unwrap();
     // SAFETY: `path` is NUL-terminated and outlives the call.
-    assert_eq!(
-        unsafe { libc::mknod(path.as_ptr(), mode as libc::mode_t, 0) },
-        0
-    );
+    let made = unsafe { libc::mknod(path.as_ptr(), mode as libc::mode_t, 0) };
+    assert_eq!(made, 0);
 }
 
 /// The device and inode of the file at `path`.

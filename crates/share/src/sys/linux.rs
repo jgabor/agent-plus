@@ -77,10 +77,13 @@ pub fn path_of(descriptors: &Descriptors, held: &Held) -> io::Result<Vec<u8>> {
 }
 
 /// A listing of an open directory. The kernel keeps where each offset is.
-#[derive(Default)]
 pub struct Listing;
 
 impl Listing {
+    pub fn new() -> Self {
+        Self
+    }
+
     /// Reads entries of `fd` from `offset` on, as `getdents64` gives them.
     pub fn read(&self, fd: BorrowedFd, buffer: &mut [u8], offset: u64) -> io::Result<usize> {
         read_directory(fd, buffer, offset)
@@ -114,7 +117,7 @@ pub fn casefold_flag(dir: BorrowedFd) -> bool {
     ok == 0 && flags & FS_CASEFOLD_FL != 0
 }
 
-fn check(result: c_long) -> io::Result<c_long> {
+pub(super) fn check(result: c_long) -> io::Result<c_long> {
     match result {
         -1 => Err(io::Error::last_os_error()),
         value => Ok(value),

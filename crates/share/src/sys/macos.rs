@@ -209,17 +209,16 @@ pub fn directory(held: &Rc<Held>) -> io::Result<Rc<OwnedFd>> {
 }
 
 /// What `fstat` says of the file `held`. One that isn't open fails with
-/// `ENOENT` once it has no name left.
+/// `ESTALE` once it has no name left, and so does one on a volume that finds
+/// no file by its number, such as `/dev`.
 pub fn stat(held: &Held) -> io::Result<Stat> {
     match held.at {
         At::Open(ref fd) => fstat(fd.as_fd()),
-        At::Known { device, inode, .. } => {
-            let stat = statat(top(), &volume_path(device, inode)?)?;
-            match (stat.st_dev, stat.st_ino) == (device, inode) {
-                true => Ok(stat),
-                false => Err(error(libc::ENOENT)),
-            }
-        }
+        At::Known { device, inode, .. } => match statat(top(), &volume_path(device, inode)?) {
+            Ok(stat) if (stat.st_dev, stat.st_ino) == (device, inode) => Ok(stat),
+            Err(other) if other.raw_os_error() != Some(libc::ENOENT) => Err(other),
+            _ => Err(error(libc::ESTALE)),
+        },
     }
 }
 
@@ -282,8 +281,10 @@ pub fn path_of(descriptors: &Descriptors, held: &Held) -> io::Result<Vec<u8>> {
             inode: u64,
         ) -> libc::ssize_t;
     }
-    if stat(held)?.st_nlink < held.links {
-        return Err(error(libc::ENOENT));
+    match stat(held) {
+        Ok(stat) if stat.st_nlink >= held.links => {}
+        Err(other) if other.raw_os_error() != Some(libc::ESTALE) => return Err(other),
+        _ => return Err(error(libc::ENOENT)),
     }
     let (device, inode) = match held.at {
         At::Open(ref fd) => return path(descriptors, fd.as_fd()),
@@ -321,10 +322,13 @@ struct Entry {
 /// A listing of an open directory, as it was when its first entry was last
 /// read. macOS gives no offset that an entry can be found by again, so each
 /// one's place in the list is its offset.
-#[derive(Default)]
 pub struct Listing(RefCell<Option<Vec<Entry>>>);
 
 impl Listing {
+    pub fn new() -> Self {
+        Self(RefCell::new(None))
+    }
+
     /// Reads entries of `fd` from `offset` on, as Linux's `getdents64` gives
     /// them.
     pub fn read(&self, fd: BorrowedFd, buffer: &mut [u8], offset: u64) -> io::Result<usize> {
@@ -638,7 +642,8 @@ pub fn renameat2(
 }
 
 /// An open file description lock: `F_OFD_SETLK` or `F_OFD_GETLK`, which
-/// never waits.
+/// never waits. Unlike on Linux, the kernel refuses one that conflicts with a
+/// [`flock`], and the other way around, even on the same open file.
 pub fn ofd_lock(fd: BorrowedFd, command: i32, lock: &mut libc::flock) -> io::Result<()> {
     // SAFETY: `lock` is a `struct flock`, which outlives the call.
     check(unsafe { libc::fcntl(fd.as_raw_fd(), command, lock as *mut libc::flock) }).map(drop)

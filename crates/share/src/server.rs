@@ -258,8 +258,11 @@ impl Place {
     }
 }
 
+/// A file that is held, and what `fstat` said of it then.
+type HeldFile = (Held, Stat);
+
 /// The entry `name` in `directory`, held, and what `fstat` says of it.
-fn entry_at(directory: BorrowedFd, name: &CStr) -> Result<(Held, Stat), i32> {
+fn entry_at(directory: BorrowedFd, name: &CStr) -> Result<HeldFile, i32> {
     sys::hold(directory, name).map_err(errno)
 }
 
@@ -327,7 +330,7 @@ fn visit_entries<T>(
     mut visit: impl FnMut(&CStr) -> std::ops::ControlFlow<T>,
 ) -> Option<Option<T>> {
     let mut raw = vec![0; chunk];
-    let listing = sys::Listing::default();
+    let listing = sys::Listing::new();
     let mut offset = 0;
     for batch in 0.. {
         if batches.is_some_and(|limit| batch >= limit) {
@@ -410,7 +413,7 @@ struct Renaming {
     /// The file that moves, held so that no other takes its inode number.
     _source: Held,
     /// The file at the new name, if there is one.
-    target: Option<(Held, Stat)>,
+    target: Option<HeldFile>,
 }
 
 /// A file or a directory the guest has open.
@@ -998,7 +1001,7 @@ impl Share {
             Handle {
                 fd,
                 node,
-                listing: sys::Listing::default(),
+                listing: sys::Listing::new(),
             },
         );
         handle
@@ -1028,7 +1031,7 @@ impl Share {
         directory: Rc<OwnedFd>,
         place: Place,
         name: CString,
-        (fd, stat): (Held, Stat),
+        (fd, stat): HeldFile,
     ) -> Answer {
         let shown = self.shown(stat)?;
         // An `ro` share refuses every write, whatever a name is.
@@ -1472,11 +1475,7 @@ impl Share {
 
     /// `UNLINK` or `RMDIR`: the name, its directory, and the file there,
     /// held, unless the share protects it.
-    fn removes(
-        &self,
-        parent: u64,
-        body: &[u8],
-    ) -> Result<(CString, Rc<OwnedFd>, (Held, Stat)), i32> {
+    fn removes(&self, parent: u64, body: &[u8]) -> Result<(CString, Rc<OwnedFd>, HeldFile), i32> {
         let name = entry_name(body)?;
         let (directory, place) = self.directory(parent)?;
         let file = entry_at(directory.as_fd(), &name);
@@ -1581,11 +1580,11 @@ impl Share {
 
     /// Marks the node of `file`, a file the agent just removed a name of
     /// beneath the root, if that was its last.
-    fn unlinked(&mut self, (file, stat): (Held, Stat)) {
+    fn unlinked(&mut self, (file, stat): HeldFile) {
         let left = match sys::stat(&file) {
             Ok(stat) => stat.st_nlink != 0,
-            // A file that couldn't be opened to hold it is found by its name.
-            Err(error) => error.raw_os_error() != Some(libc::ENOENT),
+            // A file that couldn't be opened to hold it is gone with its name.
+            Err(error) => error.raw_os_error() != Some(libc::ESTALE),
         };
         if left {
             return;

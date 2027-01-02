@@ -5523,6 +5523,9 @@ end.
   transcript leaves that answer out. `ap trace` says so on standard error,
   unless the answer has only tool calls, because OpenCode replays those with
   no ID.
+- Where OpenCode replays half of a surrogate pair, the transcript has U+FFFD in
+  its place. Where that makes two names in one object the same, the transcript
+  leaves the update out, and `ap trace` says so on standard error.
 
 #### ap acp under OpenCode
 

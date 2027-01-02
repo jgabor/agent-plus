@@ -1730,6 +1730,32 @@ fn replay_reads_what_opencode_replays() {
     }
 }
 
+// spec(ap trace under OpenCode): Where OpenCode replays half of a surrogate pair, the transcript has U+FFFD in its place.
+// spec(ap trace under OpenCode): Where that makes two names in one object the same, the transcript leaves the update out, and `ap trace` says so on standard error.
+#[test]
+fn half_of_a_surrogate_pair_is_replaced() {
+    let (_turn, _) = turn();
+    let dir = temp_dir("halves");
+    let options = Options {
+        read_model: true,
+        ..default_options("/home/agent/work")
+    };
+    let empty = Snapshot::empty();
+    assert_golden(&dir, "opencode/halves", &options, &empty);
+
+    let run = |command| replay::run(command, &options, &empty, HANG_GUARD);
+    let mut expected = run(recorded(&dir, "opencode/halves")).messages;
+    expected.retain(|message| !message.windows(11).any(|part| part == b"\"tool_call\""));
+    let command = recorded(&dir, "opencode/halves");
+    let sent = fs::read_to_string(dir.join("sent")).unwrap();
+    let same_names = sent.replace(r#"{"a":"\ud83d"}"#, r#"{"a\ud83d":1,"a\ud83e":2}"#);
+    assert_ne!(same_names, sent);
+    fs::write(dir.join("sent"), same_names).unwrap();
+    let outcome = run(command);
+    assert!(outcome.completed && outcome.left_out, "{outcome:?}");
+    assert_eq!(outcome.messages, expected);
+}
+
 // spec(ap trace under OpenCode): A conversation that OpenCode copies into a new session, as `/fork` does, isn't in the transcript a second time.
 // spec(ap trace under OpenCode): A turn that only such a copy still has, as after you undo it in the first session, isn't in the transcript either.
 // spec(ap trace under OpenCode): When OpenCode answers in such a session before you prompt it there, the transcript leaves that answer out.

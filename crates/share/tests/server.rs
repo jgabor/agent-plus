@@ -1370,8 +1370,8 @@ fn a_name_that_vfat_could_open_as_a_protected_one_is_not_made_there() {
     }
 }
 
-// spec(SHARE): On a drive mounted as `msdos`, a new name counts as the entry that it is cut to, such as `agentfilxyz`, which makes `Agentfile` there.
-// spec(SHARE): It also counts as one that differs from that only in the dot at its start, such as `git` for `.git`, because with `dotsOK=yes` the two can open as one.
+// spec(SHARE): On a drive mounted as `msdos`, a new name that is cut to the same name as one of these entries counts as that entry, such as `agentfilxyz` for `Agentfile`.
+// spec(SHARE): So does one that differs from that only in the dot at its start, such as `git` for `.git`, because with `dotsOK=yes` the two can open as one.
 #[test]
 fn a_name_that_msdos_cuts_to_a_protected_one_is_not_made_there() {
     for msdos in [true, false] {

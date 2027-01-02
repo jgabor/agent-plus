@@ -317,44 +317,55 @@ fn a_branch_with_a_second_name_of_your_git_stays_pending() {
     }
 }
 
-/// One commit holds a tree of 300 directories, each with a name of 4,000
-/// bytes, in each of 62 directories that you have too. That is 70 MiB of
-/// paths, from a tree of 1 MiB. The commit after it holds none of them.
+/// One commit holds 300 entries, each with a name of 4,000 bytes, in each of
+/// 62 directories that you have too, which is 70 MiB of paths. They are
+/// directories, and no two of the 62 are the same, or they are files, and all
+/// 62 are. The commit after it holds none of them.
 // spec(SHARE): To find such a name, `ap apply` looks up at most a million paths of those commits in your directories, and 64 MiB of them, and past that, it refuses the branch import, says why, and everything stays pending.
+// spec(SHARE): Where those commits hold the same directory in more than one place, every path in it counts toward both limits for each place after the first.
 #[test]
 fn a_branch_with_too_many_paths_to_look_up_stays_pending() {
-    let scratch = Scratch::new("apply-mount-paths", "share", &[]);
-    let (share, written) = (&scratch.share, &scratch.written);
-    fs::create_dir_all(share).unwrap();
-    repo::run(share, &["init", "-q"]);
-    repo::commit(share, "README", "hello\n", "start");
-    fs::write(written.join("records"), "").unwrap();
-    repo::capture(share, written);
-    let guest = scratch.root.join("guest");
-    repo::guest(share, &guest);
-    let start = repo::run(&guest, &["rev-parse", "HEAD^{tree}"]);
-    // A tree that holds `tree` `count` times, each named by its number.
-    let many = |tree: &str, count: usize, len: usize| {
-        let text: String = (0..count)
-            .map(|name| format!("040000 tree {tree}\t{name:0len$}\n"))
+    for (case, same) in [("040000 tree", false), ("100644 blob", true)] {
+        let scratch = Scratch::new(&format!("apply-mount-paths-{same}"), "share", &[]);
+        let (share, written) = (&scratch.share, &scratch.written);
+        fs::create_dir_all(share).unwrap();
+        repo::run(share, &["init", "-q"]);
+        repo::commit(share, "README", "hello\n", "start");
+        fs::write(written.join("records"), "").unwrap();
+        repo::capture(share, written);
+        let guest = scratch.root.join("guest");
+        repo::guest(share, &guest);
+        let start = repo::run(&guest, &["rev-parse", "HEAD^{tree}"]);
+        let id = match same {
+            true => repo::run(&guest, &["rev-parse", "HEAD:README"]),
+            false => start.clone(),
+        };
+        let mut trees = String::new();
+        for dir in 0..62 {
+            fs::create_dir(share.join(format!("{dir:02}"))).unwrap();
+            let first = if same { 0 } else { dir };
+            for name in first..first + 300 {
+                trees.push_str(&format!("{case} {id}\t{name:04000}\n"));
+            }
+            trees.push('\n');
+        }
+        let trees = repo::run_with(&guest, &["mktree", "--batch"], trees.as_bytes());
+        let wide: String = (trees.lines().enumerate())
+            .map(|(dir, tree)| format!("040000 tree {tree}\t{dir:02}\n"))
             .collect();
-        repo::run_with(&guest, &["mktree"], text.as_bytes())
-    };
-    let wide = many(&many(&start, 300, 4000), 62, 2);
-    for dir in 0..62 {
-        fs::create_dir(share.join(format!("{dir:02}"))).unwrap();
+        let wide = repo::run_with(&guest, &["mktree"], wide.as_bytes());
+        repo::commit_tree(&guest, &wide, "wide");
+        repo::commit_tree(&guest, &start, "without it");
+        repo::land(&guest, share, written);
+
+        let output = scratch.output("apply");
+
+        let said = String::from_utf8(output.stderr).unwrap();
+        assert_eq!(output.status.code(), Some(1), "{case}: {said}");
+        let why = "the branch's commits hold more than the million paths, or the 64 MiB of them, that `ap` looks up in your directories, so everything stays pending\n";
+        assert!(said.ends_with(why), "{case}: {said}");
+        assert!(scratch.pending.exists(), "{case}");
+        let branch = format!("refs/heads/ap/notes/{}", scratch.run);
+        assert_eq!(repo::run(share, &["for-each-ref", &branch]), "", "{case}");
     }
-    repo::commit_tree(&guest, &wide, "wide");
-    repo::commit_tree(&guest, &start, "without it");
-    repo::land(&guest, share, written);
-
-    let output = scratch.output("apply");
-
-    let said = String::from_utf8(output.stderr).unwrap();
-    assert_eq!(output.status.code(), Some(1), "{said}");
-    let why = "the branch's commits hold more than the million paths, or the 64 MiB of them, that `ap` looks up in your directories, so everything stays pending\n";
-    assert!(said.ends_with(why), "{said}");
-    assert!(scratch.pending.exists());
-    let branch = format!("refs/heads/ap/notes/{}", scratch.run);
-    assert_eq!(repo::run(share, &["for-each-ref", &branch]), "");
 }

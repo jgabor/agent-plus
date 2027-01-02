@@ -11,7 +11,7 @@
 
 use agentfile::printable;
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ffi::OsStr;
 use std::io::Read;
 use std::ops::Bound;
@@ -984,7 +984,6 @@ impl Share<'_> {
                     if !objects.is_empty() {
                         fsck(root, &quarantine.0, tip, &agent.yours)?;
                     }
-                    let held = held.with_total(MAX_OBJECTS);
                     no_second_git(&host, roots, &held, &agent.yours).map_err(read_failed)?;
                     import.head = Some(tip);
                     import.objects = objects;
@@ -1029,10 +1028,11 @@ fn no_second_git(
     yours: &Repository,
 ) -> Result<(), git::Error> {
     // Your directories left to look in, each with the trees that a checkout
-    // would write there. The agent can put one tree in each of them, and your
-    // filesystem can take many names for one, so the paths have a limit.
+    // would write there.
     let mut dirs = vec![(Vec::new(), roots)];
-    let (mut paths, mut bytes) = (0, 0);
+    // The agent can put one tree in each of them, and your filesystem can take
+    // many names for one, so what is looked up, or read again, has a limit.
+    let (mut read, mut paths, mut bytes) = (HashSet::new(), 0, 0);
     while let Some((path, trees)) = dirs.pop() {
         let at = |name: &[u8]| {
             let mut inner = path.clone();
@@ -1051,21 +1051,21 @@ fn no_second_git(
                     git::Error::Corrupt(format!("your repository is missing the tree {id}"))
                 })?,
             };
+            let again = !read.insert(id);
             for entry in tree.entries()? {
-                let is_dir = entry.mode == TREE;
-                if !git && !is_dir || entry.name.len() >= PATH_MAX {
-                    continue;
+                let name = (entry.name, entry.mode == TREE);
+                let known = match !git && !name.1 || name.0.len() >= PATH_MAX {
+                    true => Some(None),
+                    false => names.get(&name).copied(),
+                };
+                let new = match known {
+                    Some(Some(index)) => dirs[index].1.insert(entry.id),
+                    known => known.is_none(),
+                };
+                if new || again {
+                    paths += 1;
+                    bytes += path.len() + 1 + name.0.len();
                 }
-                let inner = at(&entry.name);
-                let name = (entry.name, is_dir);
-                let known = names.get(&name).copied();
-                match known {
-                    Some(None) => continue,
-                    Some(Some(index)) if !dirs[index].1.insert(entry.id) => continue,
-                    _ => {}
-                }
-                paths += 1;
-                bytes += inner.len();
                 if paths > MAX_PATHS || bytes > MAX_READ {
                     return Err(git::Error::Corrupt(
                         "the branch's commits hold more than the million paths, or the 64 MiB of them, that `ap` looks up in your directories".to_owned(),
@@ -1074,6 +1074,7 @@ fn no_second_git(
                 if known.is_some() {
                     continue;
                 }
+                let inner = at(&name.0);
                 if git && opened(host.opens_git(&inner).map(Some))? == Some(true) {
                     let mut quoted = Vec::new();
                     quote(&mut quoted, b"", &dot_git);
@@ -1082,7 +1083,7 @@ fn no_second_git(
                     return Err(holds_git(&id, &name.0, &why));
                 }
                 let mut index = None;
-                if is_dir && opened(host.dir(&inner, DIR_SEARCH))?.is_some() {
+                if name.1 && opened(host.dir(&inner, DIR_SEARCH))?.is_some() {
                     index = Some(dirs.len());
                     dirs.push((inner, BTreeSet::from([entry.id])));
                 }

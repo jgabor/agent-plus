@@ -2937,7 +2937,7 @@ fn wrapped(text: &str, columns: u16) -> Vec<String> {
 fn line_on(row: u16, line: &str) -> String {
     let (end_open, plain) = (output::END_OPEN, output::PLAIN);
     let exact = output::EXACT_COLORS;
-    format!("{end_open}\x1b7\x1b[?6l{plain}\x1b[{row};1H\x1b#5\x1b[2K{exact}{line}\x1b8")
+    format!("{end_open}\x1b7\x1b[?6l\x1b[?69l{plain}\x1b[{row};1H\x1b#5\x1b[2K{exact}{line}\x1b8")
 }
 
 /// Writes output to the run's log, then shows it on `terminal`, so that

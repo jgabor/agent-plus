@@ -36,6 +36,7 @@
 //! [`Rules::refuse_placed`] says, and a node takes the path it moved to.
 //! Both need whole paths, so this keeps them whole there.
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{CStr, CString};
 use std::io;
@@ -52,6 +53,20 @@ use super::{
 };
 use crate::root::{fold_undotted, msdos_name, msdos_opens};
 use crate::{Rule, sys};
+
+thread_local! {
+    /// What runs each time the rules on this thread have looked up a name in a
+    /// request's path, and look up one of theirs to compare with it.
+    static COMPARING: RefCell<Option<Box<dyn FnMut()>>> = const { RefCell::new(None) };
+}
+
+/// Runs `hook` each time the rules on this thread have looked up a name in a
+/// request's path, before they look up one of theirs to compare with it, until
+/// it is set again. A test replaces a file with it.
+#[doc(hidden)]
+pub fn when_a_rule_compares(hook: Option<Box<dyn FnMut()>>) {
+    COMPARING.with(|comparing| *comparing.borrow_mut() = hook);
+}
 
 /// `FS_IOC_GETFLAGS` (`_IOR('f', 1, long)`) and `FS_CASEFOLD_FL`, from
 /// `<linux/fs.h>`.
@@ -560,7 +575,10 @@ impl Rules {
                     };
                     let mut trees = Vec::new();
                     for (other, mut covers) in at.names() {
-                        let same = other == name || part(matching, &at.dir, other)?.0 == this;
+                        let same = other == name || {
+                            COMPARING.with_borrow_mut(|hook| hook.as_mut().map(|hook| hook()));
+                            part(matching, &at.dir, other)?.0 == this
+                        };
                         covers.maybe |= !same;
                         if same || opens(other) {
                             trees.push(covers);

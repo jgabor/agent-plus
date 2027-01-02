@@ -94,6 +94,7 @@ fn run_mounts(args: String) -> u8 {
         "confined" => serve_confined_casefold(mount),
         "run" => {
             check_casefold_shares(mount);
+            check_changed_casefold_directories(mount);
             check_unlisted_casefold_directories(mount);
             0
         }
@@ -459,6 +460,61 @@ fn check_unlisted_casefold_directories(mount: &Path) {
         fs::write(&path, "").unwrap();
         assert!(spelling.exists(), "{spelling:?} isn't {path:?}");
         fs::remove_file(&path).unwrap();
+    }
+}
+
+/// A guest of the directory `root`, with `rules`. The host does `change` once,
+/// when the server has looked up a name in a request, and not yet the one in a
+/// rule that it compares with it. The server takes the filesystem for one of
+/// the type `magic`, if any.
+fn changed(
+    root: &Path,
+    rules: &[(&str, &str)],
+    magic: Option<u32>,
+    change: impl FnOnce() + Send + 'static,
+) -> Guest {
+    let share = with_rules(direct(root, Mode::ReadWrite), rules);
+    Guest::made(move || {
+        share::serve_as(move |_| magic);
+        let server = Server::new(vec![share]).unwrap();
+        let mut change = Some(change);
+        share::when_a_rule_compares(Some(Box::new(move || {
+            if let Some(change) = change.take() {
+                change();
+            }
+        })));
+        server
+    })
+}
+
+/// A casefolded directory in which the host creates or replaces a file while
+/// the server compares its name with a rule's.
+fn check_changed_casefold_directories(mount: &Path) {
+    let root = mount.join("changed");
+    make_casefold_dir(&root);
+    let secret = root.join("secret");
+    for spelling in ["SECRET", "\u{017f}ecret"] {
+        for there in [true, false] {
+            let step = format!("{spelling}, there: {there}");
+            if there {
+                fs::write(&secret, "first").unwrap();
+            }
+            let path = secret.clone();
+            let mut guest = changed(&root, &[("-write:3", "secret")], None, move || {
+                // Renamed over, as an editor saves a file.
+                fs::write(path.with_extension("new"), "second").unwrap();
+                fs::rename(path.with_extension("new"), &path).unwrap();
+            });
+            // Each names one file, so the server compares no other before it.
+            let refused = match there {
+                true => guest.remove(UNLINK, 1, spelling.as_bytes()),
+                false => guest.mkdir(1, spelling.as_bytes()).err().unwrap_or(0),
+            };
+            assert_eq!(refused, EACCES, "{step}");
+            drop(guest);
+            assert_eq!(fs::read(&secret).unwrap(), b"second", "{step}");
+            fs::remove_file(&secret).unwrap();
+        }
     }
 }
 
@@ -1112,6 +1168,53 @@ fn a_rule_covers_each_new_name_that_vfat_or_exfat_could_open_as_its_path() {
         }
         guest.create(only, b"free", 0).unwrap();
     }
+}
+
+// spec(PERMISSIONS): A rule covers its path and everything under it.
+// spec(PERMISSIONS): On exFAT, a rule also covers a new name that is its path with dots after it, such as `secret.` for `secret`, because exFAT cuts those dots off.
+#[test]
+fn a_rule_holds_while_you_create_or_replace_the_file_that_it_names() {
+    let tree = Tree::new("permissions-changed");
+    let root = &tree.root;
+    let [secret, dotted, other] = ["secret", "secret.", "other"].map(|name| root.join(name));
+    let rules = [("-write:3", "secret")];
+    fs::write(&other, "other").unwrap();
+
+    // Without a mount, exFAT's one file with two names is two here, so the host
+    // changes both.
+    let path = secret.clone();
+    let mut guest = changed(root, &rules, Some(EXFAT), move || {
+        fs::write(&path, "yours").unwrap();
+    });
+    let made = guest.create(1, b"secret.", 0).map(drop);
+    assert_eq!(made, Err(EACCES), "you create `secret`");
+    assert!(!dotted.exists());
+
+    fs::write(&dotted, "first").unwrap();
+    let [path, gone] = [&secret, &dotted].map(|path| path.to_owned());
+    let mut guest = changed(root, &rules, Some(EXFAT), move || {
+        // The server keeps the file it looked up open, so that the filesystem
+        // gives no other file its number.
+        let first = gone.metadata().unwrap().ino();
+        let open = fs::read_dir("/proc/self/fd").unwrap().filter_map(|fd| {
+            let held = fs::metadata(fd.ok()?.path()).ok()?;
+            Some(held.ino())
+        });
+        assert!(open.into_iter().any(|held| held == first), "it is closed");
+        fs::remove_file(&gone).unwrap();
+        fs::remove_file(&path).unwrap();
+        fs::write(&path, "second").unwrap();
+    });
+    let removed = guest.remove(UNLINK, 1, b"secret.");
+    assert_eq!(removed, EACCES, "you replace `secret`");
+
+    // With `keep_last_dots`, exFAT can have both files, and the rule is for
+    // one of them.
+    fs::write(&dotted, "its own").unwrap();
+    let mut guest = changed(root, &rules, Some(EXFAT), || {});
+    assert_eq!(guest.remove(UNLINK, 1, b"secret"), EACCES);
+    assert_eq!(guest.remove(UNLINK, 1, b"secret."), 0);
+    assert_eq!(fs::read(&secret).unwrap(), b"second");
 }
 
 // spec(PERMISSIONS): On a drive mounted as `msdos`, which cuts each name to 8 bytes and an extension of 3, a rule also covers a new name that is cut to the same name as its path, such as `secret.txt.x` for `secret.txt`.

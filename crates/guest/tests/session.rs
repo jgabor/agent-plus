@@ -642,7 +642,7 @@ fn a_line_that_nests_too_deep_to_read_is_answered_without_the_host() {
 }
 
 // spec(Messages): Where OpenCode writes such a half, the client gets U+FFFD too.
-// spec(Messages): A line of OpenCode's that repeats a name because of that goes the way of one of Claude Code's.
+// spec(Messages): `ap` handles a line of OpenCode's that repeats a name because of that as one of OpenCode's that nests more than 64 arrays and objects deep.
 // spec(Messages): A tool call of OpenCode's that the client allows gets the half itself, because an answer in ACP holds no input.
 #[test]
 fn a_question_of_opencode_s_with_half_of_a_surrogate_pair_is_answered_and_its_call_ends() {

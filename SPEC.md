@@ -1828,10 +1828,11 @@ it, and stay commands.
   client gets U+FFFD in its place. A tool call that the client then allows gets
   it too. Where that makes two names in one object the same, `ap` handles the
   line as one that nests more than 64 arrays and objects deep.
-- Where OpenCode writes such a half, the client gets U+FFFD too. A line of
-  OpenCode's that repeats a name because of that goes the way of one of Claude
-  Code's. A tool call of OpenCode's that the client allows gets the half itself,
-  because an answer in ACP holds no input.
+- Where OpenCode writes such a half, the client gets U+FFFD too. `ap` handles a
+  line of OpenCode's that repeats a name because of that as one of OpenCode's
+  that nests more than 64 arrays and objects deep. A tool call of OpenCode's
+  that the client allows gets the half itself, because an answer in ACP holds no
+  input.
 - `_ap/agents` answers with `agents`, an array with an object for each agent
   in your store, sorted by name, whose fields are `name` and `harness`, the
   harness that its `AGENT` names.

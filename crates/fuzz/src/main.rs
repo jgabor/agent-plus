@@ -5955,12 +5955,18 @@ fn whole_pairs(json: &str) -> String {
 }
 
 /// What a driver can read of `line` if `whole`, which is what [`whole_pairs`]
-/// gives for it, names a member twice, as [`without_replaced`] says.
+/// gives for it, names a member twice, as [`without_replaced`] says. It has no
+/// `%` or `^`, which mean something else to [`deepened`], and is at least as
+/// long as `line`, so that it is no shorter than an ID that `line` has.
 fn same_names(line: &str, whole: &str) -> Option<String> {
     let message = extensions::json::object(whole.as_bytes(), usize::MAX).ok()?;
     let same = whole != line && message.repeated().is_some();
-    let read = extensions::json::Layout::Compact;
-    same.then(|| extensions::json::text(&without_replaced(message), read))
+    same.then(|| {
+        let read = extensions::json::Layout::Compact;
+        let read = extensions::json::text(&without_replaced(message), read);
+        let read = read.replace('%', "\\u0025").replace('^', "\\u005e");
+        format!("{read:<width$}", width = line.len())
+    })
 }
 
 /// `value` without each member whose name holds U+FFFD, which no driver reads,
@@ -12659,6 +12665,20 @@ mod tests {
                 (5, false),
             ]
         );
+    }
+
+    #[test]
+    fn a_call_s_id_written_in_escapes_ends_it_unless_an_outline_has_no_room_for_it() {
+        for (id, reached) in [(r"c\u0025\u005e", 1), (r"\u0061".repeat(700).as_str(), 0)] {
+            let input = [
+                r#"{"jsonrpc":"2.0","id":0,"result":{"protocolVersion":1}}"#,
+                r#"{"jsonrpc":"2.0","id":1,"result":{"sessionId":"s"}}"#,
+                &format!(
+                    r#"{{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":"s","update":{{"sessionUpdate":"tool_call_update","toolCallId":"{id}","status":"completed","rawInput":{{"a\ud83d":1,"a\ud83e":2}}}}}}}}"#
+                ),
+            ];
+            assert_eq!(pass_through_input(&input.join("\n")), (reached, false));
+        }
     }
 
     #[test]

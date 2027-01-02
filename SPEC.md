@@ -4009,9 +4009,12 @@ PERMISSIONS -read:.env
   mounted with `nonumtail`.
 - On exFAT, a rule also covers a new name that is its path with dots after it,
   such as `secret.` for `secret`, because exFAT cuts those dots off.
-- On a drive mounted as `msdos`, which cuts a dot off the start of each name, and
-  the rest to 8 bytes and an extension of 3, a rule also covers a new name that
-  is cut to the same name as its path, such as `secret.txt.x` for `secret.txt`.
+- On a drive mounted as `msdos`, which cuts each name to 8 bytes and an
+  extension of 3, a rule also covers a new name that is cut to the same name as
+  its path, such as `secret.txt.x` for `secret.txt`. There, a `-` rule also
+  covers such a name with a dot before it, such as `.secret` for `secret`, or
+  without the one that its path has, because with `dotsOK=yes` the two can open
+  as one file.
 - In a directory that your user can't go through when the run starts, a `-`
   rule for a path in ASCII also covers a new name, or a file with more than one
   hard link, that could open as that path on another filesystem, such as `.ENV`

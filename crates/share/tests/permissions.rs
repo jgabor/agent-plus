@@ -1035,7 +1035,8 @@ fn a_rule_covers_each_new_name_that_vfat_or_exfat_could_open_as_its_path() {
     }
 }
 
-// spec(PERMISSIONS): On a drive mounted as `msdos`, which cuts a dot off the start of each name, and the rest to 8 bytes and an extension of 3, a rule also covers a new name that is cut to the same name as its path, such as `secret.txt.x` for `secret.txt`.
+// spec(PERMISSIONS): On a drive mounted as `msdos`, which cuts each name to 8 bytes and an extension of 3, a rule also covers a new name that is cut to the same name as its path, such as `secret.txt.x` for `secret.txt`.
+// spec(PERMISSIONS): There, a `-` rule also covers such a name with a dot before it, such as `.secret` for `secret`, or without the one that its path has, because with `dotsOK=yes` the two can open as one file.
 #[test]
 fn a_rule_covers_each_new_name_that_msdos_cuts_to_the_name_of_its_path() {
     for copy in [false, true] {
@@ -1103,10 +1104,15 @@ fn a_rule_covers_each_new_name_that_msdos_cuts_to_the_name_of_its_path() {
         let moved = guest.rename(1, b"director.y.x", 1, b"directories", 0);
         assert_eq!(moved, EACCES, "copy: {copy}");
     }
-    // A `+` rule is for the one file that its path and such a name both are.
+    // A `+` rule is for the one file that its path and such a name both are. A
+    // dot before one marks another file.
     let tree = Tree::new("permissions-msdos-only");
     fs::create_dir(tree.root.join("only")).unwrap();
-    let rules = [("-write:3", "only"), ("+write:4", "only/freeform")];
+    let rules = [
+        ("-write:3", "only"),
+        ("+write:4", "only/freeform"),
+        ("+write:4", "only/.hidden"),
+    ];
     let share = with_rules(direct(&tree.root, Mode::ReadWrite), &rules);
     let mut guest = Guest::made(move || {
         share::serve_as(|_| Some(MSDOS));
@@ -1118,6 +1124,9 @@ fn a_rule_covers_each_new_name_that_msdos_cuts_to_the_name_of_its_path() {
         (b"freeform..x", true),
         (b"freefor", false),
         (b"freeform.x", false),
+        (b".freeform", false),
+        (b"hidden", false),
+        (b".hidden.", true),
     ] {
         let made = guest.create(only, name, 0).map(drop);
         let expected = if allowed { Ok(()) } else { Err(EACCES) };

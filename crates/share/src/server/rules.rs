@@ -50,7 +50,7 @@ use super::{
     UNLINK, VFAT, VfatName, aliased, beneath, entry_name, errno, filesystem, fold_bytes, forgets,
     is, join, two_names, u32_at, u64_at, visit_entries, writes,
 };
-use crate::root::{fold_undotted, msdos_name};
+use crate::root::{fold_undotted, msdos_name, msdos_opens};
 use crate::{Rule, sys};
 
 /// `FS_IOC_GETFLAGS` (`_IOR('f', 1, long)`) and `FS_CASEFOLD_FL`, from
@@ -204,9 +204,9 @@ impl Tree {
 #[derive(Clone, Copy)]
 struct Covers<'a> {
     tree: &'a Tree,
-    /// Whether it is for a path that this one could only open as, on vfat or
-    /// in an [`Match::Unknown`] directory. So its rules can deny this one, and allow
-    /// nothing more.
+    /// Whether it is for a path that this one could only open as, on vfat, on
+    /// msdos, or in a [`Match::Unknown`] directory. So its rules can deny this
+    /// one, and allow nothing more.
     maybe: bool,
 }
 
@@ -506,8 +506,8 @@ impl Rules {
 
     /// What the rules have at `path`. In a directory whose names don't match
     /// byte for byte, a name of theirs is one of `path`'s when both are the
-    /// same [`Part`]. On vfat, and where the server can't tell how they match, a
-    /// new name of `path`'s could be another too.
+    /// same [`Part`]. On vfat, on msdos, and where the server can't tell how they
+    /// match, a new name of `path`'s could be another too.
     fn at(&self, path: &[u8]) -> Result<At<'_>, i32> {
         let root = Covers {
             tree: &self.tree,
@@ -537,18 +537,16 @@ impl Rules {
                 }
                 matching => {
                     let (this, dir) = part(matching, &at.dir, name)?;
-                    let new = match (matching, &this) {
-                        (Match::Vfat { .. } | Match::Unknown, Part::Named(_)) => {
-                            Some(VfatName::new(name))
-                        }
-                        _ => None,
+                    // How vfat reads a new name, and whether msdos folds it.
+                    let (vfat, msdos) = match (matching, &this) {
+                        (Match::Vfat { .. }, Part::Named(_)) => (Some(VfatName::new(name)), None),
+                        (Match::Msdos { folds }, Part::Named(_)) => (None, Some(folds)),
+                        (Match::Unknown, Part::Named(_)) => (Some(VfatName::new(name)), Some(true)),
+                        _ => (None, None),
                     };
                     let opens = |other| {
-                        new.as_ref().is_some_and(|new| {
-                            new.opens(other)
-                                || matching == Match::Unknown
-                                    && msdos_name(name, true) == msdos_name(other, true)
-                        })
+                        vfat.as_ref().is_some_and(|new| new.opens(other))
+                            || msdos.is_some_and(|folds| msdos_opens(name, other, folds))
                     };
                     let mut trees = Vec::new();
                     for (other, mut covers) in at.names() {

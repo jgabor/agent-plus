@@ -45,6 +45,8 @@ pub const WRITES: [u32; 17] = [
 /// Types of filesystem, from `<linux/magic.h>`.
 pub const VFAT: u32 = 0x4d44;
 pub const EXFAT: u32 = 0x2011_bab0;
+/// The server's own number for msdos, which has vfat's type.
+pub const MSDOS: u32 = 1 << 16 | VFAT;
 
 pub const ENOENT: i32 = 2;
 pub const EBADF: i32 = 9;

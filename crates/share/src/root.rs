@@ -644,6 +644,13 @@ pub fn vfat_name(name: &[u8]) -> Option<&'static str> {
     Place::Bare.names().find(|name| new.opens(name.as_bytes()))
 }
 
+/// The protected entry that a new entry `name` can open as on msdos, as git
+/// and `ap` spell it.
+#[cfg(target_os = "linux")]
+pub(crate) fn msdos_entry(name: &[u8]) -> Option<&'static str> {
+    (Place::Bare.names()).find(|entry| msdos_opens(name, entry.as_bytes(), true))
+}
+
 /// Whether a directory holds what git finds a bare repository by: `HEAD`,
 /// and either `commondir` or both `objects` and `refs`. `holds` says
 /// whether it holds an entry, and is asked no more than the answer needs.

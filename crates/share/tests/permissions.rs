@@ -30,9 +30,6 @@ const MOUNTS: &str = "AP_SHARE_PERMISSIONS_MOUNTS";
 const FS_IOC_SETFLAGS: libc::c_long = 0x4008_6602;
 const FS_CASEFOLD_FL: libc::c_int = 0x4000_0000;
 
-/// The server's own number for msdos, which has vfat's type.
-const MSDOS: u32 = 1 << 16 | VFAT;
-
 /// Whether this kernel's `tmpfs` takes `casefold`, as Linux 6.13 and newer
 /// do. The release answers, because a mount that fails on a kernel that has
 /// the option must still fail the test.

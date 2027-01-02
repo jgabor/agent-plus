@@ -32,7 +32,9 @@ use vmm::confine::Changes;
 
 use crate::namespace;
 pub use crate::root::vfat_name;
-use crate::root::{HOLDERS, Place, VfatName, bare, bare_entry, fold_bytes, is_dot_git};
+use crate::root::{
+    HOLDERS, Place, VfatName, bare, bare_entry, fold_bytes, is_dot_git, msdos_entry,
+};
 use crate::sys;
 use crate::{Mode, Root};
 use landlock::Access;
@@ -282,16 +284,21 @@ pub fn on_vfat(directory: BorrowedFd) -> bool {
 }
 
 /// The name whose protection an entry made at `name` in `directory` gets. On
-/// vfat, that is a protected name the entry can open as. Mounted with
-/// `nonumtail`, vfat gives `co nfig` the short name `CONFIG` while no entry
-/// has it. With `uni_xlate`, it makes `c:006fnfig` as `config`, and with
-/// `iocharset=iso8859-9`, it takes the byte 0xDD for an `i`.
+/// vfat and on msdos, that is a protected name the entry can open as. msdos
+/// cuts `config..x` to `config`. Mounted with `nonumtail`, vfat gives
+/// `co nfig` the short name `CONFIG` while no entry has it. With `uni_xlate`,
+/// it makes `c:006fnfig` as `config`, and with `iocharset=iso8859-9`, it takes
+/// the byte 0xDD for an `i`.
 fn made_as<'a>(directory: BorrowedFd, name: &'a CStr) -> &'a [u8] {
     let name = name.to_bytes();
-    match vfat_name(name) {
-        Some(opens) if on_vfat(directory) => opens.as_bytes(),
-        _ => name,
-    }
+    let [vfat, msdos] = [vfat_name(name), msdos_entry(name)];
+    // Most names open as no protected one anywhere, so they cost no `statfs`.
+    let opens = (vfat.or(msdos)).and_then(|_| match filesystem(directory)? {
+        VFAT => vfat,
+        MSDOS => msdos,
+        _ => None,
+    });
+    opens.map_or(name, str::as_bytes)
 }
 
 /// Whether `directory` holds the entry `name`, of any kind. An entry that

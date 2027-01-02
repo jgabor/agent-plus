@@ -6808,16 +6808,20 @@ mod tests {
                 let (mut terminal, input) = UnixStream::pair().unwrap();
                 terminal.write_all(waiting).unwrap();
                 let (asking, input, run) = asked_while(input, idle);
+                // A harness that reads nothing can keep your answer waiting too.
+                if !idle {
+                    terminal.write_all(b"y").unwrap();
+                }
+                terminal.shutdown(Shutdown::Write).unwrap();
                 let mut passed = Vec::new();
-                while passed.len() < waiting.len() {
-                    passed.extend(asking.read(input).unwrap());
-                    assert_eq!(run.answered(), None, "{waiting:?} {idle}");
+                while let bytes @ [_, ..] = &asking.read(input).unwrap()[..] {
+                    passed.extend_from_slice(bytes);
                 }
                 assert_eq!(passed, waiting, "{idle}");
-
-                terminal.write_all(b"y").unwrap();
-                terminal.shutdown(Shutdown::Write).unwrap();
-                assert_eq!(asking.read(input).unwrap(), b"");
+                if idle {
+                    assert_eq!(run.answered(), None, "{waiting:?}");
+                    assert!(asking.answer(b"y"));
+                }
                 let answer = run.answered();
                 assert_eq!(answer.as_deref(), Some("allow_once"), "{waiting:?} {idle}");
             }

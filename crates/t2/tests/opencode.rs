@@ -2281,9 +2281,10 @@ fn a_rule_you_allow_always_holds_in_the_next_opencode_run() {
     run.wait_until("OpenCode to ask", WITHIN, |shown| {
         plain_text(shown).contains(ASKS)
     });
-    // The second answer is to allow it always, which OpenCode has you confirm.
+    // The second answer is to allow it always. OpenCode names the rule as soon
+    // as you select that answer, and Enter then gives it, with nothing more to
+    // confirm.
     run.send(b"\x1b[C");
-    run.send(b"\r");
     run.wait_until("OpenCode to name the rule", WITHIN, |shown| {
         plain_text(shown).contains("This will always allow")
     });

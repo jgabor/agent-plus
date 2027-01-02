@@ -624,6 +624,9 @@ pub struct Rendering {
     /// their variables as written in a component's text, so that
     /// [`Places::name_in`] puts them there.
     pub places: Option<Places>,
+    /// The plugin's data directory in the guest, which `ap build` makes for a
+    /// harness that doesn't.
+    pub data: Option<String>,
     /// What to take out, relative to the plugin, each a file or a folder.
     pub removed: Vec<&'static str>,
     /// The folders to take out only what [`antigravity_loads`] from, because a
@@ -756,6 +759,7 @@ pub fn translate(harness: Harness, plugin: &Plugin) -> Result<Rendering, String>
                 data: opencode_data(name),
             }),
         },
+        data: (harness == Harness::OpenCode).then(|| opencode_data(name)),
         ..Rendering::default()
     };
     for left_out in &plugin.left_out {
@@ -1104,6 +1108,7 @@ pub fn translate(harness: Harness, plugin: &Plugin) -> Result<Rendering, String>
             if codex_plugin {
                 rendering.removed = CODEX_PLUGIN_LOCATIONS.to_vec();
                 rendering.nested = true;
+                rendering.data = places.map(|[_, data]| data);
                 let manifest = format!("{{\n  \"name\": {}\n}}\n", json(name));
                 rendering.write(plugin::CODEX, manifest.into_bytes());
                 if !servers.is_empty() {
@@ -2288,12 +2293,6 @@ fn opencode_data(name: &str) -> String {
     format!("{}/{name}", opencode::PLUGIN_DATA)
 }
 
-/// The data directory in the guest that `ap build` makes for the plugin named
-/// `name`, for a harness that makes none itself.
-pub fn data_dir(harness: Harness, name: &str) -> Option<String> {
-    (harness == Harness::OpenCode).then(|| opencode_data(name))
-}
-
 /// The path in the plugin that a stdio server's `command` names after
 /// `${PLUGIN_ROOT}/`, or as [`in_plugin`] finds it.
 fn plugin_path(command: &str) -> Option<String> {
@@ -2342,7 +2341,9 @@ fn join(root: &str, path: &str) -> String {
 /// `.codex-plugin/plugin.json`, as `PLUGIN_ROOT` and `PLUGIN_DATA`:
 /// `plugins/data/<plugin>-<marketplace>` in its home, as `plugin_data_root`
 /// in `codex-rs/core-plugins/src/store.rs` and the hook environment in
-/// `codex-rs/hooks/src/engine/discovery.rs` say at tag `rust-v0.171.0`.
+/// `codex-rs/hooks/src/engine/discovery.rs` say at tag `rust-v0.171.0`. Codex
+/// makes a data directory only for a plugin with a root `plugin.json`, as
+/// `load_mcp_servers_from_file` in `codex-rs/core-plugins/src/loader.rs` does.
 fn codex_places(name: &str) -> [String; 2] {
     [
         format!("{}/{}", codex::PLUGINS, codex::plugin_dir(name)),

@@ -1736,6 +1736,56 @@ fn a_codex_plugin_with_a_hook_gets_its_directories_in_its_servers() {
     );
 }
 
+// spec(PLUGIN under Codex): `ap build` makes the data directory of a plugin with `.codex-plugin/plugin.json`, empty, in the image, and the agent owns it, because Codex makes one only for a plugin with a root `plugin.json`.
+#[test]
+fn a_codex_plugin_with_codex_s_manifest_gets_a_data_directory() {
+    let scratch = Scratch::new("plugin-codex-data");
+    let dir = scratch.project(
+        "notes",
+        "AGENT codex:0.171.0\nOS minimal\nPLUGIN ./hooked\nPLUGIN ./named\nPLUGIN ./plain\n",
+    );
+    // One has a hook, and the next a server that names a variable by a key.
+    // The last has neither, so it gets a root `plugin.json`.
+    let plugins = ["hooked", "named", "plain"];
+    for name in plugins {
+        let plugin = dir.join(name);
+        fs::create_dir_all(plugin.join(".codex-plugin")).unwrap();
+        let manifest = format!("{{\"name\": \"{name}\"}}\n");
+        fs::write(plugin.join(".codex-plugin/plugin.json"), manifest).unwrap();
+        let by_name = match name {
+            "named" => r#", "env_vars": ["HOME"]"#,
+            _ => "",
+        };
+        let servers = format!(r#"{{"mcpServers": {{"{name}": {{"command": "cat"{by_name}}}}}}}"#);
+        fs::write(plugin.join(".mcp.json"), servers).unwrap();
+    }
+    plugin_hooks(&dir.join("hooked"), &["Stop"]);
+    let output = scratch.ap(&dir, &["build"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let manifests = plugins.map(|name| {
+        let at = format!("{CODEX_PLUGINS}/{name}/local");
+        let files = plugin_files(&scratch, "notes", &format!("PLUGIN ./{name}"), &at);
+        files.contains_key(".codex-plugin/plugin.json")
+    });
+    assert_eq!(manifests, [true, true, false]);
+
+    let image = layer_image(&scratch, "notes", "harness configuration");
+    let (found, owners) = common::erofs::read_image(&image);
+    let data = "/home/agent/.codex/plugins/data";
+    let made: Vec<&String> = (found.keys())
+        .filter(|path| path.starts_with(&format!("{data}/")))
+        .collect();
+    assert_eq!(
+        made,
+        [&format!("{data}/hooked-ap"), &format!("{data}/named-ap")]
+    );
+    let agent = (guest::agent::ID as u16, guest::agent::ID as u16);
+    for path in made {
+        assert_eq!(found[path], common::erofs::Entry::Dir(0o755), "{path}");
+        assert_eq!(owners[path], agent, "{path}");
+    }
+}
+
 // spec(PLUGIN across harnesses): In a plugin read from `.codex-plugin/plugin.json`, an MCP server's `bearer_token_env_var`, `env_http_headers`, and `env_vars` name variables, and under every harness, the server gets their values from the guest environment.
 // spec(PLUGIN across harnesses): A variable that `ap` can't give a server, because its name isn't a letter or `_` and then letters, digits, and `_`, or because its `source` is `remote`, produces a build warning that names the server, the key, and the variable, and the server runs without it.
 // spec(PLUGIN across harnesses): As in Codex, `env` wins over `env_vars`, `env_http_headers` wins over `http_headers`, and `bearer_token_env_var` wins over both.

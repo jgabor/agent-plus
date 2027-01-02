@@ -117,8 +117,8 @@ pub const CONFIGURATION: &str = "/home/agent/.codex/config.toml";
 /// 0.172.0 reads it. It is outside the agent's home, so a rebuild's servers
 /// reach a persisted home.
 pub const MCP_CONFIG: &str = "/etc/codex/config.toml";
-/// The directory that holds each plugin's data directory. The adapter names
-/// one and manages none, so a persisted home keeps them.
+/// The directory that holds each plugin's data directory. `ap build` makes
+/// those that Codex doesn't, and a persisted home keeps them all.
 pub const PLUGIN_DATA: &str = "/home/agent/.codex/plugins/data";
 /// The directory that holds the plugins from `PLUGIN`, each in a directory
 /// of its own: where Codex 0.171.0 finds the plugins it installed from the

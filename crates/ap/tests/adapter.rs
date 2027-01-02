@@ -1200,6 +1200,7 @@ fn persisted_start(harness: agentfile::Harness, login: bool, sessions: bool, hom
 // spec(PERSIST under Claude Code): Claude Code's `.claude.json` isn't a credential file, and the adapter prepares it only when it is absent.
 // spec(Guest environment under Claude Code): | `CLAUDE_CONFIG_DIR` | A run of `claude` with `AUTH login` (see [AUTH under Claude Code](#auth-under-claude-code)) |
 // spec(Guest environment under Codex): | `CODEX_SQLITE_HOME` | A run of `codex` with `PERSIST sessions` and no `PERSIST home` (see [PERSIST under Codex](#persist-under-codex)) |
+// spec(PLUGIN under Codex): A run with `AUTH login` has it too.
 #[test]
 fn each_adapter_keeps_the_sign_in_from_auth_login_with_or_without_sessions() {
     for (dir, harness) in [
@@ -4023,7 +4024,20 @@ fn home_paths(harness: agentfile::Harness) -> BTreeSet<String> {
     paths.push(format!("{}/review", adapter::skills(harness)));
     let plugin = adapter::plugin_dir(harness, 1, "tools");
     paths.push(format!("{}/{plugin}", adapter::plugins(harness)));
-    paths.extend(adapter::plugin::data_dir(harness, "tools"));
+    let files = [
+        (".claude-plugin/plugin.json", r#"{"name": "tools"}"#),
+        (
+            "hooks/hooks.json",
+            r#"{"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "true"}]}]}}"#,
+        ),
+    ];
+    let names = files.iter().map(|(path, _)| *path);
+    let plugin = extensions::plugin::read("tools", names, harness, |path| {
+        let found = files.iter().find(|(one, _)| *one == path);
+        Ok(std::io::Cursor::new(found.unwrap().1))
+    })
+    .unwrap();
+    paths.extend(adapter::plugin::translate(harness, &plugin).unwrap().data);
 
     for login in [false, true] {
         let key = Some(&b"placeholder"[..]);

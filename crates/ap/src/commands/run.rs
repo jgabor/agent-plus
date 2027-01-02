@@ -6901,14 +6901,17 @@ mod tests {
             (run.answered(), asking.lock().before.len())
         };
         let no = || Some("reject_once".to_owned());
-        let holds = |typed: &[u8]| {
+        for (before, typed, closes) in [
+            (HELD - 1, &b"y"[..], None),
+            (HELD, b"y", no()),
+            (HELD + 1, b"", no()),
+        ] {
+            // The terminal stays open, and sends nothing more.
             let (input, mut terminal) = io::pipe().unwrap();
             terminal.write_all(typed).unwrap();
-            OwnedFd::from(input)
-        };
-        assert_eq!(answer(HELD - 1, holds(b"y")), (None, HELD));
-        assert_eq!(answer(HELD, holds(b"y")), (no(), HELD + 1));
-        assert_eq!(answer(HELD + 1, holds(b"")), (no(), HELD + 1));
+            let took = (closes, before + typed.len());
+            assert_eq!(answer(before, input.into()), took);
+        }
         // One with no end.
         let endless = File::open("/dev/zero").unwrap().into();
         assert_eq!(answer(0, endless), (no(), HELD + KEYS));

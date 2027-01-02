@@ -2318,6 +2318,15 @@ const TARGETS: [Target; 59] = [
                 "\n",
                 r#"{"jsonrpc":"2.0","id":7,"result":{"stopReason":"end_turn","_meta":^}}"#,
             ),
+            // The end of a call that nests too deep, whose ID is longer than an
+            // outline holds.
+            concat!(
+                r#"{"jsonrpc":"2.0","id":0,"result":{"protocolVersion":1}}"#,
+                "\n",
+                r#"{"jsonrpc":"2.0","id":1,"result":{"sessionId":"s"}}"#,
+                "\n",
+                r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"tool_call_update","toolCallId":"^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^","status":"failed","rawInput":^}}}"#,
+            ),
             // The answer to `session/new`, which nests too deep.
             concat!(
                 r#"{"jsonrpc":"2.0","id":0,"result":{"protocolVersion":1}}"#,
@@ -12506,6 +12515,7 @@ mod tests {
                 (1, true),
                 (2, false),
                 (2, false),
+                (0, false),
                 (0, true),
             ]
         );

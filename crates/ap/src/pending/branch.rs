@@ -11,7 +11,7 @@
 
 use agentfile::printable;
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ffi::OsStr;
 use std::io::Read;
 use std::ops::Bound;
@@ -887,8 +887,13 @@ impl Share<'_> {
         let quarantine = Quarantine::new(self.dir)?;
         let held = Repository::at(&quarantine.0);
         let mut objects = Vec::new();
+        // The root tree of each commit that would move in.
+        let mut roots = BTreeSet::new();
         let mut write = |object: &Object| {
             no_vfat_git(&host, object)?;
+            if object.kind == Kind::Commit {
+                roots.insert(object.commit()?.tree);
+            }
             objects.push(held.write(object)?);
             Ok(())
         };
@@ -979,6 +984,7 @@ impl Share<'_> {
                     if !objects.is_empty() {
                         fsck(root, &quarantine.0, tip, &agent.yours)?;
                     }
+                    no_second_git(&host, &roots, &held, &agent).map_err(read_failed)?;
                     import.head = Some(tip);
                     import.objects = objects;
                     import.quarantine = Some(quarantine);
@@ -1003,16 +1009,66 @@ fn no_vfat_git(host: &Host, object: &Object) -> Result<(), git::Error> {
     }
     for entry in object.entries()? {
         if entry.name.len() < PATH_MAX && vfat_name(&entry.name) == Some(".git") {
-            let mut name = Vec::new();
-            quote(&mut name, b"", &entry.name);
-            return Err(git::Error::Corrupt(format!(
-                "the branch's tree {} holds {}, which vfat can open as `.git`",
-                object.id(),
-                String::from_utf8_lossy(&name)
-            )));
+            let why = "which vfat can open as `.git`";
+            return Err(holds_git(&object.id(), &entry.name, why));
         }
     }
     Ok(())
+}
+
+/// Fails if one of `roots`, the root trees of the commits in the quarantine
+/// `held`, holds a second name of your `.git`, such as `GIT~2` on vfat. One
+/// that isn't in `held` is yours already, maybe as a directory deeper in a
+/// commit of yours. `git fsck` has checked the names, and one too long for any
+/// path, or that your filesystem doesn't take, opens nothing.
+fn no_second_git(
+    host: &Host,
+    roots: &BTreeSet<Id>,
+    held: &Repository,
+    agent: &Agent,
+) -> Result<(), git::Error> {
+    // The trees share most of their names, so each is looked up once, unless
+    // there are too many to hold.
+    let (mut looked_up, mut bytes) = (HashSet::new(), 0);
+    for id in roots {
+        let entries = match held.object(id)? {
+            Some(root) => root.entries()?,
+            None => agent.object(id)?.entries()?,
+        };
+        for entry in entries {
+            if entry.name.len() >= PATH_MAX || looked_up.contains(&entry.name) {
+                continue;
+            }
+            // What filesystems say of a name that they don't take, such as one
+            // that isn't UTF-8. On Linux, exFAT says `EOVERFLOW`.
+            const NO_NAME: [i32; 3] = [libc::EINVAL, libc::EILSEQ, libc::EOVERFLOW];
+            let opens = match host.opens_git(&entry.name) {
+                Err(error) if error.raw_os_error().is_some_and(|e| NO_NAME.contains(&e)) => false,
+                opens => opens?,
+            };
+            if opens {
+                let why = "which is a second name of your `.git`";
+                return Err(holds_git(id, &entry.name, why));
+            }
+            if looked_up.len() >= MAX_PATHS || bytes >= MAX_READ {
+                looked_up.clear();
+                bytes = 0;
+            }
+            bytes += entry.name.len();
+            looked_up.insert(entry.name);
+        }
+    }
+    Ok(())
+}
+
+/// Why no branch with `tree` in it lands: the entry `name`, and what it is.
+fn holds_git(tree: &Id, name: &[u8], why: &str) -> git::Error {
+    let mut quoted = Vec::new();
+    quote(&mut quoted, b"", name);
+    git::Error::Corrupt(format!(
+        "the branch's tree {tree} holds {}, {why}",
+        String::from_utf8_lossy(&quoted)
+    ))
 }
 
 /// Runs `git fsck --strict` on the objects in `quarantine`, against your

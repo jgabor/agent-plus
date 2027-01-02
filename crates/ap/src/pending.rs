@@ -1139,14 +1139,21 @@ impl Host {
 
     /// Whether the entry at `path` is a `.git`, by a name that matches it
     /// folded, or that vfat could open as it if the entry is new, or by a
-    /// second name that your filesystem gives yours, as vfat gives it
-    /// `GIT~1`. Both stay open while they are compared on Linux, because vfat
-    /// can number a file anew once nothing holds it.
+    /// second name, as [`Host::opens_git`] says.
     fn is_git(&self, path: &[u8]) -> io::Result<bool> {
-        let (dir, name) = split(path);
+        let (_, name) = split(path);
         if is_dot_git(name) || is_dot_git(self.made_as(path)) && self.stat(path)?.is_none() {
             return Ok(true);
         }
+        self.opens_git(path)
+    }
+
+    /// Whether the entry you have at `path` is the `.git` in its directory,
+    /// such as by a second name that your filesystem gives yours, as vfat
+    /// gives it `GIT~1`. Both stay open while they are compared on Linux,
+    /// because vfat can number a file anew once nothing holds it.
+    fn opens_git(&self, path: &[u8]) -> io::Result<bool> {
+        let (dir, name) = split(path);
         let Some(dir) = self.dir(dir, DIR_SEARCH)? else {
             return Ok(false);
         };

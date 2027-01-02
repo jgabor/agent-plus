@@ -8,9 +8,13 @@
 
 #![cfg(target_os = "linux")]
 
+#[path = "common/repo.rs"]
+#[allow(dead_code, reason = "the tests here use only some of this module")]
+mod repo;
+
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Command, Output, Stdio};
 
 use store::Runs;
 
@@ -72,13 +76,20 @@ impl Scratch {
         fs::write(self.written.join("records"), records).unwrap();
     }
 
-    /// What `ap <command> <run>` prints, in a mount namespace of its own,
-    /// where both names of each pair are one directory.
+    /// What `ap <command> <run>` prints, which must succeed.
     fn ap(&self, command: &str) -> String {
+        let output = self.output(command);
+        assert_eq!(output.status.code(), Some(0), "{output:?}");
+        String::from_utf8(output.stdout).unwrap()
+    }
+
+    /// Runs `ap <command> <run>` in a mount namespace of its own, where both
+    /// names of each pair are one directory.
+    fn output(&self, command: &str) -> Output {
         const BIND: &str = r#"
             while [ "$1" != -- ]; do mount --bind "$1" "$2" || exit; shift 2; done
             shift && exec "$@""#;
-        let output = Command::new("unshare")
+        Command::new("unshare")
             .args(["--user", "--map-root-user", "--mount", "sh", "-c", BIND])
             .arg("sh")
             .args(self.binds.iter().flatten())
@@ -88,9 +99,7 @@ impl Scratch {
             .env("PATH", std::env::var_os("PATH").unwrap())
             .stdin(Stdio::null())
             .output()
-            .unwrap();
-        assert_eq!(output.status.code(), Some(0), "{output:?}");
-        String::from_utf8(output.stdout).unwrap()
+            .unwrap()
     }
 
     /// Whether your directory holds `path`, by its first name.
@@ -206,5 +215,87 @@ fn nothing_is_applied_in_a_share_at_or_beneath_a_second_name_of_your_git() {
 
         assert_eq!(applied, "skipped file: it is under .git\n", "{name}");
         assert!(!scratch.holds(&format!("repo/.git{beneath}/file")));
+    }
+}
+
+/// From #4307: a commit holds `git`, a second name of your `.git`, at its
+/// root. That is the agent's `HEAD`, a commit before it, one whose whole tree
+/// you already have as your `docs`, or only the last commit, because the
+/// agent started from a commit of yours that holds it. With no second name,
+/// or in another directory, `git` lands.
+// spec(SHARE): `ap apply` also refuses the branch import if the root directory of a commit it would import holds a second name of your `.git`, such as `GIT~2` on vfat, or `git` when vfat is mounted with `nonumtail`, says why, and everything stays pending.
+#[test]
+fn a_branch_with_a_second_name_of_your_git_at_its_root_stays_pending() {
+    const HOOK: &str = "git/hooks/post-checkout";
+    let bind = ["share/.git", "share/git"];
+    for (case, binds, refused) in [
+        ("head", &[bind][..], true),
+        ("before", &[bind], true),
+        ("yours", &[bind], true),
+        ("last", &[bind], true),
+        ("nested", &[bind], false),
+        ("head", &[], false),
+    ] {
+        let name = format!("apply-mount-branch-{case}-{refused}");
+        let scratch = Scratch::new(&name, "share", binds);
+        let (share, written) = (&scratch.share, &scratch.written);
+        fs::create_dir_all(share).unwrap();
+        repo::run(share, &["init", "-q"]);
+        repo::commit(share, "README", "hello\n", "start");
+        match case {
+            "yours" => _ = repo::commit(share, &format!("docs/{HOOK}"), "exit\n", "hook"),
+            "last" => _ = repo::commit(share, HOOK, "exit\n", "hook"),
+            _ => {}
+        }
+        fs::write(written.join("records"), "").unwrap();
+        repo::capture(share, written);
+        let guest = scratch.root.join("guest");
+        repo::guest(share, &guest);
+        let tree = |rev: &str| repo::run(&guest, &["rev-parse", &format!("{rev}^{{tree}}")]);
+        let (start, mut named) = (tree("HEAD"), None);
+        match case {
+            "yours" => {
+                let docs = repo::run(&guest, &["rev-parse", "HEAD:docs"]);
+                repo::commit_tree(&guest, &docs, "docs");
+                named = Some(docs);
+            }
+            "last" => repo::write(written, "new", 0o644, b"new\n"),
+            _ => {
+                let path = match case {
+                    "nested" => format!("docs/{HOOK}"),
+                    _ => HOOK.to_owned(),
+                };
+                repo::commit(&guest, &path, "exit\n", "hook");
+                named = Some(tree("HEAD"));
+                match case {
+                    "before" => repo::commit_tree(&guest, &start, "without it"),
+                    _ => repo::write(written, &path, 0o644, b"exit\n"),
+                }
+            }
+        }
+        repo::land(&guest, share, written);
+        let branch = format!("refs/heads/ap/notes/{}", scratch.run);
+
+        let output = scratch.output("apply");
+
+        let said = String::from_utf8(output.stderr).unwrap();
+        let landed = repo::run(share, &["for-each-ref", &branch]);
+        assert_eq!(landed.is_empty(), refused, "{case}: {said}");
+        assert_eq!(scratch.pending.exists(), refused, "{case}: {said}");
+        if !refused {
+            assert_eq!((output.status.code(), &*said), (Some(0), ""), "{case}");
+            continue;
+        }
+        assert_eq!(output.status.code(), Some(1), "{case}: {said}");
+        let (_, why) = said.split_once("the branch's tree ").expect(&said);
+        let (tree, why) = why.split_once(' ').unwrap();
+        // The last commit's tree is one that only `ap` made.
+        assert!(named.is_none_or(|named| tree == named), "{case}: {said}");
+        let holds = "holds git, which is a second name of your `.git`";
+        assert_eq!(
+            why,
+            format!("{holds}, so everything stays pending\n"),
+            "{case}"
+        );
     }
 }

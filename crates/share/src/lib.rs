@@ -26,25 +26,24 @@
 //! active until it has answered its last request. Its filter refuses to
 //! lock, unlock, or close that file.
 //!
-//! The server runs on Linux alone. On macOS, each part of it that only Linux
-//! can build has a stand-in, in `macos.rs`, and each call with no macOS
-//! equivalent yet fails and says so.
+//! The process runs on Linux alone. On macOS, [`Server`] answers for `ro` and
+//! `rw` shares, and each part that has no macOS equivalent yet has a stand-in,
+//! in `macos.rs`, which fails and says so.
 
+mod abi;
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "linux")]
 mod namespace;
 pub mod records;
 mod root;
-#[cfg(target_os = "linux")]
 mod server;
-#[cfg(target_os = "linux")]
 mod sys;
 #[cfg(target_os = "linux")]
 mod times;
 
 #[cfg(target_os = "macos")]
-use macos::{landlock, namespace, server, sys};
+use macos::{landlock, namespace};
 
 use std::ffi::{CString, OsStr, OsString, c_long};
 use std::fs::File;
@@ -136,6 +135,10 @@ pub fn start_with(
     kept: Option<BorrowedFd>,
     stderr: BorrowedFd,
 ) -> io::Result<Servers> {
+    #[cfg(target_os = "macos")]
+    if !roots.is_empty() {
+        return Err(macos::missing());
+    }
     if version < landlock::LEAST && !roots.is_empty() {
         return Err(io::Error::new(
             io::ErrorKind::Unsupported,
@@ -369,14 +372,24 @@ fn run(args: &[OsString]) -> io::Result<()> {
     // Before the server copies your `.git`, which can go deep.
     raise_descriptor_limit();
     let mut server = Server::new(roots)?;
-    let access = server.access();
-    landlock::restrict(&access)?;
+    confine(&server, kept)?;
     // SAFETY: standard input is the socket `start` passed, and nothing else
     // in this process owns it.
     let mut socket = File::from(unsafe { OwnedFd::from_raw_fd(STDIN) });
-    let times = server.times();
-    vmm::confine::confine_share_server(socket.as_raw_fd(), server.changes(), &times, kept)?;
     serve(&mut socket, &mut server)
+}
+
+/// Confines this process to what `server` needs, and the file `kept`.
+#[cfg(target_os = "linux")]
+fn confine(server: &Server, kept: Option<RawFd>) -> io::Result<()> {
+    landlock::restrict(&server.access())?;
+    vmm::confine::confine_share_server(STDIN, server.changes(), &server.times(), kept)
+}
+
+/// Nothing confines a process on macOS yet, so none serves.
+#[cfg(target_os = "macos")]
+fn confine(_server: &Server, _kept: Option<RawFd>) -> io::Result<()> {
+    Err(macos::missing())
 }
 
 /// The descriptor that `keep` names, which must be open and past standard
@@ -418,9 +431,9 @@ fn open_roots(args: &[OsString], kept: Option<RawFd>) -> io::Result<Vec<Root>> {
         // process alone, and nothing else here owns it.
         let opened = unsafe { OwnedFd::from_raw_fd(fd) };
         let stat = sys::fstat(opened.as_fd())?;
-        if stat.st_mode & libc::S_IFMT != kind {
+        if stat.st_mode & abi::S_IFMT != kind {
             let kind = match kind {
-                libc::S_IFDIR => "directory",
+                abi::S_IFDIR => "directory",
                 _ => "file",
             };
             return Err(io::Error::other(format!("descriptor {fd} isn't a {kind}")));
@@ -433,7 +446,7 @@ fn open_roots(args: &[OsString], kept: Option<RawFd>) -> io::Result<Vec<Root>> {
         let mut rules = Vec::new();
         if mode == RULES {
             let mut list = Vec::new();
-            File::from(take(args.next(), libc::S_IFREG)?).read_to_end(&mut list)?;
+            File::from(take(args.next(), abi::S_IFREG)?).read_to_end(&mut list)?;
             rules =
                 Rule::read_list(&list).ok_or_else(|| io::Error::other("a rule is malformed"))?;
             mode = args.next().ok_or_else(usage)?;
@@ -444,18 +457,18 @@ fn open_roots(args: &[OsString], kept: Option<RawFd>) -> io::Result<Vec<Root>> {
             file = Some(CString::new(name.as_bytes()).map_err(|_| usage())?);
             mode = args.next().ok_or_else(usage)?;
         }
-        let directory = take(args.next(), libc::S_IFDIR)?;
+        let directory = take(args.next(), abi::S_IFDIR)?;
         let mode = match mode.to_str() {
             Some(READ_ONLY) => Mode::ReadOnly,
             Some(READ_WRITE) => Mode::ReadWrite,
-            Some(COPY_ON_WRITE) => Mode::CopyOnWrite(take(args.next(), libc::S_IFDIR)?),
+            Some(COPY_ON_WRITE) => Mode::CopyOnWrite(take(args.next(), abi::S_IFDIR)?),
             Some(STATE) => Mode::State,
             Some(OVERLAY) => {
                 let work = args.next().ok_or_else(usage)?.as_bytes();
                 Mode::Overlay(CString::new(work).map_err(|_| usage())?)
             }
             Some(NAMES) => {
-                let run = take(args.next(), libc::S_IFDIR)?;
+                let run = take(args.next(), abi::S_IFDIR)?;
                 // No names is an empty argument, and `Names` refuses an
                 // empty name anywhere else.
                 let names = match args.next().ok_or_else(usage)?.as_bytes() {

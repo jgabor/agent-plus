@@ -3,7 +3,6 @@
 //! and for `ap apply`.
 
 use agentfile::ignorable;
-#[cfg(target_os = "linux")]
 use std::collections::BTreeSet;
 use std::ffi::{CStr, CString, OsStr};
 use std::io;
@@ -268,7 +267,6 @@ impl Place {
 
     /// The names that a directory at this place protects, or whose place
     /// says what is protected beneath them, as git and `ap` spell them.
-    #[cfg(target_os = "linux")]
     pub(crate) fn names(self) -> impl Iterator<Item = &'static str> {
         let (everywhere, git, bare) = match self {
             Place::Fixed => (false, false, false),
@@ -391,7 +389,6 @@ pub fn bare_entry(name: &[u8]) -> Option<&'static str> {
 /// `name` as vfat reads it when mounted with `uni_xlate`, where `:` and four
 /// hex digits are one UTF-16 unit. Without that option, vfat makes no name
 /// with a `:`.
-#[cfg(target_os = "linux")]
 fn vfat_unescaped(name: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(name.len());
     let mut rest = name;
@@ -416,21 +413,18 @@ fn vfat_unescaped(name: &[u8]) -> Vec<u8> {
 }
 
 /// `name` as vfat reads the name of a new entry.
-#[cfg(target_os = "linux")]
 fn vfat_read(name: &[u8]) -> Vec<u8> {
     // vfat cuts the dots off the end before it reads the escapes.
     vfat_unescaped(cut_dots(name))
 }
 
 /// `name` without the dots at its end, which vfat and exFAT cut off.
-#[cfg(target_os = "linux")]
 pub(crate) fn cut_dots(name: &[u8]) -> &[u8] {
     let end = name.iter().rposition(|&byte| byte != b'.');
     &name[..end.map_or(0, |last| last + 1)]
 }
 
 /// The name of a new entry on vfat, to tell which names the entry can open as.
-#[cfg(target_os = "linux")]
 pub(crate) struct VfatName {
     long: Vec<u8>,
     /// What a short name is cut from: the long one without spaces, and with a
@@ -442,7 +436,6 @@ pub(crate) struct VfatName {
     utf8: bool,
 }
 
-#[cfg(target_os = "linux")]
 impl VfatName {
     pub(crate) fn new(name: &[u8]) -> Self {
         let long = vfat_read(name);
@@ -504,7 +497,6 @@ impl VfatName {
 /// 857, the capital of a dotless `i` is `I`, and in 857, a dotted `I` in
 /// lowercase is `i`. The kernel's `iso8859-6` reads the digits in ASCII as
 /// Arabic ones, and its `cp864` does so with `%`.
-#[cfg(target_os = "linux")]
 fn vfat_ascii(c: char) -> char {
     match c {
         '\u{130}' | '\u{131}' => 'i',
@@ -516,21 +508,17 @@ fn vfat_ascii(c: char) -> char {
 
 /// The bytes that a dotted `I` or a dotless `i` starts with in a character set
 /// of the kernel's.
-#[cfg(target_os = "linux")]
 const VFAT_I_BYTES: [u8; 7] = [0x8d, 0x98, 0xa9, 0xb9, 0xd5, 0xdd, 0xfd];
 
 /// A byte outside ASCII, in a name that is read byte by byte: one that can be
 /// an `i`, and one that can't. No name on vfat has these characters.
-#[cfg(target_os = "linux")]
 const VFAT_I_BYTE: char = '\0';
-#[cfg(target_os = "linux")]
 const VFAT_BYTE: char = '\x01';
 
 /// Whether vfat can cut `long` to the short name `short`, as the kernel's
 /// `vfat_create_shortname` does. Unless vfat is mounted with `nonumtail`, or
 /// when the name is taken, it cuts a name further and ends it in `~1`, up to
 /// `~9`, and then in four hex digits and such a tail.
-#[cfg(target_os = "linux")]
 fn vfat_shortens(long: &str, short: &str) -> bool {
     // A name that ends in a dot has no extension, and nor has one with only
     // dots before its last one.
@@ -561,7 +549,6 @@ fn vfat_shortens(long: &str, short: &str) -> bool {
 /// ASCII can have another case. It can also be one letter with the byte after
 /// it, which can be in ASCII. The kernel takes no letter but an `i` for one in
 /// ASCII, except in its Mac character sets, which tell no two letters apart.
-#[cfg(target_os = "linux")]
 fn vfat_cuts(long: &str, short: &str, room: usize) -> bool {
     let short: Vec<char> = short.chars().collect();
     let width = short.iter().map(|c| if c.is_ascii() { 1 } else { 2 });
@@ -611,7 +598,6 @@ fn vfat_cuts(long: &str, short: &str, room: usize) -> bool {
 /// that. A dot before these marks a hidden file, which msdos makes only when
 /// mounted with `dotsOK=yes`. Only letters in ASCII have two cases, if msdos
 /// `folds` them.
-#[cfg(target_os = "linux")]
 pub(crate) fn msdos_name(name: &[u8], folds: bool) -> Vec<u8> {
     let named = undotted(name);
     let mut parts = named.split(|&byte| byte == b'.');
@@ -630,20 +616,17 @@ pub(crate) fn msdos_name(name: &[u8], folds: bool) -> Vec<u8> {
 /// Whether msdos can open a new entry `new` as `name`. While the kernel
 /// remembers a hidden file, it opens it by its name without the dot too, and
 /// the other way round.
-#[cfg(target_os = "linux")]
 pub(crate) fn msdos_opens(new: &[u8], name: &[u8], folds: bool) -> bool {
     msdos_name(undotted(new), folds) == msdos_name(undotted(name), folds)
 }
 
 /// `name` without the dot that marks a hidden file on msdos.
-#[cfg(target_os = "linux")]
 fn undotted(name: &[u8]) -> &[u8] {
     name.strip_prefix(b".").unwrap_or(name)
 }
 
 /// The protected entry that a new entry `name` can open as on vfat, as git
 /// and `ap` spell it.
-#[cfg(target_os = "linux")]
 pub fn vfat_name(name: &[u8]) -> Option<&'static str> {
     let new = VfatName::new(name);
     // A bare repository protects every name that any place does.
@@ -652,7 +635,6 @@ pub fn vfat_name(name: &[u8]) -> Option<&'static str> {
 
 /// The protected entry that a new entry `name` can open as on msdos, as git
 /// and `ap` spell it.
-#[cfg(target_os = "linux")]
 pub(crate) fn msdos_entry(name: &[u8]) -> Option<&'static str> {
     (Place::Bare.names()).find(|entry| msdos_opens(name, entry.as_bytes(), true))
 }

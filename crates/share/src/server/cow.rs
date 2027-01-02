@@ -144,6 +144,7 @@ use std::io::{BufRead, BufReader, Read};
 
 use super::paths::{Paths, Place};
 use super::*;
+use crate::abi;
 use crate::records::{self, Words, mode, number, quote, valid_path};
 use crate::times::Times;
 
@@ -641,12 +642,7 @@ fn listed(names: &BTreeSet<Vec<u8>>, path: &[u8]) -> bool {
 
 /// A device as the guest's kernel encodes it, from the host's `dev_t`.
 fn encode(rdev: u64) -> u32 {
-    device(libc::major(rdev), libc::minor(rdev))
-}
-
-/// A device as the guest's kernel encodes it, from its major and minor.
-fn device(major: u32, minor: u32) -> u32 {
-    (minor & 0xff) | (major << 8) | ((minor & !0xff) << 12)
+    abi::device(libc::major(rdev), libc::minor(rdev))
 }
 
 /// The record that sets the extended attribute `name` of `path` to
@@ -879,7 +875,7 @@ impl Kept {
                 if numbered {
                     let major = u32::try_from(number(words.bare()?)?).ok()?;
                     let minor = u32::try_from(number(words.bare()?)?).ok()?;
-                    rdev = device(major, minor);
+                    rdev = abi::device(major, minor);
                 }
                 Entry::Special { mode, rdev }
             }

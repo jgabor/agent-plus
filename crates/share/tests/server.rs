@@ -2,8 +2,6 @@
 //! process: each request is a FUSE request as a guest's kernel, or a guest
 //! that took its kernel over, would send it.
 
-#![cfg(target_os = "linux")]
-
 mod guest;
 
 use guest::*;
@@ -236,6 +234,8 @@ fn a_file_share_shows_its_file_and_nothing_beside_it() {
     let guests = [
         Guest::file(&tree.root, "hello.txt", Mode::ReadOnly),
         Guest::file(&tree.root, "hello.txt", Mode::ReadWrite),
+        // A Mac serves no copy-on-write share yet.
+        #[cfg(target_os = "linux")]
         Guest::cow_file(&tree.root, "hello.txt", &tree.base.join("pending")),
     ];
     for mut guest in guests {
@@ -1442,17 +1442,17 @@ fn file_locks_pass_through_to_the_host() {
         let handle = guest.open(node, 0).unwrap();
         // A POSIX lock the guest takes is one the host sees.
         assert_eq!(guest.lock(SETLK, handle, 7, F_RDLCK, 0).0, 0);
-        assert!(host_locked(&path, libc::F_WRLCK as i16));
-        assert!(!host_locked(&path, libc::F_RDLCK as i16));
+        assert!(host_locked(&path, WRITE_LOCK));
+        assert!(!host_locked(&path, READ_LOCK));
         // Another owner in the guest shares it, as a reader.
         assert_eq!(guest.lock(SETLK, handle, 8, F_RDLCK, 0).0, 0);
         assert_eq!(guest.lock(SETLK, handle, 7, F_UNLCK, 0).0, 0);
         assert_eq!(guest.lock(SETLK, handle, 8, F_UNLCK, 0).0, 0);
-        assert!(!host_locked(&path, libc::F_WRLCK as i16));
+        assert!(!host_locked(&path, WRITE_LOCK));
 
         // A lock the host holds stops the guest's, which never waits.
         let host = File::options().read(true).write(true).open(&path).unwrap();
-        assert!(host_lock(&host, libc::F_WRLCK as i16));
+        assert!(host_lock(&host, WRITE_LOCK));
         assert_eq!(guest.lock(SETLK, handle, 7, F_RDLCK, 0).0, EAGAIN);
         assert_eq!(guest.lock(SETLKW, handle, 7, F_RDLCK, 0).0, EOPNOTSUPP);
         let (error, conflict) = guest.lock(GETLK, handle, 7, F_RDLCK, 0);
@@ -1470,7 +1470,7 @@ fn file_locks_pass_through_to_the_host() {
         );
         // Closing the file in the guest lets the owner's locks go.
         assert_eq!(guest.flush(node, handle, 7), 0);
-        assert!(!host_locked(&path, libc::F_WRLCK as i16));
+        assert!(!host_locked(&path, WRITE_LOCK));
 
         // `flock` passes through as `flock`.
         assert_eq!(guest.lock(SETLK, handle, 7, F_RDLCK, LK_FLOCK).0, 0);
@@ -1676,4 +1676,414 @@ fn a_file_is_truncated_only_if_it_is_the_one_looked_up() {
     fs::rename(tree.root.join("a"), tree.root.join("b")).unwrap();
     assert_eq!(guest.open(b, O_WRONLY | O_TRUNC), Err(ESTALE));
     assert_eq!(fs::read(tree.root.join("b")).unwrap(), b"a");
+}
+
+/// The attributes that `GETATTR` on `node` answers with: `struct fuse_attr`.
+fn attributes(guest: &mut Guest, node: u64) -> Vec<u8> {
+    let (error, out) = guest.call(GETATTR, node, &[0; 16]);
+    assert_eq!((error, out.len()), (0, 16 + 88));
+    out[16..].to_vec()
+}
+
+/// What `struct fuse_attr` holds for a file of the server's own user, as
+/// Linux numbers it.
+fn attributes_of(meta: &fs::Metadata) -> Vec<u8> {
+    let (major, minor) = (
+        libc::major(meta.rdev() as libc::dev_t) as u32,
+        libc::minor(meta.rdev() as libc::dev_t) as u32,
+    );
+    let rdev = minor & 0xff | major << 8 | (minor & !0xff) << 12;
+    let owner = |own| if own { 1000 } else { 65534 };
+    // SAFETY: both calls take nothing, and can't fail.
+    let (uid, gid) = unsafe { (libc::geteuid(), libc::getegid()) };
+    let mut out = Vec::new();
+    for value in [
+        meta.ino(),
+        meta.size(),
+        meta.blocks(),
+        meta.atime() as u64,
+        meta.mtime() as u64,
+        meta.ctime() as u64,
+    ] {
+        out.extend(value.to_le_bytes());
+    }
+    for value in [
+        meta.atime_nsec() as u32,
+        meta.mtime_nsec() as u32,
+        meta.ctime_nsec() as u32,
+        meta.mode(),
+        meta.nlink() as u32,
+        owner(meta.uid() == uid),
+        owner(meta.gid() == gid),
+        rdev,
+        meta.blksize() as u32,
+        0,
+    ] {
+        out.extend(value.to_le_bytes());
+    }
+    out
+}
+
+/// Makes a FIFO, which needs no privilege.
+fn make_fifo(path: &Path) {
+    let path = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
+    // SAFETY: `path` is NUL-terminated and outlives the call.
+    assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o640) }, 0);
+}
+
+#[test]
+fn each_attribute_is_the_host_s_as_linux_numbers_it() {
+    let tree = Tree::new("attributes");
+    let root = &tree.root;
+    make_fifo(&root.join("fifo"));
+    fs::hard_link(root.join("hello.txt"), root.join("twin")).unwrap();
+    fs::write(root.join("unreadable"), vec![1; 70_000]).unwrap();
+    fs::create_dir(root.join("shut")).unwrap();
+    for path in ["unreadable", "shut"] {
+        fs::set_permissions(root.join(path), fs::Permissions::from_mode(0o0)).unwrap();
+    }
+    let mut guest = Guest::new(root);
+    for path in ["hello.txt", "dir", "link", "fifo", "unreadable", "shut"] {
+        let node = guest.walk(path).unwrap();
+        let meta = fs::symlink_metadata(root.join(path)).unwrap();
+        assert_eq!(attributes(&mut guest, node), attributes_of(&meta), "{path}");
+    }
+    // An entry has the same attributes, and a device has its number there.
+    let mut guest = Guest::new(Path::new("/dev"));
+    let (error, out) = guest.call(LOOKUP, 1, b"null\0");
+    assert_eq!((error, out.len()), (0, 40 + 88));
+    let expected = attributes_of(&fs::metadata("/dev/null").unwrap());
+    assert_eq!(out[40..64], expected[..24]);
+    // Any process can change its times, which are between these.
+    assert_eq!(out[40 + 60..], expected[60..]);
+}
+
+#[test]
+fn statfs_is_the_host_filesystem_s() {
+    let tree = Tree::new("statfs");
+    let mut guest = Guest::new(&tree.root);
+    let (error, out) = guest.call(STATFS, 1, &[]);
+    assert_eq!((error, out.len()), (0, 80));
+    let path = std::ffi::CString::new(tree.root.as_os_str().as_bytes()).unwrap();
+    // SAFETY: a `struct statvfs` of zeros is a valid one, `path` is
+    // NUL-terminated, and both outlive the call.
+    let host = unsafe {
+        let mut host: libc::statvfs = std::mem::zeroed();
+        assert_eq!(libc::statvfs(path.as_ptr(), &mut host), 0);
+        host
+    };
+    let blocks = u64::from_le_bytes(out[..8].try_into().unwrap());
+    let word = |at: usize| u32::from_le_bytes(out[at..at + 4].try_into().unwrap());
+    assert_eq!(blocks, host.f_blocks as u64);
+    assert_eq!(u64::from(word(48)), host.f_frsize as u64, "the block size");
+    assert_eq!(word(44), 255, "the longest name");
+}
+
+/// Linux's own numbers for errors that no other test here has.
+#[test]
+fn an_error_is_the_one_linux_gives() {
+    let tree = Tree::new("errors");
+    let mut guest = Guest::with(&tree.root, Mode::ReadWrite);
+    assert_eq!(guest.remove(RMDIR, 1, b"dir"), ENOTEMPTY);
+    assert_eq!(guest.remove(RMDIR, 1, b"hello.txt"), ENOTDIR);
+    assert_eq!(guest.remove(UNLINK, 1, b"dir"), EISDIR);
+    assert_eq!(guest.remove(UNLINK, 1, b"missing"), ENOENT);
+    let long = vec![b'x'; 5000];
+    let enametoolong = 36;
+    assert_eq!(guest.symlink(1, b"long", &long), Err(enametoolong));
+    assert_eq!(guest.mkdir(1, b"dir"), Err(EEXIST));
+}
+
+#[test]
+fn a_listing_goes_on_where_it_was_while_its_entries_go() {
+    let tree = Tree::new("list-removed");
+    let many = tree.root.join("many");
+    fs::create_dir(&many).unwrap();
+    let names: BTreeSet<_> = (0..500).map(|n| format!("file-{n}")).collect();
+    for name in &names {
+        fs::write(many.join(name), b"").unwrap();
+    }
+    let mut guest = Guest::with(&tree.root, Mode::ReadWrite);
+    let node = guest.walk("many").unwrap();
+    let handle = guest.opendir(node).unwrap();
+    let mut seen = BTreeSet::new();
+    let mut offset = 0;
+    // As `rm -r` does, each entry goes once it is listed.
+    loop {
+        let (error, out) = guest.read(READDIR, handle, offset, 512);
+        assert_eq!(error, 0);
+        if out.is_empty() {
+            break;
+        }
+        let mut at = 0;
+        while at < out.len() {
+            offset = u64::from_le_bytes(out[at + 8..at + 16].try_into().unwrap());
+            let len = u32::from_le_bytes(out[at + 16..at + 20].try_into().unwrap()) as usize;
+            let name = std::str::from_utf8(&out[at + 24..at + 24 + len]).unwrap();
+            let kind = u32::from_le_bytes(out[at + 20..at + 24].try_into().unwrap());
+            if name.starts_with("file-") {
+                // `DT_REG`.
+                assert_eq!(kind, 8, "{name}");
+                assert!(seen.insert(name.to_owned()), "{name}");
+                assert_eq!(guest.remove(UNLINK, node, name.as_bytes()), 0);
+            }
+            at += (24 + len).next_multiple_of(8);
+        }
+    }
+    assert_eq!(seen, names);
+    // From its start again, it shows what is there now.
+    fs::write(many.join("new"), b"").unwrap();
+    let (error, out) = guest.read(READDIR, handle, 0, 4096);
+    assert_eq!(error, 0);
+    assert!(out.windows(3).any(|name| name == b"new"));
+    assert!(!out.windows(5).any(|name| name == b"file-"));
+}
+
+/// The server can hold a file that it can't read, and on a Mac, no open does
+/// that.
+#[test]
+fn a_file_that_can_t_be_read_is_held_wherever_it_goes() {
+    let tree = Tree::new("unreadable");
+    let root = &tree.root;
+    for name in ["written", "renamed", "left", "swapped"] {
+        fs::write(root.join(name), INSIDE).unwrap();
+        fs::set_permissions(root.join(name), fs::Permissions::from_mode(0o200)).unwrap();
+    }
+    let mut guest = Guest::with(root, Mode::ReadWrite);
+    let size = INSIDE.len() as u64;
+    // It opens for what its mode allows, and no more.
+    let written = guest.walk("written").unwrap();
+    assert_eq!(guest.open(written, 0), Err(EACCES));
+    let handle = guest.open(written, O_WRONLY).unwrap();
+    assert_eq!(guest.write(handle, 0, b"written"), Ok(7));
+    // Once the agent removes it, the open file still has its attributes.
+    assert_eq!(guest.remove(UNLINK, 1, b"written"), 0);
+    assert_eq!(size_of(&mut guest, written), Ok(size));
+    guest.release(handle);
+    // Renamed by the host beneath the root, it shows them too.
+    let renamed = guest.walk("renamed").unwrap();
+    fs::rename(root.join("renamed"), root.join("dir/away")).unwrap();
+    assert_eq!(size_of(&mut guest, renamed), Ok(size));
+    // Moved outside, it doesn't, and neither does one that took its place.
+    let left = guest.walk("left").unwrap();
+    fs::rename(root.join("left"), tree.base.join("outside/left")).unwrap();
+    assert_eq!(size_of(&mut guest, left), Err(ENOENT));
+    let swapped = guest.walk("swapped").unwrap();
+    fs::rename(&tree.secret, root.join("swapped")).unwrap();
+    assert_eq!(guest.open(swapped, O_WRONLY), Err(ESTALE));
+    assert_eq!(size_of(&mut guest, swapped), Err(ENOENT));
+    assert_eq!(fs::read(root.join("swapped")).unwrap(), CANARY);
+}
+
+/// A directory that can only be searched is reached by name, as on any host.
+#[test]
+fn a_directory_that_can_t_be_listed_is_still_searched() {
+    let tree = Tree::new("search-only");
+    let path = tree.root.join("dir");
+    let mode = |mode| fs::set_permissions(&path, fs::Permissions::from_mode(mode)).unwrap();
+    mode(0o300);
+    let mut guest = Guest::with(&tree.root, Mode::ReadWrite);
+    let dir = guest.walk("dir").unwrap();
+    assert_eq!(guest.opendir(dir), Err(EACCES));
+    assert_eq!(guest.read_file("dir/nested.txt").unwrap(), b"nested");
+    guest.mkdir(dir, b"made").unwrap();
+    // It is found wherever the host moves it beneath the root, and nowhere
+    // else.
+    fs::rename(&path, tree.root.join("moved")).unwrap();
+    assert!(guest.lookup(dir, b"nested.txt").is_ok());
+    let away = tree.base.join("outside/moved");
+    fs::rename(tree.root.join("moved"), &away).unwrap();
+    assert_eq!(guest.lookup(dir, b"nested.txt"), Err(ENOENT));
+    fs::rename(&away, &path).unwrap();
+    // Once it can't be searched, nothing in it is reached.
+    mode(0o0);
+    assert_eq!(guest.lookup(dir, b"nested.txt"), Err(EACCES));
+    assert_eq!(guest.mkdir(dir, b"more"), Err(EACCES));
+}
+
+#[test]
+fn a_file_is_given_space_and_synced() {
+    let tree = Tree::new("fallocate");
+    let mut guest = Guest::with(&tree.root, Mode::ReadWrite);
+    let (node, handle) = guest.create(1, b"space", 0).unwrap();
+    guest.write(handle, 0, b"data").unwrap();
+    // `struct fuse_fallocate_in`.
+    let give = |guest: &mut Guest, handle: u64, offset: u64, len: u64, mode: u32| {
+        let mut body = handle.to_le_bytes().to_vec();
+        body.extend(offset.to_le_bytes());
+        body.extend(len.to_le_bytes());
+        body.extend(mode.to_le_bytes());
+        body.extend([0; 4]);
+        guest.call(43, node, &body).0
+    };
+    assert_eq!(give(&mut guest, handle, 0, 1 << 20, 0), 0);
+    let meta = fs::metadata(tree.root.join("space")).unwrap();
+    assert_eq!(meta.len(), 1 << 20);
+    assert!(meta.blocks() * 512 >= 1 << 20, "{}", meta.blocks());
+    // What the file has already stays.
+    assert_eq!(give(&mut guest, handle, 0, 4, 0), 0);
+    assert_eq!(size_of(&mut guest, node), Ok(1 << 20));
+    assert_eq!(guest.read(READ, handle, 0, 4), (0, b"data".to_vec()));
+    assert_eq!(give(&mut guest, handle, 0, 0, 0), EINVAL);
+    // macOS gives no space past the end without making the file longer.
+    #[cfg(target_os = "macos")]
+    assert_eq!(give(&mut guest, handle, 0, 1 << 21, 1), EOPNOTSUPP);
+    let reading = guest.open(node, 0).unwrap();
+    assert_eq!(give(&mut guest, reading, 0, 1 << 21, 0), EBADF);
+    assert_eq!(guest.fsync(FSYNC, node, handle), 0);
+    let listing = guest.opendir(1).unwrap();
+    assert_eq!(guest.fsync(FSYNCDIR, 1, listing), 0);
+}
+
+/// What only a Mac's server, or only its filesystem, does.
+#[cfg(target_os = "macos")]
+mod macos {
+    use super::*;
+    use share::Rule;
+    use std::ffi::CString;
+    use std::os::fd::AsFd;
+
+    /// Whether the host's filesystem opens `name` in `dir` as `other`.
+    fn one_entry(dir: &Path, name: &str, other: &str) -> bool {
+        let inode = |name: &str| fs::symlink_metadata(dir.join(name)).map(|meta| meta.ino());
+        inode(name).ok() == Some(inode(other).unwrap())
+    }
+
+    // spec(SHARE): Names match case-insensitively, as they do on macOS filesystems.
+    #[test]
+    fn a_protected_entry_is_protected_by_each_name_apfs_opens_it_by() {
+        let tree = protected_tree("apfs-names");
+        let root = &tree.root;
+        assert!(
+            one_entry(root, "HELLO.TXT", "hello.txt"),
+            "the tests run on a volume that tells case apart"
+        );
+        let mut guest = Guest::with(root, Mode::ReadWrite);
+        let dir = guest.walk("dir").unwrap();
+        for (name, other) in [
+            (".GIT", ".git"),
+            ("AGENTFILE", "Agentfile"),
+            ("agentfile.LOCK", "Agentfile.lock"),
+            // The Kelvin sign is `K`, decomposed.
+            ("Agentfile.loc\u{212a}", "Agentfile.lock"),
+        ] {
+            assert!(one_entry(root, name, other), "{name}");
+            let file = name.as_bytes();
+            let opcode = if other == ".git" { RMDIR } else { UNLINK };
+            assert_eq!(guest.remove(opcode, 1, file), EPERM, "{name}");
+            assert_eq!(guest.rename(1, file, dir, b"moved", 0), EPERM, "{name}");
+            let onto = guest.rename(1, b"hello.txt", 1, file, 0);
+            assert_eq!(onto, EPERM, "{name}");
+            let traded = guest.rename(1, b"hello.txt", 1, file, RENAME_EXCHANGE);
+            assert_eq!(traded, EPERM, "{name}");
+            // Where there is none yet, none is made.
+            assert_eq!(guest.create(dir, file, 0), Err(EPERM), "{name}");
+            assert_eq!(guest.mkdir(dir, file), Err(EPERM), "{name}");
+            assert_eq!(guest.symlink(dir, file, b"/x"), Err(EPERM), "{name}");
+            if other != ".git" {
+                assert_eq!(guest.overwrite(name, b"agent"), Err(EPERM), "{name}");
+                let node = guest.walk(name).unwrap();
+                assert_eq!(guest.setattr(node, FATTR_SIZE, 0, 0), EPERM, "{name}");
+                assert_eq!(fs::read(root.join(other)).unwrap(), b"host");
+            }
+        }
+        for name in [".GIT/CONFIG", ".Git/Hooks/PRE-COMMIT", "WORKTREE/.GIT"] {
+            assert_eq!(guest.overwrite(name, b"agent"), Err(EPERM), "{name}");
+        }
+        // A rename that changes only a name's case is one of the same file.
+        assert_eq!(guest.rename(1, b"hello.txt", 1, b"Hello.TXT", 0), 0);
+        let names: Vec<_> = fs::read_dir(root)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert!(names.iter().any(|name| name == "Hello.TXT"), "{names:?}");
+    }
+
+    /// A guest of an `rw` share of `root`, whose rules are `rules`, each an
+    /// argument and a path.
+    fn guest_with_rules(root: &Path, rules: &[(&str, &str)]) -> Guest {
+        let rule = |&(argument, path): &(&str, &str)| {
+            Rule::read(argument, CString::new(path).unwrap()).unwrap()
+        };
+        let directory = OwnedFd::from(File::open(root).unwrap());
+        let mut root = Root::new(directory, Mode::ReadWrite);
+        root.rules = rules.iter().map(rule).collect();
+        Guest::serving(root)
+    }
+
+    // spec(PERMISSIONS): Paths in a share match the way your host's filesystem does, so on macOS, `-read:.env` also covers `.ENV`.
+    #[test]
+    fn a_rule_covers_each_name_that_apfs_opens_its_path_by() {
+        let tree = Tree::new("apfs-rules");
+        let root = &tree.root;
+        fs::write(root.join(".env"), CANARY).unwrap();
+        fs::write(root.join("caf\u{e9}"), CANARY).unwrap();
+        let rules = [
+            ("-read:1", ".env"),
+            ("-read:2", "caf\u{e9}"),
+            ("-write:3", ""),
+            ("+write:4", "out"),
+            ("-write:5", "out/kept"),
+            ("-write:6", "out/lin\u{e9}"),
+            ("+write:7", "\u{e9}t\u{e9}"),
+        ];
+        let mut guest = guest_with_rules(root, &rules);
+        for name in [".env", ".ENV", "caf\u{e9}", "cafe\u{301}", "CAFE\u{301}"] {
+            assert_eq!(guest.read_file(name), Err(EACCES), "{name}");
+        }
+        assert_eq!(guest.read_file("hello.txt").unwrap(), INSIDE);
+        // A rule that allows a path allows it in another case, and by another
+        // form of the same letters.
+        assert_eq!(guest.mkdir(1, b"other"), Err(EACCES));
+        assert_eq!(guest.mkdir(1, "ou\u{200c}t".as_bytes()), Err(EACCES));
+        guest.mkdir(1, "e\u{301}Te\u{301}".as_bytes()).unwrap();
+        let out = guest.mkdir(1, b"OUT").unwrap();
+        for name in ["kept", "KEPT", "\u{212a}ept", "LINE\u{301}"] {
+            let made = guest.create(out, name.as_bytes(), 0);
+            assert_eq!(made, Err(EACCES), "{name}");
+        }
+        assert!(guest.create(out, b"made", 0).is_ok());
+    }
+
+    #[test]
+    fn a_mac_serves_ro_and_rw_shares_alone() {
+        let tree = Tree::new("mac-modes");
+        let open = || OwnedFd::from(File::open(tree.root.join("dir")).unwrap());
+        let names = share::Names::new(Vec::new(), open()).unwrap();
+        for mode in [
+            Mode::CopyOnWrite(open()),
+            Mode::State,
+            Mode::Overlay(c"work".to_owned()),
+            Mode::Names(names),
+        ] {
+            let what = format!("{mode:?}");
+            let error = Server::new(vec![Root::new(open(), mode)]).err().unwrap();
+            assert_eq!(
+                error.to_string(),
+                "the share server doesn't run on macOS yet",
+                "{what}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_mac_starts_no_server() {
+        let tree = Tree::new("mac-start");
+        let root = File::open(&tree.root).unwrap();
+        // It would leave a file behind if it ran.
+        let program = tree.base.join("program");
+        let ran = tree.base.join("ran");
+        fs::write(&program, format!("#!/bin/sh\n: > '{}'\n", ran.display())).unwrap();
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o700)).unwrap();
+        for mode in [Mode::ReadOnly, Mode::ReadWrite] {
+            let roots = [Root::new(root.as_fd(), mode)];
+            let started = share::start(&program, &roots, &[], None, std::io::stderr().as_fd());
+            let error = started.err().unwrap();
+            assert_eq!(
+                error.to_string(),
+                "the share server doesn't run on macOS yet"
+            );
+        }
+        assert!(!ran.exists());
+    }
 }

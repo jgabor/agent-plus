@@ -5581,7 +5581,8 @@ ends then, with status 1.
   from OpenCode.
 - Under `AGENT opencode`, a plugin's skill named `venv` produces a build
   warning that names it and its plugin, because OpenCode never looks in a
-  folder with that name, and is still installed.
+  folder with that name, and is still installed. Its fields get no warning,
+  because OpenCode reads none of them.
 - A plugin whose folder OpenCode wouldn't read, such as one named `.tools`
   or `node_modules`, is an error that names it. A command or a subagent whose
   name can't be a file's, such as one with a `/`, gets a build warning that

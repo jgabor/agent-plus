@@ -243,6 +243,7 @@ fn a_plugin_s_mcp_server_named_ap_fails_under_opencode() {
 
 // spec(Build): Anything it cannot translate is a build warning.
 // spec(PLUGIN under OpenCode): Under `AGENT opencode`, a plugin's skill named `venv` produces a build warning that names it and its plugin, because OpenCode never looks in a folder with that name, and is still installed.
+// spec(PLUGIN under OpenCode): Its fields get no warning, because OpenCode reads none of them.
 #[test]
 fn a_plugin_s_opencode_skill_named_venv_is_a_warning() {
     let scratch = Scratch::new("plugin-skill-venv");
@@ -265,7 +266,7 @@ fn a_plugin_s_opencode_skill_named_venv_is_a_warning() {
         ["lint", "venv"]
     );
 
-    // OpenCode offers the model none of its tools, so nothing checks them.
+    // OpenCode reads none of its fields, so nothing checks them.
     fs::write(
         dir.join("tools/skills/venv/SKILL.md"),
         "---\nname: venv\ndescription: Does venv.\nallowed-tools: mcp__ghost__act\n---\nGo.\n",
@@ -273,10 +274,11 @@ fn a_plugin_s_opencode_skill_named_venv_is_a_warning() {
     .unwrap();
     let output = scratch.ap(&dir, &["build"]);
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
-    assert!(!stderr(&output).contains("ghost"), "{}", stderr(&output));
+    assert_eq!(stderr(&output), format!("Agentfile:3: warning: {warned}"));
 
-    // Claude Code looks in it.
+    // Claude Code looks in it, and keeps no name from a plugin's skills.
     skill(&dir.join("tools/skills/venv"));
+    skill(&dir.join("tools/skills/synced"));
     scratch.write_agentfile(&dir, &format!("AGENT claude\n{lines}"));
     let output = scratch.ap(&dir, &["build", "--strict"]);
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));

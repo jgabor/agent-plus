@@ -18,6 +18,9 @@
 //! prompt that hasn't started to run later, so a cancel withdraws it first. A
 //! prompt that Claude Code drops before it starts gets no `result`, and ends
 //! as cancelled.
+//! An interrupt also ends the agents that Claude Code left in the background,
+//! so a cancel with no prompt open sends one only while a turn runs, which is
+//! from its `system/init` to its `result`.
 //! 2.1.217 writes these lines, and 2.1.190 doesn't. The `result` of a version
 //! that never wrote one answers the prompt that waits, even if it ends a turn
 //! of Claude Code's own.
@@ -130,6 +133,9 @@ pub struct Claude {
     queued: VecDeque<(Id, Vec<Content>)>,
     /// The prompt that Claude Code has, and hasn't answered.
     turn: Option<Turn>,
+    /// Whether a turn runs, a prompt's or Claude Code's own, that the driver
+    /// hasn't interrupted.
+    running: bool,
     /// How many prompts Claude Code got.
     prompted: u64,
     /// Whether Claude Code says when it starts or drops a prompt.
@@ -329,6 +335,7 @@ impl Claude {
             lines: Lines::outlining(&OUTLINED),
             queued: VecDeque::new(),
             turn: None,
+            running: false,
             prompted: 0,
             reports: false,
             signed_out: false,
@@ -427,25 +434,31 @@ impl Claude {
     /// Withdraws the prompt that Claude Code has, in case it hasn't started,
     /// interrupts the turn that runs, and ends each prompt that waits as
     /// cancelled. An interrupt with `cancel_queued` would withdraw the prompt
-    /// too, but also the notice that a command in the background ended.
+    /// too, but also the notice that a command in the background ended. With
+    /// no prompt, interrupts the turn of Claude Code's own that runs, if any.
     fn cancel(&mut self) -> Vec<Out> {
         let mut sent: Vec<Out> = (self.queued.drain(..))
             .filter_map(|(id, _)| answer(id, Ok(StopReason::Cancelled)))
             .collect();
-        if let Some(turn) = self.turn.as_mut().filter(|turn| !turn.cancelled) {
-            turn.cancelled = true;
-            let withdrawal = vec![
-                ("subtype", text("cancel_async_message")),
-                ("message_uuid", text(&turn.uuid)),
-            ];
-            sent.extend(request(&turn.uuid, withdrawal));
-            sent.extend(self.interrupt());
+        match &mut self.turn {
+            Some(turn) if !turn.cancelled => {
+                turn.cancelled = true;
+                let withdrawal = vec![
+                    ("subtype", text("cancel_async_message")),
+                    ("message_uuid", text(&turn.uuid)),
+                ];
+                sent.extend(request(&turn.uuid, withdrawal));
+                sent.extend(self.interrupt());
+            }
+            None if self.running => sent.extend(self.interrupt()),
+            _ => {}
         }
         sent
     }
 
     /// Interrupts the turn that runs.
     fn interrupt(&mut self) -> Option<Out> {
+        self.running = false;
         self.sent += 1;
         let interrupt = vec![("subtype", text("interrupt"))];
         request(&format!("ap-{}", self.sent), interrupt)
@@ -616,11 +629,13 @@ impl Claude {
     }
 
     /// What a `system` event sends: the commands, when they changed, and the
-    /// `model` of the first `system/init` event, once per session.
+    /// `model` of the first `system/init` event, once per session. Each
+    /// `system/init` starts a turn.
     fn system(&mut self, message: &Value) -> Vec<Out> {
         let mut sent = Vec::new();
         match string(message, "subtype") {
             Some("init") => {
+                self.running = true;
                 if !mem::replace(&mut self.init_seen, true) {
                     self.model = string(message, "model").map(str::to_owned);
                     sent.extend(self.model.clone().map(Out::Model));
@@ -654,6 +669,7 @@ impl Claude {
     /// `ap/usage` when tokens were reported), and the next prompt. Only the
     /// first, when it ends a turn of Claude Code's own that no prompt joined.
     fn finished(&mut self, result: &Value) -> Vec<Out> {
+        self.running = false;
         self.blocks.clear_calls();
         let signed_out = mem::take(&mut self.signed_out);
         let failed = matches!(result.get("is_error"), Some(Value::Bool(true)));

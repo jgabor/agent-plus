@@ -2416,6 +2416,19 @@ const TARGETS: [Target; 59] = [
                 r#"{"type":"control_response","response":{"subtype":"success","request_id":"00000000-0000-4000-8000-000000000002","response":{"cancelled":true}}}"#,
                 "\n>!",
             ),
+            // A turn of Claude Code's own that a cancel stops with no prompt
+            // open, between two cancels while no turn runs.
+            concat!(
+                r#">{"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":"run"}}"#,
+                "\n",
+                r#"{"type":"system","subtype":"init"}"#,
+                "\n",
+                r#">{"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":"run"}}"#,
+                "\n",
+                r#"{"type":"result","subtype":"error_during_execution","is_error":true,"origin":{"kind":"task-notification"}}"#,
+                "\n",
+                r#">{"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":"run"}}"#,
+            ),
             // Its commands, a turn whose start names one more that only works in a
             // terminal, and a list that changed.
             concat!(
@@ -6305,6 +6318,12 @@ struct Drove {
     /// Whether the host has cancelled since the last prompt reached Claude
     /// Code.
     cancelled: bool,
+    /// Whether Claude Code has started a turn that hasn't ended, and that the
+    /// driver hasn't interrupted.
+    running: bool,
+    /// Whether the message that the driver has now is a cancel of the host's
+    /// that came with no prompt open.
+    cancels_own: bool,
     /// The IDs of Claude Code's requests that nothing has answered, as JSON.
     asked: Vec<String>,
     host_ended: bool,
@@ -6346,6 +6365,7 @@ impl Drove {
         self.asked.extend(asked);
         if text(line.get("type")) == Some("result") {
             self.ends = self.ends_at_result();
+            self.running = false;
         }
         let line = Some(&line).filter(|line| text(line.get("type")) == Some("user"));
         let message = line.and_then(|line| line.get("message"));
@@ -6377,6 +6397,7 @@ impl Drove {
     }
 
     fn host_sends(&mut self, message: &str) {
+        self.cancels_own = false;
         match acp::read(message.as_bytes()) {
             Ok(acp::Message::Request {
                 id,
@@ -6387,6 +6408,7 @@ impl Drove {
             }
             Ok(acp::Message::Notification(acp::Notification::Cancel { .. })) => {
                 self.cancelled = true;
+                self.cancels_own = self.turn.is_none();
             }
             _ => {}
         }
@@ -6398,6 +6420,7 @@ impl Drove {
     }
 
     fn claude_says(&mut self, line: &str) {
+        self.cancels_own = false;
         let Ok(message) = extensions::json::object(line.as_bytes(), acp::MAX_MESSAGE) else {
             return;
         };
@@ -6406,7 +6429,11 @@ impl Drove {
         }
         let of_turn = |uuid| self.turn.is_some() && text(uuid) == self.turn.as_deref();
         match message.get("type").and_then(acp::Value::as_str) {
-            Some("result") => self.ends = self.ends_at_result(),
+            Some("result") => {
+                self.ends = self.ends_at_result();
+                self.running = false;
+            }
+            Some("system") => self.running |= text(message.get("subtype")) == Some("init"),
             Some("assistant") => {
                 let content = message.get("message").and_then(|m| m.get("content"));
                 let blocks = content.and_then(acp::Value::as_array).unwrap_or_default();
@@ -6444,10 +6471,11 @@ impl Drove {
     }
 
     /// Checks that the host gets only a session's update, a permission
-    /// request, and the answer to one of its prompts, once, and that
-    /// Claude Code gets only a line of JSON each time: the request for its
+    /// request, and the answer to one of its prompts, once, and that Claude
+    /// Code gets only a line of JSON each time: the request for its
     /// commands, once, one of the host's prompts, when it has answered the
-    /// one before, a withdrawal and interrupts after a cancel, and an
+    /// one before, a withdrawal and interrupts after a cancel, one
+    /// interrupt for a cancel with no prompt open, if a turn runs, and an
     /// answer to a request it made, once. A prompt that Claude Code got
     /// ends at the line that ends it, and at no other, and one that waits
     /// ends at a cancel. Its input ends once, after the host's has, and
@@ -6512,7 +6540,13 @@ impl Drove {
                                 Some("cancel_async_message" | "interrupt")
                             ) =>
                         {
-                            assert!(self.turn.is_some() && self.cancelled, "{input:?}");
+                            let subtype = text(request.and_then(|r| r.get("subtype")));
+                            let interrupts = subtype == Some("interrupt");
+                            let own = interrupts && self.cancels_own && self.running;
+                            assert!(own || self.turn.is_some() && self.cancelled, "{input:?}");
+                            if interrupts {
+                                self.running = false;
+                            }
                         }
                         Some("control_response") => {
                             let id = response.and_then(|r| r.get("request_id")).unwrap();
@@ -12477,6 +12511,7 @@ mod tests {
                 (3, true),
                 (2, true),
                 (2, true),
+                (0, true),
                 (4, true),
                 (4, true)
             ]

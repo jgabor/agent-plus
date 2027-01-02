@@ -1,0 +1,54 @@
+  to claude: {"type":"control_request","request_id":"ap-commands","request":{"subtype":"initialize"}}
+# A cancel comes before Claude Code has run a turn, which has nothing to stop.
+host> {"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":"s"}}
+# Claude Code leaves an agent in the background, and the turn ends.
+host> {"jsonrpc":"2.0","id":1,"method":"session/prompt","params":{"sessionId":"s","prompt":[{"type":"text","text":"Start the review"}]}}
+  to claude: {"type":"user","message":{"role":"user","content":[{"type":"text","text":"Start the review"}]},"parent_tool_use_id":null,"session_id":"","uuid":"00000000-0000-4000-8000-000000000001"}
+claude> {"type":"command_lifecycle","command_uuid":"00000000-0000-4000-8000-000000000001","state":"queued","uuid":"l1","session_id":"9f0c"}
+claude> {"type":"command_lifecycle","command_uuid":"00000000-0000-4000-8000-000000000001","state":"started","uuid":"l1","session_id":"9f0c"}
+claude> {"type":"system","subtype":"init","session_id":"9f0c","uuid":"u1"}
+claude> {"type":"result","subtype":"success","is_error":false,"num_turns":2,"result":"It runs.","stop_reason":"end_turn","terminal_reason":"completed","session_id":"9f0c","uuid":"u2","user_message_uuids":["00000000-0000-4000-8000-000000000001"]}
+  to host: {"jsonrpc":"2.0","id":1,"result":{"stopReason":"end_turn"}}
+claude> {"type":"command_lifecycle","command_uuid":"00000000-0000-4000-8000-000000000001","state":"completed","uuid":"l1","session_id":"9f0c"}
+# The agent works while no turn runs. An interrupt would end it, so a cancel sends none.
+claude> {"type":"assistant","message":{"id":"msg_1","type":"message","role":"assistant","model":"claude-opus-5-5","content":[{"type":"tool_use","id":"toolu_2","name":"Bash","input":{"command":"make check"}}],"stop_reason":null},"parent_tool_use_id":"toolu_1","session_id":"9f0c","uuid":"u3"}
+  to host: {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"","update":{"sessionUpdate":"tool_call","toolCallId":"toolu_2","title":"make check","kind":"execute","status":"pending","content":[],"locations":[],"rawInput":{"command":"make check"}}}}
+host> {"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":"s"}}
+# The agent ends, which starts a turn that no prompt did, and that asks a question.
+claude> {"type":"system","subtype":"task_notification","task_id":"a1","tool_use_id":"toolu_1","status":"completed","summary":"Done","session_id":"9f0c","uuid":"u4"}
+claude> {"type":"system","subtype":"init","session_id":"9f0c","uuid":"u5"}
+claude> {"type":"assistant","message":{"id":"msg_2","type":"message","role":"assistant","model":"claude-opus-5-5","content":[{"type":"tool_use","id":"toolu_3","name":"Bash","input":{"command":"make fix"}}],"stop_reason":null},"parent_tool_use_id":null,"session_id":"9f0c","uuid":"u6"}
+  to host: {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"","update":{"sessionUpdate":"tool_call","toolCallId":"toolu_3","title":"make fix","kind":"execute","status":"pending","content":[],"locations":[],"rawInput":{"command":"make fix"}}}}
+claude> {"type":"control_request","request_id":"r1","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"make fix"},"tool_use_id":"toolu_3"}}
+  to host: {"jsonrpc":"2.0","id":1,"method":"session/request_permission","params":{"sessionId":"","toolCall":{"toolCallId":"toolu_3","title":"make fix","kind":"execute","content":[],"locations":[],"rawInput":{"command":"make fix"}},"options":[{"optionId":"allow_once","name":"Allow","kind":"allow_once"},{"optionId":"reject_once","name":"Reject","kind":"reject_once"}]}}
+# A cancel stops it, once, and the question ends with it.
+host> {"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":"s"}}
+  to claude: {"type":"control_request","request_id":"ap-2","request":{"subtype":"interrupt"}}
+host> {"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":"s"}}
+claude> {"type":"control_cancel_request","request_id":"r1"}
+claude> {"type":"control_response","response":{"subtype":"success","request_id":"ap-2","response":{"still_queued":[]}}}
+claude> {"type":"user","message":{"role":"user","content":[{"type":"tool_result","content":"The user doesn't want to proceed with this tool use.","is_error":true,"tool_use_id":"toolu_3"}]},"parent_tool_use_id":null,"session_id":"9f0c","uuid":"u7"}
+  to host: {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"","update":{"sessionUpdate":"tool_call_update","toolCallId":"toolu_3","status":"failed","content":[{"type":"content","content":{"type":"text","text":"The user doesn't want to proceed with this tool use."}}]}}}
+claude> {"type":"result","subtype":"error_during_execution","is_error":true,"num_turns":2,"stop_reason":"tool_use","terminal_reason":"aborted_tools","origin":{"kind":"task-notification","producer":"session-task"},"session_id":"9f0c","uuid":"u8","errors":["Request was aborted."]}
+# A cancel after that stops nothing, and the next prompt's turn runs to its end.
+host> {"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":"s"}}
+host> {"jsonrpc":"2.0","id":2,"method":"session/prompt","params":{"sessionId":"s","prompt":[{"type":"text","text":"What did it find?"}]}}
+  to claude: {"type":"user","message":{"role":"user","content":[{"type":"text","text":"What did it find?"}]},"parent_tool_use_id":null,"session_id":"","uuid":"00000000-0000-4000-8000-000000000002"}
+claude> {"type":"command_lifecycle","command_uuid":"00000000-0000-4000-8000-000000000002","state":"queued","uuid":"l2","session_id":"9f0c"}
+claude> {"type":"command_lifecycle","command_uuid":"00000000-0000-4000-8000-000000000002","state":"started","uuid":"l2","session_id":"9f0c"}
+claude> {"type":"system","subtype":"init","session_id":"9f0c","uuid":"u9"}
+claude> {"type":"result","subtype":"success","is_error":false,"num_turns":1,"result":"Two bugs.","stop_reason":"end_turn","terminal_reason":"completed","session_id":"9f0c","uuid":"u10","user_message_uuids":["00000000-0000-4000-8000-000000000002"]}
+  to host: {"jsonrpc":"2.0","id":2,"result":{"stopReason":"end_turn"}}
+# A cancel that withdraws a prompt stops the turn that the prompt waits behind. Once Claude Code drops the prompt, another cancel has nothing left to stop.
+claude> {"type":"system","subtype":"init","session_id":"9f0c","uuid":"u11"}
+host> {"jsonrpc":"2.0","id":3,"method":"session/prompt","params":{"sessionId":"s","prompt":[{"type":"text","text":"Fix them"}]}}
+  to claude: {"type":"user","message":{"role":"user","content":[{"type":"text","text":"Fix them"}]},"parent_tool_use_id":null,"session_id":"","uuid":"00000000-0000-4000-8000-000000000003"}
+host> {"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":"s"}}
+  to claude: {"type":"control_request","request_id":"00000000-0000-4000-8000-000000000003","request":{"subtype":"cancel_async_message","message_uuid":"00000000-0000-4000-8000-000000000003"}}
+  to claude: {"type":"control_request","request_id":"ap-3","request":{"subtype":"interrupt"}}
+claude> {"type":"command_lifecycle","command_uuid":"00000000-0000-4000-8000-000000000003","state":"cancelled","uuid":"l3","session_id":"9f0c"}
+  to host: {"jsonrpc":"2.0","id":3,"result":{"stopReason":"cancelled"}}
+host> {"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":"s"}}
+claude> {"type":"result","subtype":"error_during_execution","is_error":true,"num_turns":1,"stop_reason":null,"terminal_reason":"aborted_streaming","origin":{"kind":"task-notification","producer":"session-task"},"session_id":"9f0c","uuid":"u12","errors":["Request was aborted."]}
+host>
+  end

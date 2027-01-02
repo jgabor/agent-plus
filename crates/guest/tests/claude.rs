@@ -24,6 +24,13 @@ fn to_claude(name: &str) -> Vec<Value> {
     driven::to_harness("claude", name)
 }
 
+/// How many of the `lines` that Claude Code got are interrupts.
+fn interrupts(lines: &[Value]) -> usize {
+    (lines.iter())
+        .filter(|line| text(path(line, &["request", "subtype"])) == Some("interrupt"))
+        .count()
+}
+
 /// The models that the driver reported in `golden/claude/<name>.txt`.
 fn models(name: &str) -> Vec<String> {
     let golden = fs::read_to_string(driven::file("claude", name)).unwrap();
@@ -422,10 +429,7 @@ fn each_turn_ends_with_its_stop_reason_or_claude_codes_error() {
             Err("Not logged in · Please run /login".to_string()),
         ]
     );
-    let interrupts = (to_claude("stops").iter())
-        .filter(|line| text(path(line, &["request", "subtype"])) == Some("interrupt"))
-        .count();
-    assert_eq!(interrupts, 1);
+    assert_eq!(interrupts(&to_claude("stops")), 1);
 }
 
 // spec(ap acp across harnesses): | A plan, as `plan` | From `TodoWrite`, `TaskCreate`, and `TaskUpdate`, which Claude Code gives only some models | From `update_plan`, which Codex gives a model only when a setting turns it on | Nothing. Its `update_steps` tool comes as a tool call | Nothing |
@@ -508,6 +512,24 @@ fn a_turn_of_claude_codes_own_answers_no_prompt_unless_one_joins_it() {
             Ok(StopReason::Cancelled),
         ]
     );
+}
+
+// The session has one turn of Claude Code's own that is cancelled with no
+// prompt open, and one that is cancelled with a prompt behind it. Its other
+// cancels come while no turn runs, or after one that stopped the turn.
+// spec(ap acp under Claude Code): A `session/cancel` stops such a turn when no `session/prompt` is open, too.
+// spec(ap acp under Claude Code): While Claude Code runs no turn and no `session/prompt` is open, a `session/cancel` stops nothing, neither the agents that Claude Code left in the background nor the next `session/prompt`.
+#[test]
+fn a_cancel_with_no_prompt_open_stops_only_a_turn_of_claude_codes_own() {
+    assert_eq!(
+        answers(&golden("own_turn_cancels")),
+        [
+            Ok(StopReason::EndTurn),
+            Ok(StopReason::EndTurn),
+            Ok(StopReason::Cancelled),
+        ]
+    );
+    assert_eq!(interrupts(&to_claude("own_turn_cancels")), 2);
 }
 
 // spec(ap acp under Claude Code): A run's cost includes such a turn, even when no `session/prompt` follows it.

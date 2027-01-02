@@ -5285,20 +5285,27 @@ fn a_submodule_s_directory_and_an_ignored_file_land_as_committed() {
     );
 }
 
-/// A file the agent committed, and then deleted or put a directory in place
-/// of, where a hard link gives the `.git` file beside it that name too.
+/// A file that you committed, and that the agent deleted or put a directory in
+/// place of, where a hard link gives the `.git` file beside it that name too.
+/// The agent's `HEAD` still holds it, so there is nothing to import. From
+/// #4324: a commit of the agent's that holds the name would be refused.
 // spec(SHARE): A second name in the same directory for your `.git` counts as `.git`, such as `GIT~1`, the short name that vfat gives it.
 // spec(SHARE): When nothing is uncommitted, there is no such commit.
 #[test]
-fn a_second_name_of_your_git_lands_as_committed() {
+fn a_second_name_of_your_git_stays_as_committed() {
     for name in ["second-git-deleted", "second-git-directory"] {
-        let repository = Repository::new(name, true, &[]);
+        let before = |share: &Path| {
+            repo::commit(share, "sub/alias", "yours\n", "alias");
+        };
+        let setup = Setup {
+            before: Some(&before),
+            ..Setup::default()
+        };
+        let repository = Repository::with(name, true, setup);
         let sub = repository.share().join("sub");
-        fs::create_dir(&sub).unwrap();
         fs::write(sub.join(".git"), "gitdir: ../elsewhere\n").unwrap();
+        fs::remove_file(sub.join("alias")).unwrap();
         fs::hard_link(sub.join(".git"), sub.join("alias")).unwrap();
-        repository.commit("sub/alias", "the agent's\n");
-        repository.land();
         record(&repository.pending, "DELETE \"sub/alias\"");
         if name == "second-git-directory" {
             record(&repository.pending, "DIR \"sub/alias\" 755 opaque");
@@ -5309,11 +5316,9 @@ fn a_second_name_of_your_git_lands_as_committed() {
         assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
         let skipped = "skipped sub/alias: it is under .git\n";
         assert_eq!(stdout(&output), skipped, "{name}");
-        assert_eq!(
-            repo::history(repository.share(), &repository.branch()),
-            repo::history(&repository.guest, "HEAD"),
-            "{name}"
-        );
+        let branch = format!("refs/heads/{}", repository.branch());
+        let landed = repo::run(repository.share(), &["for-each-ref", &branch]);
+        assert_eq!(landed, "", "{name}");
     }
 }
 

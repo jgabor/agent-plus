@@ -221,19 +221,26 @@ fn nothing_is_applied_in_a_share_at_or_beneath_a_second_name_of_your_git() {
 /// From #4307: a commit holds `git`, a second name of your `.git`, at its
 /// root. That is the agent's `HEAD`, a commit before it, one whose whole tree
 /// you already have as your `docs`, or only the last commit, because the
-/// agent started from a commit of yours that holds it. With no second name,
-/// or in another directory, `git` lands.
+/// agent started from a commit of yours that holds it. From #4324: it holds
+/// `git`, as a directory or a file, in `a/sub`, where you have a `.git` of your
+/// own, and have none in `a`. With no second name, or in a directory where you
+/// have no `.git`, `git` lands.
 // spec(SHARE): `ap apply` also refuses the branch import if the root directory of a commit it would import holds a second name of your `.git`, such as `GIT~2` on vfat, or `git` when vfat is mounted with `nonumtail`, says why, and everything stays pending.
+// spec(SHARE): The same goes for each other directory of such a commit in which you have a `.git`, such as that of a repository inside the share.
 #[test]
-fn a_branch_with_a_second_name_of_your_git_at_its_root_stays_pending() {
+fn a_branch_with_a_second_name_of_your_git_stays_pending() {
     const HOOK: &str = "git/hooks/post-checkout";
     let bind = ["share/.git", "share/git"];
+    let sub = ["share/a/sub/.git", "share/a/sub/git"];
     for (case, binds, refused) in [
         ("head", &[bind][..], true),
         ("before", &[bind], true),
         ("yours", &[bind], true),
         ("last", &[bind], true),
         ("nested", &[bind], false),
+        ("sub", &[sub], true),
+        ("file", &[sub], true),
+        ("sub", &[], false),
         ("head", &[], false),
     ] {
         let name = format!("apply-mount-branch-{case}-{refused}");
@@ -251,8 +258,8 @@ fn a_branch_with_a_second_name_of_your_git_at_its_root_stays_pending() {
         repo::capture(share, written);
         let guest = scratch.root.join("guest");
         repo::guest(share, &guest);
-        let tree = |rev: &str| repo::run(&guest, &["rev-parse", &format!("{rev}^{{tree}}")]);
-        let (start, mut named) = (tree("HEAD"), None);
+        let start = repo::run(&guest, &["rev-parse", "HEAD^{tree}"]);
+        let mut named = None;
         match case {
             "yours" => {
                 let docs = repo::run(&guest, &["rev-parse", "HEAD:docs"]);
@@ -261,12 +268,18 @@ fn a_branch_with_a_second_name_of_your_git_at_its_root_stays_pending() {
             }
             "last" => repo::write(written, "new", 0o644, b"new\n"),
             _ => {
-                let path = match case {
-                    "nested" => format!("docs/{HOOK}"),
-                    _ => HOOK.to_owned(),
+                let (dir, path) = match case {
+                    "nested" => ("docs/", HOOK),
+                    "sub" => ("a/sub/", HOOK),
+                    "file" => ("a/sub/", "git"),
+                    _ => ("", HOOK),
                 };
+                // You have a directory at each, whether it holds a `.git` or
+                // not.
+                fs::create_dir_all(share.join(dir).join("git")).unwrap();
+                let path = format!("{dir}{path}");
                 repo::commit(&guest, &path, "exit\n", "hook");
-                named = Some(tree("HEAD"));
+                named = Some(repo::run(&guest, &["rev-parse", &format!("HEAD:{dir}")]));
                 match case {
                     "before" => repo::commit_tree(&guest, &start, "without it"),
                     _ => repo::write(written, &path, 0o644, b"exit\n"),
@@ -291,11 +304,101 @@ fn a_branch_with_a_second_name_of_your_git_at_its_root_stays_pending() {
         let (tree, why) = why.split_once(' ').unwrap();
         // The last commit's tree is one that only `ap` made.
         assert!(named.is_none_or(|named| tree == named), "{case}: {said}");
-        let holds = "holds git, which is a second name of your `.git`";
+        let yours = match case {
+            "sub" | "file" => "a/sub/.git",
+            _ => ".git",
+        };
+        let holds = format!("holds git, which is a second name of your `{yours}`");
         assert_eq!(
             why,
             format!("{holds}, so everything stays pending\n"),
             "{case}"
         );
+    }
+}
+
+/// The commits hold more than 64 MiB of paths in directories that you have too,
+/// and the last one holds none of them. One commit holds 300 directories in
+/// each of 62, or the same 300 files, each with a name of 4,000 bytes. Or 120
+/// commits each hold another version of 120 directories, at a path of 3,400
+/// bytes. That is 46 MiB, and as much again for the file in each, because one
+/// commit's 120 are the same.
+// spec(SHARE): To find such a name, `ap apply` looks up at most a million paths of those commits in your directories, and 64 MiB of them, and past that, it refuses the branch import, says why, and everything stays pending.
+// spec(SHARE): A directory counts toward both limits once for each version of it that those commits hold.
+// spec(SHARE): Where they hold the same directory in more than one place, every path in it counts again for each place after the first.
+#[test]
+fn a_branch_with_too_many_paths_to_look_up_stays_pending() {
+    for case in ["dirs", "files", "versions"] {
+        let scratch = Scratch::new(&format!("apply-mount-paths-{case}"), "share", &[]);
+        let (share, written) = (&scratch.share, &scratch.written);
+        fs::create_dir_all(share).unwrap();
+        repo::run(share, &["init", "-q"]);
+        repo::commit(share, "README", "hello\n", "start");
+        fs::write(written.join("records"), "").unwrap();
+        repo::capture(share, written);
+        let guest = scratch.root.join("guest");
+        repo::guest(share, &guest);
+        let start = repo::run(&guest, &["rev-parse", "HEAD^{tree}"]);
+        let file = repo::run(&guest, &["rev-parse", "HEAD:README"]);
+        // One tree for each of `trees`, which says what each entry is.
+        let make = |trees: Vec<Vec<String>>| -> Vec<String> {
+            let text: String = trees.iter().map(|tree| tree.concat() + "\n").collect();
+            let made = repo::run_with(&guest, &["mktree", "--batch"], text.as_bytes());
+            made.lines().map(str::to_owned).collect()
+        };
+        let dir = |tree: &str, name: &str| format!("040000 tree {tree}\t{name}\n");
+        let blob = |name: &str| format!("100644 blob {file}\t{name}\n");
+        let mut yours = share.clone();
+        let (count, roots) = match case {
+            "versions" => {
+                let files = (0..120).map(|version| vec![blob(&format!("{version:03}"))]);
+                let mut trees = make(files.collect());
+                let same = |tree: &String| -> Vec<String> {
+                    (0..120)
+                        .map(|name| dir(tree, &format!("{name:03}")))
+                        .collect()
+                };
+                trees = make(trees.iter().map(same).collect());
+                let name = "d".repeat(240);
+                for _ in 0..14 {
+                    trees = make(trees.iter().map(|tree| vec![dir(tree, &name)]).collect());
+                    yours.push(&name);
+                }
+                (120, trees)
+            }
+            _ => {
+                let entries = |first: usize| match case {
+                    "files" => (0..300)
+                        .map(|name| blob(&format!("{name:04000}")))
+                        .collect(),
+                    // No two of the 62 are the same.
+                    _ => (first..first + 300)
+                        .map(|name| dir(&start, &format!("{name:04000}")))
+                        .collect(),
+                };
+                let trees = make((0..62).map(entries).collect());
+                let wide = trees.iter().enumerate();
+                let wide = wide.map(|(name, tree)| dir(tree, &format!("{name:03}")));
+                (62, make(vec![wide.collect()]))
+            }
+        };
+        for name in 0..count {
+            fs::create_dir_all(yours.join(format!("{name:03}"))).unwrap();
+        }
+        for root in &roots {
+            repo::commit_tree(&guest, root, "wide");
+        }
+        repo::commit_tree(&guest, &start, "without them");
+        repo::land(&guest, share, written);
+
+        let output = scratch.output("apply");
+
+        let said = String::from_utf8(output.stderr).unwrap();
+        assert_eq!(output.status.code(), Some(1), "{case}: {said}");
+        let why = "the branch's commits hold more than the million paths, or the 64 MiB of them, that `ap` looks up in your directories, so everything stays pending\n";
+        assert!(said.ends_with(why), "{case}: {said}");
+        assert!(scratch.pending.exists(), "{case}");
+        let branch = format!("refs/heads/ap/notes/{}", scratch.run);
+        assert_eq!(repo::run(share, &["for-each-ref", &branch]), "", "{case}");
     }
 }

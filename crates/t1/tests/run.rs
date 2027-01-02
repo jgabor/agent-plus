@@ -1774,18 +1774,27 @@ fn ap_run_asks_you_before_it_opens_a_url_that_the_guest_asks_it_to() {
     let last = "https://example.com/last";
     printed(&scratch.exec(&name, &["xdg-open", last], b""), "");
     run.wait_for(last);
-    run.controller.write_all(b"Y").unwrap();
+    // The terminal sends this `Y` as a sequence, as a harness can ask it to,
+    // and so the key's repeat and release come after the answer.
+    run.controller.write_all(b"\x1b[121;2:1u").unwrap();
     assert_eq!(
         opened_once(&opened, 6, SHOWN_WITHIN),
         format!("1\n{url}\n{unblocked}1\n{last}\n{unblocked}")
     );
     let screen = run.screen();
     assert!(!screen.contains(refused), "{screen:?}");
-    // The harness echoes each line it reads: the `n` above went nowhere,
-    // and the line after it did.
+    run.controller
+        .write_all(b"\x1b[121;2:2u\x1b[121;1:3u")
+        .unwrap();
+    // The harness echoes the line it reads, which would start with any key
+    // that reached it: the `n` above, or the repeat or release of the `Y`.
     run.type_line("after");
-    let screen = run.wait_for("typed after");
-    assert!(!screen.contains("typed n"), "{screen:?}");
+    let screen = run.wait_until("the line", |screen| {
+        screen
+            .split_once("typed ")
+            .is_some_and(|(_, line)| line.contains("after"))
+    });
+    assert!(screen.contains("typed after"), "{screen:?}");
 
     run.type_line("exit");
     assert_eq!(run.exit_status().code(), Some(STATUS));

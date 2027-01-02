@@ -49,7 +49,7 @@ use super::{
     Answer, BATCH_FORGET, CREATE, FORGET, LINK, LOOKUP, MKDIR, MKNOD, MSDOS, OPEN, OPENDIR,
     READLINK, REMOVEXATTR, RENAME, RENAME2, RMDIR, ROOT, Request, SETATTR, SETXATTR, SYMLINK,
     UNLINK, VFAT, VfatName, aliased, beneath, entry_name, errno, filesystem, fold_bytes, forgets,
-    is, join, two_names, u32_at, u64_at, visit_entries, writes,
+    join, two_names, u32_at, u64_at, visit_entries, writes,
 };
 use crate::root::{fold_undotted, msdos_name, msdos_opens};
 use crate::{Rule, sys};
@@ -263,6 +263,55 @@ impl<'a> At<'a> {
             beneath.map(move |(name, tree)| (name.as_slice(), Covers { tree, maybe }))
         })
     }
+
+    /// What the rules have at `name` in this directory, whose names don't match
+    /// byte for byte, and the entry there.
+    fn covers(&self, name: &[u8]) -> Result<(Vec<Covers<'a>>, Option<OwnedFd>), i32> {
+        // You can replace the file while its name is compared with those of the
+        // rules, so that it seems to be another file than theirs.
+        for _ in 0..3 {
+            let (this, entry) = part(self.matching, &self.dir, name)?;
+            let trees = self.same(name, &this)?;
+            if part(self.matching, &self.dir, name)?.0 == this {
+                return Ok((trees, entry));
+            }
+        }
+        Err(libc::EACCES)
+    }
+
+    /// What the rules have at `name`, which is `this` in this directory. The
+    /// entry there has to be open, so that `this` stays its own.
+    fn same(&self, name: &[u8], this: &Part) -> Result<Vec<Covers<'a>>, i32> {
+        // How vfat reads a new name, and whether msdos folds it, if this could
+        // be either. Where the server can't tell, a casefolded directory could
+        // fold it too.
+        let (folds, vfat, msdos) = match self.matching {
+            Match::Msdos { folds } => (self.matching, false, Some(folds)),
+            Match::Unknown => (Match::Folded, true, Some(true)),
+            matching => (matching, matches!(matching, Match::Vfat { .. }), None),
+        };
+        let new = matches!(this, Part::Named(_))
+            .then(|| (spelled(folds, name), vfat.then(|| VfatName::new(name))));
+        let opens = |other| {
+            new.as_ref().is_some_and(|(spelling, vfat)| {
+                spelled(folds, other) == *spelling
+                    || vfat.as_ref().is_some_and(|new| new.opens(other))
+                    || msdos.is_some_and(|folds| msdos_opens(name, other, folds))
+            })
+        };
+        let mut trees = Vec::new();
+        for (other, mut covers) in self.names() {
+            let same = other == name || {
+                COMPARING.with_borrow_mut(|hook| hook.as_mut().map(|hook| hook()));
+                part(self.matching, &self.dir, other)?.0 == *this
+            };
+            covers.maybe |= !same;
+            if same || opens(other) {
+                trees.push(covers);
+            }
+        }
+        Ok(trees)
+    }
 }
 
 /// What `opened` has, or `None` if its error says that there is no such entry,
@@ -292,20 +341,25 @@ fn open_dir(dir: BorrowedFd, path: &[u8]) -> Directory {
     ))
 }
 
-/// What `name` is in `dir`, whose names match as `matching` says, and the
-/// directory it names, if it names one.
+/// `name` as a directory keeps it whose names match as `matching` says. Names
+/// that differ here can still be one entry's, which has a short name too on
+/// vfat.
+fn spelled(matching: Match, name: &[u8]) -> Vec<u8> {
+    match matching {
+        Match::Folded | Match::Vfat { folds: true } => fold_bytes(name),
+        Match::Exfat => fold_undotted(name),
+        Match::Msdos { folds } => msdos_name(name, folds),
+        Match::Exact | Match::Vfat { folds: false } | Match::Unknown => name.to_vec(),
+    }
+}
+
+/// What `name` is in `dir`, whose names match as `matching` says, and the entry
+/// there. While that is open, the filesystem gives its number to no other, and
+/// it no other number, as vfat and exFAT do once the kernel forgets it.
 fn part(matching: Match, dir: &Directory, name: &[u8]) -> Result<(Part, Option<OwnedFd>), i32> {
     #[cfg(test)]
     super::tests::COMPARED.set(super::tests::COMPARED.get() + 1);
-    let named = || {
-        let name = match matching {
-            Match::Folded | Match::Vfat { folds: true } => fold_bytes(name),
-            Match::Exfat => fold_undotted(name),
-            Match::Msdos { folds } => msdos_name(name, folds),
-            Match::Exact | Match::Vfat { folds: false } | Match::Unknown => name.to_vec(),
-        };
-        (Part::Named(name), None)
-    };
+    let named = || (Part::Named(spelled(matching, name)), None);
     let dir = dir.as_ref().map_err(|&error| error)?;
     let (Some(dir), Ok(path)) = (dir, CString::new(name)) else {
         return Ok(named());
@@ -315,10 +369,7 @@ fn part(matching: Match, dir: &Directory, name: &[u8]) -> Result<(Part, Option<O
         return Ok(named());
     };
     Ok(match found(sys::fstat(entry.as_fd()))? {
-        Some(stat) if !aliased(&stat) => {
-            let dir = is(stat.st_mode, libc::S_IFDIR).then_some(entry);
-            (Part::Inode(stat.st_dev, stat.st_ino), dir)
-        }
+        Some(stat) if !aliased(&stat) => (Part::Inode(stat.st_dev, stat.st_ino), Some(entry)),
         _ => named(),
     })
 }
@@ -553,39 +604,7 @@ impl Rules {
                     });
                     (found.collect(), None)
                 }
-                matching => {
-                    let (this, dir) = part(matching, &at.dir, name)?;
-                    // How vfat reads a new name, whether msdos folds it, and how
-                    // a casefolded directory does, if this could be any of them.
-                    let (vfat, msdos, folded) = match (matching, &this) {
-                        (Match::Vfat { .. }, Part::Named(_)) => {
-                            (Some(VfatName::new(name)), None, None)
-                        }
-                        (Match::Msdos { folds }, Part::Named(_)) => (None, Some(folds), None),
-                        (Match::Unknown, Part::Named(_)) => {
-                            let folded = fold_bytes(name);
-                            (Some(VfatName::new(name)), Some(true), Some(folded))
-                        }
-                        _ => (None, None, None),
-                    };
-                    let opens = |other| {
-                        vfat.as_ref().is_some_and(|new| new.opens(other))
-                            || msdos.is_some_and(|folds| msdos_opens(name, other, folds))
-                            || folded.as_ref().is_some_and(|new| *new == fold_bytes(other))
-                    };
-                    let mut trees = Vec::new();
-                    for (other, mut covers) in at.names() {
-                        let same = other == name || {
-                            COMPARING.with_borrow_mut(|hook| hook.as_mut().map(|hook| hook()));
-                            part(matching, &at.dir, other)?.0 == this
-                        };
-                        covers.maybe |= !same;
-                        if same || opens(other) {
-                            trees.push(covers);
-                        }
-                    }
-                    (trees, dir)
-                }
+                _ => at.covers(name)?,
             };
             at = self.step(&at, &path[..end], trees, dir);
         }
@@ -1007,7 +1026,7 @@ mod tests {
         serve_as(|_| None);
         for (path, allowed) in [
             ("src/server/rules.rs", true),
-            ("src/SERVER/kept", true),
+            ("src/SERVER/kept", false),
             ("src/server/KEPT", false),
             ("other/1", true),
         ] {

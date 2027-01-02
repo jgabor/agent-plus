@@ -809,7 +809,7 @@ fn build(agents: &Agents, root: &Path, name: &str, contents: &[&str]) -> Agent {
         let recorded = agent(name, &format!("/work/{name}"), layers(root, contents));
         let lock = agents.lock(name).unwrap();
         match agents.record_moving(&lock, &recorded, false, Some(held), |_| Ok(())) {
-            Ok(()) => return recorded,
+            Ok(_) => return recorded,
             Err(error) if error.kind() == ErrorKind::NotFound => {}
             Err(error) => panic!("{error}"),
         }
@@ -1118,7 +1118,7 @@ fn removing_an_agent_s_state_frees_the_layers_only_its_home_needed() {
     let kept = agents
         .keep_then(&agents.lock("a").unwrap(), || fs::remove_dir_all(&state))
         .unwrap();
-    assert_eq!(kept, Some(()));
+    assert_eq!(kept, Some(((), Vec::new())));
     assert!(!has_layer(&root, &old.digest));
     assert!(!has_layer(&root, &left.digest));
     assert!(has_layer(&root, &new.digest));

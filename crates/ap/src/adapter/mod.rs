@@ -260,19 +260,24 @@ pub fn nested_skills(harness: Harness) -> bool {
     }
 }
 
-/// The warning for a skill named `name` when `harness` won't load it:
-/// Claude Code skips one whose name it keeps, and OpenCode one named `venv`,
-/// the only name a skill can have that it reads no folder with.
-pub fn unloaded(harness: Harness, name: &str) -> Option<String> {
+/// The warning for a skill named `name`, from `plugin` if it names one, when
+/// `harness` won't load it: Claude Code skips one whose name it keeps, but none
+/// from a plugin, and OpenCode one named `venv`, the only name a skill can have
+/// that it reads no folder with.
+pub fn unloaded(harness: Harness, plugin: Option<&str>, name: &str) -> Option<String> {
     match harness {
-        Harness::Claude => extensions::skill::claude_keeps(name).then(|| {
+        Harness::Claude => (plugin.is_none() && extensions::skill::claude_keeps(name)).then(|| {
             format!(
                 "Claude Code keeps the skill name `{name}` for skills it downloads from \
                  claude.ai, so it skips this one"
             )
         }),
         Harness::OpenCode => (!opencode::reads_folder(name)).then(|| {
-            format!("OpenCode never looks in a folder named `{name}`, so it skips this skill")
+            let what = match plugin {
+                Some(plugin) => format!("the skill `{name}` of the plugin `{plugin}`"),
+                None => "this skill".to_string(),
+            };
+            format!("OpenCode never looks in a folder named `{name}`, so it skips {what}")
         }),
         Harness::Codex | Harness::Antigravity => None,
     }

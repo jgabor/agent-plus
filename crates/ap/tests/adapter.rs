@@ -2095,7 +2095,7 @@ fn each_adapter_puts_a_skill_in_its_skills_directory() {
     );
     assert!(!ap::adapter::nested_skills(agentfile::Harness::Antigravity));
     assert_eq!(
-        ap::adapter::unloaded(agentfile::Harness::Antigravity, "synced"),
+        ap::adapter::unloaded(agentfile::Harness::Antigravity, None, "synced"),
         None
     );
 }

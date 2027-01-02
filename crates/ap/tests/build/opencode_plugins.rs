@@ -2,7 +2,7 @@ use super::mcp::{NOTES_PLUGINS_MCP, OPENCODE_MCP, json_server, mcp_source};
 use super::plugins::{
     agent_plugin, claude_plugin, file_text, plugin_files, rename_components, rich_plugin,
 };
-use super::skills::skill;
+use super::skills::{skill, skill_names};
 use super::*;
 
 const OPENCODE_PLUGINS: &str = "/usr/local/lib/ap/plugins";
@@ -239,6 +239,50 @@ fn a_plugin_s_mcp_server_named_ap_fails_under_opencode() {
         assert!(message.starts_with(error), "{os}: {message}");
         assert_eq!(message.lines().count(), 1, "{os}: {message}");
     }
+}
+
+// spec(Build): Anything it cannot translate is a build warning.
+// spec(PLUGIN under OpenCode): Under `AGENT opencode`, a plugin's skill named `venv` produces a build warning that names it and its plugin, because OpenCode never looks in a folder with that name, and is still installed.
+// spec(PLUGIN under OpenCode): Its fields get no warning, because OpenCode reads none of them.
+#[test]
+fn a_plugin_s_opencode_skill_named_venv_is_a_warning() {
+    let scratch = Scratch::new("plugin-skill-venv");
+    let lines = "OS minimal\nPLUGIN ./tools\n";
+    let dir = scratch.project("notes", &format!("AGENT opencode:2.5.1\n{lines}"));
+    claude_plugin(&dir.join("tools"), Some("tools"));
+    skill(&dir.join("tools/skills/venv"));
+    let warned = "OpenCode never looks in a folder named `venv`, so it skips the skill `venv` \
+                  of the plugin `tools`\n";
+    let output = scratch.ap(&dir, &["build", "--strict"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(stderr(&output), format!("Agentfile:3: {warned}"));
+
+    let output = scratch.ap(&dir, &["build"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(stderr(&output), format!("Agentfile:3: warning: {warned}"));
+    let image = layer_image(&scratch, "notes", "PLUGIN ./tools");
+    assert_eq!(
+        skill_names(&image, &format!("{OPENCODE_FILES}/skills/tools")),
+        ["lint", "venv"]
+    );
+
+    // OpenCode reads none of its fields, so nothing checks them.
+    fs::write(
+        dir.join("tools/skills/venv/SKILL.md"),
+        "---\nname: venv\ndescription: Does venv.\nallowed-tools: mcp__ghost__act\n---\nGo.\n",
+    )
+    .unwrap();
+    let output = scratch.ap(&dir, &["build"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(stderr(&output), format!("Agentfile:3: warning: {warned}"));
+
+    // Claude Code looks in it, and keeps no name from a plugin's skills.
+    skill(&dir.join("tools/skills/venv"));
+    skill(&dir.join("tools/skills/synced"));
+    scratch.write_agentfile(&dir, &format!("AGENT claude\n{lines}"));
+    let output = scratch.ap(&dir, &["build", "--strict"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(stderr(&output), "");
 }
 
 // spec(PLUGIN under OpenCode): A plugin whose folder OpenCode wouldn't read, such as one named `.tools` or `node_modules`, is an error that names it.

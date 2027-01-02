@@ -1156,7 +1156,8 @@ fn a_codex_plugin_s_hook_after_a_command_runs_after_one_that_failed() {
         (Some("apply_patch"), false),
         (Some("mcp__github__.*"), false),
         (Some("BashOutput"), false),
-        // Codex reads this as a regular expression.
+        // Codex reads these as regular expressions, and Claude Code as lists.
+        (Some("Bash|mcp__my-server__get"), true),
         (Some("Bash, Read"), false),
     ];
     let [(agent, _, folder, before), _] = hook_folders();

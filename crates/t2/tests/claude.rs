@@ -638,7 +638,8 @@ fn claude_code_runs_a_tool_in_the_guest() {
         assert_eq!(named, Some(event), "{text}{shown}");
         let failed = event == "PostToolUseFailure";
         let error = call.get("error").and_then(Value::as_str);
-        assert_eq!(error.is_some_and(|it| it.contains("ran")), failed, "{text}");
+        let ran = error.map(|it| it.contains("ran"));
+        assert_eq!(ran, failed.then_some(true), "{text}");
         assert_eq!(call.get("tool_response").is_none(), failed, "{text}");
     }
 }

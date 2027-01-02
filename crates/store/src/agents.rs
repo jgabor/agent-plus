@@ -33,7 +33,9 @@
 //! A record names only layers that are synced. Writers hold a lock on the
 //! store's agents while they change one, and free a layer only when no
 //! record still names it, and no repository in a persisted home depends on
-//! it, as [`Repositories`] says.
+//! it, as [`Repositories`] says. A record that can't be read may name any
+//! layer, so while there is one, none is freed, and the writer is told which
+//! records those are. Such a record can still be removed or replaced.
 //!
 //! Each agent has a lock too, which its writers take first. A run of the
 //! agent that is starting holds it shared, from finding its agent and layers
@@ -237,9 +239,11 @@ impl Agents {
     /// Records `agent` under its name, and frees the layers that only the
     /// record it replaces used. Every layer must already be in the store, or
     /// the error is `NotFound`. A record under the same name from another
-    /// directory is an `AlreadyExists` error, unless `replace` is set.
+    /// directory is an `AlreadyExists` error, and one that can't be read is an
+    /// error too, unless `replace` is set.
     pub fn record(&self, agent: &Agent, replace: bool) -> io::Result<()> {
         self.record_moving(&self.lock(&agent.name)?, agent, replace, None, |_| Ok(()))
+            .map(drop)
     }
 
     /// Records `agent`, whose lock is `lock`, as [`Agents::record`] does. If
@@ -248,10 +252,12 @@ impl Agents {
     /// first calls `before` with `None`, which removes any state that a
     /// removed agent left under the name, and frees the layers that only its
     /// home needed. The record stays as it was until `before` succeeds, so a
-    /// build after one that was killed or failed calls it again.
+    /// build after one that was killed or failed calls it again. A record that
+    /// can't be read names no directory, so it replaces that without a call.
     ///
     /// `held` is the build's hold on the layers, from [`Layers::hold`]. It
-    /// ends once the record names them, before any layer is freed.
+    /// ends once the record names them, before any layer is freed. It returns
+    /// the records that kept it from freeing any, as [`Agents::free`] does.
     pub fn record_moving(
         &self,
         lock: &AgentLock,
@@ -259,7 +265,7 @@ impl Agents {
         replace: bool,
         held: Option<File>,
         before: impl FnOnce(Option<&Path>) -> io::Result<()>,
-    ) -> io::Result<()> {
+    ) -> io::Result<Vec<Unreadable>> {
         let text = record_text(agent)?;
         if lock.name != agent.name {
             return Err(io::Error::new(
@@ -268,8 +274,11 @@ impl Agents {
             ));
         }
         let _lock = self.lock_all()?;
-        let old = self.read(&agent.name)?;
-        if let Some(old) = &old
+        let old = match self.read(&agent.name) {
+            Err(error) if !replace => return Err(error),
+            old => old,
+        };
+        if let Ok(Some(old)) = &old
             && old.directory != agent.directory
             && !replace
         {
@@ -292,14 +301,17 @@ impl Agents {
         if agent.stored_layers().next().is_some() {
             self.layers.sync()?;
         }
+        let replaces = !matches!(old, Ok(None));
         let unused = match old {
-            Some(old) => {
+            Ok(Some(old)) => {
                 if old.directory != agent.directory {
                     before(Some(Path::new(&old.directory)))?;
                 }
                 digests(&old).collect()
             }
-            None => {
+            // Which layers it named is unknown, but freeing any frees them.
+            Err(_) => Vec::new(),
+            Ok(None) => {
                 let needed = self.home_layers(&agent.name);
                 before(None)?;
                 needed
@@ -310,10 +322,10 @@ impl Agents {
         })?;
         sync_up_from(&self.dir)?;
         drop(held);
-        if !unused.is_empty() {
-            self.free(unused)?;
+        match replaces || !unused.is_empty() {
+            true => Ok(self.free(unused)?.err().unwrap_or_default()),
+            false => Ok(Vec::new()),
         }
-        Ok(())
     }
 
     /// The agent with this name, if the store has one.
@@ -374,48 +386,51 @@ impl Agents {
         Ok(Listed { agents, unreadable })
     }
 
-    /// Removes the agent with this name, and frees the layers no other agent
-    /// uses. It returns whether there was one.
+    /// Removes the agent with this name, even if its record can't be read,
+    /// and frees the layers no other agent uses. It returns whether there was
+    /// one.
     pub fn remove(&self, name: &str) -> io::Result<bool> {
         self.remove_then(&self.lock(name)?, || Ok(()))
-            .map(|(removed, ())| removed)
+            .map(|(removed, ..)| removed)
     }
 
     /// Removes the agent that `lock` is on, as [`Agents::remove`] does, and
     /// calls `then`. If `then` removes the agent's persisted state, the
-    /// layers that only its home needed are freed too.
+    /// layers that only its home needed are freed too. It also returns the
+    /// records that kept it from freeing any, as [`Agents::free`] does.
     pub fn remove_then<T>(
         &self,
         lock: &AgentLock,
         then: impl FnOnce() -> io::Result<T>,
-    ) -> io::Result<(bool, T)> {
+    ) -> io::Result<(bool, T, Vec<Unreadable>)> {
         let name = &lock.name;
         check_name(name)?;
         let _lock = self.lock_all()?;
-        let agent = self.read(name)?;
-        if agent.is_some() {
+        let agent = self.read(name);
+        let removed = !matches!(agent, Ok(None));
+        if removed {
             fs::remove_file(self.dir.join(name))?;
             File::open(&self.dir)?.sync_all()?;
         }
-        let removed = agent.is_some();
-        let layers = agent.iter().flat_map(digests);
-        let done = self.freeing_kept(name, layers, then)?;
-        Ok((removed, done))
+        let layers = agent.iter().flatten().flat_map(digests);
+        let (done, unreadable) = self.freeing_kept(name, layers, then)?;
+        Ok((removed, done, unreadable))
     }
 
     /// Calls `then`, which may remove the persisted state of the agent with
     /// this name, then frees each of `layers`, and each layer that the
-    /// agent's home needed, unless something still needs it.
+    /// agent's home needed, unless something still needs it. It also returns
+    /// the records that kept it from freeing any, as [`Agents::free`] does.
     fn freeing_kept<T>(
         &self,
         name: &str,
         layers: impl Iterator<Item = String>,
         then: impl FnOnce() -> io::Result<T>,
-    ) -> io::Result<T> {
+    ) -> io::Result<(T, Vec<Unreadable>)> {
         let needed = self.home_layers(name);
         let done = then();
-        self.free(layers.chain(needed))?;
-        done
+        let freed = self.free(layers.chain(needed))?;
+        Ok((done?, freed.err().unwrap_or_default()))
     }
 
     /// The digest of each layer that the home of the agent with this name
@@ -444,7 +459,7 @@ impl Agents {
             return Ok(());
         }
         // What wasn't freed is tried again after the next run.
-        if self.free(std::mem::take(&mut kept.left))? {
+        if self.free(std::mem::take(&mut kept.left))?.is_ok() {
             kept.write(&state)?;
         }
         Ok(())
@@ -454,12 +469,12 @@ impl Agents {
     /// returns `None`, and doesn't call `then`, if the store has no such
     /// agent. `lock` can be on an image's digest too, which no record names,
     /// so then it always calls `then`. It frees the layers that only the home
-    /// needed as that does.
+    /// needed, and returns the records that kept it from that, as that does.
     pub fn keep_then<T>(
         &self,
         lock: &AgentLock,
         then: impl FnOnce() -> io::Result<T>,
-    ) -> io::Result<Option<T>> {
+    ) -> io::Result<Option<(T, Vec<Unreadable>)>> {
         let name = &lock.name;
         let _lock = self.lock_all()?;
         match is_digest(name) || self.has(name)? {
@@ -518,37 +533,44 @@ impl Agents {
 
     /// Frees these layers as [`Agents::free_unused`] does, unless a run reads
     /// some that no record names, then removes what killed writers left in the
-    /// store, even if no layer could be freed. It returns whether any could.
-    fn free(&self, layers: impl IntoIterator<Item = String>) -> io::Result<bool> {
+    /// store, even if no layer could be freed. Then it returns an inner error
+    /// with each record that prevented it, as [`Agents::used`] does, or none
+    /// if it was such a run.
+    fn free(
+        &self,
+        layers: impl IntoIterator<Item = String>,
+    ) -> io::Result<Result<(), Vec<Unreadable>>> {
         // Held until the layers are gone, and from before it reads what the
         // homes need, which such a run writes before it lets go.
         let unrecorded = self.unrecorded()?;
         let used = match try_lock(&unrecorded)? {
             true => self.used()?,
-            false => None,
+            false => Err(Vec::new()),
         };
-        if let Some(used) = &used {
+        if let Ok(used) = &used {
             self.free_unused(layers, used)?;
         }
-        self.layers.remove_leftovers(used.as_ref())?;
-        Ok(used.is_some())
+        self.layers.remove_leftovers(used.as_ref().ok())?;
+        Ok(used.map(drop))
     }
 
     /// The digest of each layer that a record names, or that a repository in
     /// a persisted home depends on. When any valid-named agent record in the
-    /// store is unreadable, or what a home depends on is, this is `None`, so
-    /// that no layer it may still use is removed; stray files with invalid
-    /// names can't be agent records and don't block freeing.
-    fn used(&self) -> io::Result<Option<HashSet<String>>> {
-        let listed = self.list()?;
-        if listed.unreadable.iter().any(|item| valid_name(&item.name)) {
-            return Ok(None);
+    /// store is unreadable, or what a home depends on is, this is an inner
+    /// error with those records, so that no layer it may still use is removed;
+    /// stray files with invalid names can't be agent records and don't block
+    /// freeing.
+    fn used(&self) -> io::Result<Result<HashSet<String>, Vec<Unreadable>>> {
+        let mut listed = self.list()?;
+        listed.unreadable.retain(|item| valid_name(&item.name));
+        if !listed.unreadable.is_empty() {
+            return Ok(Err(listed.unreadable));
         }
         let Ok(kept) = self.kept_layers() else {
-            return Ok(None);
+            return Ok(Err(Vec::new()));
         };
         let named = listed.agents.iter().flat_map(digests);
-        Ok(Some(named.chain(kept).collect()))
+        Ok(Ok(named.chain(kept).collect()))
     }
 
     /// Removes each of these layers, and every other layer unless a build

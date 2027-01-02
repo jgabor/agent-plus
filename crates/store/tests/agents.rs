@@ -549,7 +549,7 @@ fn a_run_holds_the_layers_only_of_an_agent_still_in_the_store() {
     // A removal holds the lock on every agent until what it calls after has
     // returned.
     let every = || File::open(root.join("agents/.lock")).unwrap();
-    let (removed, ()) = agents
+    let (removed, (), _) = agents
         .remove_then(&agents.lock("a").unwrap(), || {
             assert!(matches!(
                 every().try_lock_shared(),
@@ -622,7 +622,7 @@ fn keeping_an_agent_holds_the_lock_and_keeps_its_record_and_layers() {
         Ok(1)
     });
 
-    assert_eq!(kept.unwrap(), Some(1));
+    assert_eq!(kept.unwrap(), Some((1, Vec::new())));
     lock().try_lock().unwrap();
     assert_eq!(agents.get("a").unwrap(), Some(a.clone()));
     assert!(has_layer(&root, &a.layers[0].digest));
@@ -630,7 +630,7 @@ fn keeping_an_agent_holds_the_lock_and_keeps_its_record_and_layers() {
     // what the store has of it.
     let image = agents.lock(&sha256(b"image")).unwrap();
     let image = agents.keep_then(&image, || Ok(7)).unwrap();
-    assert_eq!(image, Some(7));
+    assert_eq!(image, Some((7, Vec::new())));
     // With no such agent, it calls nothing.
     let none = agents.keep_then(&agents.lock("b").unwrap(), || -> std::io::Result<()> {
         panic!("called")
@@ -1097,7 +1097,7 @@ fn a_layer_that_a_repository_in_a_home_depends_on_is_not_freed() {
     assert!(agents.remove("a").unwrap());
     assert!(has_layer(&root, &new[0].digest));
     // Its state goes too.
-    let (removed, ()) = agents
+    let (removed, (), _) = agents
         .remove_then(&agents.lock("a").unwrap(), || fs::remove_dir_all(&state))
         .unwrap();
     assert!(!removed);

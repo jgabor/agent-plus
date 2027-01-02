@@ -815,7 +815,7 @@ fn a_record_that_can_t_be_read_stops_no_rm_or_reset() {
 }
 
 // spec(ap rm): An agent's record that `ap` can't read, as after a power loss, never stops `ap rm` of that agent.
-// spec(Build): While `ap` can't read another agent's record, `ap rm`, `ap reset`, and rebuilds free no layer, because that agent may need it.
+// spec(Build): While the store has an agent's record that `ap` can't read, `ap rm`, `ap reset`, and rebuilds free no layer, because that agent may need it.
 // spec(Build): They warn on standard error, and name each such agent.
 #[test]
 fn an_agent_s_record_that_can_t_be_read_can_go_and_others_keep_its_layers() {
@@ -830,7 +830,7 @@ fn an_agent_s_record_that_can_t_be_read_can_go_and_others_keep_its_layers() {
     let record = scratch.store().join("agents/broken");
     fs::write(&record, [0; 40]).unwrap();
 
-    for (args, name) in [("reset", "third"), ("rm", "other")] {
+    for (args, name) in [("reset", "broken"), ("reset", "third"), ("rm", "other")] {
         let output = scratch.ap(&[args, name]);
 
         assert_eq!(output.status.code(), Some(0), "{args}: {output:?}");

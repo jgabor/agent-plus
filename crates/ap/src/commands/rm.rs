@@ -1,7 +1,7 @@
 //! `ap rm <agent>`, from SPEC.md's `ap rm` section. It removes the agent's
-//! record, and frees the layers no other agent uses, as the Build section
-//! says. The approval stays, because it belongs to the Agentfile's path and
-//! not to the agent.
+//! record, even one that can't be read, and frees the layers no other agent
+//! uses, as the Build section says. The approval stays, because it belongs to
+//! the Agentfile's path and not to the agent.
 //!
 //! It also removes the agent's finished runs, their logs, and their
 //! transcripts. An active run keeps its log and transcript, until `ap rm` of
@@ -123,6 +123,18 @@ pub fn hold(
     }
 }
 
+/// Warns that no layer was freed because of `unreadable`, the records of
+/// agents that can't be read.
+pub fn warn_not_freed(unreadable: &[::store::Unreadable]) {
+    for ::store::Unreadable { name, error } in unreadable {
+        let warning = ap::store::warning(format_args!(
+            "{error}, so no layer was freed, because {name} may need it. \
+             To replace this record, build {name} with `--replace`, or remove it with `ap rm {name}`"
+        ));
+        output::eprintln(format_args!("ap: {warning}"));
+    }
+}
+
 fn remove(name: &str, force: bool) -> Result<(), String> {
     let root = root()?;
     if !::store::valid_name(name) {
@@ -143,13 +155,14 @@ fn remove(name: &str, force: bool) -> Result<(), String> {
     // they are looked at, and none is found finished before it has begun.
     // An agent removed while it ran leaves that run's log and the agent's
     // state, which go now.
-    let (removed, left) = agents
+    let (removed, left, unreadable) = agents
         .remove_then(&lock, || remove_runs_and_state(&root, &runs, name, force))
         .map_err(|error| format!("ap: {error}"))?;
-    match removed || left {
-        true => Ok(()),
-        false => Err(unknown(name)),
+    if !removed && !left {
+        return Err(unknown(name));
     }
+    warn_not_freed(&unreadable);
+    Ok(())
 }
 
 /// The names of the runs of the agent `name` for which `has` is true,

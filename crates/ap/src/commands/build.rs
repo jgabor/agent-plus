@@ -912,10 +912,27 @@ fn build(args: &Args) -> Result<(String, Vec<String>), String> {
     let agents = ::store::Agents::new(root);
     let layers = ::store::Layers::new(root);
     let runs = ::store::Runs::new(root);
-    let old = agents.get(&name).map_err(|error| format!("ap: {error}"))?;
-    if old.is_none() {
-        super::rm::check_left_state(root, &runs, &name).map_err(|error| format!("ap: {error}"))?;
-    }
+    let old = match agents.get(&name) {
+        Ok(Some(old)) => Some(old),
+        Ok(None) => {
+            super::rm::check_left_state(root, &runs, &name)
+                .map_err(|error| format!("ap: {error}"))?;
+            None
+        }
+        Err(error) if args.replace => {
+            let warning = ap::store::warning(format_args!(
+                "{error}, so this build replaces the record. If you moved the agent's directory, \
+                 its history and pending changes stay with the old one"
+            ));
+            output::eprintln(format_args!("ap: {warning}"));
+            None
+        }
+        Err(error) => {
+            return Err(failed(format_args!(
+                "{error}. Build with `--replace` to replace the record"
+            )));
+        }
+    };
     if let Some(old) = &old
         && old.directory != directory
         && !args.replace
@@ -1167,11 +1184,9 @@ fn build(args: &Args) -> Result<(String, Vec<String>), String> {
         };
         // A build that put no layer leaves an unchanged record as it is. The
         // record is read again, because another `ap` may have changed it.
-        let unchanged = || -> Result<bool, String> {
-            let current = agents.get(&name).map_err(|error| format!("ap: {error}"))?;
-            Ok(current.as_ref() == Some(&agent))
-        };
-        if lines.iter().all(|line| line.starts_with("hit ")) && unchanged()? {
+        let unchanged =
+            || (agents.get(&name)).is_ok_and(|current| current.as_ref() == Some(&agent));
+        if lines.iter().all(|line| line.starts_with("hit ")) && unchanged() {
             break (agent, lines, hints);
         }
         // Moved before the record changes, so a build that is killed in
@@ -1197,7 +1212,10 @@ fn build(args: &Args) -> Result<(String, Vec<String>), String> {
                 })
         };
         match agents.record_moving(&agent_lock, &agent, args.replace, Some(held), before) {
-            Ok(()) => break (agent, lines, hints),
+            Ok(unreadable) => {
+                super::rm::warn_not_freed(&unreadable);
+                break (agent, lines, hints);
+            }
             // Another `ap` freed a layer this build found. Put every layer.
             Err(error) if error.kind() == io::ErrorKind::NotFound && use_cache => {
                 use_cache = false;

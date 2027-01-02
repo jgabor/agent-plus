@@ -580,8 +580,8 @@ pub fn send_keymap(stream: &mut impl Write, keymap: &[u8]) -> io::Result<()> {
 /// [`Input::select_layout`] takes them.
 pub fn send_layout(stream: &mut impl Write, index: u32, locked: u32) -> io::Result<()> {
     let mut message = Vec::new();
-    let body = [index.to_le_bytes(), locked.to_le_bytes()].concat();
-    push_frame(&mut message, LAYOUT, &body);
+    let body = [index.to_le_bytes(), locked.to_le_bytes()];
+    push_frame(&mut message, LAYOUT, body.as_flattened());
     stream.write_all(&message)
 }
 

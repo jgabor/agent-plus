@@ -25,8 +25,9 @@
 //!
 //! On the guest's devices, the keyboard uses the keymap that the init keeps
 //! at `desktop::KEYMAP`, or the default layout when there is none there, and
-//! selects the layout of it that the init keeps at `desktop::LAYOUT`. It
-//! reads them when it starts, and again when the init asks.
+//! selects the layout of it that the init keeps at `desktop::LAYOUT`, with
+//! the locks kept there. It reads them when it starts, and again when the
+//! init asks.
 //! Headless, it uses the default layout, unless [`Headless::layout`] sets
 //! another. It types a text for the init with keymaps of its own, as
 //! [`typing`] says, and takes the next key with the keymap from before. An
@@ -1621,7 +1622,7 @@ impl State {
     /// old, and not hear the layout selected after it when that is the first.
     /// It gives the default layout, and says why on standard error, when
     /// the keymap can't be read or doesn't compile, and selects the first
-    /// layout, and says why, when the index can't be read.
+    /// layout, with none locked, and says why, when `layout` can't be read.
     fn take_keymap(&mut self, keymap: &Path, layout: &Path) -> Result<(), String> {
         self.restore_keymap()?;
         let read = match fs::read_to_string(keymap) {

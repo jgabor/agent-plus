@@ -1079,8 +1079,8 @@ impl ToGuest {
             ToGuest::OpenDisplay => write_frame(writer, OPEN_DISPLAY, &[]),
             ToGuest::Keymap(part) => write_frame(writer, KEYMAP, part),
             ToGuest::Layout { index, locked } => {
-                let body = [index.to_le_bytes(), locked.to_le_bytes()].concat();
-                write_frame(writer, LAYOUT, &body)
+                let body = [index.to_le_bytes(), locked.to_le_bytes()];
+                write_frame(writer, LAYOUT, body.as_flattened())
             }
             ToGuest::Connect(port) => write_frame(writer, CONNECT, &port.to_le_bytes()),
             ToGuest::Tool(tool) => write_frame(writer, TOOL, &tool.payload()?),

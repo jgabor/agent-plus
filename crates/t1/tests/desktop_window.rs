@@ -443,6 +443,8 @@ fn check_selected_layout() {
     compositor.layout("us,de").unwrap();
     compositor.select_layout(1);
     compositor.input(pressed(KEY_NUMLOCK));
+    // It answers once it has handled the key.
+    compositor.windows();
     let machine = Machine::new();
     let input = Arc::new(Input::new([-1, -1]));
     let (screen, sharing) = Screen::new().unwrap();
@@ -483,6 +485,7 @@ fn check_selected_layout() {
         window.wait().unwrap();
         compositor.select_layout(0);
         compositor.input(pressed(KEY_NUMLOCK));
+        compositor.windows();
         let second = Window::open(TITLE, &screen, Arc::clone(&input)).unwrap();
         assert_eq!(next(), "layout English (US)");
         compositor.input(pressed(KEY_Y));

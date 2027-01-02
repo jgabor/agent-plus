@@ -655,7 +655,7 @@ impl Desktop for Shown {
     }
 }
 
-// spec(Run): On Linux, the desktop's Num Lock and Caps Lock become as they are in your session when the window gets your keyboard, when you click in it, and when either changes while it has your keyboard.
+// spec(Run): On Linux, the desktop's Num Lock and Caps Lock become as they are in your session when the window gets your keyboard, and when you click in it or either changes while it has your keyboard.
 #[test]
 fn the_locks_of_your_session_are_those_of_the_desktop_in_its_window() {
     let reached = Directory::new("compositor-locks");
@@ -684,6 +684,8 @@ fn the_locks_of_your_session_are_those_of_the_desktop_in_its_window() {
 
     // Num Lock is on before the window opens, and no app hears its key.
     press_keys(&session, &[KEY_NUMLOCK]);
+    // It answers once it has handled the key.
+    session.windows();
     let (screen, _sharing) = Screen::new().unwrap();
     let window = ApWindow::open("ap", &screen, Shown::new(&desktop)).unwrap();
     press_keys(&session, &[KEY_KP7, KEY_A]);
@@ -696,6 +698,7 @@ fn the_locks_of_your_session_are_those_of_the_desktop_in_its_window() {
     let mut other = Opened::new(&session, "other", None);
     other.show(&session.directory.link.join("other"), 100, 50, 0);
     press_keys(&session, &[KEY_CAPSLOCK]);
+    session.windows();
     other.close();
     press_keys(&session, &[KEY_A]);
     hear();

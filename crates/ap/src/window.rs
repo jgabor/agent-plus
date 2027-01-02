@@ -10,12 +10,13 @@
 //! pixel, and draws the file scaled to its own size. Its pointer, scaled
 //! back to the screen, and its keys, as key positions, go to the desktop's
 //! keyboard and pointer. The keymap of your keyboard layout, which your
-//! session gives the window's keyboard, goes to the desktop too, and so
-//! does the layout of it that your session selects, so that those positions
-//! type what they type for you. Another window, on a session with another
-//! layout, may have sent its own since, so both go again each time the
-//! window gets your keyboard or a click, or you select another layout. Its
-//! title is the caller's alone.
+//! session gives the window's keyboard, goes to the desktop too, and so do
+//! the layout of it that your session selects and the locks it has on, such
+//! as Num Lock, so that those positions type what they type for you. Another
+//! window, on a session with another layout, may have sent its own since, so
+//! they all go again each time the window gets your keyboard or a click, or
+//! you select another layout or change a lock. Its title is the caller's
+//! alone.
 //!
 //! The window runs on a thread of its own. It closes when you close it, when
 //! [`Window::close`] closes it, or once the VMM's end of the stream hangs

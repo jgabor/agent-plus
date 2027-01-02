@@ -2124,7 +2124,10 @@ impl<'vm, F: FnMut(FromGuest), I: Line> Machine<'vm, F, I> {
     }
 
     /// Hands each sequence of events the host sent to its device, as far as
-    /// the device has room. The rest wait for the guest to take some.
+    /// the device has room. The rest wait for the guest to take some. It
+    /// follows each [`Machine::pass_input`], before the vsock device sends
+    /// what that handed it, so that the key of a lock reaches the guest ahead
+    /// of the locks it leaves, which it would undo.
     fn pass_events(&mut self) {
         let Some(input) = self.input else {
             return;
@@ -2524,6 +2527,7 @@ impl<F: FnMut(FromGuest), I: Line> Bus for Machine<'_, F, I> {
         let mut interrupt = self.vsock.write(self.memory, offset, data);
         self.run_host();
         self.pass_input();
+        self.pass_events();
         self.serve_execs();
         self.serve_requests();
         interrupt |= self.vsock.service(self.memory);
@@ -5123,6 +5127,23 @@ mod tests {
         driver.ring();
         assert_eq!(driver.received(COMPUTING), frames(&[ToGuest::Done]));
         assert!(driver.shut_down(COMPUTING));
+    }
+
+    #[test]
+    fn a_lock_s_key_goes_to_its_device_with_the_locks_it_leaves() {
+        let memory = memory();
+        let input = Input::new([-1, -1]);
+        let mut driver = started_desktop(&memory, &input);
+        input.send_events(Kind::Keyboard, &[pressed(KEY_B, 1)]);
+        input.select_layout(0, 16).unwrap();
+        // The guest writes to the vsock device before the host is woken.
+        driver.connect(COMPUTING, COMPUTER_PORT);
+        let locks = ToGuest::Layout {
+            index: 0,
+            locked: 16,
+        };
+        assert_eq!(driver.received(INIT), frames(&[locks]));
+        assert_eq!(input.events.lock().unwrap().room_taken(), 0);
     }
 
     /// Fills the keyboard's queue with a window's keys, which its driver,

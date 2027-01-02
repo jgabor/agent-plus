@@ -856,7 +856,7 @@ directory) and writes an image into the local store.
   place. If your layout's keymap is larger than 256 KiB, `ap` says so, and the
   desktop uses its default layout. On Linux, the desktop's Num Lock and Caps
   Lock become as they are in your session when the window gets your keyboard,
-  when you click in it, and when either changes while it has your keyboard. On a
+  and when you click in it or either changes while it has your keyboard. On a
   Mac, a key types in the desktop what it types in the keyboard layout that you
   selected, or in the one that your input method uses, alone or with Shift, the
   right Option key, or both. There, the right Option key is AltGr, the left one

@@ -4964,6 +4964,10 @@ goes through a symlink.
   resumes, turns that another run adds can be in the transcript too.
 - When a prompt to Claude Code holds more than text, `ap trace` says on standard
   error that the transcript leaves something out.
+- Where Claude Code's session file holds half of a surrogate pair, the
+  transcript has U+FFFD in its place. Where that makes two names in one object
+  the same, the transcript leaves the entry out, and `ap trace` says so on
+  standard error.
 - When Claude Code moves its session file to another directory's folder, as it
   does when it enters or leaves a worktree and on `/cd`, the transcript goes on
   with the turns that come after.

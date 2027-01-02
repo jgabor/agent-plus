@@ -18,7 +18,7 @@
 //! its file grows. A turn cut short before a terminal `stop_reason` has no
 //! answer.
 
-use crate::claude::{Blocks, input_tokens};
+use crate::claude::{Blocks, input_tokens, whole_pairs};
 use crate::replay::parse_rfc3339_utc;
 use crate::session::string;
 use crate::transcript::{Event, answered, asked, updated};
@@ -211,7 +211,7 @@ pub struct Older(pub Copies);
 
 impl crate::transcript::Reader for Older {
     fn feed(&mut self, line: &[u8], _: &mut i64) -> Vec<Event> {
-        if let Ok(entry) = json::object(line, MAX_MESSAGE) {
+        if let Ok(entry) = json::object(&whole_pairs(line), MAX_MESSAGE) {
             self.0.is_copy(&entry);
         }
         Vec::new()
@@ -263,17 +263,17 @@ impl Turn {
 
 impl crate::transcript::Reader for Reader {
     fn feed(&mut self, line: &[u8], next_id: &mut i64) -> Vec<Event> {
-        let Ok(entry) = json::object(line, MAX_MESSAGE) else {
+        let Ok(entry) = json::object(&whole_pairs(line), MAX_MESSAGE) else {
             return vec![Event::LeftOut];
         };
-        if entry.repeated().is_some() {
-            return vec![Event::LeftOut];
-        }
         let Some(kind) = string(&entry, "type") else {
             return vec![Event::LeftOut];
         };
         if is_true(&entry, "isSidechain") || self.copies.is_copy(&entry) {
             return Vec::new();
+        }
+        if entry.repeated().is_some() {
+            return vec![Event::LeftOut];
         }
         match kind {
             "user" => self.user(&entry, next_id),

@@ -4827,8 +4827,8 @@ Each component of a `PLUGIN` goes where this table says:
 - Such a hook that runs for a tool that edits files, starts a subagent, or reads
   the web, as one on `*` does, gets a build warning that names the event,
   because Claude Code and Codex give its script that call's `tool_input` in
-  different forms, such as the `file_path` of an `Edit` and the whole patch of an
-  `apply_patch` in `command`. `ap` doesn't translate the call, and keeps the
+  different forms, such as the `file_path` of an `Edit` and the whole patch of
+  an `apply_patch` in `command`. `ap` doesn't translate the call, and keeps the
   hook. One that runs only for `Bash` or MCP servers' tools gets no such
   warning, because their calls have the same form in both.
 

@@ -984,7 +984,7 @@ impl Share<'_> {
                     if !objects.is_empty() {
                         fsck(root, &quarantine.0, tip, &agent.yours)?;
                     }
-                    no_second_git(&host, &roots, &held, &agent).map_err(read_failed)?;
+                    no_second_git(&host, roots, &held, &agent).map_err(read_failed)?;
                     import.head = Some(tip);
                     import.objects = objects;
                     import.quarantine = Some(quarantine);
@@ -1016,49 +1016,107 @@ fn no_vfat_git(host: &Host, object: &Object) -> Result<(), git::Error> {
     Ok(())
 }
 
-/// Fails if one of `roots`, the root trees of the commits in the quarantine
-/// `held`, holds a second name of your `.git`, such as `GIT~2` on vfat. One
-/// that isn't in `held` is yours already, maybe as a directory deeper in a
-/// commit of yours. `git fsck` has checked the names, and one too long for any
-/// path, or that your filesystem doesn't take, opens nothing.
+/// Fails if a commit whose root tree is one of `roots` holds a second name of
+/// your `.git`, such as `GIT~2` on vfat, in any directory where you have one.
+/// A tree that isn't in the quarantine `held` is yours already, maybe as
+/// another directory of a commit of yours. `git fsck` has checked the names,
+/// and one too long for any path opens nothing.
 fn no_second_git(
     host: &Host,
-    roots: &BTreeSet<Id>,
+    roots: BTreeSet<Id>,
     held: &Repository,
     agent: &Agent,
 ) -> Result<(), git::Error> {
-    // The trees share most of their names, so each is looked up once, unless
-    // there are too many to hold.
-    let (mut looked_up, mut bytes) = (HashSet::new(), 0);
-    for id in roots {
-        let entries = match held.object(id)? {
-            Some(root) => root.entries()?,
-            None => agent.object(id)?.entries()?,
+    // Your directories left to look in, each with the trees that a checkout
+    // would write there.
+    let mut dirs: Vec<(Vec<u8>, BTreeSet<Id>)> = vec![(Vec::new(), roots)];
+    while let Some((path, trees)) = dirs.pop() {
+        let at = |name: &[u8]| {
+            let mut inner = path.clone();
+            join(&mut inner, name);
+            inner
         };
-        for entry in entries {
-            if entry.name.len() >= PATH_MAX || looked_up.contains(&entry.name) {
-                continue;
-            }
-            // What filesystems say of a name that they don't take, such as one
-            // that isn't UTF-8. On Linux, exFAT says `EOVERFLOW`.
-            const NO_NAME: [i32; 3] = [libc::EINVAL, libc::EILSEQ, libc::EOVERFLOW];
-            let opens = match host.opens_git(&entry.name) {
-                Err(error) if error.raw_os_error().is_some_and(|e| NO_NAME.contains(&e)) => false,
-                opens => opens?,
+        let yours = at(b".git");
+        let git = opened(host.stat(&yours))?.is_some();
+        // The trees share most of their names, so each is looked up once,
+        // unless there are too many to hold.
+        let (mut looked_up, mut bytes) = (HashSet::new(), 0);
+        // The place in `dirs` of each name that opens a directory of yours,
+        // and of each such directory. Your filesystem can take many names for
+        // one, such as `SUB` and `sub`, and each is looked in once.
+        let mut names: HashMap<_, usize> = HashMap::new();
+        let mut numbers: HashMap<_, usize> = HashMap::new();
+        for id in trees {
+            let entries = match held.object(&id)? {
+                Some(tree) => tree.entries()?,
+                None => agent.object(&id)?.entries()?,
             };
-            if opens {
-                let why = "which is a second name of your `.git`";
-                return Err(holds_git(id, &entry.name, why));
+            for entry in entries {
+                let is_dir = entry.mode == TREE;
+                let name = (entry.name, is_dir);
+                if !git && !is_dir || name.0.len() >= PATH_MAX || looked_up.contains(&name) {
+                    continue;
+                }
+                if let Some(&index) = names.get(&name) {
+                    dirs[index].1.insert(entry.id);
+                    continue;
+                }
+                let inner = at(&name.0);
+                if git && opened(host.opens_git(&inner).map(Some))? == Some(true) {
+                    let mut quoted = Vec::new();
+                    quote(&mut quoted, b"", &yours);
+                    let yours = String::from_utf8_lossy(&quoted);
+                    let why = format!("which is a second name of your `{yours}`");
+                    return Err(holds_git(&id, &name.0, &why));
+                }
+                let number = |path: &[u8]| {
+                    opened(host.stat(path)).map(|stat| stat.map(|stat| (stat.dev(), stat.ino())))
+                };
+                // `dir` stays open while the numbers are compared, as in
+                // [`Host::opens_git`].
+                let dir = match is_dir {
+                    true => opened(host.dir(&inner, DIR_SEARCH))?,
+                    false => None,
+                };
+                let found = match dir {
+                    Some(_) => number(&inner)?,
+                    None => None,
+                };
+                let Some(found) = found else {
+                    if looked_up.len() >= MAX_PATHS || bytes >= MAX_READ {
+                        looked_up.clear();
+                        bytes = 0;
+                    }
+                    bytes += name.0.len();
+                    looked_up.insert(name);
+                    continue;
+                };
+                let index = match numbers.get(&found) {
+                    Some(&index) if number(&dirs[index].0)? == Some(found) => index,
+                    _ => {
+                        dirs.push((inner, BTreeSet::new()));
+                        dirs.len() - 1
+                    }
+                };
+                dirs[index].1.insert(entry.id);
+                numbers.insert(found, index);
+                names.insert(name, index);
             }
-            if looked_up.len() >= MAX_PATHS || bytes >= MAX_READ {
-                looked_up.clear();
-                bytes = 0;
-            }
-            bytes += entry.name.len();
-            looked_up.insert(entry.name);
         }
     }
     Ok(())
+}
+
+/// What `looked` found. A name that your filesystem doesn't take opens
+/// nothing, and git writes nothing in a directory that you can't search.
+fn opened<T>(looked: io::Result<Option<T>>) -> io::Result<Option<T>> {
+    // What filesystems say of a name that they don't take, such as one that
+    // isn't UTF-8. On Linux, exFAT says `EOVERFLOW`.
+    const NO_NAME: [i32; 3] = [libc::EINVAL, libc::EILSEQ, libc::EOVERFLOW];
+    match looked {
+        Err(error) if error.raw_os_error().is_some_and(|e| NO_NAME.contains(&e)) => Ok(None),
+        looked => Ok(allowed(looked)?.flatten()),
+    }
 }
 
 /// Why no branch with `tree` in it lands: the entry `name`, and what it is.

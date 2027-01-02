@@ -217,6 +217,74 @@ fn a_question_of_claude_codes_that_is_too_long_or_too_deep_is_denied_and_its_tur
     assert_eq!((asked(62), asked(63)), (true, false));
 }
 
+// spec(Messages): Where Claude Code writes half of a surrogate pair, which UTF-8 can't hold, the client gets U+FFFD in its place.
+// spec(Messages): A tool call that the client then allows gets it too.
+// spec(Messages): Where that makes two names in one object the same, `ap` handles the line as one that nests more than 64 arrays and objects deep.
+#[test]
+fn a_question_of_claude_codes_with_half_of_a_surrogate_pair_is_answered_and_its_turn_ends() {
+    let sent = golden("halves");
+    let asked: Vec<String> = (sent.iter())
+        .filter_map(|message| match message {
+            Message::Request {
+                request: Request::RequestPermission(asked),
+                ..
+            } => asked.tool_call.raw_input.as_ref(),
+            _ => None,
+        })
+        .map(|input| text(input.get("a")).unwrap().to_owned())
+        .collect();
+    assert_eq!(asked, ["\u{fffd}", "\u{fffd}\u{fffd}\u{1f600}\\ud83d"]);
+
+    let answered: Vec<String> = (to_claude("halves").iter())
+        .filter_map(|sent| path(sent, &["response", "response"]))
+        .map(|response| extensions::json::line(response).unwrap())
+        .collect();
+    assert_eq!(
+        answered,
+        [
+            "{\"behavior\":\"allow\",\"updatedInput\":{\"a\":\"\u{fffd}\"}}",
+            r#"{"behavior":"deny","message":"The user refused this tool call"}"#,
+            r#"{"behavior":"deny","message":"ap couldn't pass this question or its answer on, so it refused this tool call"}"#,
+        ]
+    );
+
+    let ended = updates(&sent).into_iter().find_map(|update| match update {
+        SessionUpdate::ToolCallUpdate(call) => call.content,
+        _ => None,
+    });
+    let found = Content::Text("found \u{fffd}".to_owned());
+    assert_eq!(ended, Some(vec![ToolContent::Content(found)]));
+    assert_eq!(
+        answers(&sent),
+        [
+            Ok(StopReason::EndTurn),
+            Err("API Error \u{fffd}".to_owned())
+        ]
+    );
+
+    // The names in the start of the third call are the same, and so are those
+    // beside the fourth's result.
+    assert_eq!(
+        calls(&sent),
+        [
+            ("toolu_1".to_owned(), ToolStatus::Pending, Some(0)),
+            ("toolu_1".to_owned(), ToolStatus::Completed, Some(1)),
+            ("toolu_3".to_owned(), ToolStatus::Failed, Some(1)),
+            ("toolu_4".to_owned(), ToolStatus::Pending, Some(0)),
+            ("toolu_4".to_owned(), ToolStatus::Completed, None),
+        ]
+    );
+
+    // A line that isn't JSON gets no answer, with such a half or without.
+    for broken in [r"\ud83d", r#""\ud83d","#, "x"] {
+        let line = format!(
+            r#"{{"type":"control_request","request_id":"r","request":{{"subtype":"can_use_tool"}},"x":{broken}}}"#
+        );
+        let sent = Claude::new().0.harness_output((line + "\n").as_bytes());
+        assert_eq!(sent, [], "{broken}");
+    }
+}
+
 // spec(ap acp across harnesses): The same goes for such a line that nests more than 64 arrays and objects deep.
 // spec(ap acp across harnesses): `ap` sends no `tool_call` for a call that Claude Code starts in such a line, only how it ended.
 #[test]

@@ -59,11 +59,10 @@ fn an_argument_that_is_not_utf8_prints_usage_and_exits_2() {
 /// Every command that the usage message lists.
 fn commands() -> BTreeSet<String> {
     let usage = String::from_utf8(ap(&[]).stderr).unwrap();
-    let commands = (usage.lines())
+    (usage.lines())
         .filter_map(|line| line.trim_start_matches("usage:").trim().strip_prefix("ap "))
         .map(|line| line.split(' ').next().unwrap().to_owned())
-        .collect();
-    commands
+        .collect()
 }
 
 /// Runs `ap` in `dir`, with only `HOME` in its environment.

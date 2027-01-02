@@ -419,8 +419,14 @@ fn vfat_unescaped(name: &[u8]) -> Vec<u8> {
 #[cfg(target_os = "linux")]
 fn vfat_read(name: &[u8]) -> Vec<u8> {
     // vfat cuts the dots off the end before it reads the escapes.
+    vfat_unescaped(cut_dots(name))
+}
+
+/// `name` without the dots at its end, which vfat and exFAT cut off.
+#[cfg(target_os = "linux")]
+pub(crate) fn cut_dots(name: &[u8]) -> &[u8] {
     let end = name.iter().rposition(|&byte| byte != b'.');
-    vfat_unescaped(&name[..end.map_or(0, |last| last + 1)])
+    &name[..end.map_or(0, |last| last + 1)]
 }
 
 /// The name of a new entry on vfat, to tell which names the entry can open as.

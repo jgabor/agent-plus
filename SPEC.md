@@ -4048,7 +4048,9 @@ PERMISSIONS -read:.env
   as that path, such as `se cret`, which opens as `secret` too when vfat is
   mounted with `nonumtail`.
 - On exFAT, a rule also covers a new name that is its path with dots after it,
-  such as `secret.` for `secret`, because exFAT cuts those dots off.
+  such as `secret.` for `secret`, because exFAT cuts those dots off. There, a
+  `+` rule covers a new name in another case only where letters in ASCII differ,
+  because each drive says for itself which other letters have two cases.
 - On a drive mounted as `msdos`, which cuts each name to 8 bytes and an
   extension of 3, a rule also covers a new name that is cut to the same name as
   its path, such as `secret.txt.x` for `secret.txt`. There, a `-` rule also

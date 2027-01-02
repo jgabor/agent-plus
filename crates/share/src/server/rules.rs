@@ -51,7 +51,7 @@ use super::{
     UNLINK, VFAT, VfatName, aliased, beneath, entry_name, errno, filesystem, fold_bytes, forgets,
     join, two_names, u32_at, u64_at, visit_entries, writes,
 };
-use crate::root::{fold_undotted, msdos_name, msdos_opens};
+use crate::root::{cut_dots, fold_undotted, msdos_name, msdos_opens};
 use crate::{Rule, sys};
 
 thread_local! {
@@ -102,7 +102,11 @@ enum Match {
     /// Case-insensitively.
     Folded,
     /// Case-insensitively, and without the dots at their end, which exFAT cuts
-    /// off. Mounted with `keep_last_dots`, it makes no name that has them.
+    /// off. Mounted with `keep_last_dots`, it makes no name that has them. Each
+    /// drive has a table of which letters outside ASCII have two cases. So a
+    /// rule that denies a path also covers each new name that Unicode folds to
+    /// the same one, and a rule that allows its path covers only one that every
+    /// table makes the same.
     Exfat,
     /// As vfat's do, which are case-insensitive if it `folds` them, as it
     /// doesn't when mounted with `iocharset=utf8`.
@@ -125,9 +129,7 @@ enum Part {
     /// An existing, unaliased entry, identified by the host filesystem's
     /// `(st_dev, st_ino)`.
     Inode(u64, u64),
-    /// The name of a missing or hard-linked entry, folded if its directory
-    /// folds names, on exFAT without the dots at its end, and on msdos as it
-    /// keeps the name.
+    /// The name of a missing or hard-linked entry, as [`spelled`] gives it.
     Named(Vec<u8>),
 }
 
@@ -283,18 +285,23 @@ impl<'a> At<'a> {
     /// entry there has to be open, so that `this` stays its own.
     fn same(&self, name: &[u8], this: &Part) -> Result<Vec<Covers<'a>>, i32> {
         // How vfat reads a new name, and whether msdos folds it, if this could
-        // be either. Where the server can't tell, a casefolded directory could
-        // fold it too.
-        let (folds, vfat, msdos) = match self.matching {
-            Match::Msdos { folds } => (self.matching, false, Some(folds)),
-            Match::Unknown => (Match::Folded, true, Some(true)),
-            matching => (matching, matches!(matching, Match::Vfat { .. }), None),
+        // be either.
+        let (vfat, msdos) = match self.matching {
+            Match::Msdos { folds } => (false, Some(folds)),
+            Match::Unknown => (true, Some(true)),
+            matching => (matches!(matching, Match::Vfat { .. }), None),
+        };
+        // Where the server can't tell, a casefolded directory could fold it too.
+        let folded = |name: &[u8]| match self.matching {
+            Match::Exfat => fold_undotted(name),
+            Match::Unknown => fold_bytes(name),
+            matching => spelled(matching, name),
         };
         let new = matches!(this, Part::Named(_))
-            .then(|| (spelled(folds, name), vfat.then(|| VfatName::new(name))));
+            .then(|| (folded(name), vfat.then(|| VfatName::new(name))));
         let opens = |other| {
             new.as_ref().is_some_and(|(spelling, vfat)| {
-                spelled(folds, other) == *spelling
+                folded(other) == *spelling
                     || vfat.as_ref().is_some_and(|new| new.opens(other))
                     || msdos.is_some_and(|folds| msdos_opens(name, other, folds))
             })
@@ -347,7 +354,7 @@ fn open_dir(dir: BorrowedFd, path: &[u8]) -> Directory {
 fn spelled(matching: Match, name: &[u8]) -> Vec<u8> {
     match matching {
         Match::Folded | Match::Vfat { folds: true } => fold_bytes(name),
-        Match::Exfat => fold_undotted(name),
+        Match::Exfat => cut_dots(name).to_ascii_lowercase(),
         Match::Msdos { folds } => msdos_name(name, folds),
         Match::Exact | Match::Vfat { folds: false } | Match::Unknown => name.to_vec(),
     }

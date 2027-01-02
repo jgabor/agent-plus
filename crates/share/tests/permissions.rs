@@ -1080,6 +1080,7 @@ fn a_rule_matches_paths_the_way_the_host_filesystem_does() {
 
 // spec(PERMISSIONS): On vfat, a `-` rule for a path in ASCII also covers a new name that could open as that path, such as `se cret`, which opens as `secret` too when vfat is mounted with `nonumtail`.
 // spec(PERMISSIONS): On exFAT, a rule also covers a new name that is its path with dots after it, such as `secret.` for `secret`, because exFAT cuts those dots off.
+// spec(PERMISSIONS): There, a `+` rule covers a new name in another case only where letters in ASCII differ, because each drive says for itself which other letters have two cases.
 #[test]
 fn a_rule_covers_each_new_name_that_vfat_or_exfat_could_open_as_its_path() {
     // Mounting either takes root, so the server takes the filesystem beneath

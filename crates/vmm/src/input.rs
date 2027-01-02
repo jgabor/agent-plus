@@ -1039,7 +1039,8 @@ mod tests {
     #[test]
     fn each_name_of_the_list_names_its_keysym() {
         for line in KEYSYMS.lines() {
-            let (name, number) = line.split_once(' ').unwrap();
+            let mut words = line.split(' ');
+            let [name, number] = [(); 2].map(|()| words.next().unwrap());
             assert_eq!(listed(name), u32::from_str_radix(number, 16).ok(), "{name}");
         }
         assert_eq!(listed("Page_Up"), listed("Prior"));
@@ -1172,6 +1173,36 @@ mod tests {
             let refused = Err(format!("no key is named {name:?}"));
             assert_eq!(layout.key_events(name), refused);
         }
+    }
+
+    // spec(OS): XKB has two keysyms for some characters, such as `Ukrainian_i` and `U0456`, and `key` presses the keys for the other one if none give the one it takes.
+    #[test]
+    fn a_key_goes_by_either_keysym_of_its_character() {
+        let with = |keysyms: &str| {
+            let keymap = KEYMAP.replace("[          exclam ]", keysyms);
+            Layout::from_keymap(&keymap, 0).unwrap()
+        };
+        let [alone, shift, alt_gr] = [vec![192], vec![KEY_LEFTSHIFT, 192], vec![84, 192]];
+        let unicode = ["U0456", "U20AC", "U0142"];
+        let older = ["Ukrainian_i", "EuroSign", "lstroke"];
+        for given in [unicode, older] {
+            let layout = with(&format!("[ {} ]", given.join(", ")));
+            for names in [unicode, older, ["0x6a6", "0x20ac", "0x1b3"]] {
+                for (name, codes) in names.iter().zip([&alone, &shift, &alt_gr]) {
+                    let pressed = codes.iter().map(|code| pressed(*code));
+                    let released = codes.iter().rev().map(|code| released(*code));
+                    let events: Vec<_> = pressed.chain(released).collect();
+                    assert_eq!(layout.key_events(name), Ok(events), "{name} of {given:?}");
+                }
+            }
+        }
+        // Each keeps its own key where both have one, and the keypad's `=`
+        // isn't the other keysym of `=`.
+        let both = with("[ U0456, Ukrainian_i ]");
+        assert_eq!(both.key_events("U0456").unwrap().len(), 2);
+        assert_eq!(both.key_events("Ukrainian_i").unwrap().len(), 4);
+        assert!(both.key_events("KP_Equal").is_err());
+        assert!(both.key_events("Ukrainian_yi").is_err());
     }
 
     #[test]

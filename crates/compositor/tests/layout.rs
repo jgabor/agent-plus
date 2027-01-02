@@ -21,6 +21,7 @@ use guest::protocol::MAX_KEYMAP;
 use smithay::backend::input::KeyState;
 use smithay::input::keyboard::xkb::{self, KeyDirection, Keycode, Keysym};
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::LazyLock;
 use vmm::input::{EV_KEY, Event, KEY_LEFTSHIFT, KEYS, Layout};
 
 /// Layouts, by their name, variant, and options, that between them put
@@ -238,11 +239,46 @@ fn given(keymap: &xkb::Keymap, selected: u32) -> BTreeSet<u32> {
     given
 }
 
+/// The keysyms that `xkbcommon-keysyms.h` deprecates, by writing their
+/// characters in parentheses, because others fit those better.
+/// libxkbcommon 1.6 gives some of them for a character, and 1.13 none.
+fn deprecated(keysym: u32) -> bool {
+    matches!(
+        keysym,
+        0x8a2 | 0x8a3 | 0x8a6 | 0xaac | 0xabc..=0xabe | 0xaca | 0xacc..=0xacf | 0xadb..=0xaeb
+            | 0xba8 | 0xba9 | 0xbc3 | 0xbd6 | 0xbd8 | 0xbda | 0xdde | 0xeff
+    )
+}
+
+/// The other keysym that libxkbcommon has for the character of `keysym`: of
+/// one that is older than Unicode's, Unicode's, and the other way around.
+fn twin(keysym: Keysym) -> Option<Keysym> {
+    static OLDER: LazyLock<BTreeMap<u32, Keysym>> = LazyLock::new(|| {
+        let older = (0x100..=0xffff).filter(|keysym| !deprecated(*keysym));
+        // The keypad's keysyms share ASCII's characters, and those of Latin-1
+        // have no older keysym.
+        older
+            .map(Keysym::new)
+            .map(|keysym| (xkb::keysym_to_utf32(keysym), keysym))
+            .filter(|(character, _)| *character > 0xff)
+            .collect()
+    });
+    let character = xkb::keysym_to_utf32(keysym);
+    let older = *OLDER.get(&character)?;
+    let unicode = Keysym::new(0x100_0000 | character);
+    if keysym == older {
+        Some(unicode)
+    } else {
+        (keysym == unicode).then_some(older)
+    }
+}
+
 /// Checks that `layout` types each printable ASCII character, a newline,
 /// and a tab, as libxkbcommon's `keymap` gives it with the layout at
 /// `selected`. Checks that it presses the name that libxkbcommon has for
-/// each keysym the layout gives, and refuses each other character and name
-/// of [`NAMED`], which no key gives with at most Shift and AltGr.
+/// each keysym the layout gives, and for the other one of its character, and
+/// refuses each other character and name of [`NAMED`], which no key gives with
+/// at most Shift and AltGr.
 fn check_layout(name: &str, layout: &Layout, keymap: &xkb::Keymap, selected: u32) {
     let given = given(keymap, selected);
     for character in ' '..='~' {
@@ -264,17 +300,23 @@ fn check_layout(name: &str, layout: &Layout, keymap: &xkb::Keymap, selected: u32
     }
     let characters = (' '..='~').map(|character| xkb::utf32_to_keysym(u32::from(character)));
     let keysyms = characters.chain(given.iter().copied().map(Keysym::new));
-    let names = (keysyms.map(xkb::keysym_get_name)).chain(NAMED.map(str::to_owned));
+    // Each keysym given goes by the other one of its character too.
+    let keysyms = keysyms.flat_map(|keysym| [Some(keysym), twin(keysym)]);
+    let names = (keysyms.flatten().map(xkb::keysym_get_name)).chain(NAMED.map(str::to_owned));
     for named in names {
         let keysym = xkb::keysym_from_name(&named, xkb::KEYSYM_NO_FLAGS);
         let pressed = layout.key_events(&named);
-        match given.contains(&keysym.raw()) {
-            true => {
+        let expected = [Some(keysym), twin(keysym)]
+            .into_iter()
+            .flatten()
+            .find(|keysym| given.contains(&keysym.raw()));
+        match expected {
+            Some(keysym) => {
                 let events = pressed.unwrap_or_else(|error| panic!("{name}: {error}"));
                 let pressed = last_pressed(keymap, selected, &events);
                 assert_eq!(pressed, keysym, "{named} in {name}: {events:?}");
             }
-            false => assert_eq!(pressed, Err(format!("no key is named {named:?}")), "{name}"),
+            None => assert_eq!(pressed, Err(format!("no key is named {named:?}")), "{name}"),
         }
     }
 }
@@ -446,12 +488,16 @@ fn the_default_layout_is_the_us_keymap_as_libxkbcommon_reads_it() {
 fn each_name_that_vmm_lists_is_libxkbcommon_s() {
     let mut known = 0;
     for line in include_str!("../../vmm/src/keysyms.txt").lines() {
-        let (name, number) = line.split_once(' ').unwrap();
+        let mut words = line.split(' ');
+        let [name, number] = [(); 2].map(|()| words.next().unwrap());
         // The list is libxkbcommon 1.13.3's, and an earlier version lacks
         // its newest names.
         let keysym = xkb::keysym_from_name(name, xkb::KEYSYM_NO_FLAGS);
         if keysym != Keysym::NoSymbol {
             assert_eq!(u32::from_str_radix(number, 16), Ok(keysym.raw()), "{name}");
+            let character = twin(keysym).map(|_| xkb::keysym_to_utf32(keysym));
+            let listed = (words.next()).map(|point| u32::from_str_radix(point, 16).unwrap());
+            assert_eq!(listed, character, "{name}");
             known += 1;
         }
     }

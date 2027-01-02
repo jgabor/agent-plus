@@ -2231,7 +2231,9 @@ keysym that no key gives that way is refused. Once the key for `shift` is held,
 and AltGr's isn't, a key that gives a keysym with only Shift wins over one that
 gives it alone, so `ctrl+shift+less` gives `<` in the US layout. `key` also
 takes a keysym's number or a character's code point in hexadecimal, such as
-`0x100002b` or `U2212`, as XKB names a keysym that its list has no name for.
+`0x100002b` or `U2212`, as XKB names a keysym that its list has no name for. XKB
+has two keysyms for some characters, such as `Ukrainian_i` and `U0456`, and
+`key` presses the keys for the other one if none give the one it takes.
 `ctrl`, `alt`, `shift`, and `super` press the key that gives `Control_L`,
 `Alt_L`, `Shift_L`, or `Super_L` alone in that layout, or else `Control_R`,
 `Alt_R`, `Shift_R`, or `Super_R`.

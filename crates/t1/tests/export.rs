@@ -283,12 +283,7 @@ fn an_exported_agent_runs_with_no_ap_no_store_and_no_network() {
         .unwrap();
     assert!(!layers.is_empty());
     assert!((built.layers.iter()).all(|layer| layers.contains_key(&layer.digest)));
-    assert_eq!(
-        fs::read_dir(machine.store().join("zstd-layers"))
-            .unwrap()
-            .count(),
-        0
-    );
+    assert!(!machine.store().join("zstd-layers").exists());
     let state = machine.store().join("state").join(digest);
     assert!(state.exists());
     let [first] = &machine.runs(digest)[..] else {

@@ -18,6 +18,7 @@
 
 mod common;
 
+use std::ffi::OsStr;
 use std::fs::{self, File, TryLockError};
 use std::io::{Read, Write};
 use std::os::fd::AsFd;
@@ -70,7 +71,12 @@ impl Scratch {
     /// Starts `ap` as [`Scratch::ap`] runs it, with its output piped, in a
     /// process group of its own, as a shell starts a job.
     fn spawn(&self, args: &[&str]) -> Started {
-        let child = Command::new(env!("CARGO_BIN_EXE_ap"))
+        self.spawn_program(env!("CARGO_BIN_EXE_ap"), args)
+    }
+
+    /// Starts `program`, an `ap` or an export, as [`Scratch::spawn`] does.
+    fn spawn_program(&self, program: impl AsRef<OsStr>, args: &[&str]) -> Started {
+        let child = Command::new(program)
             .args(args)
             .current_dir(&self.root)
             .env_clear()
@@ -538,6 +544,94 @@ fn a_run_suspended_while_it_starts_holds_up_no_other_agent() {
     for waited in [rm, replace] {
         let output = waited.output();
         assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    }
+}
+
+// No record names the layers of an image with no local Agentfile, so only the
+// run that is starting keeps them.
+//
+// spec(Run): While a run is suspended as it starts, `ap build`, `ap rm`, and `ap reset` of another agent don't wait for it.
+// spec(Build): While a run of an image with no local Agentfile starts, they free no layer, and a later `ap rm`, or a later rebuild that changes the agent, frees what they left.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_run_of_an_export_suspended_while_it_starts_holds_up_no_agent() {
+    let scratch = Scratch::new("suspended-export");
+    // An export holds the kernel, which no run here gets as far as booting.
+    let kernel = scratch.store().join("layers");
+    fs::create_dir_all(&kernel).unwrap();
+    fs::write(kernel.join(ap::fetch::kernel().sha256), "a kernel").unwrap();
+    let codex = SIMPLE.replace("claude", "codex:0.137.0");
+    let codex_grants = SIMPLE_GRANTS.replace("claude", "codex");
+    let dir = scratch.project("notes", &codex, "notes");
+    scratch.build(&dir, &codex_grants);
+    scratch.ok_in(&scratch.root, &["build", "--exe=notes.run", "./notes"]);
+    let digests = scratch.digests("notes");
+    let other = scratch.project("other", SIMPLE, "other");
+    scratch.build(&other, SIMPLE_GRANTS);
+    let kept = scratch.project("kept", SIMPLE, "kept");
+    scratch.build(&kept, SIMPLE_GRANTS);
+    let export = scratch.root.join("notes.run");
+    let asked = scratch.spawn_program(&export, &["-p", "hi"]).output();
+    let grants: String = (stderr(&asked).lines())
+        .filter_map(|line| line.strip_prefix("  "))
+        .map(|line| format!("{line}\n"))
+        .collect();
+    fs::write(scratch.root.join("grants"), grants).unwrap();
+    // The run can't open its first layer, whose uncompressed copy is a FIFO,
+    // until the test opens it to write.
+    let plain = scratch.store().join("plain-layers");
+    fs::create_dir_all(&plain).unwrap();
+    let gate = plain.join(&digests[0]);
+    mkfifo(&gate);
+    let runs = Runs::new(scratch.store());
+    let mut run = scratch.spawn_program(&export, &["--approve=grants", "-p", "hi"]);
+    wait_until("the run's start", || {
+        let listed = runs.list().unwrap().runs;
+        run.exited() || listed.iter().any(|run| runs.active(&run.name).unwrap())
+    });
+    signal_job(&run, libc::SIGTSTP);
+    wait_until("the run to stop", || run.exited() || stopped(run.id()));
+
+    for args in [
+        &["build", "./other"][..],
+        &["build", "--replace", "./other"],
+        &["reset", "other"],
+        &["rm", "other"],
+        // The agent that the image was exported from, whose record was the
+        // last to name one of the image's layers.
+        &["rm", "notes"],
+    ] {
+        // So that each build has a layer to record, and one to free.
+        fs::write(other.join("data"), args.join(" ")).unwrap();
+        let mut command = scratch.spawn(args);
+        wait_until(&args.join(" "), || command.exited());
+        let output = command.output();
+        assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    }
+    assert!(stopped(run.id()));
+    for digest in &digests {
+        assert!(scratch.has_layer(digest), "{digest}");
+    }
+
+    // The run opens every layer, so it gets as far as its boot, which a
+    // dynamically linked `ap` refuses.
+    signal_job(&run, libc::SIGCONT);
+    drop(open_once_read("the run's first layer", &gate, || {
+        run.exited()
+    }));
+    let run = run.output();
+    assert!(
+        stderr(&run).contains("dynamically linked"),
+        "{}",
+        stderr(&run)
+    );
+    // Once it has opened them, nothing keeps what no agent uses.
+    let used = scratch.digests("kept");
+    fs::write(kept.join("data"), "changed").unwrap();
+    scratch.ok_in(&kept, &["build"]);
+    for digest in digests.iter().filter(|digest| !used.contains(digest)) {
+        assert!(!scratch.has_layer(digest), "{digest}");
+        assert!(!plain.join(digest).exists(), "{digest}");
     }
 }
 

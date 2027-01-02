@@ -149,7 +149,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, mpsc};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use ::store::{Forward, TranscriptMark};
+use ::store::{Forward, HeldLayers, TranscriptMark};
 use agentfile::{
     Auth, Files, GuestPath, Harness, Instruction, Network, Os, Part, Policy, Port, Rule, Secrets,
     Settings, Share, ShareMode, Sources, State, Workdir,
@@ -808,7 +808,7 @@ fn run_agent(
     name: &str,
     root: &Path,
     args: &Args,
-    (layers, held_layers): (Vec<LayerName>, File),
+    (layers, held_layers): (Vec<LayerName>, HeldLayers),
     shares: Vec<Opened>,
     (mut start, driver): (Start, Option<Driver>),
     network: &[OsString],
@@ -946,7 +946,7 @@ fn run_agent(
     let their_keys =
         share::inheritable(&mut command, keys_end.as_fd()).map_err(fail("can't start the run"))?;
     drop(keys_end);
-    let their_layers = share::inheritable(&mut command, held_layers.as_fd())
+    let their_layers = share::inheritable(&mut command, held_layers.layers.as_fd())
         .map_err(fail("can't start the run"))?;
     drop(held_layers);
     let their_record =
@@ -3064,8 +3064,8 @@ struct ModelLock {
     configured: Option<String>,
 }
 
-/// The agent's name, the store's root, the agent's layers with the lock from
-/// [`::store::Agents::hold_layers`] that keeps them, its shares' roots, how
+/// The agent's name, the store's root, the agent's layers with what
+/// [`::store::Agents::hold_layers`] holds to keep them, its shares' roots, how
 /// to start its harness, the network process's arguments, what it puts in
 /// requests, what the run holds while it is active, its ports, bound, its
 /// tier, the `POLICY` approved for its image, and the file that `--record`
@@ -3074,7 +3074,7 @@ struct ModelLock {
 type Prepared = (
     String,
     PathBuf,
-    (Vec<LayerName>, File),
+    (Vec<LayerName>, HeldLayers),
     Vec<Opened>,
     // A session's run has a driver.
     (Start, Option<Driver>),
@@ -7290,10 +7290,10 @@ mod tests {
         };
         agents.record(&agent, false).unwrap();
         let held = agents.hold_layers("notes", &[]).unwrap().unwrap();
-        check("an agent", &held, &root.join("agents/.notes.lock"));
+        check("an agent", &held.layers, &root.join("agents/.notes.lock"));
         let image = ::store::sha256(b"image");
         let held = agents.hold_layers(&image, &[]).unwrap().unwrap();
-        check("an image", &held, &root.join("agents/.lock"));
+        check("an image", &held.layers, &root.join("agents/.unrecorded"));
 
         let runs = ::store::Runs::new(&root);
         let run = runs.create("notes", 7).unwrap().name;

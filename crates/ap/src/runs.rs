@@ -124,14 +124,14 @@
 
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
-use std::fs::{DirBuilder, File};
+use std::fs::File;
 use std::io::{self, BufRead, Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
 use std::num::NonZeroU16;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 #[cfg(target_os = "macos")]
 use std::os::unix::fs::MetadataExt;
-use std::os::unix::fs::{DirBuilderExt, symlink};
+use std::os::unix::fs::symlink;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus};
@@ -298,9 +298,7 @@ pub fn bind(dir: &Path, store_root: &Path, run: &str) -> io::Result<UnixListener
     };
     let found = found_dir(store_root);
     for dir in [dir, &found] {
-        (DirBuilder::new().recursive(true).mode(0o700))
-            .create(dir)
-            .map_err(at(dir))?;
+        ::store::create_private_dir(dir).map_err(at(dir))?;
     }
     let [socket, link] = socket_paths(dir, store_root, run);
     let opened = File::open(dir).map_err(at(dir))?;

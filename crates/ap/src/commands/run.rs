@@ -3727,7 +3727,7 @@ fn start_image(
                         .replace('/', "-");
                     host = host.and_then(|dir| {
                         let sub = dir.join(sub);
-                        DirBuilder::new().recursive(true).mode(0o700).create(&sub)?;
+                        ::store::create_private_dir(&sub)?;
                         Ok(sub)
                     });
                 }

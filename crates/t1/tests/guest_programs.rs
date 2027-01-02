@@ -12,11 +12,7 @@ use t1::{guest_binary, target};
 #[test]
 fn a_mac_builds_every_program_for_its_guest() {
     const EM_AARCH64: u16 = 183;
-    let mut built = vec![
-        guest_binary::fake_harness(),
-        guest_binary::fake_upstream(),
-        guest_binary::fake_client(),
-    ];
+    let mut built = vec![guest_binary::fake_harness(), guest_binary::fake_client()];
     let programs = target::workspace().join("crates/t1/src/bin");
     for program in fs::read_dir(programs).unwrap() {
         let program = program.unwrap().path();

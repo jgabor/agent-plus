@@ -6437,8 +6437,9 @@ struct Drove {
 
 impl Drove {
     /// Checks what the driver `sent` for `line`, for which [`outlined`]
-    /// holds, or which [`whole_pairs`] leaves with a name twice: the status of each tool call that it ends, in order, a no to
-    /// the request that it is, or the end of the turn.
+    /// holds, or which [`whole_pairs`] leaves with a name twice: the status of
+    /// each tool call that it ends, in order, a no to the request that it is,
+    /// or the end of the turn.
     fn long_line(&mut self, input: &str, line: &str, sent: &[guest::session::Out]) {
         let ended = statuses(sent);
         let refused = refused(input, sent);

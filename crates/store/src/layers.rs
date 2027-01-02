@@ -6,8 +6,10 @@
 //!
 //! A run reads a layer from an uncompressed copy, so that the host keeps only
 //! the blocks its guest reads, in its page cache, rather than the whole layer
-//! in the run's memory.
+//! in the run's memory. An image that brings its own layers, as an exported
+//! agent does, puts only that copy in the store.
 
+use std::collections::HashSet;
 use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, BufReader, Read, Seek, SeekFrom, Write};
@@ -151,12 +153,65 @@ impl Layers {
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => return Err(error),
         }
-        let frame = BufReader::new(File::open(self.dir.join(digest))?);
+        let frame = self.frame(digest)?;
+        // So that what this removes below is never what `bring` copied.
+        let _lock = self.lock(digest)?;
+        match File::open(&path) {
+            Ok(file) => return Ok(file),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+        let copy = self.copy(digest, frame)?;
+        // Freeing removes the layer, then its copy. A layer freed while this
+        // made the copy is gone by now, so the copy goes too, and this run
+        // keeps reading what it opened.
+        if !self.path(digest).try_exists()? {
+            self.remove_copy(digest)?;
+            return Ok(copy);
+        }
+        sync_up_from(&self.plain)?;
+        Ok(copy)
+    }
+
+    /// The file of the layer with this digest: its zstd frame, and its level.
+    pub fn frame(&self, digest: &str) -> io::Result<File> {
+        check_digest(digest)?;
+        File::open(self.path(digest))
+    }
+
+    /// Whether a run can open the layer with this digest.
+    pub(crate) fn has(&self, digest: &str) -> io::Result<bool> {
+        check_digest(digest)?;
+        Ok(self.path(digest).try_exists()? || self.plain.join(digest).try_exists()?)
+    }
+
+    /// Makes the uncompressed copy of the layer with this digest from the
+    /// `frame` that an image brought, unless the store has the layer. A frame
+    /// that doesn't hold the layer is an `InvalidData` error, and leaves no
+    /// copy. Callers that miss the layer at once copy it once between them. A
+    /// free takes the copy, unless a persisted home needs it, so a run that
+    /// finds it gone by the time it holds its layers brings it again.
+    pub fn bring(&self, digest: &str, frame: impl Read) -> io::Result<()> {
+        if self.has(digest)? {
+            return Ok(());
+        }
+        let _lock = self.lock(digest)?;
+        if self.has(digest)? {
+            return Ok(());
+        }
+        self.copy(digest, frame)?;
+        sync_up_from(&self.plain)
+    }
+
+    /// Makes the uncompressed copy of the layer with this digest from its
+    /// `frame`, checks it against the digest, and returns it, open.
+    fn copy(&self, digest: &str, frame: impl Read) -> io::Result<File> {
+        let path = self.plain.join(digest);
         create_private_dir(&self.plain)?;
         let mut partial = Partial::locked(&path, 0o600)?;
         let mut hash = Sha256Context::new();
         let mut writing_failed = false;
-        let decoded = crate::decompress_to(frame, |piece| {
+        let decoded = crate::decompress_to(BufReader::new(frame), |piece| {
             hash.update(piece);
             (partial.file.write_all(piece)).inspect_err(|_| writing_failed = true)
         });
@@ -183,14 +238,6 @@ impl Layers {
         // Another run may have finished first. Its copy holds the same
         // bytes, so replacing it is harmless.
         partial.rename(&path)?;
-        // Freeing removes the layer, then its copy. A layer freed while this
-        // made the copy is gone by now, so the copy goes too, and this run
-        // keeps reading what it opened.
-        if !self.path(digest).try_exists()? {
-            self.remove_copy(digest)?;
-            return Ok(copy);
-        }
-        sync_up_from(&self.plain)?;
         Ok(copy)
     }
 
@@ -202,14 +249,19 @@ impl Layers {
 
     /// Removes what killed writers left: each unfinished file and lock that no
     /// live writer holds, and each copy whose layer is gone, which a kill
-    /// between the two removals of a free leaves. The caller holds the lock on
-    /// the store's agents.
-    pub(crate) fn remove_leftovers(&self) -> io::Result<()> {
+    /// between the two removals of a free leaves, or which an image brought.
+    /// A copy of a layer in `used` stays, and so does every copy when that is
+    /// unknown. The caller holds the lock on the store's agents, so no run is
+    /// about to open one.
+    pub(crate) fn remove_leftovers(&self, used: Option<&HashSet<String>>) -> io::Result<()> {
         remove_unfinished(&self.dir)?;
         remove_unfinished(&self.plain)?;
         remove_unfinished(&self.kernels)?;
+        let Some(used) = used else {
+            return Ok(());
+        };
         for name in entries(&self.plain)? {
-            if is_digest(&name) && !self.path(&name).try_exists()? {
+            if is_digest(&name) && !used.contains(&name) && !self.path(&name).try_exists()? {
                 self.remove_copy(&name)?;
             }
         }

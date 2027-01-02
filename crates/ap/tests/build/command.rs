@@ -83,6 +83,7 @@ fn an_invalid_t_name_fails() {
     assert!(scratch.agents().list().unwrap().agents.is_empty());
 }
 
+// spec(ap build): An empty `<path>`, or a second `--exe`, is bad usage.
 #[test]
 fn bad_usage_exits_2() {
     let scratch = Scratch::new("usage");
@@ -93,11 +94,27 @@ fn bad_usage_exits_2() {
         &["build", "a", "b"],
         &["build", "--strict", "--strict"],
         &["build", "--replace", "--replace"],
+        &["build", "--exe="],
+        &["build", "--exe", "--exe"],
+        &["build", "--exe", "--exe=notes.run"],
+        &["update", "--exe"],
     ] {
         let output = scratch.ap(&dir, args);
         assert_eq!(output.status.code(), Some(2), "{args:?}");
         assert!(stderr(&output).contains("ap build"), "{args:?}");
     }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn an_export_is_not_built_yet_on_macos() {
+    let scratch = Scratch::new("export-macos");
+    let dir = scratch.project("notes", "AGENT codex\nOS minimal\n");
+    let output = scratch.ap(&dir, &["build", "--exe"]);
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = stderr(&output);
+    assert!(stderr.contains("not built yet on macOS"), "{stderr}");
+    assert!(scratch.agents().list().unwrap().agents.is_empty());
 }
 
 #[test]
@@ -106,8 +123,9 @@ fn the_usage_message_lists_build() {
     let output = scratch.ap(&scratch.root, &[]);
     assert_eq!(output.status.code(), Some(2));
     assert!(
-        stderr(&output)
-            .contains("ap build [--strict] [--replace] [--approve=file] [-t name] [dir]"),
+        stderr(&output).contains(
+            "ap build [--strict] [--replace] [--approve=file] [--exe[=path]] [-t name] [dir]"
+        ),
         "{}",
         stderr(&output)
     );

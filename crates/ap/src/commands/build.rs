@@ -1,5 +1,5 @@
-//! `ap build [--strict] [--replace] [--approve=file] [-t name] [dir]`, from
-//! SPEC.md's Build section. It checks the Agentfile against the host, asks
+//! `ap build [--strict] [--replace] [--approve=file] [--exe[=path]] [-t name]
+//! [dir]`, from SPEC.md's Build section. It checks the Agentfile against the host, asks
 //! you to approve its grants as `ap::approval` says, turns each `ADD` and the
 //! harness configuration into a layer, and records the agent in the store. A
 //! layer whose key an agent already recorded is a hit, and isn't built again.
@@ -49,6 +49,9 @@
 //! lists the hosts in the URLs of the servers the harness registers, each with
 //! a rule for it if `NETWORK` denies it.
 //!
+//! With `--exe`, the build then exports the agent, as `ap::export` says. It
+//! finds out before it asks for approval whether it can.
+//!
 //! `ap update` builds the same way, once `ap::lock::Lock::forget` has
 //! forgotten what it resolves again, with the OS image `ap` pins for the
 //! tier.
@@ -61,10 +64,11 @@
 use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::fs;
 use std::io::{self, Cursor, Read, Write};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -76,6 +80,7 @@ use agentfile::{
 };
 use ap::adapter::plugin::{AGENT_PLUGINS_VARIABLES, CLAUDE_VARIABLES, replaced};
 use ap::add;
+use ap::export;
 use ap::fetch::{self, Arch, Client, Pin};
 use ap::lock::{self, Lock, Locked};
 use ap::network::Asked;
@@ -119,19 +124,29 @@ pub struct Args {
     replace: bool,
     /// The file from `--approve=<file>`.
     approve: Option<PathBuf>,
+    /// Where `--exe` exports the agent to.
+    exe: Option<Exe>,
     /// The name from `-t`.
     name: Option<String>,
     /// The directory, or `None` for the current one.
     dir: Option<PathBuf>,
 }
 
+/// Where an export goes.
+enum Exe {
+    /// The current directory, under the agent's name.
+    Named,
+    At(PathBuf),
+}
+
 /// Reads `ap build`'s arguments: `--strict`, `--replace`, `--approve=<file>`,
-/// `-t <name>`, and a directory, each at most once, in any order. Any other
-/// flag is bad usage.
+/// `--exe` or `--exe=<path>`, `-t <name>`, and a directory, each at most once,
+/// in any order. Any other flag is bad usage.
 pub fn parse(args: &[OsString]) -> Option<Args> {
     let mut strict = false;
     let mut replace = false;
     let mut approve = None;
+    let mut exe = None;
     let mut name = None;
     let mut dir = None;
     let mut args = args.iter();
@@ -144,6 +159,13 @@ pub fn parse(args: &[OsString]) -> Option<Args> {
             && approve.is_none()
         {
             approve = Some(file.to_owned());
+        } else if arg == "--exe" && exe.is_none() {
+            exe = Some(Exe::Named);
+        } else if let Some(path) = arg.as_bytes().strip_prefix(b"--exe=")
+            && !path.is_empty()
+            && exe.is_none()
+        {
+            exe = Some(Exe::At(PathBuf::from(OsStr::from_bytes(path))));
         } else if arg == "-t" && name.is_none() {
             name = Some(args.next()?.to_str()?.to_string());
         } else if arg.as_encoded_bytes().starts_with(b"-") || dir.is_some() {
@@ -157,14 +179,15 @@ pub fn parse(args: &[OsString]) -> Option<Args> {
         strict,
         replace,
         approve,
+        exe,
         name,
         dir,
     })
 }
 
-/// Reads `ap update`'s arguments, which are `ap build`'s.
+/// Reads `ap update`'s arguments, which are `ap build`'s without `--exe`.
 pub fn parse_update(args: &[OsString]) -> Option<Args> {
-    let mut args = parse(args)?;
+    let mut args = parse(args).filter(|args| args.exe.is_none())?;
     args.update = true;
     Some(args)
 }
@@ -201,6 +224,7 @@ pub fn rebuild(
         strict: false,
         replace: false,
         approve,
+        exe: None,
         name,
         dir: Some(dir),
     };
@@ -778,8 +802,8 @@ pub fn read(
     })
 }
 
-/// Builds the agent, and returns its name, what each layer did, and the
-/// hosts its servers name.
+/// Builds the agent, and returns its name, what each layer did, the hosts its
+/// servers name, and the digest of the image that `--exe` exported.
 fn build(args: &Args) -> Result<(String, Vec<String>), String> {
     let located = locate(args.dir.as_deref())?;
     let (agentfile, context) = (&located.agentfile, &located.context);
@@ -808,6 +832,18 @@ fn build(args: &Args) -> Result<(String, Vec<String>), String> {
         }
         None => dir_name.to_string(),
     };
+    let exe = (args.exe.as_ref()).map(|exe| match exe {
+        Exe::Named => Path::new(&name),
+        Exe::At(path) => path,
+    });
+    let not_exported =
+        |path: &Path, error: io::Error| failed(format_args!("{}: {error}", path.display()));
+    if let Some(path) = exe {
+        if cfg!(target_os = "macos") {
+            return Err("ap: `ap build --exe` is not built yet on macOS".to_owned());
+        }
+        export::check_path(path).map_err(|error| not_exported(path, error))?;
+    }
     let places = Places::read()?;
     let (home, root) = (&places.home, &places.root);
 
@@ -856,6 +892,22 @@ fn build(args: &Args) -> Result<(String, Vec<String>), String> {
         mut resolved,
         plan: first,
     } = checked;
+
+    let settings = Settings::read(&instructions).map_err(report)?;
+    let agent_line = agent_line(&instructions);
+    if exe.is_some() {
+        let harness = settings.agent.harness;
+        if ap::adapter::proprietary(harness) {
+            let name = ap::adapter::name(harness);
+            let message = format!("exporting an agent with {name} is not built yet");
+            return Err(at(agent_line, &message));
+        }
+        if let Some(line) = line_of(&instructions, "SEAL") {
+            let seal = label(&instructions, line);
+            let message = format!("exporting an agent with `{seal}` is not built yet");
+            return Err(at(line, &message));
+        }
+    }
 
     let agents = ::store::Agents::new(root);
     let layers = ::store::Layers::new(root);
@@ -927,8 +979,6 @@ fn build(args: &Args) -> Result<(String, Vec<String>), String> {
         });
     }
 
-    let agent_line = agent_line(&instructions);
-    let settings = Settings::read(&instructions).map_err(report)?;
     // The layers of the agent's last build, if that was at the same level.
     let settled = match old {
         Some(old) if recorded_level(&old) == Some(settings.compression.level()) => {
@@ -1008,7 +1058,7 @@ fn build(args: &Args) -> Result<(String, Vec<String>), String> {
     let mut planned =
         (!rewritten && !plan_stale && whole).then_some((first.layers, first.prompted, first.hints));
     let mut use_cache = true;
-    let (lines, hints) = loop {
+    let (built, mut lines, hints) = loop {
         // The first try uses the planned layers. A retry plans them again.
         let (mut current, prompted, hints) = match planned.take() {
             Some(current) => current,
@@ -1122,7 +1172,7 @@ fn build(args: &Args) -> Result<(String, Vec<String>), String> {
             Ok(current.as_ref() == Some(&agent))
         };
         if lines.iter().all(|line| line.starts_with("hit ")) && unchanged()? {
-            break (lines, hints);
+            break (agent, lines, hints);
         }
         // Moved before the record changes, so a build that is killed in
         // between moves the rest when it runs again. `ap apply` and the
@@ -1147,7 +1197,7 @@ fn build(args: &Args) -> Result<(String, Vec<String>), String> {
                 })
         };
         match agents.record_moving(&agent_lock, &agent, args.replace, Some(held), before) {
-            Ok(()) => break (lines, hints),
+            Ok(()) => break (agent, lines, hints),
             // Another `ap` freed a layer this build found. Put every layer.
             Err(error) if error.kind() == io::ErrorKind::NotFound && use_cache => {
                 use_cache = false;
@@ -1161,7 +1211,19 @@ fn build(args: &Args) -> Result<(String, Vec<String>), String> {
         }
     };
     lockfile.before = None;
-    Ok((name, [lines, hints].concat()))
+    lines.extend(hints);
+    if let Some(path) = exe {
+        export(root, &built, path).map_err(|error| not_exported(path, error))?;
+        lines.push(format!("image {}", ap::store::image_digest(&built)?));
+    }
+    Ok((name, lines))
+}
+
+/// Exports `agent` to `path`, with the kernel that its runs boot.
+fn export(root: &Path, agent: &::store::Agent, path: &Path) -> io::Result<()> {
+    let store = ap::store::Store::from_env()?;
+    let kernel = fetch::fetch(&store, &Client::new(), &fetch::kernel())?;
+    export::write(root, agent, &kernel, path)
 }
 
 const NAME_RULE: &str = "A name is 1 to 63 lowercase letters, digits, and `-`, starting and ending with a letter or digit";

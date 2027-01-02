@@ -107,6 +107,14 @@ pub fn name(harness: Harness) -> &'static str {
     }
 }
 
+/// Whether only its maker may hand over `harness`, as its license says.
+pub fn proprietary(harness: Harness) -> bool {
+    match harness {
+        Harness::Claude | Harness::Antigravity => true,
+        Harness::Codex | Harness::OpenCode => false,
+    }
+}
+
 /// What the adapter for `harness` keeps for itself: the variables `ap` and
 /// it set, which include the ones the guest points at the run's certificate
 /// authority, the ones that name the display in the `desktop` tier, the ones

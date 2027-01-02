@@ -938,7 +938,10 @@ standalone executable.
   current directory, with no `~` expansion. An empty `<path>`, or a second
   `--exe`, is bad usage. An executable that an earlier `ap build --exe` wrote
   there is replaced. If anything else is there, including a directory or a
-  symlink, the build fails and changes nothing.
+  symlink, the build fails and changes nothing. A build that fails or is
+  killed leaves what was there, and a killed one can leave an unfinished
+  file beside it, whose name starts with a dot. When only the export fails,
+  the agent stays built.
 - **Digest.** On success, `ap build --exe` prints `image <digest>` on
   standard output, with the image's digest as 64 lowercase hexadecimal
   digits.
@@ -949,7 +952,9 @@ standalone executable.
   layer doesn't match its digest in the image.
 - **Options.** The executable runs its image as `ap run` runs an agent. It
   takes the options that `ap run` takes with an agent's name, and any other
-  argument is bad usage.
+  argument is bad usage. When an executable that was cut short still
+  starts, or its run reads a part that was changed, the run fails with exit
+  status 125, and says that the export is damaged.
 - **What it keeps.** The executable keeps its approval, its persisted state,
   its runs' logs, transcripts, and pending changes, and an uncompressed copy
   of each layer in the local store, and makes the store if there is none.

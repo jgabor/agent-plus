@@ -2,7 +2,7 @@
 //! uncompressed bytes.
 
 use std::fs::{self, File, OpenOptions, TryLockError};
-use std::io::{Read, Write};
+use std::io::{ErrorKind, Read, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -598,6 +598,60 @@ fn a_copy_that_a_killed_removal_left_without_its_layer_is_freed() {
     Agents::new(&root).remove("notes").unwrap();
 
     assert_eq!(files(&copies), left);
+}
+
+/// An image that isn't from the store, as an exported agent, brings its own
+/// layers, and the store keeps only the copy that runs read.
+#[test]
+fn a_layer_that_an_image_brings_is_copied_once() {
+    let dir = empty_root("bring");
+    let root = store_root(&dir);
+    let layers = Layers::new(&root);
+    let copies = root.join("plain-layers");
+    let frame = store::compress(DATA, 3);
+
+    layers.bring(DATA_SHA256, &*frame).unwrap();
+    // With the copy there, nothing reads the frame.
+    layers.bring(DATA_SHA256, &b"no frame"[..]).unwrap();
+
+    let mut read = Vec::new();
+    let mut copy = layers.open(DATA_SHA256).unwrap();
+    copy.read_to_end(&mut read).unwrap();
+    assert_eq!(read, DATA);
+    assert_eq!(files(&copies), [DATA_SHA256]);
+    assert_eq!(files(&root.join("zstd-layers")), Vec::<String>::new());
+    let agents = Agents::new(&root);
+    let image = store::sha256(b"image");
+    let held = agents.hold_layers(&image, &[DATA_SHA256]).unwrap();
+    drop(held.expect("the store has the layer"));
+
+    // No record names it, so the next free takes it.
+    record(&root, "notes", &[]);
+    agents.remove("notes").unwrap();
+    assert_eq!(files(&copies), Vec::<String>::new());
+    assert!(
+        agents
+            .hold_layers(&image, &[DATA_SHA256])
+            .unwrap()
+            .is_none()
+    );
+    layers.bring(DATA_SHA256, &*frame).unwrap();
+    assert_eq!(files(&copies), [DATA_SHA256]);
+}
+
+#[test]
+fn a_frame_that_doesnt_hold_its_layer_leaves_no_copy() {
+    let dir = empty_root("bring-bad");
+    let root = store_root(&dir);
+    let layers = Layers::new(&root);
+    let frame = store::compress(DATA, 3);
+    let other = store::compress(b"other bytes", 3);
+
+    for bad in [&frame[..frame.len() / 2], &other, b""] {
+        let error = layers.bring(DATA_SHA256, bad).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::InvalidData, "{error}");
+        assert_eq!(files(&root.join("plain-layers")), Vec::<String>::new());
+    }
 }
 
 #[test]

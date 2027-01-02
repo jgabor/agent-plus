@@ -30,7 +30,8 @@ These pages describe v0.1.0. A preview can't do these parts of it yet:
 - **Run an agent on a Mac.** `ap run` fails on macOS before the agent starts.
   So a preview is for Linux x86_64, even though its `install.sh` also installs
   `ap` on a Mac.
-- **Export an agent.** `ap build` refuses `--exe` as bad usage.
+- **Export every agent.** `ap build --exe` refuses an agent that uses Claude
+  Code or Antigravity, or that has a `SEAL`. It says what is not built yet.
 - **Run an agent with a `SEAL`.** A run can't open a `SEAL` value, so `ap`
   refuses the agent, and says what is not built yet.
 

@@ -15,6 +15,7 @@ mod antigravity_plugins;
 mod command;
 mod credentials;
 mod errors;
+mod export;
 mod harness;
 mod hooks;
 mod hosts;

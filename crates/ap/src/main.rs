@@ -13,6 +13,7 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use ap::{boot, output};
+use commands::run::OPTIONS;
 
 mod commands {
     pub mod acp;
@@ -40,19 +41,21 @@ mod commands {
     pub mod trace;
 }
 
-const USAGE: &str = "usage: ap --version
+/// Says how to use `ap`, for arguments that it doesn't take.
+fn print_usage() {
+    output::eprintln(format_args!(
+        "usage: ap --version
        ap init [dir]
        ap fmt [--check] [dir]
        ap lint [--strict] [--cost] [dir]
        ap check [--strict] [dir]
-       ap build [--strict] [--replace] [--approve=file] [-t name] [dir]
+       ap build [--strict] [--replace] [--approve=file] [--exe[=path]] [-t name] [dir]
        ap update [--strict] [--replace] [--approve=file] [-t name] [dir]
        ap ls
        ap inspect [--grants | --network=destination] agent
        ap rm [--force] agent
        ap reset [--force] agent|digest
-       ap run [-i] [-p|--prompt prompt] [--share dir] [--network=rule]...
-              [--resume] [--gui] [--record=path] [--approve=file] agent | [-t name] ./dir
+       ap run {OPTIONS} agent | [-t name] ./dir
        ap ps [-a]
        ap logs run
        ap trace [--json] run
@@ -68,7 +71,10 @@ const USAGE: &str = "usage: ap --version
        ap api
        ap acp agent
        ap mcp run
-       ap boot [--timeout N] [-- COMMAND...]";
+       ap boot [--timeout N] [-- COMMAND...]"
+    ));
+}
+
 const DEFAULT_TIMEOUT_SECONDS: u64 = 30;
 
 fn main() -> ExitCode {
@@ -81,6 +87,18 @@ fn main() -> ExitCode {
     }
 
     let args: Vec<_> = args.collect();
+    // First, because you may give an export any name.
+    match ap::export::started() {
+        Ok(None) => {}
+        Ok(Some(export)) => {
+            let status = commands::run::run_export(export, program.as_deref(), &args);
+            return ExitCode::from(status);
+        }
+        Err(error) => {
+            output::eprintln(format_args!("ap: {error}"));
+            return ExitCode::from(ap::runs::FAILED_STATUS);
+        }
+    }
     if program.as_deref() == Some(OsStr::new(guest::agent::AS_AGENT)) {
         // The guest's init started this to become `agent` and exec the harness.
         let error = guest::agent::exec_as_agent(&args);
@@ -263,7 +281,7 @@ fn main() -> ExitCode {
             }
         };
     }
-    output::eprintln(USAGE);
+    print_usage();
     ExitCode::from(2)
 }
 

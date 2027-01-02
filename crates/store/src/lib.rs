@@ -20,7 +20,7 @@ mod runs;
 
 pub use agents::{
     Agent, AgentLock, Agents, DEFAULT_EDITION, Declared, Kind, Layer, Listed, Sealed, Unreadable,
-    names_image, valid_name,
+    names_image, read_record, record_text, valid_name,
 };
 pub use approvals::{Approvals, Subject};
 pub use layers::{

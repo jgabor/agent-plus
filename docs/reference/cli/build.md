@@ -134,6 +134,10 @@ image's digest.
 A browser and `curl` both drop the permission to run a file, so a copy they
 made needs `chmod +x` first.
 
+If a copy was cut short or changed, its run fails with status 125, and says
+that the export is damaged. A copy that holds only the first few megabytes
+can crash instead. Copy the file again.
+
 On a Mac, the file has an ad hoc signature, and no Apple account behind it.
 So macOS refuses to start a copy that a browser downloaded. If you trust
 where it came from, clear its quarantine mark, and start it from a terminal:

@@ -2746,7 +2746,9 @@ impl<O: Write, E: Write> Asked<O, E> {
                 self.rows = size.rows;
             }
             // Before the run has its answer, because the run can end then.
-            if let Some(warning) = self.too_long.take() {
+            if let Some(warning) = self.too_long.take()
+                && !self.opening.is_gone()
+            {
                 let line = format!("ap: {}\n", agentfile::printable(&warning));
                 self.warned.lock().add(line.as_bytes());
             }
@@ -6279,6 +6281,13 @@ mod tests {
             assert_eq!(warned(&asking).ends_with(how), warns, "{sizes:?}");
         }
 
+        // A run that has ended needs no approval.
+        drop(ask());
+        resize(2, 20);
+        assert!(asking.answer(b"y"));
+        assert_eq!(warned(&asking), "");
+        stdout.take();
+
         // With no question open, nothing is drawn.
         asking.redraw();
         assert_eq!(stdout.take(), "");
@@ -6316,6 +6325,8 @@ mod tests {
         resize(2, 20);
         let mut stderr = Vec::new();
         let answered = thread::scope(|scope| {
+            // A panic here drops it, which lets the redraw go on.
+            let go_on = go_on;
             scope.spawn(|| asking.redraw());
             sends.recv().unwrap();
             let answered = run.answered();

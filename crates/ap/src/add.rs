@@ -22,8 +22,7 @@ use std::ffi::{CStr, CString, OsStr};
 use std::fmt;
 use std::fs::File;
 use std::io::{self, Cursor, Read, Write};
-use std::mem::MaybeUninit;
-use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd};
+use std::os::fd::{AsFd, AsRawFd, FromRawFd, IntoRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -34,7 +33,7 @@ use graviola::hashing::sha2::Sha256Context;
 
 use crate::adapter::plugin::Places;
 use crate::gitignore::Gitignore;
-use crate::paths::HostPath;
+use crate::paths::{HostPath, fstat, open_at, readlink_at, stat_at};
 use crate::pending::{beneath, join};
 use crate::source::{self, Blobs, Budget, Fetched, Tree};
 
@@ -2197,7 +2196,7 @@ impl Walk<'_> {
     /// without opening it, and a symlink swapped in for it is refused.
     fn top(&mut self) -> io::Result<Option<Entry>> {
         let (parent, name) = self.host.open_parent()?;
-        let stat = stat_at(&parent, &name).map_err(|error| self.error(b"", error))?;
+        let stat = stat_at(parent.as_fd(), &name).map_err(|error| self.error(b"", error))?;
         match stat.st_mode & libc::S_IFMT {
             libc::S_IFREG => {
                 let above = self.host.path().parent().unwrap_or(Path::new("/"));
@@ -2207,7 +2206,7 @@ impl Walk<'_> {
                     .map_err(|error| self.error(b"", error))
             }
             libc::S_IFDIR => {
-                let dir = open_at(&parent, &name, libc::O_DIRECTORY)
+                let dir = open_at(parent.as_fd(), &name, libc::O_DIRECTORY)
                     .and_then(|dir| Ok((same(&dir, &stat)?, dir)));
                 let (stat, dir) = dir.map_err(|error| self.error(b"", error))?;
                 // A file named explicitly is copied, so only a directory
@@ -2316,7 +2315,7 @@ impl Walk<'_> {
         rel: &mut Vec<u8>,
         in_git: bool,
     ) -> io::Result<Option<Entry>> {
-        let stat = stat_at(dir, name).map_err(|error| self.error(rel, error))?;
+        let stat = stat_at(dir.as_fd(), name).map_err(|error| self.error(rel, error))?;
         let kind = stat.st_mode & libc::S_IFMT;
         let is_dir = kind == libc::S_IFDIR;
         // Git ignores nothing in a `.git`, whatever a pattern matches.
@@ -2329,7 +2328,7 @@ impl Walk<'_> {
         }
         match kind {
             libc::S_IFDIR => {
-                let child = open_at(dir, name, libc::O_DIRECTORY)
+                let child = open_at(dir.as_fd(), name, libc::O_DIRECTORY)
                     .and_then(|child| Ok((same(&child, &stat)?, child)));
                 let (stat, child) = child.map_err(|error| self.error(rel, error))?;
                 self.dir(&child, permissions(&stat), rel, in_git).map(Some)
@@ -2354,7 +2353,7 @@ impl Walk<'_> {
         let mut path = rel.to_vec();
         join(&mut path, name.to_bytes());
         let read = || {
-            let stat = match stat_at(dir, name) {
+            let stat = match stat_at(dir.as_fd(), name) {
                 Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
                 stat => stat?,
             };
@@ -2421,53 +2420,12 @@ fn permissions(stat: &libc::stat) -> u16 {
 /// FIFO is swapped in for it, the open doesn't wait for a writer, and a
 /// terminal doesn't become the controlling one, so [`same`] can refuse it.
 fn open_file(dir: &File, name: &CStr) -> io::Result<File> {
-    open_at(dir, name, libc::O_NONBLOCK | libc::O_NOCTTY)
-}
-
-/// Opens `name` in `dir` for reading, refusing a symlink.
-fn open_at(dir: &File, name: &CStr, flags: libc::c_int) -> io::Result<File> {
-    let flags = flags | libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
-    // SAFETY: the descriptor is open, and the name is a C string.
-    let fd = unsafe { libc::openat(dir.as_raw_fd(), name.as_ptr(), flags) };
-    if fd < 0 {
-        return Err(io::Error::last_os_error());
-    }
-    // SAFETY: `openat` returned a new descriptor that nothing else owns.
-    Ok(unsafe { File::from_raw_fd(fd) })
-}
-
-pub(crate) fn stat_at(dir: &File, name: &CStr) -> io::Result<libc::stat> {
-    let mut stat = MaybeUninit::<libc::stat>::uninit();
-    // SAFETY: the descriptor is open, the name is a C string, and `stat`
-    // has room for the result.
-    let done = unsafe {
-        libc::fstatat(
-            dir.as_raw_fd(),
-            name.as_ptr(),
-            stat.as_mut_ptr(),
-            libc::AT_SYMLINK_NOFOLLOW,
-        )
-    };
-    if done != 0 {
-        return Err(io::Error::last_os_error());
-    }
-    // SAFETY: `fstatat` succeeded, so it filled `stat`.
-    Ok(unsafe { stat.assume_init() })
-}
-
-fn fstat(file: &File) -> io::Result<libc::stat> {
-    let mut stat = MaybeUninit::<libc::stat>::uninit();
-    // SAFETY: the descriptor is open, and `stat` has room for the result.
-    if unsafe { libc::fstat(file.as_raw_fd(), stat.as_mut_ptr()) } != 0 {
-        return Err(io::Error::last_os_error());
-    }
-    // SAFETY: `fstat` succeeded, so it filled `stat`.
-    Ok(unsafe { stat.assume_init() })
+    open_at(dir.as_fd(), name, libc::O_NONBLOCK | libc::O_NOCTTY)
 }
 
 /// The status of `file`, if it is still the entry `before` described.
 fn same(file: &File, before: &libc::stat) -> io::Result<libc::stat> {
-    let stat = fstat(file)?;
+    let stat = fstat(file.as_fd())?;
     if (stat.st_dev, stat.st_ino) != (before.st_dev, before.st_ino) {
         return Err(changed());
     }
@@ -2530,9 +2488,9 @@ fn open_below(root: &File, rel: &[u8]) -> io::Result<File> {
         let name = CString::new(part)
             .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "invalid path"))?;
         if parts.peek().is_some() {
-            current = Some(open_at(dir, &name, libc::O_DIRECTORY)?);
+            current = Some(open_at(dir.as_fd(), &name, libc::O_DIRECTORY)?);
         } else {
-            let stat = stat_at(dir, &name)?;
+            let stat = stat_at(dir.as_fd(), &name)?;
             match stat.st_mode & libc::S_IFMT {
                 libc::S_IFLNK => return Err(io::Error::other("it is a symlink")),
                 libc::S_IFREG => {
@@ -2548,25 +2506,12 @@ fn open_below(root: &File, rel: &[u8]) -> io::Result<File> {
 }
 
 fn read_link(dir: &File, name: &CStr, stat: &libc::stat) -> io::Result<Vec<u8>> {
+    let size = stat.st_size as usize;
     // One byte more than the size, to tell a target that grew.
-    let mut target = vec![0u8; stat.st_size as usize + 1];
-    // SAFETY: the descriptor is open, the name is a C string, and the
-    // buffer holds `target.len()` bytes.
-    let len = unsafe {
-        libc::readlinkat(
-            dir.as_raw_fd(),
-            name.as_ptr(),
-            target.as_mut_ptr().cast(),
-            target.len(),
-        )
-    };
-    if len < 0 {
-        return Err(io::Error::last_os_error());
-    }
-    if len as usize != stat.st_size as usize {
+    let target = readlink_at(dir.as_fd(), name, size + 1)?;
+    if target.len() != size {
         return Err(changed());
     }
-    target.truncate(len as usize);
     Ok(target)
 }
 

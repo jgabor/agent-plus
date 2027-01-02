@@ -5,9 +5,7 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::os::unix::fs::{PermissionsExt, symlink};
-use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, SystemTime};
 
 mod common;
@@ -16,7 +14,7 @@ use agentfile::{Add, GuestPath, Harness};
 use ap::add::Layer;
 use ap::paths::HostPath;
 use common::erofs::{Entry, Image, read_image};
-use common::mkfifo;
+use common::{bind, mkfifo};
 
 /// A test's own directory, holding a build context and a home directory.
 struct Scratch {
@@ -58,22 +56,6 @@ fn add(source: &str, destination: Option<&str>) -> Add {
         source: source.to_string(),
         destination: destination.map(str::to_string),
     }
-}
-
-/// Binds a Unix socket at `path`, however long the checkout's path is.
-///
-/// A socket address holds about 104 bytes, fewer than a deep checkout's
-/// target directory needs, so this binds through a short link in `/tmp` to the
-/// socket's directory, and removes the link afterwards.
-fn bind(path: &Path) -> UnixListener {
-    static NEXT: AtomicUsize = AtomicUsize::new(0);
-    let n = NEXT.fetch_add(1, Ordering::Relaxed);
-    let link = PathBuf::from(format!("/tmp/ap-add-{}-{n}", std::process::id()));
-    let _ = fs::remove_file(&link);
-    symlink(path.parent().unwrap(), &link).unwrap();
-    let socket = UnixListener::bind(link.join(path.file_name().unwrap()));
-    fs::remove_file(&link).unwrap();
-    socket.unwrap()
 }
 
 /// Writes `text` at `path` with mode 644, and makes each directory above it

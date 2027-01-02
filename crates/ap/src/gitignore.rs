@@ -11,16 +11,11 @@ use std::collections::BTreeSet;
 use std::ffi::{CStr, CString};
 use std::fs::File;
 use std::io::{self, Read};
-use std::os::fd::{AsRawFd, FromRawFd};
+use std::os::fd::{AsFd, BorrowedFd};
 use std::path::{Component, Path};
 use std::rc::Rc;
 
-/// Flag that opens a directory to traverse or stat its entries without
-/// requiring read permission (`O_PATH` on Linux, `O_SEARCH` on macOS).
-#[cfg(target_os = "linux")]
-const DIR_SEARCH: libc::c_int = libc::O_PATH;
-#[cfg(target_os = "macos")]
-const DIR_SEARCH: libc::c_int = libc::O_SEARCH;
+use crate::paths::{CWD, SEARCH, open_at, openat, stat_at};
 
 /// The `.gitignore` files under one directory.
 pub struct Gitignore {
@@ -87,7 +82,7 @@ impl Gitignore {
     ) -> io::Result<Self> {
         let mut ignore = Gitignore::default();
         // The directories still to read: the open anchor directory (`None`
-        // for `AT_FDCWD` at `root`), the path relative to that anchor, and
+        // for [`CWD`] at `root`), the path relative to that anchor, and
         // the path relative to `root`. It is a list, because yours can be
         // deeper than the stack is.
         let mut left = vec![(
@@ -98,21 +93,20 @@ impl Gitignore {
         while let Some((anchor, rel, dir)) = left.pop() {
             let name = c_path(&rel)?;
             let (base, extra) = match &anchor {
-                Some(anchor) => (anchor.as_raw_fd(), libc::O_NOFOLLOW),
-                None => (libc::AT_FDCWD, 0),
+                Some(anchor) => (anchor.as_fd(), libc::O_NOFOLLOW),
+                None => (CWD, 0),
             };
             let Some((fd, readable)) = open_dir(base, &name, extra)? else {
                 continue;
             };
             let here = Rc::new(fd);
-            if crate::add::stat_at(&here, c".gitignore")
-                .is_ok_and(|stat| is_kind(&stat, libc::S_IFREG))
+            if stat_at(here.as_fd(), c".gitignore").is_ok_and(|stat| is_kind(&stat, libc::S_IFREG))
             {
                 let mut content = Vec::new();
                 let read = open_at(
-                    here.as_raw_fd(),
+                    here.as_fd(),
                     c".gitignore",
-                    libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY,
+                    libc::O_RDONLY | libc::O_NONBLOCK | libc::O_NOCTTY,
                 )
                 .and_then(|mut file| file.read_to_end(&mut content));
                 match read {
@@ -138,7 +132,7 @@ impl Gitignore {
                     .into_iter()
                     .filter(|name| {
                         CString::new(name.as_slice()).is_ok_and(|name| {
-                            crate::add::stat_at(&here, &name)
+                            stat_at(here.as_fd(), &name)
                                 .is_ok_and(|stat| is_kind(&stat, libc::S_IFDIR))
                         })
                     })
@@ -540,18 +534,14 @@ fn c_path(bytes: &[u8]) -> io::Result<CString> {
 }
 
 /// Opens the directory `name` relative to `base`, returning it and whether it
-/// can be listed, or `None` if opening it with `DIR_SEARCH` also fails with
+/// can be listed, or `None` if opening it with [`SEARCH`] also fails with
 /// `PermissionDenied`.
-fn open_dir(
-    base: libc::c_int,
-    name: &CStr,
-    extra: libc::c_int,
-) -> io::Result<Option<(File, bool)>> {
-    let common = extra | libc::O_DIRECTORY;
-    match open_at(base, name, libc::O_RDONLY | common) {
+fn open_dir(base: BorrowedFd, name: &CStr, extra: libc::c_int) -> io::Result<Option<(File, bool)>> {
+    let list = libc::O_RDONLY | libc::O_DIRECTORY;
+    match openat(base, name, list | extra, 0) {
         Ok(dir) => Ok(Some((dir, true))),
         Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
-            match open_at(base, name, DIR_SEARCH | common) {
+            match openat(base, name, SEARCH | extra, 0) {
                 Ok(dir) => Ok(Some((dir, false))),
                 Err(error) if error.kind() == io::ErrorKind::PermissionDenied => Ok(None),
                 Err(error) => Err(error),
@@ -561,24 +551,13 @@ fn open_dir(
     }
 }
 
-fn open_at(base: libc::c_int, name: &CStr, flags: libc::c_int) -> io::Result<File> {
-    // SAFETY: `base` is either `AT_FDCWD` or an open directory descriptor,
-    // and `name` is a NUL-terminated C string that outlives the call.
-    let fd = unsafe { libc::openat(base, name.as_ptr(), flags | libc::O_CLOEXEC) };
-    if fd < 0 {
-        return Err(io::Error::last_os_error());
-    }
-    // SAFETY: `openat` returned a new descriptor that nothing else owns.
-    Ok(unsafe { File::from_raw_fd(fd) })
-}
-
 /// The names of the directories in `dir`.
 fn directories(dir: &File) -> io::Result<Vec<Vec<u8>>> {
     let mut names = Vec::new();
     for (name, kind) in crate::add::entries(dir)? {
         let is_dir = match kind {
             libc::DT_DIR => true,
-            libc::DT_UNKNOWN => is_kind(&crate::add::stat_at(dir, &name)?, libc::S_IFDIR),
+            libc::DT_UNKNOWN => is_kind(&stat_at(dir.as_fd(), &name)?, libc::S_IFDIR),
             _ => false,
         };
         if is_dir {
@@ -604,6 +583,7 @@ fn relative(path: &Path) -> Vec<u8> {
 mod tests {
     use super::*;
     use std::fs;
+    use std::os::fd::AsRawFd;
     use std::os::unix::fs::PermissionsExt;
     use std::path::PathBuf;
 

@@ -12,7 +12,9 @@ use std::ffi::{CStr, CString};
 use std::fmt;
 use std::fs::{self, File};
 use std::io::{self, Write};
-use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd};
+#[cfg(target_os = "linux")]
+use std::os::fd::FromRawFd;
+use std::os::fd::{AsFd, AsRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
@@ -24,6 +26,9 @@ use share::{bare, bare_entry, fold_dir, is_dot_git, on_vfat, vfat_name};
 
 use crate::gitignore::Gitignore;
 use crate::output::chosen;
+#[cfg(target_os = "linux")]
+use crate::paths::fstat;
+use crate::paths::{CWD, SEARCH, openat, readlink_at, stat_at};
 use crate::unified;
 
 mod branch;
@@ -552,12 +557,6 @@ const BENEATH: u64 = NO_SYMLINKS | 0x08;
 /// symlink, and not to read or write its content.
 #[cfg(target_os = "linux")]
 const O_PATH: i32 = libc::O_PATH;
-/// Flag that opens a directory to traverse or operate on its entries without
-/// requiring read permission (`O_PATH` on Linux, `O_SEARCH` on macOS).
-#[cfg(target_os = "linux")]
-const DIR_SEARCH: i32 = libc::O_PATH;
-#[cfg(target_os = "macos")]
-const DIR_SEARCH: i32 = libc::O_SEARCH;
 
 /// Metadata of an entry, from `fstat` or `fstatat`.
 struct Stat(libc::stat);
@@ -624,55 +623,6 @@ fn is_absent(error: &io::Error) -> bool {
     )
 }
 
-/// Stats the single entry `name` in `dir`, never following a symlink.
-fn stat_at(dir: &OwnedFd, name: &CStr) -> io::Result<Stat> {
-    let mut stat = std::mem::MaybeUninit::<libc::stat>::uninit();
-    // SAFETY: `name` is NUL-terminated and `stat` has room for the result.
-    if unsafe {
-        libc::fstatat(
-            dir.as_raw_fd(),
-            name.as_ptr(),
-            stat.as_mut_ptr(),
-            libc::AT_SYMLINK_NOFOLLOW,
-        )
-    } != 0
-    {
-        return Err(io::Error::last_os_error());
-    }
-    // SAFETY: `fstatat` succeeded, so it initialized `stat`.
-    Ok(Stat(unsafe { stat.assume_init() }))
-}
-
-#[cfg(target_os = "linux")]
-fn fstat_fd(fd: &OwnedFd) -> io::Result<Stat> {
-    let mut stat = std::mem::MaybeUninit::<libc::stat>::uninit();
-    // SAFETY: `fd` is open and `stat` has room for the result.
-    if unsafe { libc::fstat(fd.as_raw_fd(), stat.as_mut_ptr()) } != 0 {
-        return Err(io::Error::last_os_error());
-    }
-    // SAFETY: `fstat` succeeded, so it initialized `stat`.
-    Ok(Stat(unsafe { stat.assume_init() }))
-}
-
-/// Reads the target of the symlink `name` in `dir` (or of `dir` itself when
-/// `name` is empty on Linux with an `O_PATH` descriptor).
-fn readlink_at(dir: &OwnedFd, name: &CStr) -> io::Result<Vec<u8>> {
-    let mut target = vec![0; PATH_MAX];
-    // SAFETY: `name` is NUL-terminated, and `target` has room for the length
-    // passed.
-    let len = unsafe {
-        libc::readlinkat(
-            dir.as_raw_fd(),
-            name.as_ptr(),
-            target.as_mut_ptr().cast(),
-            target.len(),
-        )
-    };
-    let len = usize::try_from(len).map_err(|_| io::Error::last_os_error())?;
-    target.truncate(len);
-    Ok(target)
-}
-
 /// `struct open_how`.
 #[cfg(target_os = "linux")]
 #[repr(C)]
@@ -719,31 +669,17 @@ fn open_step(dir: &OwnedFd, name: &CStr, flags: i32) -> io::Result<OwnedFd> {
 /// Opens the single component `name` in `dir` with `flags`.
 #[cfg(target_os = "macos")]
 fn open_step(dir: &OwnedFd, name: &CStr, flags: i32) -> io::Result<OwnedFd> {
-    // SAFETY: `name` is NUL-terminated and outlives the call, which returns
-    // a new descriptor or -1.
-    let fd = unsafe { libc::openat(dir.as_raw_fd(), name.as_ptr(), flags | libc::O_CLOEXEC) };
-    if fd < 0 {
-        return Err(io::Error::last_os_error());
-    }
-    // SAFETY: the descriptor is new, and nothing else owns it.
-    Ok(unsafe { OwnedFd::from_raw_fd(fd) })
+    openat(dir.as_fd(), name, flags, 0).map(OwnedFd::from)
 }
 
 /// Opens the directory `dir`, or `None` if nothing is there. Its path is the
 /// store's, which may go through a symlink of yours.
 fn open_dir(dir: &Path) -> io::Result<Option<OwnedFd>> {
     let name = CString::new(dir.as_os_str().as_bytes()).map_err(io::Error::other)?;
-    let flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC;
-    // SAFETY: `name` is NUL-terminated and outlives the call, which returns
-    // a new descriptor or -1.
-    let fd = unsafe { libc::openat(libc::AT_FDCWD, name.as_ptr(), flags) };
-    if fd >= 0 {
-        // SAFETY: the descriptor is new, and nothing else owns it.
-        return Ok(Some(unsafe { OwnedFd::from_raw_fd(fd) }));
-    }
-    match io::Error::last_os_error() {
-        error if error.kind() == io::ErrorKind::NotFound => Ok(None),
-        error => Err(error),
+    match openat(CWD, &name, libc::O_RDONLY | libc::O_DIRECTORY, 0) {
+        Ok(dir) => Ok(Some(dir.into())),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
     }
 }
 
@@ -778,11 +714,7 @@ fn resolve_parent(root: &OwnedFd, path: &[u8]) -> io::Result<Option<(Option<Owne
         if last != b"." {
             let name = CString::new(last).map_err(io::Error::other)?;
             let from = above.as_ref().unwrap_or(root);
-            match open_step(
-                from,
-                &name,
-                DIR_SEARCH | libc::O_DIRECTORY | libc::O_NOFOLLOW,
-            ) {
+            match open_step(from, &name, SEARCH | libc::O_NOFOLLOW) {
                 Ok(dir) => above = Some(dir),
                 Err(error) if is_absent(&error) => return Ok(None),
                 Err(error) => return Err(error),
@@ -812,11 +744,7 @@ fn open_in(root: &OwnedFd, path: &[u8], flags: i32) -> io::Result<Option<OwnedFd
     let (mut above, mut path) = (None, path);
     while path.len() >= PATH_MAX {
         let (first, rest) = split(&path[..PATH_MAX]);
-        let dir = open(
-            above.as_ref().unwrap_or(root),
-            first,
-            O_PATH | libc::O_DIRECTORY,
-        )?;
+        let dir = open(above.as_ref().unwrap_or(root), first, SEARCH)?;
         if dir.is_none() {
             return Ok(None);
         }
@@ -846,7 +774,7 @@ fn open_in(root: &OwnedFd, path: &[u8], flags: i32) -> io::Result<Option<OwnedFd
 #[cfg(target_os = "linux")]
 fn stat_in(root: &OwnedFd, path: &[u8]) -> io::Result<Option<Stat>> {
     match open_in(root, path, O_PATH)? {
-        Some(fd) => Ok(Some(fstat_fd(&fd)?)),
+        Some(fd) => Ok(Some(Stat(fstat(fd.as_fd())?))),
         None => Ok(None),
     }
 }
@@ -857,8 +785,8 @@ fn stat_in(root: &OwnedFd, path: &[u8]) -> io::Result<Option<Stat>> {
         return Ok(None);
     };
     let dir = above.as_ref().unwrap_or(root);
-    match stat_at(dir, &last) {
-        Ok(stat) => Ok(Some(stat)),
+    match stat_at(dir.as_fd(), &last) {
+        Ok(stat) => Ok(Some(Stat(stat))),
         Err(error) if is_absent(&error) => Ok(None),
         Err(error) => Err(error),
     }
@@ -872,9 +800,9 @@ fn look_in(root: &OwnedFd, path: &[u8]) -> io::Result<Looked> {
     let Some(fd) = open_in(root, path, O_PATH)? else {
         return Ok(Looked::None);
     };
-    let stat = fstat_fd(&fd)?;
+    let stat = Stat(fstat(fd.as_fd())?);
     if stat.is_symlink() {
-        return Ok(Looked::Symlink(readlink_at(&fd, c"")?));
+        return Ok(Looked::Symlink(readlink_at(fd.as_fd(), c"", PATH_MAX)?));
     }
     if stat.is_dir() {
         return Ok(Looked::Dir);
@@ -898,13 +826,13 @@ fn look_in(root: &OwnedFd, path: &[u8]) -> io::Result<Looked> {
         return Ok(Looked::None);
     };
     let dir = above.as_ref().unwrap_or(root);
-    let stat = match stat_at(dir, &last) {
-        Ok(stat) => stat,
+    let stat = match stat_at(dir.as_fd(), &last) {
+        Ok(stat) => Stat(stat),
         Err(error) if is_absent(&error) => return Ok(Looked::None),
         Err(error) => return Err(error),
     };
     if stat.is_symlink() {
-        return match readlink_at(dir, &last) {
+        return match readlink_at(dir.as_fd(), &last, PATH_MAX) {
             Ok(target) => Ok(Looked::Symlink(target)),
             Err(error) if is_absent(&error) => Ok(Looked::None),
             Err(error) => Err(error),
@@ -950,25 +878,13 @@ fn open_root_no_symlinks(root: &Path) -> io::Result<Option<OwnedFd>> {
         return Err(io::Error::other("path contains a NUL byte"));
     }
     let start = if bytes.starts_with(b"/") { c"/" } else { c"." };
-    // SAFETY: `start` is a static C string; `openat` returns a new fd or -1.
-    let fd = unsafe {
-        libc::openat(
-            libc::AT_FDCWD,
-            start.as_ptr(),
-            DIR_SEARCH | libc::O_DIRECTORY | libc::O_CLOEXEC,
-        )
-    };
-    if fd < 0 {
-        return Err(io::Error::last_os_error());
-    }
-    // SAFETY: the descriptor is new, and nothing else owns it.
-    let mut dir = unsafe { OwnedFd::from_raw_fd(fd) };
+    let mut dir = OwnedFd::from(openat(CWD, start, SEARCH, 0)?);
     for part in bytes.split(|&byte| byte == b'/').filter(|p| !p.is_empty()) {
         if part == b"." {
             continue;
         }
         let name = CString::new(part).map_err(io::Error::other)?;
-        let flags = DIR_SEARCH | libc::O_DIRECTORY | libc::O_NOFOLLOW;
+        let flags = SEARCH | libc::O_NOFOLLOW;
         dir = match open_step(&dir, &name, flags) {
             Ok(next) => next,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -978,7 +894,7 @@ fn open_root_no_symlinks(root: &Path) -> io::Result<Option<OwnedFd>> {
                 ));
             }
             Err(error) if error.raw_os_error() == Some(libc::ENOTDIR) => {
-                if stat_at(&dir, &name).is_ok_and(|stat| stat.is_symlink()) {
+                if stat_at(dir.as_fd(), &name).is_ok_and(|stat| Stat(stat).is_symlink()) {
                     return Err(io::Error::other(
                         "the share's directory is now reached through a symlink",
                     ));
@@ -1030,7 +946,7 @@ fn allowed<T>(looked: io::Result<T>) -> io::Result<Option<T>> {
 /// through a symlink.
 #[derive(Default)]
 struct Host {
-    /// Opened with [`DIR_SEARCH`], because you may be able to search it and not
+    /// Opened with [`SEARCH`], because you may be able to search it and not
     /// list it.
     root: Option<OwnedFd>,
     /// How long the path of `root` is.
@@ -1057,8 +973,7 @@ impl Host {
         #[cfg(target_os = "linux")]
         let opened = {
             let name = CString::new(root.as_os_str().as_bytes()).map_err(io::Error::other)?;
-            let flags = O_PATH | libc::O_DIRECTORY;
-            match openat2(libc::AT_FDCWD, &name, flags, NO_SYMLINKS) {
+            match openat2(libc::AT_FDCWD, &name, SEARCH, NO_SYMLINKS) {
                 Ok(root) => Ok(Some(root)),
                 Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
                 Err(error) if error.raw_os_error() == Some(libc::ELOOP) => Err(io::Error::other(
@@ -1114,7 +1029,7 @@ impl Host {
             if let Some(vfat) = known(above) {
                 break vfat;
             }
-            match self.dir(above, DIR_SEARCH) {
+            match self.dir(above, SEARCH) {
                 Ok(Some(yours)) => break on_vfat(yours.as_fd()),
                 // Nothing lands in one that can't be opened.
                 _ if above.is_empty() => break false,
@@ -1154,7 +1069,7 @@ impl Host {
     /// because vfat can number a file anew once nothing holds it.
     fn opens_git(&self, path: &[u8]) -> io::Result<bool> {
         let (dir, name) = split(path);
-        let Some(dir) = self.dir(dir, DIR_SEARCH)? else {
+        let Some(dir) = self.dir(dir, SEARCH)? else {
             return Ok(false);
         };
         #[cfg(target_os = "linux")]
@@ -1169,7 +1084,7 @@ impl Host {
             let Some(entry) = dir.open(name, O_PATH)? else {
                 return Ok(false);
             };
-            let (yours, found) = (fstat_fd(&git)?, fstat_fd(&entry)?);
+            let (yours, found) = (Stat(fstat(git.as_fd())?), Stat(fstat(entry.as_fd())?));
             Ok((yours.dev(), yours.ino()) == (found.dev(), found.ino()))
         }
         #[cfg(target_os = "macos")]
@@ -1273,7 +1188,7 @@ impl Host {
     }
 
     /// Your directory at `path`, if a path with no symlink in it reaches
-    /// one. It is opened with `access`: [`DIR_SEARCH`] is enough to change what
+    /// one. It is opened with `access`: [`SEARCH`] is enough to change what
     /// it holds, and `O_RDONLY` is for its own mode, or to sync it.
     fn dir(&self, path: &[u8], access: i32) -> io::Result<Option<OwnedFd>> {
         let path = if path.is_empty() { b"." } else { path };
@@ -1288,7 +1203,7 @@ impl Host {
         if path.is_empty() {
             return Ok(dir);
         }
-        let flags = DIR_SEARCH | libc::O_DIRECTORY | libc::O_NOFOLLOW;
+        let flags = SEARCH | libc::O_NOFOLLOW;
         let mut end = 0;
         for name in path.split(|&byte| byte == b'/') {
             end += name.len();
@@ -1322,8 +1237,8 @@ impl Host {
                 }
                 // A symlink there is never followed, and says so.
                 Err(error) if error.raw_os_error() == Some(libc::ENOTDIR) => {
-                    return match stat_at(&dir, &name) {
-                        Ok(stat) if stat.is_symlink() => {
+                    return match stat_at(dir.as_fd(), &name) {
+                        Ok(stat) if Stat(stat).is_symlink() => {
                             Err(io::Error::from_raw_os_error(libc::ELOOP))
                         }
                         _ => Err(error),
@@ -1339,7 +1254,7 @@ impl Host {
     /// one.
     fn remove(&self, path: &[u8]) -> io::Result<()> {
         let (parent, name) = split(path);
-        let Some(dir) = self.dir(parent, DIR_SEARCH)? else {
+        let Some(dir) = self.dir(parent, SEARCH)? else {
             return Ok(());
         };
         self.touch(parent);
@@ -1370,7 +1285,7 @@ impl Host {
     fn prune(&self, going: &BTreeSet<Vec<u8>>) {
         for path in going.iter().rev() {
             let (parent, name) = split(path);
-            if let Ok(Some(dir)) = self.dir(parent, DIR_SEARCH)
+            if let Ok(Some(dir)) = self.dir(parent, SEARCH)
                 && unlink(&dir, name, libc::AT_REMOVEDIR).is_ok()
             {
                 self.touch(parent);
@@ -1431,21 +1346,7 @@ impl Host {
         let mut source = File::open(from)?;
         self.replace(records, path, temp, |dir, temp| {
             let flags = libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW;
-            // SAFETY: `temp` is NUL-terminated, and outlives the call,
-            // which returns a new descriptor or -1.
-            let fd = unsafe {
-                libc::openat(
-                    dir.as_raw_fd(),
-                    temp.as_ptr(),
-                    flags | libc::O_CLOEXEC,
-                    0o600,
-                )
-            };
-            if fd < 0 {
-                return Err(io::Error::last_os_error());
-            }
-            // SAFETY: the descriptor is new, and nothing else owns it.
-            let mut file = File::from(unsafe { OwnedFd::from_raw_fd(fd) });
+            let mut file = openat(dir.as_fd(), temp, flags, 0o600)?;
             io::copy(&mut source, &mut file)?;
             file.set_permissions(fs::Permissions::from_mode(mode))?;
             file.sync_all()
@@ -1524,7 +1425,7 @@ impl Host {
         #[cfg(target_os = "linux")]
         let access = libc::O_RDONLY;
         #[cfg(target_os = "macos")]
-        let access = DIR_SEARCH;
+        let access = SEARCH;
         let mut unlisted = false;
         for path in dirs {
             match self.dir(path, access) {

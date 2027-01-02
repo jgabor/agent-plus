@@ -2333,8 +2333,37 @@ const TARGETS: [Target; 59] = [
                 "\n",
                 r#"{"jsonrpc":"2.0","id":1,"result":{"sessionId":"s","_meta":^}}"#,
             ),
+            // Half of a surrogate pair in a call's input, in OpenCode's
+            // question about it, and in its result. Then a question, a call's
+            // end, and the prompt's answer whose names are the same without
+            // such halves, and between them a line that isn't JSON.
+            concat!(
+                r#"{"jsonrpc":"2.0","id":0,"result":{"protocolVersion":1}}"#,
+                "\n",
+                r#"{"jsonrpc":"2.0","id":1,"result":{"sessionId":"s"}}"#,
+                "\n",
+                r#">{"jsonrpc":"2.0","id":7,"method":"session/prompt","params":{"sessionId":"run","prompt":[{"type":"text","text":"hi"}]}}"#,
+                "\n",
+                r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"tool_call_update","toolCallId":"c","status":"in_progress","rawInput":{"a":"\ud83d"}}}}"#,
+                "\n",
+                r#"{"jsonrpc":"2.0","id":0,"method":"session/request_permission","params":{"sessionId":"s","toolCall":{"toolCallId":"c","rawInput":{"a":"\ud83d"}},"options":[{"optionId":"y","kind":"allow_once","name":"Yes"}]}}"#,
+                "\n",
+                r#">{"jsonrpc":"2.0","id":0,"result":{"outcome":{"outcome":"selected","optionId":"y"}}}"#,
+                "\n",
+                r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"tool_call_update","toolCallId":"c","status":"completed","content":[{"type":"content","content":{"type":"text","text":"\ude00\ud83d\ud83d\ude00"}}]}}}"#,
+                "\n",
+                r#"{"jsonrpc":"2.0","id":1,"method":"session/request_permission","params":{"sessionId":"s","toolCall":{"toolCallId":"d","rawInput":{"a\ud83d":1,"a\ud83e":2}},"options":[]}}"#,
+                "\n",
+                r#"{"jsonrpc":"2.0","id":2,"method":"session/request_permission","params":{"sessionId":"s","toolCall":{"toolCallId":"d","rawInput":\ud83d},"options":[]}}"#,
+                "\n",
+                r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"tool_call_update","toolCallId":"d","status":"failed","rawInput":{"a\ud83d":1,"a\ud83e":2}}}}"#,
+                "\n",
+                r#"{"jsonrpc":"2.0","id":7,"result":{"stopReason":"end_turn","_meta":{"a\ud83d":1,"a\ud83e":2}}}"#,
+            ),
         ],
         words: &[
+            "\\ud83d",
+            "\\ude00",
             "^",
             "\n",
             "@auth=api-key mode=auto cat:model=alias reject\n",
@@ -4001,6 +4030,8 @@ const TARGETS: [Target; 59] = [
             r#"{"jsonrpc":"2.0","id":0,"error":{"code":-32603,"message":"%"}}"#,
         ],
         words: &[
+            "\\ud83d",
+            "\\ude00",
             "%",
             "{",
             "}",
@@ -5797,7 +5828,8 @@ fn config_crosses(header: &str, config: &PassThroughConfig) {
 /// ends the wait for the harness's servers. Any other line that starts with
 /// `>` is a message from the host, which sends none once its input ends, and
 /// any other line is the harness's output, [`deepened`], which comes in two
-/// parts, as [`pass_through_outlined`] says if it is too long or too deep.
+/// parts, as [`pass_through_outlined`] says if it is too long or too deep, or
+/// if [`whole_pairs`] leaves it with a name twice.
 /// Returns how many messages reached the host, and whether the session
 /// failed.
 fn pass_through_input(input: &str) -> (usize, bool) {
@@ -5835,10 +5867,13 @@ fn pass_through_input(input: &str) -> (usize, bool) {
                 let (first, second) = full.as_bytes().split_at(full.len() / 2);
                 let mut sent = driver.harness_output(first);
                 sent.extend(driver.harness_output(&[second, b"\n"].concat()));
+                let whole = whole_pairs(&full);
                 if outlined(&full) {
-                    pass_through_outlined(line, &full, sent, &passed)
+                    pass_through_outlined(&whole_pairs(line), &whole, sent, &passed)
+                } else if let Some(read) = same_names(&full, &whole) {
+                    pass_through_outlined(&read, &read, sent, &passed)
                 } else {
-                    passed.harness_says(&full);
+                    passed.harness_says(&whole, &sent);
                     sent
                 }
             }
@@ -5917,6 +5952,15 @@ fn whole_pairs(json: &str) -> String {
         }
     }
     whole + rest
+}
+
+/// What a driver can read of `line` if `whole`, which is what [`whole_pairs`]
+/// gives for it, names a member twice, as [`without_replaced`] says.
+fn same_names(line: &str, whole: &str) -> Option<String> {
+    let message = extensions::json::object(whole.as_bytes(), usize::MAX).ok()?;
+    let same = whole != line && message.repeated().is_some();
+    let read = extensions::json::Layout::Compact;
+    same.then(|| extensions::json::text(&without_replaced(message), read))
 }
 
 /// `value` without each member whose name holds U+FFFD, which no driver reads,
@@ -6043,15 +6087,15 @@ fn statuses(sent: &[guest::session::Out]) -> Vec<(String, acp::ToolStatus)> {
 
 /// Returns what reaches the host of what the pass-through driver `sent` for
 /// `full`, which is `line` from the harness, [`deepened`], and for which
-/// [`outlined`] holds, and the failure of the session: only the ID and status
-/// of the call that a `tool_call_update` gives a status, if the harness has
-/// named its session, an error for an answer to a prompt, a failure for one to
-/// a request of the driver's own, and nothing for any other message. `passed`
-/// says what the driver has asked and sent before. The harness gets the one
-/// answer to a request, a no to a permission request and an error to any other,
-/// unless its ID leaves an answer no room. The driver doesn't check that all of
-/// such a line is JSON, or JSON-RPC, so one that isn't may get an answer, give
-/// a status, or be an answer too.
+/// [`outlined`] holds or which [`same_names`] gives, and the failure of the
+/// session: only the ID and status of the call that a `tool_call_update` gives
+/// a status, if the harness has named its session, an error for an answer to a
+/// prompt, a failure for one to a request of the driver's own, and nothing for
+/// any other message. `passed` says what the driver has asked and sent before.
+/// The harness gets the one answer to a request, a no to a permission request
+/// and an error to any other, unless its ID leaves an answer no room. The
+/// driver doesn't check that all of such a line is JSON, or JSON-RPC, so one
+/// that isn't may get an answer, give a status, or be an answer too.
 fn pass_through_outlined(
     line: &str,
     full: &str,
@@ -6206,8 +6250,24 @@ impl PassedThrough {
         }
     }
 
-    fn harness_says(&mut self, line: &str) {
-        match acp::read(line.as_bytes()) {
+    /// Takes a `line` of the harness's, after [`whole_pairs`], for which the
+    /// driver `sent` this. An update, or a question in an open session, is
+    /// passed on as it is.
+    fn harness_says(&mut self, line: &str, sent: &[guest::session::Out]) {
+        let read = acp::read(line.as_bytes());
+        let passed_on = match &read {
+            Ok(acp::Message::Notification(acp::Notification::Update { .. })) => self.named,
+            Ok(acp::Message::Request {
+                request: acp::Request::RequestPermission(_),
+                ..
+            }) => self.opened && !self.reject_permissions,
+            _ => false,
+        };
+        if passed_on && !self.failed {
+            let line = guest::session::Out::Host(line.as_bytes().to_vec());
+            assert_eq!(sent, [line]);
+        }
+        match read {
             Ok(acp::Message::Request { id, .. })
             | Err(
                 acp::Refusal::UnknownMethod { id: Some(id), .. }
@@ -6406,12 +6466,7 @@ fn claude_input(input: &str) -> (usize, bool) {
                 sent.extend(driver.harness_output(&[second, b"\n"].concat()));
                 if outlined(&line) {
                     drove.long_line(input, &whole, &sent);
-                } else if whole != line
-                    && let Ok(message) = extensions::json::object(whole.as_bytes(), usize::MAX)
-                    && message.repeated().is_some()
-                {
-                    let read = extensions::json::Layout::Compact;
-                    let read = extensions::json::text(&without_replaced(message), read);
+                } else if let Some(read) = same_names(&line, &whole) {
                     drove.long_line(input, &read, &sent);
                 }
                 sent
@@ -12601,6 +12656,7 @@ mod tests {
                 (2, false),
                 (0, false),
                 (0, true),
+                (5, false),
             ]
         );
     }

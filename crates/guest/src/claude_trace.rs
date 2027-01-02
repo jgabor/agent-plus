@@ -18,9 +18,9 @@
 //! its file grows. A turn cut short before a terminal `stop_reason` has no
 //! answer.
 
-use crate::claude::{Blocks, input_tokens, whole_pairs};
+use crate::claude::{Blocks, input_tokens};
 use crate::replay::parse_rfc3339_utc;
-use crate::session::string;
+use crate::session::{string, whole_pairs};
 use crate::transcript::{Event, answered, asked, updated};
 use acp::{
     Content, Cost, Error, Id, MAX_MESSAGE, SessionUpdate, StopReason, TurnUsage, UsageUpdate, Value,

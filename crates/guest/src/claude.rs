@@ -73,7 +73,7 @@
 use crate::session::{
     Closing, Drive, Lines, Out, answer, answer_with_usage, ask, call_update, chosen,
     json_line as to_harness, object, options, outlined, prompt_text, reported, string, text,
-    update,
+    update, whole_pairs,
 };
 use acp::{
     AvailableCommand, Content, Cost, Error, Id, MAX_MESSAGE, Message, Notification, OptionKind,
@@ -816,30 +816,6 @@ impl Claude {
         self.asked.insert(self.sent, asked);
         vec![sent]
     }
-}
-
-/// `json` with U+FFFD for each `\u` escape that is half of a surrogate pair
-/// without the other, as JavaScript's `toWellFormed` gives it.
-/// `JSON.stringify` writes such a half only as an escape.
-pub(crate) fn whole_pairs(json: &[u8]) -> Cow<'_, [u8]> {
-    let unit = |json: &[u8], at: usize| {
-        let digits = json.get(at..at + 6)?.strip_prefix(b"\\u")?;
-        u32::from_str_radix(str::from_utf8(digits).ok()?, 16).ok()
-    };
-    let mut json = Cow::Borrowed(json);
-    let mut at = 0;
-    while let Some(next) = (json.get(at..)).and_then(|rest| rest.iter().position(|b| *b == b'\\')) {
-        at += next;
-        at += match (unit(&json, at), unit(&json, at + 6)) {
-            (Some(0xd800..0xdc00), Some(0xdc00..0xe000)) => 12,
-            (Some(0xd800..0xe000), _) => {
-                json.to_mut()[at..at + 6].copy_from_slice(br"\ufffd");
-                6
-            }
-            _ => 2,
-        };
-    }
-    json
 }
 
 /// The blocks of the message in one of Claude Code's lines.

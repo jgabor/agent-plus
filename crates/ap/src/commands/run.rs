@@ -133,7 +133,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::ffi::{CStr, CString, OsStr, OsString};
 use std::fs::{DirBuilder, File};
-use std::io::{self, IsTerminal, Read, Write};
+use std::io::{self, IsTerminal, Write};
 use std::mem::MaybeUninit;
 use std::net::{Shutdown, TcpListener};
 use std::ops::Range;
@@ -2839,13 +2839,14 @@ impl<O: Write, E: Write> Asked<O, E> {
                 break;
             }
             // The end of your input, or an error, comes again after this.
-            let Ok(bytes @ [_, ..]) = read(input).as_deref() else {
+            let bytes = read(input).unwrap_or_default();
+            if bytes.is_empty() {
                 break;
-            };
+            }
             taken += bytes.len();
             self.keys.asking = false;
-            self.keys.read(bytes);
-            self.before.extend(self.passes(bytes));
+            self.keys.read(&bytes);
+            self.before.extend(self.passes(&bytes));
         }
         self.keys.since_asked = false;
         self.keys.before_asked = true;

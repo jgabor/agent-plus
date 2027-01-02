@@ -53,4 +53,8 @@ impl<B: Bus> Bus for WithInit<'_, B> {
             None => self.rest.mmio_read(address, data),
         }
     }
+
+    fn woken(&mut self) {
+        self.rest.woken();
+    }
 }

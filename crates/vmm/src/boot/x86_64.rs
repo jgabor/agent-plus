@@ -901,6 +901,24 @@ mod tests {
     }
 
     #[test]
+    fn every_segment_is_loaded_and_any_can_hold_the_entry() {
+        const HIGH: u64 = ADDRESS + (1 << 16);
+        for entry in [ENTRY, HIGH] {
+            let mut high = code_segment();
+            high.address = HIGH;
+            let notes = entry_note(entry);
+            let file = elf(&[high, code_segment(), note_segment(notes.len())], &notes);
+            let memory = memory();
+            assert_eq!(load(&memory, &file, "", &[]).unwrap().address, entry);
+            for address in [ADDRESS, HIGH] {
+                let mut bytes = vec![0; CODE.len()];
+                memory.read(address, &mut bytes).unwrap();
+                assert_eq!(bytes, CODE);
+            }
+        }
+    }
+
+    #[test]
     fn the_kernel_is_told_of_no_modules() {
         let memory = memory();
         load(&memory, &valid(), "", &[]).unwrap();

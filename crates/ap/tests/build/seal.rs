@@ -2,7 +2,7 @@
 
 use std::fs::File;
 use std::io::{Read, Write};
-use std::os::fd::AsFd;
+use std::os::fd::{AsFd, AsRawFd};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::ExitStatusExt;
 use std::process::Stdio;
@@ -10,7 +10,7 @@ use std::process::Stdio;
 use ::seal::{PrivateKey, open_with_key, open_with_passphrase};
 
 use super::*;
-use crate::modes::modes;
+use crate::modes::{modes, settings};
 
 /// The `seal` crate's test keys, which nothing trusts.
 const ED25519: &str = include_str!("../../../seal/tests/keys/ed25519");
@@ -421,6 +421,28 @@ fn a_signal_at_the_passphrase_prompt_puts_the_terminal_back() {
     // SAFETY: the build waits at its prompt, so its process id is its own.
     assert_eq!(unsafe { libc::kill(build, libc::SIGTERM) }, 0, "{screen}");
     assert_eq!(ended.join().unwrap(), (Some(libc::SIGTERM), before));
+}
+
+/// On macOS, a terminal that goes from raw back to canonical mode has `PENDIN`
+/// set until its next read or input. This one gets neither, so it stays set. A
+/// signal that ends `ap build` before its blocked read wakes does the same.
+#[test]
+fn a_terminal_put_back_from_raw_has_the_modes_it_had() {
+    let (_master, slave) = terminal::terminal();
+    let saved = settings(slave.as_fd());
+    let before = modes(slave.as_fd());
+    let set = |settings: &libc::termios| {
+        // SAFETY: the struct is valid, and outlives the call.
+        let result = unsafe { libc::tcsetattr(slave.as_raw_fd(), libc::TCSANOW, settings) };
+        assert_eq!(result, 0);
+    };
+    let mut raw = saved;
+    // SAFETY: the struct is one that `tcgetattr` filled.
+    unsafe { libc::cfmakeraw(&mut raw) };
+    set(&raw);
+    assert_ne!(modes(slave.as_fd()), before);
+    set(&saved);
+    assert_eq!(modes(slave.as_fd()), before);
 }
 
 // spec(SEAL): One passphrase seals every `SEAL` of an image, so a build that seals one again asks for it, and seals each of them again.

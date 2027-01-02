@@ -777,6 +777,95 @@ fn a_file_past_the_size_gets_its_size_finding_and_no_other() {
     );
 }
 
+/// A command's or a subagent's file can be a `SKILL.md` too. The `huge` ones name
+/// a tool of no server and share the name of a small one, and `ap check` says
+/// nothing of either, as of any other file past the size.
+// spec(ap lint): | A `SKILL.md` | One finding of `skill-size`, which says that the file is past the size, and no other rule reads that skill |
+// spec(ap lint): A command or a subagent that the harness takes gets the `skill-size` finding for a `SKILL.md` past that size too, which names it, even when the harness never loads it.
+// spec(ap lint): A part with a file past the size that `ap lint` reads has a row that says so, with `-` for its counts.
+// spec(ap check): A file past the size that `ap lint` reads gets what `ap lint` gives it, and no contract finding, except `ap build`'s warning of a skill that the harness never loads because its `SKILL.md` is too long.
+#[test]
+fn a_command_or_subagent_in_a_skill_md_past_the_size_gets_its_size_finding_and_no_other() {
+    let scratch = Scratch::new("past-parts");
+    let of = |field: &str, name: &str, len: usize| {
+        let front = format!("---\nname: {name}\ndescription: d\n{field}: mcp__gone__{name}\n---\n");
+        padded(front, len)
+    };
+    let command = |name: &str, len: usize| of("allowed-tools", name, len);
+    // Filled out with another character, so that git doesn't pack it as a delta
+    // of a larger file, which #2390 is about.
+    let fits = command("fits", MAX_FILE).replace('#', "=");
+    let files = [
+        (".claude-plugin/plugin.json", "{\"name\":\"tools\"}\n"),
+        ("commands/fits/SKILL.md", &fits),
+        ("commands/huge/SKILL.md", &command("huge", MAX_FILE + 1)),
+        ("skills/huge/SKILL.md", &skill_md("huge", "Small.\n")),
+        ("agents/SKILL.md", &of("tools", "giant", MAX_FILE + 1)),
+        (
+            "agents/small.md",
+            "---\nname: giant\ndescription: d\n---\nSmall.\n",
+        ),
+    ];
+    for (path, text) in files {
+        scratch.write(&[(&format!("tools/{path}"), text)]);
+    }
+    let url = "https://github.com/plugged/tools";
+    let commits = cached(&scratch, url, &[&files], false);
+    let lock = format!("LOCK 1\nSOURCE {url} main refs/heads/main {}\n", commits[0]);
+    scratch.write(&[("Agentfile.lock", &lock)]);
+    let past = |what: &str| {
+        format!(
+            "Agentfile:3: warning: skill-size: the SKILL.md of {what} is over 1 MiB, the most \
+             that `ap lint` reads"
+        )
+    };
+    // Antigravity takes only the subagent, and Codex neither.
+    for (harness, parts) in [
+        (
+            "claude",
+            &["command tools:huge", "subagent tools:giant"][..],
+        ),
+        ("opencode", &["command tools/huge", "subagent tools/giant"]),
+        ("antigravity", &["subagent giant"]),
+        ("codex", &[]),
+    ] {
+        let found: Vec<String> = parts.iter().map(|what| past(what)).collect();
+        for source in ["./tools", "plugged/tools@main"] {
+            let agentfile = format!("AGENT {harness}\nOS minimal\nPLUGIN {source}\n");
+            scratch.write(&[("Agentfile", &agentfile)]);
+            assert_eq!(printed(&scratch.ap(&["lint"]), 0), found, "{agentfile}");
+            let strict = i32::from(!found.is_empty());
+            let output = scratch.ap(&["lint", "--strict"]);
+            assert_eq!(printed(&output, strict), found, "{agentfile}");
+
+            let check = printed(&scratch.ap(&["check"]), 0);
+            assert!(check.starts_with(&found), "{agentfile}{check:?}");
+            let contract = check[found.len()..].join("\n");
+            // It still checks the command at the size.
+            let takes_commands = matches!(harness, "claude" | "opencode");
+            let fits = contract.contains("commands/fits/SKILL.md");
+            assert_eq!(fits, takes_commands, "{agentfile}{contract}");
+            for what in ["/huge/", "agents/SKILL.md", "two components"] {
+                assert!(!contract.contains(what), "{agentfile}{contract}");
+            }
+
+            // `giant` keeps its row beside that of the one past the size.
+            if harness == "claude" {
+                let output = scratch.ap(&["lint", "--cost"]);
+                assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+                let table = stdout_lines(&output);
+                let rows = table[1..table.len() - 1].iter();
+                let giants: Vec<&str> = rows
+                    .map(|row| parse_cost_row(row).3)
+                    .filter(|what| what.contains("giant"))
+                    .collect();
+                let past = "subagent tools:giant, over 1 MiB";
+                assert_eq!(giants, ["subagent tools:giant", past], "{agentfile}");
+            }
+        }
+    }
+}
+
 /// Claude Code loads a `SKILL.md` of up to 1,000,000 bytes from `SKILL`, and of
 /// up to 1 MiB from a plugin. The skills at each limit show that the rules read
 /// what the harness loads, and each longer one breaks the same rules.

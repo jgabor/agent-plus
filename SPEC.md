@@ -1123,6 +1123,9 @@ When a file is past that size:
 
 - A skill that the harness never loads because its `SKILL.md` is too long gets
   no finding, even past that size, because `ap build` reports it.
+- A command or a subagent that the harness takes gets the `skill-size` finding
+  for a `SKILL.md` past that size too, which names it, even when the harness
+  never loads it.
 
 What it can't read:
 

@@ -32,18 +32,18 @@
 //! servers only once it takes a prompt, so until then the guest lists them
 //! with the user's, as [`crate::agent::add_project_servers`] says.
 //!
-//! Then it passes the host's prompts and cancels to the harness,
-//! each for the harness's session, and the host's answer to each of the
-//! harness's permission requests (unless configured to answer permission
-//! requests with `reject_once` inside the driver). When the host's input
-//! ends, so does the harness's, once what the host sent has reached it. It
-//! passes to the host only a session's update, a permission request, and
-//! the answer to one of the host's prompts, each as the harness wrote it.
-//! It answers every other request from the harness with an error, and drops
-//! everything else that either side sends. A line from the harness that is
-//! longer than an ACP message never reaches the host as it is: of a tool
-//! call's update with a status, only the call's ID and status do, and of an
-//! answer to one of the host's prompts, only an error that says so. A
+//! Then it passes the host's prompts and cancels to the harness, each for the
+//! harness's session, and the host's answer to each of the harness's
+//! permission requests (unless configured to answer permission requests with
+//! `reject_once` inside the driver). When the host's input ends, so does the
+//! harness's, once what the host sent has reached it. It passes to the host
+//! only a session's update, a permission request, and the answer to one of the
+//! host's prompts, each as the harness wrote it. It answers every other
+//! request from the harness with an error, and drops everything else that
+//! either side sends. A line from the harness that is longer than an ACP
+//! message, or nests too deep to read, never reaches the host as it is: of a
+//! tool call's update with a status, only the call's ID and status do, and of
+//! an answer to one of the host's prompts, only an error that says so. A
 //! permission request is answered as no, any other request with an error, an
 //! answer to one of the driver's own requests fails the session, and the rest
 //! is dropped.
@@ -64,6 +64,7 @@ use extensions::mcp::Format;
 use extensions::plugin::SCHEMA;
 use extensions::{json, mcp};
 use std::collections::BTreeSet;
+use std::fmt;
 use std::mem;
 use std::path::Path;
 use std::time::Duration;
@@ -728,7 +729,7 @@ impl Drive for PassThrough {
         lines
             .flat_map(|line| match line {
                 Ok(line) => self.message(&line),
-                Err(outline) => self.long_message(&outline),
+                Err(outline) => self.unread(&outline, Unread::Long),
             })
             .collect()
     }
@@ -782,11 +783,11 @@ impl PassThrough {
         }
     }
 
-    /// What a message from the harness that is too long to read sends, whose
-    /// [`Outline`] is `outline`: the status of the tool call that it updates,
-    /// what [`refuse_too_long`] answers a request, or what
-    /// [`PassThrough::long_answer`] makes of an answer.
-    fn long_message(&mut self, outline: &[u8]) -> Vec<Out> {
+    /// What a message from the harness that can't be read, as `why` says,
+    /// sends, whose [`Outline`] is `outline`: the status of the tool call that
+    /// it updates, what [`refuse_unread`] answers a request, or what
+    /// [`PassThrough::unread_answer`] makes of an answer.
+    fn unread(&mut self, outline: &[u8], why: Unread) -> Vec<Out> {
         let sent = match acp::read(outline) {
             Ok(
                 ref message @ Message::Notification(Notification::Update {
@@ -797,20 +798,20 @@ impl PassThrough {
                     ..
                 }),
             ) if self.named() => to_host(message),
-            _ => match long_envelope(outline) {
-                Some(Envelope::Request { id, method, .. }) => refuse_too_long(id, &method),
-                Some(Envelope::Response { id, .. }) => return self.long_answer(id),
+            _ => match unread_envelope(outline) {
+                Some(Envelope::Request { id, method, .. }) => refuse_unread(id, &method, why),
+                Some(Envelope::Response { id, .. }) => return self.unread_answer(id, why),
                 Some(Envelope::Notification { .. }) | None => None,
             },
         };
         sent.into_iter().collect()
     }
 
-    /// What the harness's answer to the request `id` sends when it is too long
-    /// to read: one to a request of the driver's own fails the session, and
-    /// one to a prompt of the host's reaches the host as an error, as SPEC.md's
-    /// `Messages` says.
-    fn long_answer(&mut self, id: Id) -> Vec<Out> {
+    /// What the harness's answer to the request `id` sends when it can't be
+    /// read, as `why` says: one to a request of the driver's own fails the
+    /// session, and one to a prompt of the host's reaches the host as an error,
+    /// as SPEC.md's `Messages` says.
+    fn unread_answer(&mut self, id: Id, why: Unread) -> Vec<Out> {
         let (expected, method) = match &self.stage {
             Stage::Initializing { id } => (*id, Method::Initialize),
             Stage::Authenticating { id } => (*id, Method::Authenticate),
@@ -819,7 +820,7 @@ impl PassThrough {
             Stage::SettingOption { id, .. } => (*id, Method::SetConfigOption),
             Stage::Open(_) => {
                 let asked = self.take_prompt(&id);
-                let sent = asked.then(|| to_host(&answer_too_long(id)));
+                let sent = asked.then(|| to_host(&answer_unread(id, why)));
                 return sent.flatten().into_iter().collect();
             }
             Stage::Starting { .. } | Stage::SignedOut { .. } | Stage::Failed => return Vec::new(),
@@ -827,8 +828,7 @@ impl PassThrough {
         if id != Id::Number(expected) {
             return Vec::new();
         }
-        let why = Invalid(format!("it is longer than {MAX_MESSAGE} bytes"));
-        self.bad_answer(method.name(), Err(why))
+        self.bad_answer(method.name(), Err(Invalid(format!("it {why}"))))
     }
 
     /// Takes the host's prompt `id` off those that the harness hasn't
@@ -841,7 +841,13 @@ impl PassThrough {
     /// What one message from the harness sends.
     fn message(&mut self, bytes: &[u8]) -> Vec<Out> {
         let open = matches!(self.stage, Stage::Open(_));
-        let sent = match acp::read(bytes) {
+        let read = acp::read(bytes);
+        if read == Err(Refusal::NotJson)
+            && let Some(outline) = self.lines.too_deep(bytes)
+        {
+            return self.unread(&outline, Unread::Deep);
+        }
+        let sent = match read {
             Ok(Message::Response { id, result }) => return self.answered(bytes, id, result),
             Ok(Message::Notification(Notification::Update { .. })) if self.named() => {
                 Some(Out::Host(bytes.to_vec()))
@@ -1427,12 +1433,15 @@ impl Lines {
         if let Ok(message) = json::object(line, MAX_MESSAGE) {
             return Ok(message.repeated().is_none().then_some(message));
         }
+        self.too_deep(line).map_or(Ok(None), Err)
+    }
+
+    /// The outline of `line`, which isn't too long for a message, if it nests
+    /// too deep to read.
+    fn too_deep(&self, line: &[u8]) -> Option<Vec<u8>> {
         let mut outline = Outline::new(self.outlined);
         outline.read(line);
-        match outline.deepest > json::MAX_DEPTH {
-            true => Err(outline.end()),
-            false => Ok(None),
-        }
+        (outline.deepest > json::MAX_DEPTH).then(|| outline.end())
     }
 }
 
@@ -1669,17 +1678,38 @@ pub(crate) fn refusal(id: Id, code: i32, why: &str) -> Message {
     }
 }
 
-/// What answers the host's request `id` in place of an answer that is too long.
-fn answer_too_long(id: Id) -> Message {
-    let why = format!("the answer is longer than {MAX_MESSAGE} bytes");
-    refusal(id, Error::INTERNAL, &why)
+/// Why a message can't be read, or written, as a whole.
+#[derive(Clone, Copy)]
+enum Unread {
+    /// It is longer than [`MAX_MESSAGE`].
+    Long,
+    /// It nests deeper than [`json::MAX_DEPTH`].
+    Deep,
 }
 
-/// The message from the harness that is too long to read, and whose
-/// [`Outline`] is `outline`, as far as JSON-RPC says. The outline has none of
-/// an answer's result or error, so one with an ID and no method is taken for
-/// an answer, whose result here is `null`.
-fn long_envelope(outline: &[u8]) -> Option<Envelope> {
+impl fmt::Display for Unread {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        match self {
+            Unread::Long => write!(f, "is longer than {MAX_MESSAGE} bytes"),
+            Unread::Deep => {
+                let most = json::MAX_DEPTH;
+                write!(f, "nests more than {most} arrays and objects deep")
+            }
+        }
+    }
+}
+
+/// What answers the host's request `id` in place of an answer that can't be
+/// passed on, as `why` says.
+fn answer_unread(id: Id, why: Unread) -> Message {
+    refusal(id, Error::INTERNAL, &format!("the answer {why}"))
+}
+
+/// The message from the harness that can't be read, and whose [`Outline`] is
+/// `outline`, as far as JSON-RPC says. The outline has none of an answer's
+/// result or error, so one with an ID and no method is taken for an answer,
+/// whose result here is `null`.
+fn unread_envelope(outline: &[u8]) -> Option<Envelope> {
     let Ok(Value::Object(mut members)) = json::object(outline, usize::MAX) else {
         return None;
     };
@@ -1687,19 +1717,16 @@ fn long_envelope(outline: &[u8]) -> Option<Envelope> {
     Envelope::read(Value::Object(members)).ok()
 }
 
-/// What answers the harness's request `id` for `method` when it is too long to
-/// read: a no to a permission request, as SPEC.md's `Messages` says, and an
-/// error to any other. Nothing, if its ID leaves an answer no room.
-fn refuse_too_long(id: Id, method: &str) -> Option<Out> {
+/// What answers the harness's request `id` for `method` when it can't be read,
+/// as `why` says: a no to a permission request, as SPEC.md's `Messages` says,
+/// and an error to any other. Nothing, if its ID leaves an answer no room.
+fn refuse_unread(id: Id, method: &str, why: Unread) -> Option<Out> {
     to_harness(&match method == Method::RequestPermission.name() {
         true => Message::Response {
             id,
             result: Ok(Answer::RequestPermission(Outcome::Cancelled).value()),
         },
-        false => {
-            let why = format!("a message is at most {MAX_MESSAGE} bytes");
-            refusal(id, Error::INVALID_REQUEST, &why)
-        }
+        false => refusal(id, Error::INVALID_REQUEST, &format!("the message {why}")),
     })
 }
 
@@ -1838,7 +1865,9 @@ pub(crate) fn answer_with_usage(
         }
         Err(error) => Err(error),
     };
-    let short = result.is_err().then(|| answer_too_long(id.clone()));
+    let short = result
+        .is_err()
+        .then(|| answer_unread(id.clone(), Unread::Long));
     to_host(&Message::Response { id, result }).or_else(|| to_host(&short?))
 }
 

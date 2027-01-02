@@ -2296,8 +2296,46 @@ const TARGETS: [Target; 59] = [
                 "\n~\n",
                 r#"{"jsonrpc":"2.0","id":7,"result":{"stopReason":"end_turn"}}"#,
             ),
+            // A call of an MCP server's tool whose input nests too deep, from
+            // its start to its end, with OpenCode's question and Antigravity's,
+            // then a request for a file, and the prompt's answer.
+            concat!(
+                r#"{"jsonrpc":"2.0","id":0,"result":{"protocolVersion":1}}"#,
+                "\n",
+                r#"{"jsonrpc":"2.0","id":1,"result":{"sessionId":"s"}}"#,
+                "\n",
+                r#">{"jsonrpc":"2.0","id":7,"method":"session/prompt","params":{"sessionId":"run","prompt":[{"type":"text","text":"hi"}]}}"#,
+                "\n",
+                r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"tool_call","toolCallId":"c","title":"find","status":"in_progress","rawInput":{"a":^}}}}"#,
+                "\n",
+                r#"{"jsonrpc":"2.0","id":0,"method":"session/request_permission","params":{"sessionId":"s","toolCall":{"toolCallId":"c","rawInput":{"a":^}},"options":[{"optionId":"n","kind":"reject_once","name":"No"}]}}"#,
+                "\n",
+                r#"{"jsonrpc":"2.0","method":"session/request_permission","params":{"sessionId":"s","toolCall":{"toolCallId":"c","args":{"a":^},"rawInput":{"a":^}},"options":[]},"id":"1"}"#,
+                "\n",
+                r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"tool_call_update","toolCallId":"c","status":"failed","rawInput":{"a":^}}}}"#,
+                "\n",
+                r#"{"jsonrpc":"2.0","id":"t","method":"fs/read_text_file","params":{"path":^}}"#,
+                "\n",
+                r#"{"jsonrpc":"2.0","id":7,"result":{"stopReason":"end_turn","_meta":^}}"#,
+            ),
+            // The end of a call that nests too deep, whose ID is longer than an
+            // outline holds.
+            concat!(
+                r#"{"jsonrpc":"2.0","id":0,"result":{"protocolVersion":1}}"#,
+                "\n",
+                r#"{"jsonrpc":"2.0","id":1,"result":{"sessionId":"s"}}"#,
+                "\n",
+                r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"tool_call_update","toolCallId":"^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^","status":"failed","rawInput":^}}}"#,
+            ),
+            // The answer to `session/new`, which nests too deep.
+            concat!(
+                r#"{"jsonrpc":"2.0","id":0,"result":{"protocolVersion":1}}"#,
+                "\n",
+                r#"{"jsonrpc":"2.0","id":1,"result":{"sessionId":"s","_meta":^}}"#,
+            ),
         ],
         words: &[
+            "^",
             "\n",
             "@auth=api-key mode=auto cat:model=alias reject\n",
             "@servers\n",
@@ -5733,8 +5771,8 @@ fn config_crosses(header: &str, config: &PassThroughConfig) {
 /// which [`config_crosses`] also sends over the wire. A line that is just `~`
 /// ends the wait for the harness's servers. Any other line that starts with
 /// `>` is a message from the host, which sends none once its input ends, and
-/// any other line is the harness's output, which comes in two parts, and is
-/// too long for a message if it has a `%`, as [`pass_through_long`] says.
+/// any other line is the harness's output, [`deepened`], which comes in two
+/// parts, as [`pass_through_outlined`] says if it is too long or too deep.
 /// Returns how many messages reached the host, and whether the session
 /// failed.
 fn pass_through_input(input: &str) -> (usize, bool) {
@@ -5767,13 +5805,17 @@ fn pass_through_input(input: &str) -> (usize, bool) {
                 passed.host_sends(message);
                 driver.host_message(message.as_bytes())
             }
-            None if line.contains('%') => pass_through_long(&mut driver, line, &passed),
             None => {
-                passed.harness_says(line);
-                let (first, second) = line.as_bytes().split_at(line.len() / 2);
+                let full = deepened(line);
+                let (first, second) = full.as_bytes().split_at(full.len() / 2);
                 let mut sent = driver.harness_output(first);
                 sent.extend(driver.harness_output(&[second, b"\n"].concat()));
-                sent
+                if outlined(&full) {
+                    pass_through_outlined(line, &full, sent, &passed)
+                } else {
+                    passed.harness_says(&full);
+                    sent
+                }
             }
         };
         passed.check(input, sent);
@@ -5794,11 +5836,16 @@ fn lengthened(line: &str) -> String {
     }
 }
 
-/// `line`, as [`lengthened`] gives it, with arrays that nest deeper than the
-/// JSON reader goes for each `^`.
+/// `line`, as [`lengthened`] and then [`nested`] give it.
 fn deepened(line: &str) -> String {
+    nested(&lengthened(line))
+}
+
+/// `line`, with arrays that nest deeper than the JSON reader goes for each
+/// `^`.
+fn nested(line: &str) -> String {
     let arrays = "[".repeat(JSON_DEPTH) + &"]".repeat(JSON_DEPTH);
-    lengthened(line).replace('^', &arrays)
+    line.replace('^', &arrays)
 }
 
 /// Whether `line` is too long for a message, or nests too deep to read.
@@ -5919,25 +5966,23 @@ fn statuses(sent: &[guest::session::Out]) -> Vec<(String, acp::ToolStatus)> {
     sent.iter().filter_map(status).collect()
 }
 
-/// Gives the pass-through driver `line` from the harness, [`lengthened`], and
-/// returns what it sends the host, and the failure of the session: only the ID
-/// and status of the call that a `tool_call_update` gives a status, if the
-/// harness has named its session, an error for an answer to a prompt, a failure
-/// for one to a request of the driver's own, and nothing for any other message.
-/// `passed` says what the driver has asked and sent before. The harness gets
-/// the one answer to a request, a no to a permission request and an error to
-/// any other, unless its ID leaves an answer no room. The driver doesn't check
-/// that all of a line this long is JSON, or JSON-RPC, so one that isn't may get
-/// an answer, give a status, or be an answer too.
-fn pass_through_long(
-    driver: &mut guest::session::PassThrough,
+/// Returns what reaches the host of what the pass-through driver `sent` for
+/// `full`, which is `line` from the harness, [`deepened`], and for which
+/// [`outlined`] holds, and the failure of the session: only the ID and status
+/// of the call that a `tool_call_update` gives a status, if the harness has
+/// named its session, an error for an answer to a prompt, a failure for one to
+/// a request of the driver's own, and nothing for any other message. `passed`
+/// says what the driver has asked and sent before. The harness gets the one
+/// answer to a request, a no to a permission request and an error to any other,
+/// unless its ID leaves an answer no room. The driver doesn't check that all of
+/// such a line is JSON, or JSON-RPC, so one that isn't may get an answer, give
+/// a status, or be an answer too.
+fn pass_through_outlined(
     line: &str,
+    full: &str,
+    sent: Vec<guest::session::Out>,
     passed: &PassedThrough,
 ) -> Vec<guest::session::Out> {
-    let long = lengthened(line);
-    let (first, second) = long.as_bytes().split_at(long.len() / 2);
-    let mut sent = driver.harness_output(first);
-    sent.extend(driver.harness_output(&[second, b"\n"].concat()));
     let (harness, host): (Vec<_>, Vec<_>) =
         (sent.into_iter()).partition(|out| matches!(out, guest::session::Out::Harness(_)));
     let mut updates = Vec::new();
@@ -5960,9 +6005,10 @@ fn pass_through_long(
             other => panic!("{other:?} for {line:?}"),
         }
     }
-    // The line with a gap that leaves it short enough to read. An ID that
-    // changes with the gap has the gap in it, so it is too long to keep.
-    let short = |gap: &str| acp::read(line.replacen('%', gap, 1).as_bytes());
+    // The line with a gap that leaves it short enough to read, and without
+    // what is too deep. An ID that changes with the gap has the gap in it, so it
+    // is too long to keep.
+    let short = |gap: &str| acp::read(shallow(&nested(&line.replacen('%', gap, 1))).as_bytes());
     let status = |message: &_| match message {
         Ok(acp::Message::Notification(acp::Notification::Update {
             session_id,
@@ -5986,7 +6032,7 @@ fn pass_through_long(
     let expected = status(&read).filter(|only| named && status(&wider).as_ref() == Some(only));
     // In a line this short, no ID is too long without the gap. A name with
     // the gap in it can be another's in only one of the two.
-    if read.is_ok() && wider.is_ok() && line.len() <= 4 << 10 {
+    if read.is_ok() && wider.is_ok() && nested(line).len() <= 4 << 10 {
         assert_eq!(updates, Vec::from_iter(expected), "{line:?}");
     } else {
         let only = |sent| status(sent).as_ref() == Some(sent);
@@ -6006,7 +6052,7 @@ fn pass_through_long(
         acp::Id::Null | acp::Id::Number(_) => true,
     };
     // A reader with no limit says what the line is.
-    let message = extensions::json::object(long.as_bytes(), usize::MAX).ok();
+    let message = extensions::json::object(shallow(full).as_bytes(), usize::MAX).ok();
     match message.and_then(|message| acp::Envelope::read(message).ok()) {
         Some(acp::Envelope::Request { id, method, .. }) if has_room(&id) => {
             let asked = method == acp::Method::RequestPermission.name();
@@ -12468,6 +12514,9 @@ mod tests {
                 (1, true),
                 (1, true),
                 (2, false),
+                (2, false),
+                (0, false),
+                (0, true),
             ]
         );
     }

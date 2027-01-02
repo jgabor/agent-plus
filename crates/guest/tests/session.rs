@@ -329,7 +329,7 @@ fn a_request_too_long_to_pass_on_is_answered_without_the_host() {
     let cancelled = Ok(json::parse(r#"{"outcome":{"outcome":"cancelled"}}"#).unwrap());
     let refused = Err(Error {
         code: Error::INVALID_REQUEST,
-        message: "a message is at most 4194304 bytes".to_owned(),
+        message: "the message is longer than 4194304 bytes".to_owned(),
         data: None,
     });
     let ask = r#""method":"session/request_permission""#;
@@ -511,6 +511,134 @@ fn an_answer_too_long_to_read_during_setup_fails_the_session() {
         );
         assert_eq!(driver.host_message(&prompt(8, "run", "hi")), []);
     }
+}
+
+// spec(Messages): So is one of Antigravity's or OpenCode's.
+// spec(Messages): Where an answer of Antigravity's or OpenCode's nests that deep, `ap` gives an error that says so in its place.
+// spec(Messages): The same goes for one that nests more than 64 arrays and objects deep.
+// spec(Messages): Any other update of theirs that nests that deep is dropped.
+#[test]
+fn a_line_that_nests_too_deep_to_read_is_answered_without_the_host() {
+    let nested = |depth: usize| "[".repeat(depth) + &"]".repeat(depth);
+    let update = |update: String| {
+        format!(
+            r#"{{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":"harness","update":{update}}}}}"#
+        )
+    };
+    // A call of an MCP server's tool, as OpenCode 2.5.1 and Antigravity 1.5.30
+    // write it when its input holds `input`. The question holds it in 4 and
+    // in 5 objects.
+    let opencode = |input: &str| {
+        format!(
+            r#"{{"jsonrpc":"2.0","id":0,"method":"session/request_permission","params":{{"sessionId":"harness","toolCall":{{"toolCallId":"c","name":"n_find","title":"n_find","kind":"other","status":"pending","locations":[],"rawInput":{{"a":{input}}}}},"options":[{{"optionId":"once","kind":"allow_once","name":"Allow once"}},{{"optionId":"reject","kind":"reject_once","name":"Reject"}}]}}}}"#
+        )
+    };
+    let antigravity = |input: &str| {
+        format!(
+            r#"{{"jsonrpc":"2.0","method":"session/request_permission","params":{{"sessionId":"harness","toolCall":{{"sessionUpdate":"tool_call","toolCallId":"c","name":"call_mcp_tool","status":"pending","kind":"execute","title":"MCP Tool find","rawInput":{{"Arguments":{{"a":{input}}},"ServerName":"n","ToolName":"find"}}}},"options":[{{"optionId":"allow","name":"Allow","kind":"allow_once"}},{{"optionId":"deny","name":"Deny","kind":"reject_once"}}]}},"id":"1"}}"#
+        )
+    };
+    let mut driver = opened();
+    assert!(matches!(
+        &driver.host_message(&prompt(7, "run", "hi"))[..],
+        [Out::Harness(_)]
+    ));
+    let mut says = |line: &str| driver.harness_output(format!("{line}\n").as_bytes());
+    for (question, deepest, id) in [
+        (&opencode as &dyn Fn(&str) -> String, 60, Id::Number(0)),
+        (&antigravity, 59, Id::String("1".to_owned())),
+    ] {
+        let asked = question(&nested(deepest));
+        assert_eq!(says(&asked), [Out::Host(asked.into_bytes())]);
+        let sent = says(&question(&nested(deepest + 1)));
+        let [no] = &sent[..] else {
+            panic!("{sent:?}");
+        };
+        let cancelled = json::parse(r#"{"outcome":{"outcome":"cancelled"}}"#).unwrap();
+        assert_eq!(
+            line(no),
+            Message::Response {
+                id,
+                result: Ok(cancelled),
+            }
+        );
+    }
+    let deep = nested(64);
+    // Any other request gets an error.
+    let sent = says(&format!(
+        r#"{{"jsonrpc":"2.0","id":2,"method":"fs/read_text_file","params":{deep}}}"#
+    ));
+    let [refused] = &sent[..] else {
+        panic!("{sent:?}");
+    };
+    let error = |code, message: &str| {
+        Err(Error {
+            code,
+            message: message.to_owned(),
+            data: None,
+        })
+    };
+    assert_eq!(
+        line(refused),
+        Message::Response {
+            id: Id::Number(2),
+            result: error(
+                Error::INVALID_REQUEST,
+                "the message nests more than 64 arrays and objects deep"
+            ),
+        }
+    );
+    // The call's start doesn't reach the host, and how it ends does.
+    let call = |kind: &str, status: &str| {
+        update(format!(
+            r#"{{"sessionUpdate":"{kind}","toolCallId":"c","title":"MCP Tool find","status":"{status}","rawInput":{{"status":"pending","Arguments":{{"a":{deep}}}}}}}"#
+        ))
+    };
+    assert_eq!(says(&call("tool_call", "in_progress")), []);
+    let sent = says(&call("tool_call_update", "failed"));
+    let [Out::Host(ended)] = &sent[..] else {
+        panic!("{sent:?}");
+    };
+    assert_eq!(
+        acp::read(ended),
+        Ok(Message::Notification(Notification::Update {
+            session_id: "harness".to_owned(),
+            update: SessionUpdate::ToolCallUpdate(ToolCallUpdate {
+                id: "c".to_owned(),
+                status: Some(ToolStatus::Failed),
+                ..ToolCallUpdate::default()
+            }),
+        }))
+    );
+    // The prompt's answer does too, once.
+    let answer = format!(
+        r#"{{"jsonrpc":"2.0","id":7,"result":{{"stopReason":"end_turn","_meta":{{"a":{deep}}}}}}}"#
+    );
+    let sent = says(&answer);
+    let [Out::Host(answered)] = &sent[..] else {
+        panic!("{sent:?}");
+    };
+    assert_eq!(
+        acp::read(answered),
+        Ok(Message::Response {
+            id: Id::Number(7),
+            result: error(
+                Error::INTERNAL,
+                "the answer nests more than 64 arrays and objects deep"
+            ),
+        })
+    );
+    assert_eq!(says(&answer), []);
+    // One to a request of the driver's own fails the session.
+    let (mut driver, _) = PassThrough::new("/work", PassThroughConfig::default());
+    let why = "the harness's answer to initialize isn't ACP's: it nests more than 64 arrays and objects deep";
+    assert_eq!(
+        driver.harness_output(&result(
+            0,
+            &format!(r#"{{"protocolVersion":1,"_meta":{deep}}}"#)
+        )),
+        [Out::Failed(why.to_owned())]
+    );
 }
 
 // spec(Messages): Where a `tool_call_update` of Antigravity's or OpenCode's is longer than 4 MiB, `ap` sends one with only the call's ID and status in its place, if it has a status and no ID in it is longer than 4 KiB.

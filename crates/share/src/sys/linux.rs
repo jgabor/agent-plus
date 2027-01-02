@@ -41,6 +41,11 @@ pub fn stat(held: &Held) -> io::Result<Stat> {
     fstat(held.as_fd())
 }
 
+/// Whether the file `held` has no name left, now that one was removed.
+pub fn nameless(held: &Held, _before: &Stat) -> bool {
+    stat(held).is_ok_and(|stat| stat.st_nlink == 0)
+}
+
 /// The device and the inode number of the file `held`.
 pub fn id(held: &Held) -> io::Result<(u64, u64)> {
     stat(held).map(|stat| (stat.st_dev, stat.st_ino))
@@ -94,6 +99,11 @@ impl Listing {
 /// case-insensitively. No call tells on Linux.
 pub fn folds_case(_directory: BorrowedFd) -> Option<bool> {
     None
+}
+
+/// Nothing asks this, because [`folds_case`] doesn't tell.
+pub fn composes(_directory: BorrowedFd) -> bool {
+    false
 }
 
 /// `FS_IOC_GETFLAGS` (`_IOR('f', 1, long)`) and `FS_CASEFOLD_FL`, from

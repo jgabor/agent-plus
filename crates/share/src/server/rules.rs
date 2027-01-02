@@ -112,12 +112,13 @@ enum Match {
     /// As [`msdos_name`] keeps them, which is case-insensitively if it `folds`
     /// them, as msdos doesn't when mounted with `nocase`.
     Msdos { folds: bool },
-    /// As macOS's do, which matches names that Unicode says are the same, and
-    /// case-insensitively if it `folds` them. Each of its filesystems has a
-    /// table of its own for letters outside ASCII. So a rule that denies a path
-    /// also covers each new name that any of them could open as it, and one
-    /// that allows its path covers only one that each of them does.
-    Mac { folds: bool },
+    /// As macOS's do, case-insensitively if it `folds` them. Each of its
+    /// filesystems has a table of its own for letters outside ASCII, and for
+    /// which names with accents are the same, and only one that `composes`
+    /// them takes all that Unicode does. So a rule that denies a path also
+    /// covers each new name that any of them could open as it, and one that
+    /// allows its path covers only one that the filesystem surely does.
+    Mac { folds: bool, composes: bool },
     /// In a way that the server can't tell when it starts, because it can't
     /// search the directory, or can't list it and finds nothing there that
     /// shows it. The agent could open it later, so a rule that denies its path
@@ -194,7 +195,10 @@ impl Tree {
             // new one match as those in the one above it do.
             Ok((_, device)) if above == Some(device) => None,
             Ok((dir, _)) => {
-                let mac = sys::folds_case(dir).map(|folds| Match::Mac { folds });
+                let mac = sys::folds_case(dir).map(|folds| Match::Mac {
+                    folds,
+                    composes: sys::composes(dir),
+                });
                 let folds = || is_case_insensitive(dir, only, self.beneath.keys());
                 Some(mac.unwrap_or_else(|| match (filesystem(dir), folds()) {
                     (Some(EXFAT_SUPER_MAGIC), _) => Match::Exfat,
@@ -301,7 +305,8 @@ impl<'a> At<'a> {
         // Where the server can't tell, a casefolded directory could fold it too.
         let folded = |name: &[u8]| match self.matching {
             Match::Exfat => fold_undotted(name),
-            Match::Unknown | Match::Mac { folds: true } => fold_bytes(name),
+            Match::Unknown | Match::Mac { folds: true, .. } => fold_bytes(name),
+            Match::Mac { folds: false, .. } => composed(name),
             matching => spelled(matching, name),
         };
         let new = matches!(this, Part::Named(_))
@@ -359,8 +364,17 @@ fn spelled(matching: Match, name: &[u8]) -> Vec<u8> {
         Match::Folded | Match::Vfat { folds: true } => fold_bytes(name),
         Match::Exfat => cut_dots(name).to_ascii_lowercase(),
         Match::Msdos { folds } => msdos_name(name, folds),
-        Match::Mac { folds: true } => composed(name).to_ascii_lowercase(),
-        Match::Mac { folds: false } => composed(name),
+        Match::Mac { folds, composes } => {
+            let mut name = if composes {
+                composed(name)
+            } else {
+                name.to_vec()
+            };
+            if folds {
+                name.make_ascii_lowercase();
+            }
+            name
+        }
         Match::Exact | Match::Vfat { folds: false } | Match::Unknown => name.to_vec(),
     }
 }
@@ -703,7 +717,7 @@ impl Rules {
         match opcode {
             OPEN => {
                 let flags = u32_at(body, 0).ok_or(libc::EINVAL)? as i32;
-                let read = flags & libc::O_ACCMODE != libc::O_WRONLY;
+                let read = flags & abi::O_ACCMODE != abi::O_WRONLY;
                 self.check(&self.path(node)?, read, writes(flags))
             }
             OPENDIR | READLINK => self.check(&self.path(node)?, true, false),
@@ -716,7 +730,7 @@ impl Rules {
             SETATTR | SETXATTR | REMOVEXATTR => self.check(&self.path(node)?, false, true),
             CREATE => {
                 let flags = u32_at(body, 0).ok_or(libc::EINVAL)? as i32;
-                let read = flags & libc::O_ACCMODE != libc::O_WRONLY;
+                let read = flags & abi::O_ACCMODE != abi::O_WRONLY;
                 self.check(&self.named(request)?, read, true)
             }
             MKDIR | MKNOD | UNLINK | RMDIR => self.check(&self.named(request)?, false, true),
@@ -1077,6 +1091,23 @@ mod tests {
                 let (kept, full) = (join(&kept, entry), join(full, entry));
                 assert_eq!(decide(&kept), decide(&full), "an entry of {name}");
             }
+        }
+    }
+
+    // spec(PERMISSIONS): Paths in a share match the way your host's filesystem does, so on macOS, `-read:.env` also covers `.ENV`.
+    #[test]
+    fn a_mac_s_volume_takes_two_forms_of_a_name_for_one_only_if_it_composes_them() {
+        let same = |folds, composes, name: &str, other: &str| {
+            let matching = Match::Mac { folds, composes };
+            spelled(matching, name.as_bytes()) == spelled(matching, other.as_bytes())
+        };
+        for folds in [false, true] {
+            // HFS+ and exFAT don't take the Kelvin sign for a `K`.
+            for (name, other) in [("\u{e9}", "e\u{301}"), ("K", "\u{212a}")] {
+                assert!(same(folds, true, name, other), "{name}");
+                assert!(!same(folds, false, name, other), "{name}");
+            }
+            assert_eq!(same(folds, false, ".env", ".ENV"), folds);
         }
     }
 }

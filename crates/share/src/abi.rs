@@ -24,6 +24,11 @@ pub const F_RDLCK: u32 = 0;
 pub const F_WRLCK: u32 = 1;
 pub const F_UNLCK: u32 = 2;
 
+/// A device, from its major and minor, as Linux's `new_encode_dev` packs them.
+pub fn device(major: u32, minor: u32) -> u32 {
+    (minor & 0xff) | (major << 8) | ((minor & !0xff) << 12)
+}
+
 /// The host's flags for the guest's. Access mode 3 asks for both permissions
 /// and grants neither, so it opens for reading and writing. Flags that aren't
 /// above have none.

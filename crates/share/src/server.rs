@@ -1581,12 +1581,7 @@ impl Share {
     /// Marks the node of `file`, a file the agent just removed a name of
     /// beneath the root, if that was its last.
     fn unlinked(&mut self, (file, stat): HeldFile) {
-        let left = match sys::stat(&file) {
-            Ok(stat) => stat.st_nlink != 0,
-            // A file that couldn't be opened to hold it is gone with its name.
-            Err(error) => error.raw_os_error() != Some(libc::ESTALE),
-        };
-        if left {
+        if !sys::nameless(&file, &stat) {
             return;
         }
         if let Some(node) = self.known_mut(&stat) {

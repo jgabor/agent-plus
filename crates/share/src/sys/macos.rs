@@ -66,10 +66,8 @@ pub struct Stat {
 
 impl From<libc::stat> for Stat {
     fn from(stat: libc::stat) -> Self {
-        // As Linux's `new_encode_dev` packs them.
-        let major = libc::major(stat.st_rdev) as u32;
-        let minor = libc::minor(stat.st_rdev) as u32;
-        let rdev = minor & 0xff | major << 8 | (minor & !0xff) << 12;
+        let (major, minor) = (libc::major(stat.st_rdev), libc::minor(stat.st_rdev));
+        let rdev = abi::device(major as u32, minor as u32);
         Self {
             st_dev: u64::from(stat.st_dev as u32),
             st_ino: stat.st_ino,
@@ -219,6 +217,17 @@ pub fn stat(held: &Held) -> io::Result<Stat> {
             Err(other) if other.raw_os_error() != Some(libc::ENOENT) => Err(other),
             _ => Err(error(libc::ESTALE)),
         },
+    }
+}
+
+/// Whether the file `held` has no name left, now that one was removed, where
+/// `before` is what `fstat` said of it until then. One that isn't open is then
+/// found no more, and neither is any on a volume that finds no file by its
+/// number, so there, its last name was the one removed if it had no other.
+pub fn nameless(held: &Held, before: &Stat) -> bool {
+    match stat(held) {
+        Ok(stat) => stat.st_nlink == 0,
+        Err(error) => error.raw_os_error() == Some(libc::ESTALE) && before.st_nlink <= 1,
     }
 }
 
@@ -419,6 +428,17 @@ pub fn folds_case(directory: BorrowedFd) -> Option<bool> {
     }
 }
 
+/// Whether the filesystem of `directory` always takes a letter with its
+/// accents as one character for the same letter with them after it. APFS does,
+/// for each that Unicode has, and HFS+ and exFAT only for some, as checked on
+/// macOS 27.3.1. Nothing tells what the server of a network volume does.
+pub fn composes(directory: BorrowedFd) -> bool {
+    statfs_of(directory).is_ok_and(|stat| {
+        // SAFETY: the kernel ends the name with a NUL.
+        unsafe { CStr::from_ptr(stat.f_fstypename.as_ptr()) == c"apfs" }
+    })
+}
+
 /// Only Linux has directories that each say how their names match.
 pub fn casefold_flag(_directory: BorrowedFd) -> bool {
     false
@@ -472,12 +492,16 @@ pub fn fstat(fd: BorrowedFd) -> io::Result<Stat> {
     Ok(unsafe { stat.assume_init() }.into())
 }
 
-pub fn fstatfs(fd: BorrowedFd) -> io::Result<Statfs> {
+fn statfs_of(fd: BorrowedFd) -> io::Result<libc::statfs> {
     let mut stat = MaybeUninit::<libc::statfs>::uninit();
     // SAFETY: the call fills `stat`.
     check(unsafe { libc::fstatfs(fd.as_raw_fd(), stat.as_mut_ptr()) })?;
     // SAFETY: the call succeeded, so it wrote the whole struct.
-    let stat = unsafe { stat.assume_init() };
+    Ok(unsafe { stat.assume_init() })
+}
+
+pub fn fstatfs(fd: BorrowedFd) -> io::Result<Statfs> {
+    let stat = statfs_of(fd)?;
     Ok(Statfs {
         f_type: 0,
         f_bsize: i64::from(stat.f_bsize),
@@ -564,7 +588,12 @@ pub fn fsync(fd: BorrowedFd, _data_only: bool) -> io::Result<()> {
     // SAFETY: neither call takes a pointer.
     unsafe {
         check(libc::fcntl(fd.as_raw_fd(), libc::F_FULLFSYNC))
-            .or_else(|_| check(libc::fsync(fd.as_raw_fd())))
+            .or_else(|error| match error.raw_os_error() {
+                Some(libc::ENOTSUP | libc::ENOTTY | libc::EINVAL) => {
+                    check(libc::fsync(fd.as_raw_fd()))
+                }
+                _ => Err(error),
+            })
             .map(drop)
     }
 }

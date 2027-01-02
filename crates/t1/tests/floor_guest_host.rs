@@ -1122,7 +1122,9 @@ const POINTER: u32 = KEYBOARD + 0x1000;
 /// The end of a desktop machine's memory: all that its guest can grow to,
 /// which the VMM maps from the start.
 const DESKTOP_RAM_END: u64 = boot::DESKTOP_MEMORY as u64;
-const PAST_RAM: u32 = 0x1000_0000;
+/// The end of the memory of a machine without a desktop. `unclaimed-mmio`
+/// fails if the guest owns it.
+const PAST_RAM: u32 = 512 << 20;
 const HIGH_HOLE: u32 = 0xf000_0000;
 const DESCRIPTORS: u32 = 0x30_0000;
 const AVAILABLE: u32 = 0x30_1000;
@@ -1613,10 +1615,13 @@ fn device_cases() -> Vec<Case> {
         .every_dword(Access::Write, DEVICE, DEVICE_END);
     cases.push(kernel_case("every-device-register", code.stop(), STOPPED));
 
+    // Memory would give back what the case wrote there, and not all ones, so
+    // the guest spins if it owns `PAST_RAM`.
     let mut code = Code::default();
     code.every_dword(Access::Write, DEVICE_END, DEVICE_END + 0x1000)
         .every_dword(Access::Read, DEVICE_END, DEVICE_END + 0x1000)
         .every_dword(Access::Write, PAST_RAM, PAST_RAM + 0x1000)
+        .spin_unless(PAST_RAM, u32::MAX)
         .every_dword(Access::Read, PAST_RAM, PAST_RAM + 0x1000)
         .every_dword(Access::Write, HIGH_HOLE, HIGH_HOLE + 0x1000)
         .every_dword(Access::Read, HIGH_HOLE, HIGH_HOLE + 0x1000);

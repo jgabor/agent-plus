@@ -1,0 +1,40 @@
+issue = 4284
+pr = 4319
+commit = "1047bb6bda3603a788e4aa320c24df6905634129"
+base = "5d2371d34efad328e38af252b38944013930b511"
+batch = { top = "359ca42eaf1e2838f8f64f85b29be6c89af127eb", prs = [4319, 4321] }
+date = "2027-01-02"
+host = "linux-x86_64"
+spec = { proven = 2493, promises = 2509, ran = ["ap", "control", "guest", "mcp", "erofs", "lint", "share", "store", "vmm", "compositor", "fake-harness", "fake-upstream", "fake-vm", "fuzz", "t1"] }
+journey = { passing = 24, steps = 31 }
+reason = ""
+
+[budgets]
+binary_bytes = 14709808
+boot_ms = 98.55
+desktop_idle_mib = 1.07
+idle_mib = 38.77
+kernel_bytes = 15655304
+noop_build_ms = 1.51
+os_bytes = 183574528
+run_ms = 126.33
+spec_general = 1892
+spec_general_unproven = 16
+spec_promises = 2509
+spec_unproven = 16
+version_ms = 0.33
+
+[seconds]
+slot = 0.0
+place = 0.0
+activity_lock = 0.0
+start = 24.0
+lint = 142.7
+tests = 321.5
+journey = 286.0
+steps = { 1 = 0.0, 2 = 0.0, 3 = 0.2, 4 = 1.5, 5 = 20.5, 6 = 0.1, 7 = 0.5, 8 = 16.7, 9 = 0.8, 10 = 4.9, 11 = 2.0, 14 = 17.2, 15 = 2.8, 16 = 7.3, 17 = 14.3, 18 = 2.6, 19 = 7.7, 20 = 6.9, 22 = 23.5, 24 = 0.2, 25 = 3.4, 26 = 6.5, 27 = 26.9, 28 = 7.7 }
+programs = [{ package = "ap", name = "tests/rm.rs", seconds = 38.6, tests = 26, longest = { name = "a_record_that_can_t_be_read_stops_no_rm_or_reset", seconds = 38.5 }, sum = 45.7 }, { package = "t1", name = "tests/floor_guest_host.rs", seconds = 38.3 }, { package = "ap", name = "tests/apply.rs", seconds = 35.5, tests = 148, longest = { name = "a_deep_tree_within_the_limits_lands_within_a_fixed_time", seconds = 34.0 }, sum = 254.8 }, { package = "ap", name = "tests/build/main.rs", seconds = 28.4, tests = 394, longest = { name = "remote_plugins::a_remote_plugin_whose_hooks_name_many_events_is_read_within_a_bound", seconds = 18.2 }, sum = 372.3 }, { package = "ap", name = "unittests src/lib.rs", seconds = 23.8, tests = 339, longest = { name = "pending::kept::tests::a_move_into_the_home_goes_on_when_another_program_s_write_was_lost", seconds = 22.8 }, sum = 128.4 }, { package = "ap", name = "tests/diff.rs", seconds = 12.3, tests = 73, longest = { name = "a_diff_of_many_large_files_takes_the_memory_of_one", seconds = 12.3 }, sum = 70.2 }, { package = "ap", name = "tests/run.rs", seconds = 10.9, tests = 59, longest = { name = "a_repository_that_may_hold_work_is_kept", seconds = 10.5 }, sum = 54.5 }, { package = "ap", name = "tests/check.rs", seconds = 10.2, tests = 24, longest = { name = "check_leaves_out_what_lint_found_among_thousands_of_findings_within_a_bound", seconds = 10.2 }, sum = 25.1 }, { package = "ap", name = "tests/lint.rs", seconds = 10.1, tests = 45, longest = { name = "thousands_of_skills_with_long_descriptions_that_differ_are_compared_within_a_bound", seconds = 9.8 }, sum = 30.2 }, { package = "ap", name = "tests/gitignore.rs", seconds = 6.0, tests = 21, longest = { name = "random_trees_agree_with_git", seconds = 5.9 }, sum = 8.8 }]
+
+[downloads]
+layers = 1
+files = 8

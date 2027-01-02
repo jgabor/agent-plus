@@ -291,17 +291,9 @@ fn ap_api_serves_acp_version_1_with_ap_s_own_methods_and_leaves_the_rest_to_comm
         assert_eq!(code.map(line).as_deref(), Some("-32601"), "{answer:?}");
     }
     // They stay commands of `ap`.
-    let usage = scratch.ap(&[]);
-    let usage = String::from_utf8(usage.stderr).unwrap();
+    let commands = common::commands(&common::stderr(&scratch.ap(&[])));
     for command in ["build", "update", "diff", "apply", "discard", "secret"] {
-        let listed = (usage.lines()).any(|listed| {
-            let listed = listed.trim_start_matches("usage:").trim_start();
-            listed
-                .strip_prefix("ap ")
-                .and_then(|rest| rest.split(' ').next())
-                == Some(command)
-        });
-        assert!(listed, "{command}: {usage}");
+        assert!(commands.contains(command), "{command}: {commands:?}");
     }
 }
 

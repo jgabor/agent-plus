@@ -1196,9 +1196,7 @@ fn run_agent(
         _ if left_unread => Err(Error::Failed(LEFT_UNREAD.to_owned())),
         Err(_) if killed => Ok(runs::KILLED),
         Err(error) => Err(error),
-        Ok(End::Exited(status)) => Ok(status),
-        Ok(End::Failed(status, _)) if status == Error::TimedOut.exit_code() => Err(Error::TimedOut),
-        Ok(End::Failed(_, reason)) => Err(Error::Failed(reason)),
+        Ok(end) => status_of(end),
     };
     // A call still open when the run ends shows the status it has, and any
     // cut-short session turn gets the answer its client receives before the
@@ -1248,6 +1246,15 @@ fn run_agent(
     let terminal = output::stderr().is_terminal();
     say_last(blocked, held_back, terminal, &mut shown_errors);
     ended
+}
+
+/// The harness's status, or why the run process says that the run failed.
+fn status_of(end: End) -> Result<u8, Error> {
+    match end {
+        End::Exited(status) => Ok(status),
+        End::Failed(status, _) if status == Error::TimedOut.exit_code() => Err(Error::TimedOut),
+        End::Failed(_, reason) => Err(Error::Failed(reason)),
+    }
 }
 
 /// Writes the hosts that a run `blocked`, then what its called runs wrote,
@@ -5643,6 +5650,18 @@ mod tests {
         assert_eq!(inside("/src"), Some("/work".to_owned()));
         assert_eq!(inside("/srcx"), None);
         assert_eq!(inside("/elsewhere"), None);
+    }
+
+    // spec(Run): Its `ap run` then exits with status 124.
+    #[test]
+    fn a_run_that_its_time_limit_ends_exits_124() {
+        // The run process ends with the status and the reason of its error.
+        let exits = |error: Error| {
+            let end = End::Failed(error.exit_code(), error.to_string());
+            status_of(end).unwrap_err().exit_code()
+        };
+        assert_eq!(exits(Error::TimedOut), 124);
+        assert_eq!(exits(Error::Failed("no kernel".to_owned())), 125);
     }
 
     // SPEC.md's PLUGIN: Claude Code loads each plugin from the directory

@@ -23,10 +23,10 @@ use super::api::Api;
 use super::rm;
 use super::run::{take_signals, taken_signals};
 
-/// Reads `ap acp`'s argument, the agent's name.
+/// Reads `ap acp`'s argument, the agent's name. Anything else is bad usage.
 pub fn parse(args: &[OsString]) -> Option<String> {
     match args {
-        [agent] => agent.to_str().map(str::to_owned),
+        [agent] if !agent.as_encoded_bytes().starts_with(b"-") => agent.to_str().map(str::to_owned),
         _ => None,
     }
 }

@@ -87,7 +87,7 @@ fn ls_prints_nothing_for_an_empty_store() {
     assert_eq!(scratch.ls(), "");
 }
 
-// spec(ap ls): It writes the directory as `ap inspect --grants` writes a path.
+// spec(ap ls): It writes a directory that holds a space or a double quote as a quoted [argument](#arguments), and escapes the characters in one that approval prompts escape in a path.
 #[test]
 fn ls_escapes_control_characters_in_a_directory() {
     let scratch = Scratch::new("escapes");
@@ -101,15 +101,21 @@ fn ls_escapes_control_characters_in_a_directory() {
     );
 }
 
-// spec(ap ls): It writes the directory as `ap inspect --grants` writes a path.
+// spec(ap ls): It writes a directory that holds a space or a double quote as a quoted [argument](#arguments), and escapes the characters in one that approval prompts escape in a path.
 #[test]
-fn ls_quotes_a_directory_with_a_space() {
+fn ls_quotes_a_directory_with_a_space_or_a_quote() {
     let scratch = Scratch::new("quotes");
     scratch.build("my projects/notes");
     assert_eq!(
         scratch.ls(),
         format!("notes \"{}/my projects/notes\"\n", scratch.root.display())
     );
+    scratch.build("say\"hi\"/quoted");
+    let quoted = format!(
+        "quoted \"{}/say\\\"hi\\\"/quoted\"\n",
+        scratch.root.display()
+    );
+    assert!(scratch.ls().ends_with(&quoted), "{}", scratch.ls());
 }
 
 #[test]

@@ -1249,10 +1249,11 @@ It runs three parts, in this order:
 
 `ap ls` lists the built agents. It prints one line for each, in the order of
 their names, with the agent's name, a space, and the directory that it was built
-from. It writes the directory as `ap inspect --grants` writes a path. If a
-stored agent record is unreadable or uses an unsupported Agentfile edition,
-`ap ls` and `_ap/agents` (see [Messages](#messages)) skip it, warn on standard
-error, and still list the remaining readable agents.
+from. It writes a directory that holds a space or a double quote as a quoted
+[argument](#arguments), and escapes the characters in one that approval prompts
+escape in a path. If a stored agent record is unreadable or uses an unsupported
+Agentfile edition, `ap ls` and `_ap/agents` (see [Messages](#messages)) skip it,
+warn on standard error, and still list the remaining readable agents.
 
 ### ap inspect
 

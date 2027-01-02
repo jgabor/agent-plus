@@ -1,5 +1,7 @@
 //! What SPEC.md's Commands section says of every command, and `ap --version`.
 
+mod common;
+
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -58,11 +60,7 @@ fn an_argument_that_is_not_utf8_prints_usage_and_exits_2() {
 
 /// Every command that the usage message lists.
 fn commands() -> BTreeSet<String> {
-    let usage = String::from_utf8(ap(&[]).stderr).unwrap();
-    (usage.lines())
-        .filter_map(|line| line.trim_start_matches("usage:").trim().strip_prefix("ap "))
-        .map(|line| line.split(' ').next().unwrap().to_owned())
-        .collect()
+    common::commands(&common::stderr(&ap(&[])))
 }
 
 /// Runs `ap` in `dir`, with only `HOME` in its environment.
@@ -93,12 +91,9 @@ fn every_command_exits_2_on_an_argument_it_does_not_take() {
     assert!(commands.len() > 20, "{commands:?}");
     let root = scratch("usage");
     for command in commands {
-        // `ap exec` takes any arguments after the run's name, and a few
-        // commands take any one argument as a name.
-        let args = match command.as_str() {
-            "exec" => vec!["exec"],
-            command => vec![command, "--nope", "--nope"],
-        };
+        // `ap exec` takes a command after the run's name.
+        let mut args = vec![command.as_str(), "--nope"];
+        args.extend((command == "exec").then_some("true"));
         let output = ap_in(&root, &root, &args);
         assert_eq!(output.status.code(), Some(2), "{command}: {output:?}");
         assert!(output.stdout.is_empty(), "{command}: {output:?}");

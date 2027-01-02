@@ -37,10 +37,10 @@ pub struct Args {
 }
 
 /// Reads `ap exec`'s arguments: the run, then the command and its arguments,
-/// which may look like flags.
+/// which may look like flags. Anything else is bad usage.
 pub fn parse(args: &[OsString]) -> Option<Args> {
     let (run, command) = args.split_first()?;
-    if command.is_empty() {
+    if command.is_empty() || run.as_bytes().starts_with(b"-") {
         return None;
     }
     Some(Args {

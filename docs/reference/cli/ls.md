@@ -25,8 +25,9 @@ helper /home/you/agents/helper
 reviewer "/home/you/my agents/review"
 ```
 
-It writes a directory as [`ap inspect --grants`](inspect.md) writes a path. So
-one with a space is in quotes, and a control character in one is escaped.
+A directory that holds a space or a double quote is in quotes, as an argument
+in an Agentfile is. `ap ls` escapes the characters that an approval prompt
+escapes in a path, such as control characters.
 
 It skips an agent whose record it can't read, and warns on standard error.
 

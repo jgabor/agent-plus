@@ -1633,12 +1633,13 @@ impl Resolved {
         }
         for (name, text) in texts {
             // The harness never loads this one, which `ap build` reports.
-            if add::too_long(harness, plugin.is_some(), text.len()).is_some() {
+            if add::too_long(harness, plugin.is_some(), text.len()).is_some()
+                || ap::adapter::unloaded(harness, plugin, name).is_some()
+            {
                 continue;
             }
             let name = match plugin {
                 Some(plugin) => ap::adapter::shown(harness, plugin, Kind::Skill, name),
-                None if ap::adapter::unloaded(harness, name).is_some() => continue,
                 None => name.clone(),
             };
             self.texts.skills.push(SkillText {
@@ -2375,7 +2376,9 @@ fn plan(
                         let key = layer.key.clone();
                         let base = path.trim_end_matches('/');
                         for one in &found {
-                            if ap::adapter::unloaded(settings.agent.harness, &one.name).is_none() {
+                            if ap::adapter::unloaded(settings.agent.harness, None, &one.name)
+                                .is_none()
+                            {
                                 let allowed = one.allowed_tools();
                                 if !allowed.is_empty() {
                                     let rel = extensions::skill::skill_md(&one.directory);
@@ -2429,7 +2432,7 @@ fn plan(
                         let warned = read.warnings().iter();
                         warnings.extend(warned.map(|w| fail(skill.line, w.clone())));
                         for (name, file, tools) in read.allowed_tools() {
-                            if ap::adapter::unloaded(settings.agent.harness, name).is_none() {
+                            if ap::adapter::unloaded(settings.agent.harness, None, name).is_none() {
                                 tool_checks.push(ToolCheck {
                                     line: skill.line,
                                     plugin: None,
@@ -2457,7 +2460,7 @@ fn plan(
             }
         };
         for name in found {
-            if let Some(warning) = ap::adapter::unloaded(settings.agent.harness, &name) {
+            if let Some(warning) = ap::adapter::unloaded(settings.agent.harness, None, &name) {
                 warnings.push(fail(skill.line, warning));
             }
             names.push(Named {
@@ -2729,6 +2732,11 @@ fn plan(
             let unasked = ap::adapter::plugin::unasked(harness, settings.mode, &one);
             warnings.extend(unasked.into_iter().map(|warning| fail(line, warning)));
             for skill in &one.skills {
+                if let Some(warning) = ap::adapter::unloaded(harness, Some(&one.name), &skill.name)
+                {
+                    warnings.push(fail(line, warning));
+                    continue;
+                }
                 let allowed = skill.allowed_tools();
                 if !allowed.is_empty() {
                     tool_checks.push(ToolCheck {

@@ -1645,7 +1645,7 @@ pub fn skill_warnings<'a>(
     let harness_name = crate::adapter::name(harness);
     let warning = |skill: &mut extensions::skill::Skill| {
         // The caller warns about a skill that the harness skips for its name.
-        if plugin.is_none() && crate::adapter::unloaded(harness, &skill.name).is_some() {
+        if crate::adapter::unloaded(harness, plugin, &skill.name).is_some() {
             return None;
         }
         let file = extensions::skill::skill_md(&skill.directory);

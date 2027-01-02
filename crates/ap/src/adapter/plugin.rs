@@ -1815,15 +1815,17 @@ fn tool_matcher(matcher: &str, harness: Harness) -> (Option<String>, Vec<(&'stat
 /// Codex 0.171.0, `apply_patch` has the patch in `command`, and `spawn_agent`
 /// and `webrun` have arguments of their own.
 fn widened_matcher(matcher: &str, harness: Harness) -> (String, Vec<&str>, bool) {
+    if matches!(matcher, "" | "*" | ".*") {
+        return (matcher.to_string(), Vec::new(), true);
+    }
     let to_codex = harness == Harness::Codex;
     let from = match to_codex {
         true => Harness::Claude,
         false => Harness::Codex,
     };
     let written = parts(matcher, from);
-    if matches!(matcher, "*" | ".*") || written.is_empty() {
-        let every = matches!(matcher, "" | "*" | ".*");
-        return (matcher.to_string(), Vec::new(), every);
+    if written.is_empty() {
+        return (matcher.to_string(), Vec::new(), false);
     }
     if (written.iter()).any(|part| part.name.is_empty() && !(part.start && part.end)) {
         return ("*".to_string(), Vec::new(), true);

@@ -1333,6 +1333,7 @@ fn a_hook_that_can_t_read_the_other_harness_s_call_gets_a_warning() {
         (None, true),
         (Some(""), true),
         (Some("*"), true),
+        (Some(".*"), true),
         (Some("Read|.*"), true),
         (Some("Edit"), true),
         (Some("^(Edit|Write)$"), true),
@@ -1408,6 +1409,31 @@ fn a_hook_that_can_t_read_the_other_harness_s_call_gets_a_warning() {
                 false => Vec::new(),
             };
             assert_eq!(found, expected, "{agent}, {matcher:?}");
+
+            // Each hook is kept, and its command still reads the call itself.
+            let plugin = format!("p{at}");
+            let (folder, command) = match agent {
+                "claude" => (
+                    claude_at(1, &plugin),
+                    "export PLUGIN_ROOT=\"$CLAUDE_PLUGIN_ROOT\" \
+                     PLUGIN_DATA=\"$CLAUDE_PLUGIN_DATA\"; true",
+                ),
+                _ => (format!("{CODEX_PLUGINS}/{plugin}/local"), "true"),
+            };
+            let files = plugin_files(&scratch, "notes", &format!("PLUGIN ./{plugin}"), &folder);
+            let hooks = extensions::json::parse(&file_text(&files, "hooks/hooks.json")).unwrap();
+            let kept = format!(
+                "[{{\"type\": \"command\", \"command\": \"{}\"}}]",
+                command.replace('"', "\\\"")
+            );
+            let kept = extensions::json::parse(&kept).unwrap();
+            for event in events {
+                let groups = hooks.get("hooks").and_then(|hooks| hooks.get(event));
+                let [group] = groups.unwrap().as_array().unwrap() else {
+                    panic!("{agent}, {matcher:?}: {groups:?}");
+                };
+                assert_eq!(group.get("hooks"), Some(&kept), "{agent}, {matcher:?}");
+            }
         }
     }
 }

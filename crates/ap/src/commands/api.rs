@@ -18,12 +18,12 @@
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
-use std::fs::{self, DirBuilder, File};
+use std::fs::{self, File};
 use std::io::{self, PipeWriter, Write};
 use std::mem::MaybeUninit;
 use std::net::Shutdown;
 use std::os::fd::AsRawFd;
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -79,9 +79,7 @@ pub fn run() -> u8 {
 fn serve() -> Result<libc::c_int, String> {
     let host = Api::new()?;
     let dir = &runs::runtime_dir(std::env::var_os("XDG_RUNTIME_DIR").as_deref(), &host.root);
-    (DirBuilder::new().recursive(true).mode(0o700))
-        .create(dir)
-        .map_err(at(dir))?;
+    ::store::create_private_dir(dir).map_err(at(dir))?;
     let opened = File::open(dir).map_err(at(dir))?;
     let lock_path = dir.join(LOCK);
     // Its lock is held until `ap api` ends, and nothing is written to it.

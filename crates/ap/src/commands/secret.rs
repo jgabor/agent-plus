@@ -18,11 +18,11 @@
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
-use std::fs::{self, DirBuilder, File, OpenOptions};
+use std::fs::{self, File, OpenOptions};
 use std::io::{self, IsTerminal, Read, Write};
 use std::mem::MaybeUninit;
 use std::os::unix::ffi::OsStringExt;
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -131,11 +131,7 @@ pub fn configured(name: &str) -> Result<PathBuf, String> {
 fn lock(file: &Path) -> Result<File, String> {
     let failed = |error: io::Error| format!("can't lock {}: {error}", file.display());
     let dir = file.parent().expect("the file is in a directory");
-    DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(dir)
-        .map_err(failed)?;
+    ::store::create_private_dir(dir).map_err(failed)?;
     let lock = OpenOptions::new()
         .write(true)
         .create(true)

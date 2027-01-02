@@ -106,7 +106,7 @@ fn the_guest_mounts_a_stored_layer_read_only_as_erofs() {
 
     let serial = &digest[..20];
     let mut machine = Machine {
-        block: Block::new(disk, serial.as_bytes()).unwrap(),
+        block: Block::new(disk, serial.as_bytes(), 256 << 10).unwrap(),
         memory: vm.memory(),
         interrupt: vm.interrupt(LINE),
     };

@@ -754,6 +754,11 @@ fn on_a_mac(keymap: &xkb::Keymap, iso: bool, held: &[u16], key: u16) -> Keysym {
     state.key_get_one_sym(keycode(mac::position(key, iso).unwrap()))
 }
 
+/// Whether two keysyms are the same, or of the same character.
+fn same(one: Keysym, other: Keysym) -> bool {
+    one == other || one.key_char().is_some() && one.key_char() == other.key_char()
+}
+
 const MAC_SHIFT: u16 = 0x38;
 const MAC_RIGHT_OPTION: u16 = 0x3d;
 const MAC_CAPS_LOCK: u16 = 0x39;
@@ -780,9 +785,10 @@ fn a_mac_s_layout_types_in_the_desktop_what_it_types_on_the_mac() {
                     (None, Some(character)) => xkb::utf32_to_keysym(u32::from(character)),
                     (None, None) => Keysym::NoSymbol,
                 };
-                let same = given == expected
-                    || given.key_char().is_some() && given.key_char() == expected.key_char();
-                assert!(same, "{key:#x} with {held:x?} in {name}: {given:?}");
+                assert!(
+                    same(given, expected),
+                    "{key:#x} with {held:x?} in {name}: {given:?}"
+                );
             }
             // Some versions of libxkbcommon make a capital of a letter that
             // has none on the key, such as `ß`, so only the others count.
@@ -839,40 +845,32 @@ fn a_mac_s_keys_that_linux_names_otherwise_have_their_place() {
 #[test]
 fn a_mac_s_keys_are_where_linux_has_them() {
     let us = common::compiled(include_str!("../../vmm/src/us.xkb"));
-    let typed = typed_on_a_mac(MACS[0].1);
-    let mac_s = of_a_mac(&typed, false);
-    for (key, code) in mac::CHARACTERS {
-        // A US keyboard lacks the keys that only ISO and JIS keyboards have.
-        if matches!(code, 86 | 89 | 124) {
-            continue;
-        }
-        let mut state = xkb::State::new(&us);
-        let alone = state.key_get_utf8(keycode(code));
-        state.update_key(keycode(KEY_LEFTSHIFT), KeyDirection::Down);
-        let shifted = state.key_get_utf8(keycode(code));
-        let expected = [&typed[&key][0].0.text, &typed[&key][1].0.text];
-        assert_eq!([&alone, &shifted], expected, "{key:#x}");
-    }
+    let mac_s = of_a_mac(&typed_on_a_mac(MACS[0].1), false);
     let german = keymap("de", "", "");
-    let typed = typed_on_a_mac(MACS[1].1);
-    let on_iso = of_a_mac(&typed, true);
-    for (key, _) in mac::CHARACTERS {
-        let code = mac::position(key, true).unwrap();
-        // A German keyboard lacks the keys that only a JIS one has.
-        if matches!(code, 89 | 124) {
-            continue;
-        }
-        for held in [&[][..], &[KEY_LEFTSHIFT]] {
-            let [given, expected] = [&on_iso, &german].map(|keymap| {
-                let mut state = state(keymap, 0);
-                for held in held {
-                    state.update_key(keycode(*held), KeyDirection::Down);
+    let on_iso = of_a_mac(&typed_on_a_mac(MACS[1].1), true);
+    // A US keyboard lacks the keys that only ISO and JIS keyboards have, and a
+    // German one those that only JIS ones have.
+    for (linux_s, mac_s, iso, lacks) in [
+        (&us, &mac_s, false, &[86, 89, 124][..]),
+        (&german, &on_iso, true, &[89, 124]),
+    ] {
+        for (key, _) in mac::CHARACTERS {
+            let code = mac::position(key, iso).unwrap();
+            if lacks.contains(&code) {
+                continue;
+            }
+            for held in [&[][..], &[MAC_SHIFT]] {
+                let mut linux_s = state(linux_s, 0);
+                for _ in held {
+                    linux_s.update_key(keycode(KEY_LEFTSHIFT), KeyDirection::Down);
                 }
-                state.key_get_one_sym(keycode(code))
-            });
-            let same = given == expected
-                || given.key_char().is_some() && given.key_char() == expected.key_char();
-            assert!(same, "{key:#x} with {held:?}: {given:?}, not {expected:?}");
+                let expected = linux_s.key_get_one_sym(keycode(code));
+                let given = on_a_mac(mac_s, iso, held, key);
+                assert!(
+                    same(given, expected),
+                    "{key:#x} with {held:x?}: {given:?}, not {expected:?}"
+                );
+            }
         }
     }
     // The names that an agent's `key` presses have the same keys too, but for

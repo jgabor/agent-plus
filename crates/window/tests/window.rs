@@ -685,14 +685,18 @@ mod mac {
             (ISO, [(0x32, 86), (0x0a, 41)]),
         ] {
             pressed_on(keyboard, 0x00, 0);
+            // The first key from another keyboard brings its keymap.
+            send(DOWN, 0x00, 0, false);
+            send(UP, 0x00, 0, false);
+            let keymaps = (heard.take().iter())
+                .filter(|sent| matches!(sent, Keymap(_)))
+                .count();
+            assert_eq!(keymaps, usize::from(keyboard == ISO));
             for (key, code) in same.into_iter().chain(swapped) {
                 send(DOWN, key, 0, false);
                 send(DOWN, key, 0, true);
                 send(UP, key, 0, false);
-                let mut sent = heard.take();
-                // The first key from another keyboard brings its keymap.
-                sent.retain(|sent| !matches!(sent, Keymap(_)));
-                assert_eq!(sent, [Key(code, 1), Key(code, 0)], "{key:#x}");
+                assert_eq!(heard.take(), [Key(code, 1), Key(code, 0)], "{key:#x}");
             }
         }
         // A key that you hold on one keyboard while you type on another.

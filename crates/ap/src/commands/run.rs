@@ -193,9 +193,14 @@ const DEFAULT_SIZE: Size = Size {
 /// How much of what you type goes to the run at a time.
 const KEYS: usize = 4096;
 
-/// The least that the input queue of a terminal holds, which is macOS's. With
-/// less than this in it, the terminal has nothing more that waits for room.
+/// The least that the input queue of a terminal holds, which is macOS's. What
+/// you type with no pause is a paste from here on, whose rest your terminal may
+/// still have to send.
 const QUEUE: usize = 1024;
+
+/// How long the rest of a paste can keep a new question waiting, before that
+/// closes as a no.
+const PASTE_TIME: Duration = Duration::from_secs(5);
 
 /// `Ctrl-]`, the key that leaves an interactive `ap attach`, as a terminal
 /// sends it unless the harness has asked for keys in another form.
@@ -205,7 +210,7 @@ const ESC: u8 = 0x1b;
 const BEL: u8 = 0x07;
 
 /// How long an ESC at the end of what your terminal sent waits for the rest
-/// of a sequence, before it counts as the Esc key.
+/// of a sequence, before it counts as the Esc key, and a paste for its rest.
 const ESCAPE_TIME: Duration = Duration::from_millis(50);
 
 /// The most of the guest's output that is held back while `ap run` asks you
@@ -1788,14 +1793,13 @@ fn comes(input: BorrowedFd, time: Option<Duration>) -> bool {
             tv_usec: time.subsec_micros() as _,
         });
         let time = (time.as_mut()).map_or(std::ptr::null_mut(), std::ptr::from_mut);
-        let mut ready = MaybeUninit::uninit();
-        // SAFETY: `FD_ZERO` fills the set, `FD_SET` panics past its end, and
-        // `select` takes it, and a time that may be null. Both outlive it.
+        // SAFETY: a set of zeros is an empty one. `FD_SET` panics past its end,
+        // and `select` takes it, and a time that may be null. Both outlive it.
         let count = unsafe {
-            libc::FD_ZERO(ready.as_mut_ptr());
-            libc::FD_SET(fd, ready.as_mut_ptr());
+            let mut ready = MaybeUninit::<libc::fd_set>::zeroed().assume_init();
+            libc::FD_SET(fd, &mut ready);
             let none = std::ptr::null_mut();
-            libc::select(fd + 1, ready.as_mut_ptr(), none, none, time)
+            libc::select(fd + 1, &mut ready, none, none, time)
         };
         if count >= 0 || io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
             return count != 0;
@@ -2558,6 +2562,9 @@ struct Asked<O, E> {
     /// Your terminal, once [`pass_keys`] reads it, which it does only under
     /// this lock.
     input: Option<BorrowedFd<'static>>,
+    /// How many bytes you typed with no pause of [`ESCAPE_TIME`], and when that
+    /// has passed since the last of them.
+    pasted: (usize, Instant),
     /// Whether [`pass_keys`] waits for your terminal, and not for the harness.
     idle: bool,
     /// Whether it is to take what you typed before the open question, which
@@ -2605,6 +2612,7 @@ impl<O: Write, E: Write> Asking<O, E> {
             opening: Opening::default(),
             keys: Keys::default(),
             input: None,
+            pasted: (0, Instant::now()),
             idle: false,
             waits: false,
             before: VecDeque::new(),
@@ -2703,7 +2711,7 @@ impl<O: Write, E: Write> Asking<O, E> {
             let mut asked = self.lock();
             asked.idle = false;
             if std::mem::take(&mut asked.waits) {
-                asked.take_before();
+                asked.take_before(Instant::now() + PASTE_TIME);
             }
             if !asked.before.is_empty() {
                 let count = asked.before.len().min(KEYS);
@@ -2741,7 +2749,7 @@ impl<O: Write, E: Write> Asking<O, E> {
     fn take(mut asked: MutexGuard<'_, Asked<O, E>>, bytes: &[u8]) -> Option<Vec<u8>> {
         let open = asked.opening.is_open();
         asked.keys.asking = open;
-        let key = asked.keys.read(bytes).key;
+        let key = asked.reads(bytes);
         if !open {
             return Some(asked.passes(bytes));
         }
@@ -2756,11 +2764,11 @@ impl<O: Write, E: Write> Asking<O, E> {
         None
     }
 
-    /// Whether a question is open, and what your terminal sent last can be a
-    /// key or the start of a reply.
+    /// Whether a question is open, and what your terminal sent last, since it
+    /// opened, can be a key or the start of a reply.
     fn may_have_key(&self) -> bool {
         let asked = self.lock();
-        asked.opening.is_open() && asked.keys.may_be_key()
+        asked.opening.is_open() && asked.keys.since_asked && asked.keys.may_be_key()
     }
 
     /// Counts what your terminal sent last as the key, which is a no, unless
@@ -2801,33 +2809,36 @@ impl<O: Write, E: Write> Asking<O, E> {
 
 impl<O: Write, E: Write> Asked<O, E> {
     /// Draws the question that was just opened, which says `question`. What
-    /// waits in your terminal once it shows is what you typed before it. A
-    /// thread that waits for that takes it, and one that waits for the harness
-    /// can't.
+    /// waits in your terminal once it shows is what you typed before it, and so
+    /// is the rest of a paste. A thread that waits for your terminal takes it,
+    /// and one that waits for the harness can't.
     fn draw_new(&mut self, question: String, too_long: Option<String>) {
         self.question = question;
         self.too_long = too_long;
         self.keys.since_asked = false;
         self.draw();
         match self.input {
-            Some(input) if self.idle => self.waits = comes(input, Some(Duration::ZERO)),
-            _ => self.take_before(),
+            Some(input) if self.idle => self.waits = comes(input, Some(self.rest_comes())),
+            _ => self.take_before(Instant::now() + PASTE_TIME),
         }
     }
 
-    /// Takes what waits in your terminal as what you typed before the open
-    /// question. It still reads every byte, so that a reply which goes on
-    /// after it is a reply. Once that is as much as a terminal's queue can
-    /// hold, your terminal may have had to wait to send the rest, so this gives
-    /// it the time to. Past [`HELD`] bytes, the question closes as a no.
-    fn take_before(&mut self) {
-        let mut taken = 0;
-        let mut time = Duration::ZERO;
+    /// Takes what waits in your terminal, and the rest of a paste, as what you
+    /// typed before the open question. It still reads every byte, so that a
+    /// reply which goes on after it is a reply. Past [`HELD`] bytes, or when
+    /// more still comes at `end`, the question closes as a no.
+    fn take_before(&mut self, end: Instant) {
         while let Some(input) = self.input
             && self.opening.is_open()
-            && comes(input, Some(time))
         {
             if self.before.len() > HELD {
+                self.close(0);
+                break;
+            }
+            if !comes(input, Some(self.rest_comes())) {
+                break;
+            }
+            if Instant::now() >= end {
                 self.close(0);
                 break;
             }
@@ -2837,15 +2848,34 @@ impl<O: Write, E: Write> Asked<O, E> {
                 break;
             }
             self.keys.asking = false;
-            self.keys.read(&bytes);
+            self.reads(&bytes);
             self.before.extend(self.passes(&bytes));
-            taken += bytes.len();
-            if taken >= QUEUE {
-                time = ESCAPE_TIME;
-            }
         }
         self.keys.since_asked = false;
         self.keys.before_asked = true;
+    }
+
+    /// Reads the next `bytes` from your terminal, and returns the first key in
+    /// them, as [`Typed::key`] says it. What your terminal sends on its own
+    /// isn't a part of a paste, and answers nothing whenever it comes.
+    fn reads(&mut self, bytes: &[u8]) -> Option<u8> {
+        let key = self.keys.read(bytes).key;
+        if key.is_some() {
+            let now = Instant::now();
+            let (pasted, pause) = self.pasted;
+            let pasted = if now < pause { pasted } else { 0 };
+            self.pasted = (pasted + bytes.len(), now + ESCAPE_TIME);
+        }
+        key
+    }
+
+    /// How long the rest of a paste can still take to come, which is no time
+    /// unless you are pasting.
+    fn rest_comes(&self) -> Duration {
+        match self.pasted {
+            (QUEUE.., pause) => pause.saturating_duration_since(Instant::now()),
+            _ => Duration::ZERO,
+        }
     }
 
     /// What of `bytes`, which [`Self::keys`] read last, goes to the harness:
@@ -6768,30 +6798,27 @@ mod tests {
         }
     }
 
-    /// A called run's question, which opens on a terminal that `input` stands
-    /// for, and that terminal. With `idle`, [`pass_keys`] waits for you to type,
-    /// and otherwise for the harness to read.
-    fn asked_while(
+    /// Has `asking` read `input` in place of your terminal, as [`pass_keys`]
+    /// does. With `idle`, that waits for you to type, and otherwise for the
+    /// harness to read.
+    fn reads_from(
+        asking: &Asking<Sent, Sent>,
         input: impl Into<OwnedFd>,
         idle: bool,
-    ) -> (Asking<Sent, Sent>, BorrowedFd<'static>, Arc<CalledRun>) {
+    ) -> BorrowedFd<'static> {
         let input = input.into().into_raw_fd();
         // SAFETY: nothing closes it, or owns it any more.
         let input = unsafe { BorrowedFd::borrow_raw(input) };
-        let asking = Asking::new(Sent::default(), Sent::default(), None, || (SIZE, 0));
         let mut asked = asking.lock();
         (asked.input, asked.idle) = (Some(input), idle);
-        drop(asked);
-        let run = Arc::default();
-        asking.ask_called(called_question(&run));
-        (asking, input, run)
+        input
     }
 
-    // spec(Run): What came from your terminal before the question showed doesn't answer it, and goes to the harness.
+    // spec(Run): What came from your terminal before the question showed goes to the harness, and so does the rest of a paste that was still coming, and neither answers the question.
     // spec(Agents calling agents): When the first run is an interactive `ap run`, a called run's questions are asked on the bottom line of its terminal, as the question to open a URL is (see [Run](#run)).
     #[test]
     fn what_waits_when_a_question_opens_goes_to_the_harness_and_only_a_later_key_answers() {
-        let long = [b"y".repeat(3 * KEYS), b"\x1b[?1;2$y".to_vec()].concat();
+        let long = [b"y".repeat(KEYS), b"\x1b[?1;2$y".to_vec()].concat();
         let waiting: [&[u8]; 7] = [
             b"y",
             b"yes, y\r",
@@ -6805,14 +6832,17 @@ mod tests {
         ];
         for waiting in waiting {
             for idle in [false, true] {
-                let (mut terminal, input) = UnixStream::pair().unwrap();
+                let (input, mut terminal) = io::pipe().unwrap();
                 terminal.write_all(waiting).unwrap();
-                let (asking, input, run) = asked_while(input, idle);
+                let asking = Asking::new(Sent::default(), Sent::default(), None, || (SIZE, 0));
+                let input = reads_from(&asking, input, idle);
+                let run = Arc::default();
+                asking.ask_called(called_question(&run));
                 // A harness that reads nothing can keep your answer waiting too.
                 if !idle {
                     terminal.write_all(b"y").unwrap();
                 }
-                terminal.shutdown(Shutdown::Write).unwrap();
+                drop(terminal);
                 let mut passed = Vec::new();
                 while let bytes @ [_, ..] = &asking.read(input).unwrap()[..] {
                     passed.extend_from_slice(bytes);
@@ -6828,22 +6858,81 @@ mod tests {
         }
     }
 
-    // spec(Run): Past 1 MiB of that, the question closes as a no.
+    // spec(Run): What came from your terminal before the question showed goes to the harness, and so does the rest of a paste that was still coming, and neither answers the question.
     #[test]
-    fn a_question_closes_as_a_no_when_what_waits_before_it_has_no_end() {
-        let (asking, _, run) = asked_while(File::open("/dev/zero").unwrap(), false);
-        assert_eq!(run.answered().as_deref(), Some("reject_once"));
-        let waits = asking.lock().before.len();
-        assert!((HELD + 1..=HELD + KEYS).contains(&waits), "{waits}");
-        // The harness hasn't read any of it, so the next one closes too, and
-        // takes no more.
-        let next = Arc::default();
-        asking.ask_called(called_question(&next));
-        assert_eq!(next.answered().as_deref(), Some("reject_once"));
-        assert_eq!(asking.lock().before.len(), waits);
+    fn the_rest_of_a_paste_doesn_t_answer_a_question() {
+        for idle in [false, true] {
+            let (input, mut terminal) = io::pipe().unwrap();
+            let (shows, shown) = mpsc::channel();
+            let size = move || {
+                let _ = shows.send(());
+                (SIZE, 0)
+            };
+            let asking = Asking::new(Sent::default(), Sent::default(), None, size);
+            let input = reads_from(&asking, input, idle);
+            // The harness has the start of it, and your terminal sends the rest
+            // as the question shows, however long this host takes to run that.
+            assert!(!asking.answer(&[b'a'; QUEUE]));
+            asking.lock().pasted.1 += PASTE_TIME * 100;
+            let run = Arc::default();
+            thread::scope(|scope| {
+                scope.spawn(move || {
+                    shown.recv().unwrap();
+                    terminal.write_all(b"y").unwrap();
+                });
+                asking.ask_called(called_question(&run));
+            });
+            assert_eq!(asking.read(input).unwrap(), b"y", "{idle}");
+            assert_eq!(asking.read(input).unwrap(), b"", "{idle}");
+            assert_eq!(run.answered(), None, "{idle}");
+        }
     }
 
-    // spec(Run): What came from your terminal before the question showed doesn't answer it, and goes to the harness.
+    // spec(Run): Past 1 MiB of that, or when it still comes 5 seconds later, the question closes as a no.
+    #[test]
+    fn a_question_closes_as_a_no_when_too_much_comes_before_it() {
+        let answer = |before: usize, input: OwnedFd| {
+            let asking = Asking::new(Sent::default(), Sent::default(), None, || (SIZE, 0));
+            reads_from(&asking, input, false);
+            // What an earlier question took, and the harness hasn't read.
+            asking.lock().before.resize(before, b'a');
+            let run = Arc::default();
+            asking.ask_called(called_question(&run));
+            (run.answered(), asking.lock().before.len())
+        };
+        let no = || Some("reject_once".to_owned());
+        let holds = |typed: &[u8]| {
+            let (input, mut terminal) = io::pipe().unwrap();
+            terminal.write_all(typed).unwrap();
+            OwnedFd::from(input)
+        };
+        assert_eq!(answer(HELD - 1, holds(b"y")), (None, HELD));
+        assert_eq!(answer(HELD, holds(b"y")), (no(), HELD + 1));
+        assert_eq!(answer(HELD + 1, holds(b"")), (no(), HELD + 1));
+        // One with no end.
+        let endless = File::open("/dev/zero").unwrap().into();
+        assert_eq!(answer(0, endless), (no(), HELD + KEYS));
+    }
+
+    // spec(Run): Past 1 MiB of that, or when it still comes 5 seconds later, the question closes as a no.
+    #[test]
+    fn a_question_closes_as_a_no_when_what_comes_before_it_takes_too_long() {
+        for (typed, answer) in [(&b"y"[..], Some("reject_once")), (b"", None)] {
+            let (input, mut terminal) = io::pipe().unwrap();
+            terminal.write_all(typed).unwrap();
+            let asking = Asking::new(Sent::default(), Sent::default(), None, || (SIZE, 0));
+            let run = Arc::default();
+            asking.ask_called(called_question(&run));
+            let input = reads_from(&asking, input, false);
+            asking.lock().take_before(Instant::now());
+            assert_eq!(run.answered().as_deref(), answer, "{typed:?}");
+            // It goes to the harness all the same.
+            drop(terminal);
+            assert_eq!(asking.read(input).unwrap(), typed);
+        }
+    }
+
+    // spec(Run): What came from your terminal before the question showed goes to the harness, and so does the rest of a paste that was still coming, and neither answers the question.
     #[test]
     fn a_key_that_was_read_before_a_question_opened_doesn_t_answer_it() {
         let asking = Asking::new(Sent::default(), Sent::default(), None, || (SIZE, 0));

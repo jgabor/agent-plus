@@ -919,14 +919,8 @@ fn build(args: &Args) -> Result<(String, Vec<String>), String> {
                 .map_err(|error| format!("ap: {error}"))?;
             None
         }
-        Err(error) if args.replace => {
-            let warning = ap::store::warning(format_args!(
-                "{error}, so this build replaces the record. If you moved the agent's directory, \
-                 its history and pending changes stay with the old one"
-            ));
-            output::eprintln(format_args!("ap: {warning}"));
-            None
-        }
+        // Recording the agent replaces it, and then warns.
+        Err(_) if args.replace => None,
         Err(error) => {
             return Err(failed(format_args!(
                 "{error}. Build with `--replace` to replace the record"
@@ -1212,8 +1206,15 @@ fn build(args: &Args) -> Result<(String, Vec<String>), String> {
                 })
         };
         match agents.record_moving(&agent_lock, &agent, args.replace, Some(held), before) {
-            Ok(unreadable) => {
-                super::rm::warn_not_freed(&unreadable);
+            Ok(recorded) => {
+                if let Some(error) = recorded.replaced {
+                    let warning = ap::store::warning(format_args!(
+                        "{error}, so this build replaced the record. If you moved the agent's \
+                         directory, its history and pending changes stay with the old one"
+                    ));
+                    output::eprintln(format_args!("ap: {warning}"));
+                }
+                super::rm::warn_not_freed(&recorded.unreadable);
                 break (agent, lines, hints);
             }
             // Another `ap` freed a layer this build found. Put every layer.

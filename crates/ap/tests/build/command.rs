@@ -336,6 +336,7 @@ fn replace_replaces_a_record_that_can_t_be_read_and_keeps_the_history() {
     let old = scratch.project("old", "AGENT claude\nOS minimal\nPERSIST sessions\n");
     scratch.build(&old, &["-t", "agent"]);
     keep_session(&scratch, &old, "before");
+    let run = run_that_deleted_data(&scratch, "agent", &old);
     let record = scratch.store().join("agents/agent");
     fs::write(&record, [0; 40]).unwrap();
     let agentfile = "AGENT claude\nOS minimal\nSYSTEM \"after\"\nPERSIST sessions\n";
@@ -352,6 +353,10 @@ fn replace_replaces_a_record_that_can_t_be_read_and_keeps_the_history() {
     let said = stderr(&output);
     assert_eq!(output.status.code(), Some(0), "{said}");
     assert!(said.starts_with("ap: warning: agent agent: "), "{said}");
+    assert!(
+        said.contains("history and pending changes stay with the old one"),
+        "{said}"
+    );
     assert_eq!(said.lines().count(), 1, "{said}");
     let after = scratch.agent("agent");
     assert_eq!(after.directory, moved.to_str().unwrap());
@@ -359,9 +364,11 @@ fn replace_replaces_a_record_that_can_t_be_read_and_keeps_the_history() {
     assert_eq!(scratch.layer_files().len(), after.layers.len());
     assert_eq!(sessions_in(&scratch, &old), ["before"]);
     assert_eq!(sessions_in(&scratch, &moved), [""; 0]);
+    let shares = Runs::new(scratch.store()).pending_shares(&run).unwrap();
+    assert_eq!(shares[0].root, old);
 }
 
-// spec(Build): While the store has an agent's record that `ap` can't read, `ap rm`, `ap reset`, and rebuilds free no layer, because that agent may need it.
+// spec(Build): While the store has an agent's record that `ap` can't read, `ap rm` and a rebuild that changes the agent free no layer, because that agent may need it.
 // spec(Build): They warn on standard error, and name each such agent.
 #[test]
 fn a_rebuild_frees_no_layer_while_another_record_can_t_be_read() {
@@ -369,17 +376,22 @@ fn a_rebuild_frees_no_layer_while_another_record_can_t_be_read() {
     let dir = scratch.project("notes", "AGENT claude\nOS minimal\nSYSTEM \"before\"\n");
     scratch.build(&dir, &[]);
     let before = scratch.agent("notes").layers.len();
-    let broken = scratch.store().join("agents/broken");
-    fs::write(&broken, [0; 40]).unwrap();
+    for broken in ["broken", "also-broken"] {
+        fs::write(scratch.store().join("agents").join(broken), [0; 40]).unwrap();
+    }
 
     scratch.write_agentfile(&dir, "AGENT claude\nOS minimal\nSYSTEM \"after\"\n");
     let output = scratch.ap(&dir, &["build"]);
 
     let said = stderr(&output);
     assert_eq!(output.status.code(), Some(0), "{said}");
-    assert!(said.starts_with("ap: warning: agent broken: "), "{said}");
-    assert!(said.contains("no layer was freed"), "{said}");
-    assert_eq!(said.lines().count(), 1, "{said}");
+    let warnings: Vec<&str> = said.lines().collect();
+    assert_eq!(warnings.len(), 2, "{said}");
+    for (warning, broken) in warnings.iter().zip(["also-broken", "broken"]) {
+        let agent = format!("ap: warning: agent {broken}: ");
+        assert!(warning.starts_with(&agent), "{said}");
+        assert!(warning.contains("no layer was freed"), "{said}");
+    }
     // The old configuration layer stays too.
     assert_eq!(scratch.layer_files().len(), before + 1);
 

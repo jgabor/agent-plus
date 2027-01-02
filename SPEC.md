@@ -506,13 +506,13 @@ directory) and writes an image into the local store.
   such as one that a failed or killed build stored. While a run of an image with
   no local Agentfile starts, they free no layer, and a later `ap rm`, or a later
   rebuild that changes the agent, frees what they left. While the store has an
-  agent's record that `ap` can't read, `ap rm`, `ap reset`, and rebuilds free no
-  layer, because that agent may need it. They warn on standard error, and name
-  each such agent. `ap build` also removes what a killed `ap build` left
-  unfinished in the download cache, and keeps what another build is still
-  fetching. The build goes on when it can't remove something there, and prints
-  nothing about it. Only you can read a store that `ap` makes, because its
-  directory has mode `0700`. `ap` makes each missing directory above it with
+  agent's record that `ap` can't read, `ap rm` and a rebuild that changes the
+  agent free no layer, because that agent may need it. They warn on standard
+  error, and name each such agent. `ap build` also removes what a killed `ap
+  build` left unfinished in the download cache, and keeps what another build is
+  still fetching. The build goes on when it can't remove something there, and
+  prints nothing about it. Only you can read a store that `ap` makes, because
+  its directory has mode `0700`. `ap` makes each missing directory above it with
   that mode too, and a directory that is already there keeps its mode. `ap`
   makes the download cache's directory in the same way, so only you can read a
   cache that `ap` makes.

@@ -117,6 +117,16 @@ pub struct Listed {
     pub unreadable: Vec<Unreadable>,
 }
 
+/// What [`Agents::record_moving`] found as it recorded an agent.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Recorded {
+    /// Why the record that it replaced couldn't be read, if it couldn't.
+    pub replaced: Option<String>,
+    /// The other agents' records that can't be read, and so kept it from
+    /// freeing any layer.
+    pub unreadable: Vec<Unreadable>,
+}
+
 /// One of an agent's layers.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Layer {
@@ -256,8 +266,7 @@ impl Agents {
     /// can't be read names no directory, so it replaces that without a call.
     ///
     /// `held` is the build's hold on the layers, from [`Layers::hold`]. It
-    /// ends once the record names them, before any layer is freed. It returns
-    /// the records that kept it from freeing any, as [`Agents::free`] does.
+    /// ends once the record names them, before any layer is freed.
     pub fn record_moving(
         &self,
         lock: &AgentLock,
@@ -265,7 +274,7 @@ impl Agents {
         replace: bool,
         held: Option<File>,
         before: impl FnOnce(Option<&Path>) -> io::Result<()>,
-    ) -> io::Result<Vec<Unreadable>> {
+    ) -> io::Result<Recorded> {
         let text = record_text(agent)?;
         if lock.name != agent.name {
             return Err(io::Error::new(
@@ -302,6 +311,7 @@ impl Agents {
             self.layers.sync()?;
         }
         let replaces = !matches!(old, Ok(None));
+        let replaced = old.as_ref().err().map(io::Error::to_string);
         let unused = match old {
             Ok(Some(old)) => {
                 if old.directory != agent.directory {
@@ -322,10 +332,14 @@ impl Agents {
         })?;
         sync_up_from(&self.dir)?;
         drop(held);
-        match replaces || !unused.is_empty() {
-            true => Ok(self.free(unused)?.err().unwrap_or_default()),
-            false => Ok(Vec::new()),
-        }
+        let freed = match replaces || !unused.is_empty() {
+            true => self.free(unused)?,
+            false => Ok(()),
+        };
+        Ok(Recorded {
+            replaced,
+            unreadable: freed.err().unwrap_or_default(),
+        })
     }
 
     /// The agent with this name, if the store has one.
@@ -469,16 +483,16 @@ impl Agents {
     /// returns `None`, and doesn't call `then`, if the store has no such
     /// agent. `lock` can be on an image's digest too, which no record names,
     /// so then it always calls `then`. It frees the layers that only the home
-    /// needed, and returns the records that kept it from that, as that does.
+    /// needed as that does.
     pub fn keep_then<T>(
         &self,
         lock: &AgentLock,
         then: impl FnOnce() -> io::Result<T>,
-    ) -> io::Result<Option<(T, Vec<Unreadable>)>> {
+    ) -> io::Result<Option<T>> {
         let name = &lock.name;
         let _lock = self.lock_all()?;
         match is_digest(name) || self.has(name)? {
-            true => (self.freeing_kept(name, std::iter::empty(), then)).map(Some),
+            true => (self.freeing_kept(name, std::iter::empty(), then)).map(|(done, _)| Some(done)),
             false => Ok(None),
         }
     }

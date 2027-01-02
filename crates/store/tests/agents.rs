@@ -11,8 +11,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 
 use store::{
-    Agent, Agents, DEFAULT_EDITION, Declared, Kind, Layer, Layers, Repositories, Sealed, sha256,
-    state, valid_name,
+    Agent, Agents, DEFAULT_EDITION, Declared, Kind, Layer, Layers, Repositories, Sealed,
+    Unreadable, sha256, state, valid_name,
 };
 
 /// A fresh directory for one test, with `HOME` and the store root inside it.
@@ -622,7 +622,7 @@ fn keeping_an_agent_holds_the_lock_and_keeps_its_record_and_layers() {
         Ok(1)
     });
 
-    assert_eq!(kept.unwrap(), Some((1, Vec::new())));
+    assert_eq!(kept.unwrap(), Some(1));
     lock().try_lock().unwrap();
     assert_eq!(agents.get("a").unwrap(), Some(a.clone()));
     assert!(has_layer(&root, &a.layers[0].digest));
@@ -630,7 +630,7 @@ fn keeping_an_agent_holds_the_lock_and_keeps_its_record_and_layers() {
     // what the store has of it.
     let image = agents.lock(&sha256(b"image")).unwrap();
     let image = agents.keep_then(&image, || Ok(7)).unwrap();
-    assert_eq!(image, Some((7, Vec::new())));
+    assert_eq!(image, Some(7));
     // With no such agent, it calls nothing.
     let none = agents.keep_then(&agents.lock("b").unwrap(), || -> std::io::Result<()> {
         panic!("called")
@@ -974,7 +974,23 @@ fn removing_an_agent_keeps_layers_of_future_edition_and_skips_freeing_when_unrea
     let unfinished = root.join("zstd-layers/.layer.1.0");
     fs::write(&unfinished, b"").unwrap();
 
-    assert!(agents.remove("b").unwrap());
+    // Each such record is named, and a stray file isn't.
+    fs::write(root.join("agents/README"), "not an agent\n").unwrap();
+    fs::write(root.join("agents/also-broken"), "BOGUS\n").unwrap();
+    let named = |unreadable: Vec<Unreadable>| -> Vec<String> {
+        unreadable.into_iter().map(|item| item.name).collect()
+    };
+    let lock = agents.lock("b").unwrap();
+    let rebuilt = agent("b", "/work/b", kept.clone());
+    let recorded = agents
+        .record_moving(&lock, &rebuilt, false, None, |_| Ok(()))
+        .unwrap();
+    assert_eq!(recorded.replaced, None);
+    assert_eq!(named(recorded.unreadable), ["also-broken", "broken"]);
+
+    let (removed, (), unreadable) = agents.remove_then(&lock, || Ok(())).unwrap();
+    assert!(removed);
+    assert_eq!(named(unreadable), ["also-broken", "broken"]);
     assert!(!unfinished.exists());
     assert_eq!(agents.get("b").unwrap(), None);
     assert!(has_layer(&root, &kept[0].digest));
@@ -1026,9 +1042,11 @@ fn only_asking_to_replace_replaces_a_record_that_can_t_be_read() {
         // No directory is known to move from, and the agent isn't a new one
         // either, whose name's state would go.
         let lock = agents.lock("a").unwrap();
-        agents
+        let recorded = agents
             .record_moving(&lock, &new, true, None, |from| panic!("{from:?}"))
             .unwrap();
+        assert_eq!(recorded.replaced, Some(error.to_string()));
+        assert_eq!(recorded.unreadable, []);
         assert_eq!(agents.get("a").unwrap(), Some(new.clone()));
         assert!(!has_layer(&root, &old[0].digest));
         assert!(has_layer(&root, &new.layers[0].digest));
@@ -1118,7 +1136,7 @@ fn removing_an_agent_s_state_frees_the_layers_only_its_home_needed() {
     let kept = agents
         .keep_then(&agents.lock("a").unwrap(), || fs::remove_dir_all(&state))
         .unwrap();
-    assert_eq!(kept, Some(((), Vec::new())));
+    assert_eq!(kept, Some(()));
     assert!(!has_layer(&root, &old.digest));
     assert!(!has_layer(&root, &left.digest));
     assert!(has_layer(&root, &new.digest));

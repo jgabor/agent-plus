@@ -68,8 +68,5 @@ fn reset(name: &str, force: bool) -> Result<(), String> {
             Ok(Ok(()))
         })
         .map_err(|error| format!("ap: {error}"))?;
-    let (reset, unreadable) = reset.ok_or_else(|| rm::unknown(name))?;
-    reset?;
-    rm::warn_not_freed(&unreadable);
-    Ok(())
+    reset.unwrap_or_else(|| Err(rm::unknown(name)))
 }

@@ -111,9 +111,10 @@ const INIT_READ_AHEAD: u32 = 128 << 10;
 /// harness is most of its layer, and keeps what was read in the guest's
 /// memory. This was measured with Claude Code, Codex, Antigravity, and
 /// OpenCode at their first screens. With 8 MiB, a run held up to 136 MiB more.
-/// It started no faster when the host had the layer in its page cache, and
-/// 82 ms faster when it didn't. With 128 KiB, a run held 19 to 34 MiB less, and
-/// took 107 ms more to start from a layer that the host had to read.
+/// It started no faster when the host had the layer in its page cache, and a
+/// median of 82 ms faster when it didn't. With 128 KiB, a run held 19 to 34 MiB
+/// less, and took a median of 107 ms more to start from a layer that the host
+/// had to read.
 const LAYER_READ_AHEAD: u32 = 256 << 10;
 /// What `ap` tells the kernel of every machine: to start [`INIT_PATH`] from
 /// its first disk, which is [`INIT_DEVICE`], because it finds them in order.

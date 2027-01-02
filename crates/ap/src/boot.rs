@@ -104,6 +104,18 @@ const INIT_DEVICE: loader::Device = loader::Device {
     address: DEVICE_ADDRESS - DEVICE_SIZE,
     line: 3,
 };
+/// How much of the init the guest reads around what it runs of it. It is the
+/// least that Linux reads, and an idle run holds little else of the init.
+const INIT_READ_AHEAD: u32 = 128 << 10;
+/// How much of a layer the guest reads around what a program touches of it. A
+/// harness is most of its layer, and keeps what was read in the guest's
+/// memory. This was measured with Claude Code, Codex, Antigravity, and
+/// OpenCode at their first screens. With 8 MiB, a run held up to 136 MiB more.
+/// It started no faster when the host had the layer in its page cache, and a
+/// median of 82 ms faster when it didn't. With 128 KiB, a run held 19 to 34 MiB
+/// less, and took a median of 107 ms more to start from a layer that the host
+/// had to read.
+const LAYER_READ_AHEAD: u32 = 256 << 10;
 /// What `ap` tells the kernel of every machine: to start [`INIT_PATH`] from
 /// its first disk, which is [`INIT_DEVICE`], because it finds them in order.
 const ARGUMENTS: &str = "root=/dev/vda rootfstype=erofs init=/init";
@@ -1168,7 +1180,7 @@ fn boot_machine(
     let wants_status = run_frame.is_some();
     let turns = turns(guest.request.as_ref());
     let init = InitDisk::new(guest.init, guest.files)
-        .and_then(|disk| Block::sparsely_read(disk, b"init"))
+        .and_then(|disk| Block::new(disk, b"init", INIT_READ_AHEAD))
         .map_err(|error| failed("can't make the init's disk", error))?;
 
     let vm_failed = |error: io::Error| failed("can't start the VM", error);
@@ -1189,7 +1201,8 @@ fn boot_machine(
         .into_iter()
         .map(|layer| {
             let name = root::name(&layer.digest).as_bytes().to_vec();
-            Block::new(layer.disk, &name).map_err(|error| failed("can't read a layer", error))
+            Block::new(layer.disk, &name, LAYER_READ_AHEAD)
+                .map_err(|error| failed("can't read a layer", error))
         })
         .collect::<Result<_, Error>>()?;
     let net = link
@@ -3200,7 +3213,7 @@ mod tests {
 
     fn no_parts() -> Parts {
         Parts {
-            init: Block::new(b"init".to_vec(), b"init").unwrap(),
+            init: Block::new(b"init".to_vec(), b"init", INIT_READ_AHEAD).unwrap(),
             disks: Vec::new(),
             shares: Vec::new(),
             net: None,
@@ -4335,10 +4348,10 @@ mod tests {
         let (other_server, _other_peer) = UnixStream::pair().unwrap();
         let (link, _peer) = UnixDatagram::pair().unwrap();
         let parts = Parts {
-            init: Block::new(b"init".to_vec(), b"init").unwrap(),
+            init: Block::new(b"init".to_vec(), b"init", INIT_READ_AHEAD).unwrap(),
             disks: vec![
-                Block::new(vec![0; 512], b"a").unwrap(),
-                Block::new(vec![0; 1024], b"b").unwrap(),
+                Block::new(vec![0; 512], b"a", LAYER_READ_AHEAD).unwrap(),
+                Block::new(vec![0; 1024], b"b", LAYER_READ_AHEAD).unwrap(),
             ],
             shares: vec![0, 1, 0],
             net: Some(Net::new(link.into(), net::MAC).unwrap()),
@@ -4388,7 +4401,7 @@ mod tests {
 
     fn desktop() -> Parts {
         Parts {
-            disks: vec![Block::new(vec![0; 512], b"a").unwrap()],
+            disks: vec![Block::new(vec![0; 512], b"a", LAYER_READ_AHEAD).unwrap()],
             display: Some(Gpu::new()),
             inputs: vec![
                 InputDevice::new(Kind::Keyboard),
@@ -4624,7 +4637,7 @@ mod tests {
     fn without_a_network_device_its_slot_is_empty() {
         let memory = memory();
         let parts = Parts {
-            disks: vec![Block::new(vec![0; 512], b"a").unwrap()],
+            disks: vec![Block::new(vec![0; 512], b"a", LAYER_READ_AHEAD).unwrap()],
             ..no_parts()
         };
         let mut driver = Driver::new(&memory, parts, None, None);

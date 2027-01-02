@@ -24,8 +24,6 @@ const TOPOLOGY: u64 = 1 << 10;
 const BEST_SIZE_AT: usize = 28;
 
 const SECTOR: u64 = 512;
-/// The sectors of a page.
-const PAGE_SECTORS: u32 = 8;
 const HEADER: usize = 16;
 const ID_LEN: usize = 20;
 /// What fills the bytes a request leaves unanswered.
@@ -110,38 +108,21 @@ pub struct Block {
 impl Block {
     /// A device that serves `disk`, which is padded with zeros to a whole
     /// sector. `id` is what the guest reads as the serial, cut to 20 bytes.
-    pub fn new(disk: impl Disk + 'static, id: &[u8]) -> io::Result<Self> {
-        Self::with_best_size(disk, id, None)
-    }
-
-    /// A device like [`new`](Self::new)'s, for a disk that the guest reads a
-    /// little of. Linux reads 8 MiB around what a program touches of a disk
-    /// that doesn't say which requests serve it best, and 128 KiB of this one.
-    pub fn sparsely_read(disk: impl Disk + 'static, id: &[u8]) -> io::Result<Self> {
-        Self::with_best_size(disk, id, Some(PAGE_SECTORS))
-    }
-
-    /// A device that says how many sectors a request does best to read, if
-    /// `best_size` does.
-    fn with_best_size(
-        disk: impl Disk + 'static,
-        id: &[u8],
-        best_size: Option<u32>,
-    ) -> io::Result<Self> {
+    /// Linux reads `read_ahead` bytes around what a program touches of the
+    /// disk, or 128 KiB if that is more. It reads twice the best size of a
+    /// request, so the device says that half of `read_ahead` is the best.
+    /// Without one, Linux would read 8 MiB.
+    pub fn new(disk: impl Disk + 'static, id: &[u8], read_ahead: u32) -> io::Result<Self> {
         let size = disk.size()?;
         let sectors = size.div_ceil(SECTOR);
-        let mut features = READ_ONLY;
         let mut config = sectors.to_le_bytes().to_vec();
-        if let Some(best_size) = best_size {
-            features |= TOPOLOGY;
-            config.resize(BEST_SIZE_AT, 0);
-            config.extend(best_size.to_le_bytes());
-        }
+        config.resize(BEST_SIZE_AT, 0);
+        config.extend((read_ahead / 2 / SECTOR as u32).to_le_bytes());
         let mut padded = [0; ID_LEN];
         let len = id.len().min(ID_LEN);
         padded[..len].copy_from_slice(&id[..len]);
         Ok(Self {
-            transport: Transport::new(DEVICE_ID, features, config, 1, QUEUE_SIZE),
+            transport: Transport::new(DEVICE_ID, READ_ONLY | TOPOLOGY, config, 1, QUEUE_SIZE),
             disk: Box::new(disk),
             size,
             sectors,
@@ -299,13 +280,9 @@ mod tests {
         }
 
         fn with(disk: impl Disk + 'static, id: &[u8]) -> Self {
-            Self::of(Block::new(disk, id).unwrap())
-        }
-
-        fn of(device: Block) -> Self {
             let mut driver = Self {
                 memory: GuestMemory::new(1 << 20).unwrap(),
-                device,
+                device: Block::new(disk, id, 256 << 10).unwrap(),
                 published: 0,
             };
             driver.set(QUEUE_NUM, u32::from(SIZE));
@@ -380,17 +357,11 @@ mod tests {
     fn the_device_is_a_read_only_disk_of_whole_sectors() {
         let driver = Driver::new();
         assert_eq!(driver.get(DEVICE_ID_REGISTER), 2);
-        assert_eq!(driver.get(DEVICE_FEATURES), 1 << 5);
-        assert_eq!(driver.get(CONFIG), 3);
-        assert_eq!(driver.get(CONFIG + 4), 0);
-    }
-
-    #[test]
-    fn a_sparsely_read_disk_s_best_request_is_a_page() {
-        let driver = Driver::of(Block::sparsely_read(disk(), b"").unwrap());
         assert_eq!(driver.get(DEVICE_FEATURES), 1 << 5 | 1 << 10);
+        // The last is the best size of a request: half of what Linux reads
+        // at a time.
         let config: Vec<u32> = (0..8).map(|at| driver.get(CONFIG + 4 * at)).collect();
-        assert_eq!(config, [3, 0, 0, 0, 0, 0, 0, 8]);
+        assert_eq!(config, [3, 0, 0, 0, 0, 0, 0, 256]);
     }
 
     #[test]

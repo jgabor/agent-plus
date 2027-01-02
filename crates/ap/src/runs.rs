@@ -4664,8 +4664,12 @@ mod tests {
             browser.write_all(b"x").unwrap();
             assert_eq!(for_exec(&mut run), (id, INPUT, b"x".to_vec()));
         }
-        // The relay reads one more byte, and waits for room to send it.
+        // The relay reads one more byte, and waits for room to send it. The
+        // request's end comes after that byte, so once it has come, the byte
+        // is unread only until the relay reads it.
         browser.write_all(b"y").unwrap();
+        browser.shutdown(Shutdown::Write).unwrap();
+        wait_for_hang_up(&relayed);
         let guard = Instant::now() + Duration::from_secs(60);
         while unread(&relayed) > 0 {
             assert!(Instant::now() < guard, "the relay never read");
@@ -4725,6 +4729,7 @@ mod tests {
             assert!(Instant::now() < guard, "the wait outlasted the shutdown");
             thread::yield_now();
         }
+        waiting.join().unwrap();
         // The wait read nothing.
         let mut left = Vec::new();
         connection.read_to_end(&mut left).unwrap();

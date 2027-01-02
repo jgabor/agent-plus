@@ -1733,7 +1733,7 @@ fn replay_reads_what_opencode_replays() {
 // spec(ap trace under OpenCode): Where OpenCode replays half of a surrogate pair, the transcript has U+FFFD in its place.
 // spec(ap trace under OpenCode): Where that makes two names in one object the same, the transcript leaves the update out, and `ap trace` says so on standard error.
 #[test]
-fn half_of_a_surrogate_pair_is_replaced() {
+fn half_of_a_surrogate_pair_that_opencode_replays_is_replaced() {
     let (_turn, _) = turn();
     let dir = temp_dir("halves");
     let options = Options {

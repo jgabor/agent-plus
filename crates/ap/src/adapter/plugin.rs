@@ -1134,7 +1134,9 @@ pub fn translate(harness: Harness, plugin: &Plugin) -> Result<Rendering, String>
                      OpenCode reads, which `ap` puts the plugin's components in"
                 ));
             }
-            for skill in &plugin.skills {
+            // `unloaded` warns about one that OpenCode reads nothing of.
+            let read = (plugin.skills.iter()).filter(|one| opencode::reads_folder(&one.name));
+            for skill in read {
                 let file = extensions::skill::skill_md(&skill.directory);
                 let ignored =
                     (skill.fields.iter()).filter(|key| OPENCODE_IGNORES.contains(&key.as_str()));

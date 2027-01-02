@@ -36,6 +36,7 @@
 //! [`Rules::refuse_placed`] says, and a node takes the path it moved to.
 //! Both need whole paths, so this keeps them whole there.
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{CStr, CString};
 use std::io;
@@ -48,10 +49,24 @@ use super::{
     Answer, BATCH_FORGET, CREATE, FORGET, LINK, LOOKUP, MKDIR, MKNOD, MSDOS, OPEN, OPENDIR,
     READLINK, REMOVEXATTR, RENAME, RENAME2, RMDIR, ROOT, Request, SETATTR, SETXATTR, SYMLINK,
     UNLINK, VFAT, VfatName, aliased, beneath, entry_name, errno, filesystem, fold_bytes, forgets,
-    is, join, two_names, u32_at, u64_at, visit_entries, writes,
+    join, two_names, u32_at, u64_at, visit_entries, writes,
 };
 use crate::root::{fold_undotted, msdos_name, msdos_opens};
 use crate::{Rule, sys};
+
+thread_local! {
+    /// What runs each time the rules on this thread have looked up a name in a
+    /// request's path, and look up one of theirs to compare with it.
+    static COMPARING: RefCell<Option<Box<dyn FnMut()>>> = const { RefCell::new(None) };
+}
+
+/// Runs `hook` each time the rules on this thread have looked up a name in a
+/// request's path, before they look up one of theirs to compare with it, until
+/// it is set again. A test replaces a file with it.
+#[doc(hidden)]
+pub fn when_a_rule_compares(hook: Option<Box<dyn FnMut()>>) {
+    COMPARING.with(|comparing| *comparing.borrow_mut() = hook);
+}
 
 /// `FS_IOC_GETFLAGS` (`_IOR('f', 1, long)`) and `FS_CASEFOLD_FL`, from
 /// `<linux/fs.h>`.
@@ -206,9 +221,8 @@ impl Tree {
 #[derive(Clone, Copy)]
 struct Covers<'a> {
     tree: &'a Tree,
-    /// Whether it is for a path that this one could only open as, on vfat, on
-    /// msdos, or in a [`Match::Unknown`] directory. So its rules can deny this
-    /// one, and allow nothing more.
+    /// Whether it is for a path that this one, which is new, could only open
+    /// as. So its rules can deny this one, and allow nothing more.
     maybe: bool,
 }
 
@@ -218,8 +232,9 @@ impl Covers<'_> {
     }
 }
 
-/// The directory at a path, `None` if there is none, or the error that opening
-/// it gave. So a request fails with the error only if it needs a name there.
+/// The entry at a path, `None` if there is none, or the error that opening it
+/// gave. So a request fails with the error only if it needs a name there. An
+/// entry that is no directory has no names beneath it.
 type Directory = Result<Option<OwnedFd>, i32>;
 
 /// What the rules have at a path.
@@ -232,7 +247,7 @@ struct At<'a> {
     winners: [Winner; 2],
     /// How the names in it match, if it is a directory.
     matching: Match,
-    /// The directory there, unless `matching` is `Exact`.
+    /// The entry there, unless `matching` is `Exact`.
     dir: Directory,
 }
 
@@ -247,6 +262,55 @@ impl<'a> At<'a> {
             let beneath = tree.beneath.iter();
             beneath.map(move |(name, tree)| (name.as_slice(), Covers { tree, maybe }))
         })
+    }
+
+    /// What the rules have at `name` in this directory, whose names don't match
+    /// byte for byte, and the entry there.
+    fn covers(&self, name: &[u8]) -> Result<(Vec<Covers<'a>>, Option<OwnedFd>), i32> {
+        // You can replace the file while its name is compared with those of the
+        // rules, so that it seems to be another file than theirs.
+        for _ in 0..3 {
+            let (this, entry) = part(self.matching, &self.dir, name)?;
+            let trees = self.same(name, &this)?;
+            if part(self.matching, &self.dir, name)?.0 == this {
+                return Ok((trees, entry));
+            }
+        }
+        Err(libc::EACCES)
+    }
+
+    /// What the rules have at `name`, which is `this` in this directory. The
+    /// entry there has to be open, so that `this` stays its own.
+    fn same(&self, name: &[u8], this: &Part) -> Result<Vec<Covers<'a>>, i32> {
+        // How vfat reads a new name, and whether msdos folds it, if this could
+        // be either. Where the server can't tell, a casefolded directory could
+        // fold it too.
+        let (folds, vfat, msdos) = match self.matching {
+            Match::Msdos { folds } => (self.matching, false, Some(folds)),
+            Match::Unknown => (Match::Folded, true, Some(true)),
+            matching => (matching, matches!(matching, Match::Vfat { .. }), None),
+        };
+        let new = matches!(this, Part::Named(_))
+            .then(|| (spelled(folds, name), vfat.then(|| VfatName::new(name))));
+        let opens = |other| {
+            new.as_ref().is_some_and(|(spelling, vfat)| {
+                spelled(folds, other) == *spelling
+                    || vfat.as_ref().is_some_and(|new| new.opens(other))
+                    || msdos.is_some_and(|folds| msdos_opens(name, other, folds))
+            })
+        };
+        let mut trees = Vec::new();
+        for (other, mut covers) in self.names() {
+            let same = other == name || {
+                COMPARING.with_borrow_mut(|hook| hook.as_mut().map(|hook| hook()));
+                part(self.matching, &self.dir, other)?.0 == *this
+            };
+            covers.maybe |= !same;
+            if same || opens(other) {
+                trees.push(covers);
+            }
+        }
+        Ok(trees)
     }
 }
 
@@ -277,20 +341,25 @@ fn open_dir(dir: BorrowedFd, path: &[u8]) -> Directory {
     ))
 }
 
-/// What `name` is in `dir`, whose names match as `matching` says, and the
-/// directory it names, if it names one.
+/// `name` as a directory keeps it whose names match as `matching` says. Names
+/// that differ here can still be one entry's, which has a short name too on
+/// vfat.
+fn spelled(matching: Match, name: &[u8]) -> Vec<u8> {
+    match matching {
+        Match::Folded | Match::Vfat { folds: true } => fold_bytes(name),
+        Match::Exfat => fold_undotted(name),
+        Match::Msdos { folds } => msdos_name(name, folds),
+        Match::Exact | Match::Vfat { folds: false } | Match::Unknown => name.to_vec(),
+    }
+}
+
+/// What `name` is in `dir`, whose names match as `matching` says, and the entry
+/// there. While that is open, the filesystem gives its number to no other, and
+/// it no other number, as vfat and exFAT do once the kernel forgets it.
 fn part(matching: Match, dir: &Directory, name: &[u8]) -> Result<(Part, Option<OwnedFd>), i32> {
     #[cfg(test)]
     super::tests::COMPARED.set(super::tests::COMPARED.get() + 1);
-    let named = || {
-        let name = match matching {
-            Match::Folded | Match::Vfat { folds: true } => fold_bytes(name),
-            Match::Exfat => fold_undotted(name),
-            Match::Msdos { folds } => msdos_name(name, folds),
-            Match::Exact | Match::Vfat { folds: false } | Match::Unknown => name.to_vec(),
-        };
-        (Part::Named(name), None)
-    };
+    let named = || (Part::Named(spelled(matching, name)), None);
     let dir = dir.as_ref().map_err(|&error| error)?;
     let (Some(dir), Ok(path)) = (dir, CString::new(name)) else {
         return Ok(named());
@@ -300,10 +369,7 @@ fn part(matching: Match, dir: &Directory, name: &[u8]) -> Result<(Part, Option<O
         return Ok(named());
     };
     Ok(match found(sys::fstat(entry.as_fd()))? {
-        Some(stat) if !aliased(&stat) => {
-            let dir = is(stat.st_mode, libc::S_IFDIR).then_some(entry);
-            (Part::Inode(stat.st_dev, stat.st_ino), dir)
-        }
+        Some(stat) if !aliased(&stat) => (Part::Inode(stat.st_dev, stat.st_ino), Some(entry)),
         _ => named(),
     })
 }
@@ -477,8 +543,8 @@ impl Rules {
     }
 
     /// What the rules have at `path`, right beneath `above`: `trees`, and
-    /// what they have above it. `dir` is the directory there, unless the names
-    /// in `above` match byte for byte.
+    /// what they have above it. `dir` is the entry there, unless the names in
+    /// `above` match byte for byte.
     fn step<'a>(
         &self,
         above: &At,
@@ -509,8 +575,7 @@ impl Rules {
 
     /// What the rules have at `path`. In a directory whose names don't match
     /// byte for byte, a name of theirs is one of `path`'s when both are the
-    /// same [`Part`]. On vfat, on msdos, and where the server can't tell how they
-    /// match, a new name of `path`'s could be another too.
+    /// same [`Part`]. A new name of `path`'s is also one that it could open as.
     fn at(&self, path: &[u8]) -> Result<At<'_>, i32> {
         let root = Covers {
             tree: &self.tree,
@@ -538,36 +603,7 @@ impl Rules {
                     });
                     (found.collect(), None)
                 }
-                matching => {
-                    let (this, dir) = part(matching, &at.dir, name)?;
-                    // How vfat reads a new name, whether msdos folds it, and how
-                    // a casefolded directory does, if this could be any of them.
-                    let (vfat, msdos, folded) = match (matching, &this) {
-                        (Match::Vfat { .. }, Part::Named(_)) => {
-                            (Some(VfatName::new(name)), None, None)
-                        }
-                        (Match::Msdos { folds }, Part::Named(_)) => (None, Some(folds), None),
-                        (Match::Unknown, Part::Named(_)) => {
-                            let folded = fold_bytes(name);
-                            (Some(VfatName::new(name)), Some(true), Some(folded))
-                        }
-                        _ => (None, None, None),
-                    };
-                    let opens = |other| {
-                        vfat.as_ref().is_some_and(|new| new.opens(other))
-                            || msdos.is_some_and(|folds| msdos_opens(name, other, folds))
-                            || folded.as_ref().is_some_and(|new| *new == fold_bytes(other))
-                    };
-                    let mut trees = Vec::new();
-                    for (other, mut covers) in at.names() {
-                        let same = other == name || part(matching, &at.dir, other)?.0 == this;
-                        covers.maybe |= !same;
-                        if same || opens(other) {
-                            trees.push(covers);
-                        }
-                    }
-                    (trees, dir)
-                }
+                _ => at.covers(name)?,
             };
             at = self.step(&at, &path[..end], trees, dir);
         }
@@ -989,7 +1025,7 @@ mod tests {
         serve_as(|_| None);
         for (path, allowed) in [
             ("src/server/rules.rs", true),
-            ("src/SERVER/kept", true),
+            ("src/SERVER/kept", false),
             ("src/server/KEPT", false),
             ("other/1", true),
         ] {

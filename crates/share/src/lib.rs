@@ -61,8 +61,8 @@ pub use root::{Mode, Names, Root, Rule, bare, bare_entry, fold_dir, is_dot_git};
 pub use server::{Server, on_vfat, vfat_name};
 #[doc(hidden)]
 pub use server::{
-    serve_as, when_a_copy_moves, when_a_descriptor_syncs, when_a_move_steps, when_a_walk_goes_up,
-    when_a_write_opens, when_git_is_listed,
+    serve_as, when_a_copy_moves, when_a_descriptor_syncs, when_a_move_steps, when_a_rule_compares,
+    when_a_walk_goes_up, when_a_write_opens, when_git_is_listed,
 };
 pub use sys::memory_file;
 

@@ -49,6 +49,8 @@ pub use cow::{
     when_a_copy_moves, when_a_descriptor_syncs, when_a_move_steps, when_a_write_opens,
     when_git_is_listed,
 };
+#[doc(hidden)]
+pub use rules::when_a_rule_compares;
 
 thread_local! {
     /// What runs each time a walk up the tree on this thread has read the

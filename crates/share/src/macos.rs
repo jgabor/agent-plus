@@ -128,6 +128,10 @@ pub mod server {
     #[doc(hidden)]
     pub fn when_a_move_steps(_hook: Option<Box<dyn FnMut()>>) {}
 
+    /// No server compares a name with a rule's, so `hook` never runs.
+    #[doc(hidden)]
+    pub fn when_a_rule_compares(_hook: Option<Box<dyn FnMut()>>) {}
+
     /// No server walks up a tree, so `hook` never runs.
     #[doc(hidden)]
     pub fn when_a_walk_goes_up(_hook: Option<Box<dyn FnMut()>>) {}

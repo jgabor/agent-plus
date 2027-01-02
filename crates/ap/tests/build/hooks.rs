@@ -1138,6 +1138,7 @@ fn an_antigravity_plugin_s_hook_after_a_tool_runs_after_one_that_failed() {
 }
 
 // spec(PLUGIN across harnesses): For Claude Code, a `PostToolUse` hook from a Codex plugin that runs for `Bash` goes on `PostToolUseFailure` too, for `Bash` alone, so that it also runs after a command that failed, and after no other tool that did, as in Codex.
+// spec(PLUGIN across harnesses): On that event, Claude Code gives the hook the command's output in `error` and not in `tool_response`, and ignores an `additionalContext` whose `hookEventName` is `PostToolUse`, because `ap` doesn't translate the call or the answer.
 #[test]
 fn a_codex_plugin_s_hook_after_a_command_runs_after_one_that_failed() {
     // Each group's matcher, if it has one, and whether Codex runs its hook
@@ -1189,16 +1190,20 @@ fn a_codex_plugin_s_hook_after_a_command_runs_after_one_that_failed() {
     let found = plugin_files(&scratch, "notes", line, &folder);
     let hooks = extensions::json::parse(&file_text(&found, "hooks/hooks.json")).unwrap();
     let hooks = hooks.get("hooks").unwrap();
-    let after = hooks
-        .get("PostToolUse")
-        .and_then(|groups| groups.as_array());
-    assert_eq!(after.map(|groups| groups.len()), Some(cases.len()));
     let failed: Vec<String> = (cases.iter().enumerate())
         .filter(|(_, (_, runs))| *runs)
         .map(|(at, _)| group(at, Some("Bash"), &before))
         .collect();
     let failed = extensions::json::parse(&format!("[{}]", failed.join(", "))).unwrap();
     assert_eq!(hooks.get("PostToolUseFailure"), Some(&failed));
+    // Each hook stays on `PostToolUse` too, and its command is the same on
+    // both, with nothing in it that changes the call or the answer.
+    let after = hooks.get("PostToolUse").unwrap().as_array().unwrap();
+    assert_eq!(after.len(), cases.len());
+    for (at, found) in after.iter().enumerate() {
+        let written = extensions::json::parse(&group(at, None, &before)).unwrap();
+        assert_eq!(found.get("hooks"), written.get("hooks"));
+    }
 }
 
 // spec(PLUGIN across harnesses): The matcher of a `PreToolUse`, `PermissionRequest`, or `PostToolUse` hook from a Claude Code plugin keeps what it has for Codex, and gets Codex's names for the tools that it matches in Claude Code, unless it matches them already.

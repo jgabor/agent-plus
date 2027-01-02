@@ -950,6 +950,8 @@ fn codex_lists_what_a_plugin_written_for_claude_code_gives_it() {
 
 // spec(PLUGIN under Codex): A plugin with such a hook gets `.codex-plugin/plugin.json` for Codex instead, because Codex loads no hooks from a root `plugin.json`.
 // spec(PLUGIN under Codex): Codex expands no `${VAR}` in the `.mcp.json` of a plugin with `.codex-plugin/plugin.json`, so there `ap` writes, in a stdio server's `args` and `env`, the plugin's directory in the guest in place of `${PLUGIN_ROOT}`, and in place of `${PLUGIN_DATA}` the data directory that Codex gives the plugin's hooks, `~/.codex/plugins/data/<plugin>-ap`.
+// spec(PLUGIN under Codex): `ap build` makes the data directory of a plugin with `.codex-plugin/plugin.json`, empty, in the image, and the agent owns it, because Codex makes one only for a plugin with a root `plugin.json`.
+// spec(PLUGIN under Codex): A run with `AUTH login` has it too.
 #[test]
 fn codex_lists_the_hook_of_a_plugin_written_for_claude_code() {
     let scratch = Scratch::new("codex-plugin-hook");
@@ -964,9 +966,9 @@ fn codex_lists_the_hook_of_a_plugin_written_for_claude_code() {
     )
     .unwrap();
     // A server started by a bare command, with the plugin's directories in
-    // its arguments and environment. Its tool is `keep`, and it makes its
-    // data directory, which Codex doesn't make for this plugin.
-    let kept = (MCP_SERVER.replacen('\n', "\nmkdir -p \"$DATA\" || exit 1\n", 1))
+    // its arguments and environment. Its tool is `keep`, and it starts only if
+    // it can write in its data directory, which it doesn't make.
+    let kept = (MCP_SERVER.replacen('\n', "\necho kept > \"$DATA/kept\" || exit 1\n", 1))
         .replace(r#""name":"note""#, r#""name":"keep""#);
     fs::write(dir.join("kept.sh"), kept).unwrap();
     fs::write(
@@ -976,39 +978,44 @@ fn codex_lists_the_hook_of_a_plugin_written_for_claude_code() {
                 "env":{"DATA":"${CLAUDE_PLUGIN_DATA}"}}}}"#,
     )
     .unwrap();
-    scratch.build(
-        "hooked",
-        &format!(
-            "AGENT codex:{}\nOS minimal\nNETWORK -\nMODE auto\n{line}",
-            pin.version
-        ),
-        &pin.lock,
-    );
-    let mut run = Interactive::start(scratch.run("hooked"));
-    let name = listed(&scratch, &mut run);
-    let answers = app_server(
-        &scratch,
-        &name,
-        Mode::Auto,
-        &[
-            ("hooks/list", "{}"),
-            ("skills/list", "{}"),
-            ("mcpServerStatus/list", "{}"),
-        ],
-    );
-    assert!(answers[0].contains("stopped-by-plugin"), "{answers:?}");
-    assert!(answers[0].contains(r#""source":"plugin""#), "{answers:?}");
-    assert!(answers[1].contains("tidy-plugin"), "{answers:?}");
-    // The server ran in the guest, in the plugin, and listed its tool.
-    assert!(answers[2].contains("jot"), "{answers:?}");
-    assert!(answers[2].contains(r#""note""#), "{answers:?}");
-    // So did the one that found its script by the plugin's directory, and
-    // it made the data directory that Codex gives the plugin's hooks.
-    assert!(answers[2].contains(r#""keep""#), "{answers:?}");
-    // The plugin is named `tools`, from its manifest.
-    let data = "/home/agent/.codex/plugins/data/tools-ap";
-    let made = scratch.ap(&["exec", &name, "test", "-d", data]);
-    assert_eq!(made.status.code(), Some(0), "{answers:?}");
+    // With `AUTH login`, a share covers the image's `~/.codex`.
+    for login in ["", "AUTH login\n"] {
+        scratch.build(
+            "hooked",
+            &format!(
+                "AGENT codex:{}\nOS minimal\nNETWORK -\nMODE auto\n{login}{line}",
+                pin.version
+            ),
+            &pin.lock,
+        );
+        let mut run = Interactive::start(scratch.run("hooked"));
+        let name = listed(&scratch, &mut run);
+        let answers = app_server(
+            &scratch,
+            &name,
+            Mode::Auto,
+            &[
+                ("hooks/list", "{}"),
+                ("skills/list", "{}"),
+                ("mcpServerStatus/list", "{}"),
+            ],
+        );
+        assert!(answers[0].contains("stopped-by-plugin"), "{answers:?}");
+        assert!(answers[0].contains(r#""source":"plugin""#), "{answers:?}");
+        assert!(answers[1].contains("tidy-plugin"), "{answers:?}");
+        // The server ran in the guest, in the plugin, and listed its tool.
+        assert!(answers[2].contains("jot"), "{answers:?}");
+        assert!(answers[2].contains(r#""note""#), "{answers:?}");
+        // So did the one that found its script by the plugin's directory, and
+        // it wrote in the data directory that Codex gives the plugin's hooks.
+        assert!(answers[2].contains(r#""keep""#), "{answers:?}");
+        // The plugin is named `tools`, from its manifest.
+        let kept = "/home/agent/.codex/plugins/data/tools-ap/kept";
+        let kept = scratch.ap(&["exec", &name, "cat", kept]);
+        assert_eq!(kept.stdout, b"kept\n", "{login}{kept:?}");
+        let stopped = scratch.ap(&["stop", &name]);
+        assert_eq!(stopped.status.code(), Some(0), "{stopped:?}");
+    }
 }
 
 // The fake model calls Codex's tool until it has a tool's output, so the

@@ -5345,6 +5345,10 @@ the Codex version it locks again.
   `args` and `env`, the plugin's directory in the guest in place of
   `${PLUGIN_ROOT}`, and in place of `${PLUGIN_DATA}` the data directory that
   Codex gives the plugin's hooks, `~/.codex/plugins/data/<plugin>-ap`.
+- `ap build` makes the data directory of a plugin with
+  `.codex-plugin/plugin.json`, empty, in the image, and the agent owns it,
+  because Codex makes one only for a plugin with a root `plugin.json`. A run
+  with `AUTH login` has it too.
 - Under `AGENT codex`, `PERSIST home` keeps what a plugin's hooks and MCP
   servers write in the plugin's data directory, in `~/.codex/plugins/data`,
   through a rebuild too, and the plugin itself comes from the image on every

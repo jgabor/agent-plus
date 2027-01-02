@@ -3217,6 +3217,7 @@ dependencies = [
  "desktop",
  "erofs",
  "extensions",
+ "fake-upstream",
  "guest",
  "libc",
  "png",

@@ -79,7 +79,7 @@
 use std::env;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Read, Write};
-use std::net::{IpAddr, TcpListener, TcpStream, UdpSocket};
+use std::net::{TcpListener, TcpStream};
 use std::path::Path;
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -182,9 +182,8 @@ fn serve(directory: &Path) -> io::Result<()> {
 
     let plain = TcpListener::bind("127.0.0.1:0")?;
     let tls = TcpListener::bind("127.0.0.1:0")?;
-    let address = TcpListener::bind((outward_address()?, 0))?;
+    let (address, outward) = fake_upstream::listen_outward()?;
     let at = |listener: &TcpListener| listener.local_addr().map(|a| a.port());
-    let outward = address.local_addr()?;
     let mut stdout = io::stdout();
     writeln!(
         stdout,
@@ -789,17 +788,4 @@ fn unauthorized() -> Vec<u8> {
         body.len()
     )
     .into_bytes()
-}
-
-/// This host's IPv4 address on its route out, which isn't a loopback
-/// address. Connecting a UDP socket sends nothing.
-fn outward_address() -> io::Result<IpAddr> {
-    let socket = UdpSocket::bind("0.0.0.0:0")?;
-    socket.connect("192.0.2.1:9")?;
-    match socket.local_addr()?.ip() {
-        address @ IpAddr::V4(_) => Ok(address),
-        address => Err(io::Error::other(format!(
-            "the route out has no IPv4 address, only {address}"
-        ))),
-    }
 }

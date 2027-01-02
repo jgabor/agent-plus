@@ -27,7 +27,7 @@ use guest::net;
 use t1::network::{Runs, Seen, agentfile, network_processes, side_by_side, tcp_echo, udp_echo};
 use t1::scratch::{Run, Scratch};
 use t1::started::arguments_and_environment;
-use t1::{one_port, os, outward_address, running, target, upstream};
+use t1::{one_port, os, running, target, upstream};
 
 /// How long `ap` may take before `timeout` stops it, and the VM it holds
 /// with it.
@@ -301,16 +301,15 @@ fn a_host_rule_s_connection_reaches_its_destination_only_when_its_name_agrees() 
 fn a_connection_no_name_rule_decides_skips_the_name_check() {
     let scratch = scratch("unnamed");
     scratch.build("unnamed", &agentfile("NETWORK +\n"));
-    let address = outward_address();
-    let listener = TcpListener::bind((address, 0)).unwrap();
-    let port = listener.local_addr().unwrap().port();
+    let (listener, outward) = fake_upstream::listen_outward().unwrap();
+    let (address, port) = (outward.ip().to_string(), outward.port());
     let seen = receiver(listener);
     let other = hello("example.com");
 
     let (run, name) = scratch.run("unnamed");
     let script = [
-        send(&address.to_string(), port, &[&other]),
-        send(&address.to_string(), port, &[DISAGREES]),
+        send(&address, port, &[&other]),
+        send(&address, port, &[DISAGREES]),
     ];
     scratch.try_network(&name, &side_by_side(&script));
     seen.settled(2);

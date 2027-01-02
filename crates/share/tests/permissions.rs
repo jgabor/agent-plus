@@ -1080,6 +1080,7 @@ fn a_rule_matches_paths_the_way_the_host_filesystem_does() {
 
 // spec(PERMISSIONS): On vfat, a `-` rule for a path in ASCII also covers a new name that could open as that path, such as `se cret`, which opens as `secret` too when vfat is mounted with `nonumtail`.
 // spec(PERMISSIONS): On exFAT, a rule also covers a new name that is its path with dots after it, such as `secret.` for `secret`, because exFAT cuts those dots off.
+// spec(PERMISSIONS): There, a `+` rule covers a new name in another case only where letters in ASCII differ, because each drive says for itself which other letters have two cases.
 #[test]
 fn a_rule_covers_each_new_name_that_vfat_or_exfat_could_open_as_its_path() {
     // Mounting either takes root, so the server takes the filesystem beneath
@@ -1110,8 +1111,10 @@ fn a_rule_covers_each_new_name_that_vfat_or_exfat_could_open_as_its_path() {
             ("-write:3", c"secret"),
             ("-write:4", c"there/secret"),
             ("-read:4", c"above/key"),
+            ("-write:3", c"caf\u{00e9}"),
             ("-write:3", c"only"),
             ("+write:4", c"only/free"),
+            ("+write:4", c"only/caf\u{00e9}"),
         ]
         .map(|(rule, path)| Rule::read(rule, path.to_owned()).unwrap())
         .into();
@@ -1157,14 +1160,24 @@ fn a_rule_covers_each_new_name_that_vfat_or_exfat_could_open_as_its_path() {
                 assert_eq!(guest.rename(1, name, 1, b"other", 0), 0);
             }
         }
+        // A letter outside ASCII can have two cases on both.
+        let made = guest.create(1, "CAF\u{00c9}".as_bytes(), 0).map(drop);
+        let expected = magic.map_or(Ok(()), |_| Err(EACCES));
+        assert_eq!(made, expected, "served as {served}");
         // A `+` rule is only for its path, which has more spellings on exFAT.
         let only = guest.walk("only").unwrap();
         for (name, allowed) in [
-            (&b"fr ee"[..], false),
-            (b"free.", magic == Some(EXFAT)),
-            (b"FREE", magic == Some(EXFAT)),
+            ("fr ee", false),
+            ("free.", magic == Some(EXFAT)),
+            ("FREE", magic == Some(EXFAT)),
+            ("CAF\u{00e9}", magic == Some(EXFAT)),
+            // exFAT has each of these as another file, or can.
+            ("free\u{200c}", false),
+            ("free.\u{200c}", false),
+            ("cafe\u{0301}", false),
+            ("caf\u{00c9}", false),
         ] {
-            let made = guest.create(only, name, 0).map(drop);
+            let made = guest.create(only, name.as_bytes(), 0).map(drop);
             let expected = if allowed { Ok(()) } else { Err(EACCES) };
             assert_eq!(made, expected, "{name:?} served as {served}");
         }

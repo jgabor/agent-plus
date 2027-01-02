@@ -104,7 +104,7 @@ pub mod server {
 
     /// No server makes an entry, so `magic` changes nothing.
     #[doc(hidden)]
-    pub fn serve_as(_magic: Option<u32>) {}
+    pub fn serve_as(_magic: impl Fn(u64) -> Option<u32> + 'static) {}
 
     /// No server lists a `.git`, so `hook` never runs.
     #[doc(hidden)]

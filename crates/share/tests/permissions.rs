@@ -13,7 +13,7 @@ use guest::*;
 use share::{Mode, Names, Root, Rule, Server};
 use std::collections::HashMap;
 use std::env;
-use std::ffi::{CString, OsString};
+use std::ffi::{CStr, CString, OsString};
 use std::fs::{self, File};
 use std::os::fd::{AsRawFd, IntoRawFd, OwnedFd};
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
@@ -21,8 +21,8 @@ use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
-/// The mode and mount directory for the casefold helper process.
-const CASEFOLD: &str = "AP_SHARE_PERMISSIONS_CASEFOLD";
+/// The mode and mount directory for the helper process that mounts.
+const MOUNTS: &str = "AP_SHARE_PERMISSIONS_MOUNTS";
 
 /// `FS_IOC_SETFLAGS` (`_IOW('f', 2, long)`) and `FS_CASEFOLD_FL`, from
 /// `<linux/fs.h>`.
@@ -38,19 +38,18 @@ fn tmpfs_has_casefold() -> bool {
     version.collect::<Vec<u32>>() >= vec![6, 13]
 }
 
-/// Helper process for tests that mount a `tmpfs` with `casefold` in an
-/// unprivileged user and mount namespace. Runs before the test harness so
-/// the process has one thread, which `unshare(CLONE_NEWUSER)` requires.
+/// Helper process for tests that mount a `tmpfs` in an unprivileged user and
+/// mount namespace. Runs before the test harness so the process has one
+/// thread, which `unshare(CLONE_NEWUSER)` requires.
 #[used]
 #[unsafe(link_section = ".init_array")]
-static CASEFOLD_PROCESS: extern "C" fn() = casefold_process;
+static MOUNTS_PROCESS: extern "C" fn() = mounts_process;
 
-extern "C" fn casefold_process() {
-    guest::server_process(CASEFOLD, run_casefold);
+extern "C" fn mounts_process() {
+    guest::server_process(MOUNTS, run_mounts);
 }
 
-fn mount_casefold_tmpfs(mount: &Path) {
-    user_namespace(libc::CLONE_NEWNS, (0, 0))().unwrap();
+fn mount_tmpfs(mount: &Path, options: &CStr) {
     let target = CString::new(mount.as_os_str().as_encoded_bytes()).unwrap();
     // SAFETY: all pointers are NUL-terminated C strings that outlive the call.
     let mounted = unsafe {
@@ -59,7 +58,7 @@ fn mount_casefold_tmpfs(mount: &Path) {
             target.as_ptr(),
             c"tmpfs".as_ptr(),
             0,
-            c"casefold".as_ptr().cast(),
+            options.as_ptr().cast(),
         )
     };
     assert_eq!(mounted, 0, "{}", std::io::Error::last_os_error());
@@ -81,10 +80,15 @@ fn make_casefold_dir(path: &Path) {
     assert_eq!(set, 0, "{}", std::io::Error::last_os_error());
 }
 
-fn run_casefold(args: String) -> u8 {
+fn run_mounts(args: String) -> u8 {
     let (mode, mount) = args.split_once('\n').unwrap();
     let mount = Path::new(mount);
-    mount_casefold_tmpfs(mount);
+    user_namespace(libc::CLONE_NEWNS, (0, 0))().unwrap();
+    if mode == "nested" {
+        check_nested_mounts(mount);
+        return 0;
+    }
+    mount_tmpfs(mount, c"casefold");
     match mode {
         "confined" => serve_confined_casefold(mount),
         "run" => {
@@ -374,6 +378,103 @@ fn check_casefold_shares(mount: &Path) {
     assert_eq!(guest.read_file("blind/ci/KEY"), Err(EACCES));
     drop(guest);
     fs::set_permissions(&blind, fs::Permissions::from_mode(0o700)).unwrap();
+}
+
+/// Mounts filesystems of other types beneath a directory that ignores case, in
+/// a share on exFAT and in one that is casefolded.
+fn check_nested_mounts(mount: &Path) {
+    for exfat in [true, false] {
+        if !exfat && !tmpfs_has_casefold() {
+            eprintln!("skips a casefolded share: tmpfs has no casefold before Linux 6.13");
+            continue;
+        }
+        let base = mount.join(if exfat { "exfat" } else { "casefold" });
+        fs::create_dir(&base).unwrap();
+        mount_tmpfs(&base, if exfat { c"" } else { c"casefold" });
+        let root = base.join("root");
+        match exfat {
+            true => fs::create_dir(&root).unwrap(),
+            false => make_casefold_dir(&root),
+        }
+        let device = |path: &Path| path.metadata().unwrap().dev();
+        let mut served = HashMap::new();
+        if exfat {
+            served.insert(device(&root), EXFAT);
+        }
+        for (path, magic) in [
+            ("usb", Some(VFAT)),
+            ("card", Some(EXFAT)),
+            ("exact", None),
+            ("exact/usb", Some(VFAT)),
+        ] {
+            let path = root.join(path);
+            fs::create_dir(&path).unwrap();
+            mount_tmpfs(&path, c"");
+            served.extend(magic.map(|magic| (device(&path), magic)));
+        }
+        fs::create_dir(root.join("exact/only")).unwrap();
+        fs::write(root.join("exact/only/both"), "both").unwrap();
+        let rules = [
+            ("-write:3", "secret"),
+            ("-write:4", "usb/secret"),
+            ("-write:5", "usb/new/secret"),
+            ("-write:5", "usb/above/key"),
+            ("-write:4", "card/secret"),
+            ("-write:4", "exact/secret"),
+            ("-write:5", "exact/usb/secret"),
+            ("-write:4", "exact/only"),
+            ("+write:5", "exact/only/free"),
+            // Two rules for one file, as the two spell its directory.
+            ("-write:5", "exact/only/both"),
+            ("+write:6", "EXACT/only/both"),
+        ];
+        let share = with_rules(direct(&root, Mode::ReadWrite), &rules);
+        let mut guest = Guest::made(move || {
+            share::serve_as(move |device| served.get(&device).copied());
+            Server::new(vec![share]).unwrap()
+        });
+        let usb = guest.walk("usb").unwrap();
+        guest.mkdir(usb, b"new").unwrap();
+        let mut wrong = Vec::new();
+        for (path, name, refused) in [
+            ("", "se cret", false),
+            ("", "secret.", exfat),
+            ("", "SECRET", true),
+            ("usb", "se cret", true),
+            ("usb", "secret.", true),
+            ("usb", "SECRET", true),
+            ("usb", "other", false),
+            ("usb/new", "se cret", true),
+            ("card", "se cret", false),
+            ("card", "secret.", true),
+            ("card", "SECRET", true),
+            ("exact", "se cret", false),
+            ("exact", "secret.", false),
+            ("exact", "SECRET", false),
+            ("exact/usb", "se cret", true),
+            ("exact/only", "FREE", true),
+            ("exact/only", "free.", true),
+            ("exact/only", "free", false),
+        ] {
+            let directory = guest.walk(path).unwrap();
+            let made = guest.create(directory, name.as_bytes(), 0).map(drop);
+            if made != if refused { Err(EACCES) } else { Ok(()) } {
+                wrong.push(format!("{path}/{name}: {made:?}"));
+            }
+        }
+        // Only a share that finds `EXACT` has both rules for the file.
+        let only = guest.walk("exact/only").unwrap();
+        for (directory, old, new, refused) in [
+            (usb, &b"other"[..], &b"ab ove"[..], true),
+            (only, b"both", b"free", exfat),
+        ] {
+            let moved = guest.rename(directory, old, directory, new, 0);
+            if moved != if refused { EACCES } else { 0 } {
+                wrong.push(format!("a rename to {}: {moved}", new.escape_ascii()));
+            }
+        }
+        assert!(wrong.is_empty(), "on exFAT: {exfat}, {wrong:#?}");
+    }
 }
 
 /// A guest of `root`, with `rules`, each a [`Rule::argument`] and a path
@@ -810,14 +911,14 @@ fn a_rule_matches_paths_the_way_the_host_filesystem_does() {
     let mount = tree.base.join("casefold");
     fs::create_dir(&mount).unwrap();
     let status = Command::new(env::current_exe().unwrap())
-        .env(CASEFOLD, format!("run\n{}", mount.display()))
+        .env(MOUNTS, format!("run\n{}", mount.display()))
         .status()
         .unwrap();
     assert!(status.success(), "casefold check failed: {status}");
 
     let (mine, theirs) = UnixStream::pair().unwrap();
     let mut server = Command::new(env::current_exe().unwrap())
-        .env(CASEFOLD, format!("confined\n{}", mount.display()))
+        .env(MOUNTS, format!("confined\n{}", mount.display()))
         .stdin(OwnedFd::from(theirs))
         .stdout(Stdio::null())
         .spawn()
@@ -869,7 +970,7 @@ fn a_rule_covers_each_new_name_that_vfat_or_exfat_could_open_as_its_path() {
         .map(|(rule, path)| Rule::read(rule, path.to_owned()).unwrap())
         .into();
         let mut guest = Guest::made(move || {
-            share::serve_as(magic);
+            share::serve_as(move |_| magic);
             Server::new(vec![share]).unwrap()
         });
         // exFAT only cuts the dots off the end of a name.
@@ -929,6 +1030,19 @@ fn a_rule_covers_each_new_name_that_vfat_or_exfat_could_open_as_its_path() {
     }
 }
 
+// spec(PERMISSIONS): Paths in a share match the way your host's filesystem does, so on macOS, `-read:.env` also covers `.ENV`.
+// spec(PERMISSIONS): On vfat, a `-` rule for a path in ASCII also covers a new name that could open as that path, such as `se cret`, which opens as `secret` too when vfat is mounted with `nonumtail`.
+// spec(PERMISSIONS): On exFAT, a rule also covers a new name that is its path with dots after it, such as `secret.` for `secret`, because exFAT cuts those dots off.
+#[test]
+fn a_rule_matches_names_as_each_mount_beneath_a_directory_that_ignores_case_does() {
+    let tree = Tree::new("permissions-nested");
+    let status = Command::new(env::current_exe().unwrap())
+        .env(MOUNTS, format!("nested\n{}", tree.root.display()))
+        .status()
+        .unwrap();
+    assert!(status.success(), "nested mounts check failed: {status}");
+}
+
 /// Lets the user who runs the test go through `directory`, or not.
 fn set_searchable(directory: &Path, searchable: bool) {
     let mode = if searchable { 0o700 } else { 0 };
@@ -967,7 +1081,7 @@ fn a_directory_that_can_t_be_searched_refuses_only_what_is_in_it() {
         set_searchable(&work.join("locked"), vfat);
         let root = with_rules(direct(&tree.root, mode), &rules);
         let mut guest = Guest::made(move || {
-            share::serve_as(vfat.then_some(VFAT));
+            share::serve_as(move |_| vfat.then_some(VFAT));
             Server::new(vec![root]).unwrap()
         });
         set_searchable(&locked, true);
@@ -1050,6 +1164,19 @@ fn a_rule_covers_each_case_of_a_new_name_in_a_directory_closed_at_the_start() {
         // Two files with one name each are never one.
         assert_eq!(guest.overwrite("outer/kept", b"new"), Err(EACCES));
         assert_eq!(guest.overwrite("outer/KEPT", b"new"), Ok(()));
+        drop(guest);
+
+        // The same holds beneath a directory that ignores case.
+        set_searchable(&outer, !closed);
+        let share = with_rules(direct(&tree.root, Mode::ReadWrite), &rules);
+        let mut guest = Guest::made(move || {
+            share::serve_as(|_| Some(EXFAT));
+            Server::new(vec![share]).unwrap()
+        });
+        set_searchable(&outer, true);
+        let directory = guest.walk("outer").unwrap();
+        let made = guest.create(directory, b"sec ret", 0).map(drop);
+        assert_eq!(made, refused, "on exFAT, closed: {closed}");
     }
 }
 

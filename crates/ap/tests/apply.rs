@@ -348,7 +348,7 @@ fn mode(path: &Path) -> u32 {
 /// is set again.
 #[cfg(target_os = "linux")]
 fn serve_as_vfat(vfat: bool) {
-    share::serve_as(vfat.then_some(libc::MSDOS_SUPER_MAGIC as u32));
+    share::serve_as(move |_| vfat.then_some(libc::MSDOS_SUPER_MAGIC as u32));
 }
 
 // spec(SHARE): `ap apply <agent | run>` brings them back.

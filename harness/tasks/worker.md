@@ -57,7 +57,7 @@ search to load any T3 Code tool below that isn't already available.
    needs, and exits 1 unless the step passes, so fix the change until it does.
    A step that spends money, or needs one that does, is skipped and exits 1,
    and the merge sequence skips it too, so go on. On a Mac, run `cargo xtask
-   journey <step>` for each changed step among 1 to 6, 24, and 25, which pass
+   journey <step>` for each changed step among 1 to 7, 24, and 25, which pass
    on macOS so far, and skip the others. Note each changed step, whether or not
    it ran on the Mac, as an outstanding Linux check in the PR body and status
    comment.
@@ -328,7 +328,7 @@ search to load any T3 Code tool below that isn't already available.
 
 On a Mac, which runs only issues with `host:macos`, the gate can't run, because
 it needs Linux, KVM, and systemd. Prove the change with the checks that run
-there, such as `cargo xtask journey <step>` for steps 1 to 6, 24, and 25. Then,
+there, such as `cargo xtask journey <step>` for steps 1 to 7, 24, and 25. Then,
 in place of steps 7 and 8:
 
 1. Make sure the body of the PR from step 6 has your proof and your review,

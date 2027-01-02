@@ -491,10 +491,12 @@ test, or the part of one, that needs Linux is compiled for Linux only, with
 or a limit on the memory or time of a process tree, reads `/proc`, makes a
 Linux system call or passes Linux's number for an option or a signal, makes a
 file name that APFS refuses or folds, or reaches code that doesn't run on macOS
-yet, such as `ap run`, the share server, and what a guest does past its boot. A
+yet, such as a run's connections to other hosts, the share server, `ap run` with
+`--gui` or `--record`, and `ap build --exe`. Most T1 checks of what a guest does
+past its boot aren't ported yet, so they are compiled for Linux only too. A
 Mac's process can have only one VM, so the tests of one program that start one
-take turns there. The Mac runs
-every other test, and the gate on Linux runs them all for `main` as it is. Of
+take turns there. The Mac runs every other test, and the gate on Linux runs them
+all for `main` as it is. Of
 `xtask`'s tests, the Mac runs all of those in `base`, `floors`, `mirror`,
 `quotes`, `score`, and `work`. It also runs those in `journey`, except the one
 that checks that Linux's `ap` is a static ELF file. It leaves out most that
@@ -1783,7 +1785,7 @@ its branch. The planner gives the blocker a label if it has none, as
 
 A worker on a Mac does steps 1 to 5 and 8, with the checks that run there,
 because the gate needs Linux, KVM, and systemd. Those checks include `cargo
-xtask journey <step>` for journey steps 1 to 6, 24, and 25, which pass on macOS
+xtask journey <step>` for journey steps 1 to 7, 24, and 25, which pass on macOS
 so far, and it leaves the others to Linux. It then opens the PR with its proof,
 its review, and any outstanding Linux checks (including each changed
 `harness/journey/` step, whether or not it ran on the Mac), parks its status

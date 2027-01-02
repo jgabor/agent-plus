@@ -1811,10 +1811,15 @@ it, and stay commands.
   if that fits.
 - Where a `tool_call_update` of Antigravity's or OpenCode's is longer than
   4 MiB, `ap` sends one with only the call's ID and status in its place, if it
-  has a status and no ID in it is longer than 4 KiB.
+  has a status and no ID in it is longer than 4 KiB. The same goes for one that
+  nests more than 64 arrays and objects deep. Any other update of theirs that
+  nests that deep is dropped.
 - A harness's question that nests more than 64 arrays and objects deep once
   its adapter has translated it is answered as no. So is a question of Claude
-  Code's or Codex's that nests that deep as the harness writes it.
+  Code's or Codex's that nests that deep as the harness writes it. So is one of
+  Antigravity's or OpenCode's.
+- Where an answer of Antigravity's or OpenCode's nests that deep, `ap` gives an
+  error that says so in its place.
 - `_ap/agents` answers with `agents`, an array with an object for each agent
   in your store, sorted by name, whose fields are `name` and `harness`, the
   harness that its `AGENT` names.

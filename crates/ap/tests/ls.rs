@@ -87,35 +87,36 @@ fn ls_prints_nothing_for_an_empty_store() {
     assert_eq!(scratch.ls(), "");
 }
 
-// spec(ap ls): It writes a directory that holds a space or a double quote as a quoted [argument](#arguments), and escapes the characters in one that approval prompts escape in a path.
+// spec(ap ls): In a directory, it writes a backslash as `\\`, and escapes what approval prompts escape in a path.
 #[test]
-fn ls_escapes_control_characters_in_a_directory() {
+fn ls_escapes_control_characters_and_backslashes_in_a_directory() {
     let scratch = Scratch::new("escapes");
-    scratch.build("a\nb\u{202e}c/notes");
+    scratch.build("a\nb\u{202e}c\\d/notes");
     assert_eq!(
         scratch.ls(),
         format!(
-            "notes {}/a\\u{{a}}b\\u{{202e}}c/notes\n",
+            "notes {}/a\\u{{a}}b\\u{{202e}}c\\\\d/notes\n",
             scratch.root.display()
         )
     );
 }
 
-// spec(ap ls): It writes a directory that holds a space or a double quote as a quoted [argument](#arguments), and escapes the characters in one that approval prompts escape in a path.
+// spec(ap ls): Then, if the directory holds a space or a double quote, it writes the result as a quoted [argument](#arguments).
 #[test]
 fn ls_quotes_a_directory_with_a_space_or_a_quote() {
     let scratch = Scratch::new("quotes");
     scratch.build("my projects/notes");
+    scratch.build("say\"hi\"/quoted");
+    scratch.build("a\\ \nb/slashed");
+    let root = scratch.root.display();
     assert_eq!(
         scratch.ls(),
-        format!("notes \"{}/my projects/notes\"\n", scratch.root.display())
+        format!(
+            "notes \"{root}/my projects/notes\"\n\
+             quoted \"{root}/say\\\"hi\\\"/quoted\"\n\
+             slashed \"{root}/a\\\\\\\\ \\\\u{{a}}b/slashed\"\n"
+        )
     );
-    scratch.build("say\"hi\"/quoted");
-    let quoted = format!(
-        "quoted \"{}/say\\\"hi\\\"/quoted\"\n",
-        scratch.root.display()
-    );
-    assert!(scratch.ls().ends_with(&quoted), "{}", scratch.ls());
 }
 
 #[test]

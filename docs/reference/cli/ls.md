@@ -25,9 +25,10 @@ helper /home/you/agents/helper
 reviewer "/home/you/my agents/review"
 ```
 
-A directory that holds a space or a double quote is in quotes, as an argument
-in an Agentfile is. `ap ls` escapes the characters that an approval prompt
-escapes in a path, such as control characters.
+In a directory, a backslash shows as `\\`, and `ap ls` escapes what an approval
+prompt escapes in a path, such as a control character. If the directory holds a
+space or a double quote, the result is then in quotes, as an argument in an
+Agentfile is, with each `"` and `\` in it after another `\`.
 
 It skips an agent whose record it can't read, and warns on standard error.
 

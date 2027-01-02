@@ -31,7 +31,7 @@ const NO_READER: u8 = 128 + libc::SIGPIPE as u8;
 
 /// The arguments of `ap exec`.
 pub struct Args {
-    run: OsString,
+    run: String,
     /// The command and its arguments, as given.
     argv: Vec<Vec<u8>>,
 }
@@ -44,7 +44,7 @@ pub fn parse(args: &[OsString]) -> Option<Args> {
         return None;
     }
     Some(Args {
-        run: run.clone(),
+        run: run.to_str()?.to_owned(),
         argv: command.iter().map(|arg| arg.as_bytes().to_vec()).collect(),
     })
 }
@@ -82,8 +82,8 @@ pub(super) fn connect(name: &str) -> Result<(Runs, UnixStream), String> {
 }
 
 fn exec(args: &Args) -> Result<u8, String> {
-    let name = args.run.to_string_lossy();
-    let (_, mut stream) = connect(&name)?;
+    let name = args.run.as_str();
+    let (_, mut stream) = connect(name)?;
 
     let terminal = io::stdin().is_terminal() && output::stdout().is_terminal();
     let size = terminal.then(|| {

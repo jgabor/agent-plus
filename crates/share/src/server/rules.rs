@@ -302,18 +302,15 @@ impl<'a> At<'a> {
             Match::Unknown => (true, Some(true)),
             matching => (matches!(matching, Match::Vfat { .. }), None),
         };
-        // Where the server can't tell, a casefolded directory could fold it too.
-        let folded = |name: &[u8]| match self.matching {
-            Match::Exfat => fold_undotted(name),
-            Match::Unknown | Match::Mac { folds: true, .. } => fold_bytes(name),
-            Match::Mac { folds: false, .. } => composed(name),
-            matching => spelled(matching, name),
-        };
-        let new = matches!(this, Part::Named(_))
-            .then(|| (folded(name), vfat.then(|| VfatName::new(name))));
+        let new = matches!(this, Part::Named(_)).then(|| {
+            (
+                folded(self.matching, name),
+                vfat.then(|| VfatName::new(name)),
+            )
+        });
         let opens = |other| {
             new.as_ref().is_some_and(|(spelling, vfat)| {
-                folded(other) == *spelling
+                folded(self.matching, other) == *spelling
                     || vfat.as_ref().is_some_and(|new| new.opens(other))
                     || msdos.is_some_and(|folds| msdos_opens(name, other, folds))
             })
@@ -376,6 +373,17 @@ fn spelled(matching: Match, name: &[u8]) -> Vec<u8> {
             name
         }
         Match::Exact | Match::Vfat { folds: false } | Match::Unknown => name.to_vec(),
+    }
+}
+
+/// `name` as [`spelled`] gives it, but the same for each new name that could open
+/// as it. Where the server can't tell, a casefolded directory could fold it.
+fn folded(matching: Match, name: &[u8]) -> Vec<u8> {
+    match matching {
+        Match::Exfat => fold_undotted(name),
+        Match::Unknown | Match::Mac { folds: true, .. } => fold_bytes(name),
+        Match::Mac { folds: false, .. } => composed(name),
+        matching => spelled(matching, name),
     }
 }
 
@@ -1097,17 +1105,22 @@ mod tests {
     // spec(PERMISSIONS): Paths in a share match the way your host's filesystem does, so on macOS, `-read:.env` also covers `.ENV`.
     #[test]
     fn a_mac_s_volume_takes_two_forms_of_a_name_for_one_only_if_it_composes_them() {
-        let same = |folds, composes, name: &str, other: &str| {
-            let matching = Match::Mac { folds, composes };
-            spelled(matching, name.as_bytes()) == spelled(matching, other.as_bytes())
+        let same = |as_kept: fn(Match, &[u8]) -> Vec<u8>, matching, name: &str, other: &str| {
+            as_kept(matching, name.as_bytes()) == as_kept(matching, other.as_bytes())
         };
         for folds in [false, true] {
+            let [apfs, other_volume] = [true, false].map(|composes| Match::Mac { folds, composes });
             // HFS+ and exFAT don't take the Kelvin sign for a `K`.
             for (name, other) in [("\u{e9}", "e\u{301}"), ("K", "\u{212a}")] {
-                assert!(same(folds, true, name, other), "{name}");
-                assert!(!same(folds, false, name, other), "{name}");
+                assert!(same(spelled, apfs, name, other), "{name}");
+                assert!(!same(spelled, other_volume, name, other), "{name}");
+                // A rule that denies one covers the other wherever it is.
+                assert!(same(folded, apfs, name, other), "{name}");
+                assert!(same(folded, other_volume, name, other), "{name}");
             }
-            assert_eq!(same(folds, false, ".env", ".ENV"), folds);
+            for as_kept in [spelled, folded] {
+                assert_eq!(same(as_kept, other_volume, ".env", ".ENV"), folds);
+            }
         }
     }
 }

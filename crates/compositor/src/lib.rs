@@ -1236,7 +1236,12 @@ fn answer(request: ToCompositor, handle: &Handle) -> Option<Vec<FromCompositor>>
                 let reason = "this compositor keeps no keymap";
                 return Some(vec![FromCompositor::Refused(reason.into())]);
             };
-            changed(Box::new(move |state| state.take_keymap(&keymap, &layout)))
+            changed(Box::new(move |state| {
+                // A lock's own key changes the lock too, and would undo what
+                // the init keeps if it came after.
+                state.catch_up();
+                state.take_keymap(&keymap, &layout)
+            }))
         }
         ToCompositor::Type(text) => {
             // How many events the window may not have read yet.
@@ -1609,18 +1614,15 @@ impl State {
     /// default layout when there is none there, and selects the layout of
     /// it whose index, from 0, `layout` holds as decimal text, with the mask
     /// of its modifiers that are locked after a space. With none there, it
-    /// selects the first, with none locked. It takes the input that waits
-    /// before that, because a lock's own key changes the lock too, and would
-    /// undo it if it came after. A keymap the same as the one the keyboard
-    /// has stays as it is, so that its state is what clients last heard.
-    /// Taking it again would start that again, and Smithay tells clients
-    /// nothing of a keymap they have, so they would go on with the old, and
-    /// not hear the layout selected after it when that is the first.
+    /// selects the first, with none locked. A keymap the same as the one the
+    /// keyboard has stays as it is, so that its state is what clients last
+    /// heard. Taking it again would start that again, and Smithay tells
+    /// clients nothing of a keymap they have, so they would go on with the
+    /// old, and not hear the layout selected after it when that is the first.
     /// It gives the default layout, and says why on standard error, when
     /// the keymap can't be read or doesn't compile, and selects the first
     /// layout, and says why, when the index can't be read.
     fn take_keymap(&mut self, keymap: &Path, layout: &Path) -> Result<(), String> {
-        self.catch_up();
         self.restore_keymap()?;
         let read = match fs::read_to_string(keymap) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
@@ -1670,7 +1672,6 @@ impl State {
     /// has them. Tells the client with the keyboard when that changes either.
     fn select_layout(&mut self, index: u32, locked: u32) {
         let keyboard = self.keyboard.clone();
-        let before = keyboard.modifier_state();
         let (caps_lock, num_lock) = keyboard.with_xkb_state(self, |xkb| {
             let xkb = xkb.xkb().lock().unwrap_or_else(PoisonError::into_inner);
             // SAFETY: the keymap doesn't outlive `xkb`.
@@ -1679,17 +1680,24 @@ impl State {
             let is_locked = |name: &str| state.mod_name_is_active(name, xkb::STATE_MODS_LOCKED);
             (is_locked(xkb::MOD_NAME_CAPS), is_locked(xkb::MOD_NAME_NUM))
         });
-        let relocked = (caps_lock, num_lock) != (before.caps_lock, before.num_lock);
-        if relocked {
-            keyboard.set_modifier_state(ModifiersState {
-                caps_lock,
-                num_lock,
-                ..before
-            });
+        let select = |state: &mut Self| {
+            keyboard.with_xkb_state(state, |mut xkb| xkb.set_layout(Layout(index)));
+        };
+        select(self);
+        let before = keyboard.modifier_state();
+        if (caps_lock, num_lock) == (before.caps_lock, before.num_lock) {
+            return;
         }
-        keyboard.with_xkb_state(self, |mut xkb| xkb.set_layout(Layout(index)));
+        // Smithay goes back to the first layout with this, and still tells
+        // clients of the one before, so that has to be the one selected.
+        keyboard.set_modifier_state(ModifiersState {
+            caps_lock,
+            num_lock,
+            ..before
+        });
+        select(self);
         // Smithay tells the client of a layout that changed, and of no lock.
-        if relocked && let Some(focus) = keyboard.current_focus() {
+        if let Some(focus) = keyboard.current_focus() {
             let (seat, serial) = (self.seat.clone(), SERIAL_COUNTER.next_serial());
             focus.modifiers(&seat, self, keyboard.modifier_state(), serial);
         }

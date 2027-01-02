@@ -792,6 +792,7 @@ impl Rules {
 
 #[cfg(test)]
 mod tests {
+    use super::super::serve_as;
     use super::super::tests::{compared, outside};
     use super::*;
     use std::fs::File;
@@ -955,10 +956,9 @@ mod tests {
             .chain(["src/server/kept".to_owned()])
             .collect();
         let paths: Vec<_> = paths.iter().map(|path| ("-write:3", &path[..])).collect();
-        let mut rules = rules(&paths);
-        // As on a filesystem whose names match case-insensitively.
-        rules.tree.matching = Some(Match::Folded);
-        rules.root = Some(File::open(env!("CARGO_MANIFEST_DIR")).unwrap().into());
+        // Its names match case-insensitively.
+        serve_as(|_| Some(EXFAT_SUPER_MAGIC));
+        let rules = rules(&paths);
         for (path, allowed) in [
             ("src/server/rules.rs", true),
             ("src/SERVER/kept", true),

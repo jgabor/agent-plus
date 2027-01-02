@@ -551,7 +551,7 @@ fn a_run_suspended_while_it_starts_holds_up_no_other_agent() {
 // run that is starting keeps them.
 //
 // spec(Run): While a run is suspended as it starts, `ap build`, `ap rm`, and `ap reset` of another agent don't wait for it.
-// spec(Build): While a run of an image with no local Agentfile starts, they free no layer, and a later `ap rm` or rebuild frees what they left.
+// spec(Build): While a run of an image with no local Agentfile starts, they free no layer, and a later `ap rm`, or a later rebuild that changes the agent, frees what they left.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_run_of_an_export_suspended_while_it_starts_holds_up_no_agent() {

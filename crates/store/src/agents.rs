@@ -584,9 +584,10 @@ impl Agents {
     }
 
     /// Takes the lock on the image that `name` names, as [`names_image`]
-    /// says, once each run of the agent that is starting has opened its
-    /// layers. A run that job control suspends can take forever, so the caller
-    /// holds no other lock that another agent's commands wait for.
+    /// says, once each run of it that is starting is active, and for an agent
+    /// has opened its layers too. A run that job control suspends can take
+    /// forever, so the caller holds no other lock that another agent's
+    /// commands wait for.
     pub fn lock(&self, name: &str) -> io::Result<AgentLock> {
         Ok(AgentLock {
             _file: FileLock::take(self.lock_path(name)?, File::lock)?,

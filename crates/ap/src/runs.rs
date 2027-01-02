@@ -1819,7 +1819,7 @@ pub fn spawn_past_stops(command: &mut Command) -> io::Result<Child> {
 /// run` as its standard input. The second argument is the number of an
 /// inherited descriptor, the VMM's end of the network process's link, the
 /// third another's, its end of the pair that brings your keys, the fourth
-/// another's, the shared lock on the agent that keeps the run's layers
+/// another's, the shared lock that keeps the run's layers
 /// until it has opened them, and the fifth another's, the run's
 /// record, which `ap run` locked, and which this process holds until it
 /// exits, only to read. The sixth is `-` for a run with no desktop,

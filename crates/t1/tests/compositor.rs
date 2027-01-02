@@ -5,14 +5,13 @@
 
 #![cfg(target_os = "linux")]
 
-use ap::boot::{self, COMPOSITOR, Guest, Input, Report};
+use ap::boot::{self, COMPOSITOR, Entry, Guest, Input, Report};
 use guest::protocol::ToGuest;
 use std::fs;
 use std::time::Duration;
 use t1::{desktop, first_difference, guest_binary, kernel, screen_with_window};
 use vmm::deadline::Deadline;
 use vmm::gpu::{HEIGHT, WIDTH};
-use vmm::initramfs::Entry;
 use vmm::input::{ABS_X, ABS_Y, BTN_LEFT, EV_ABS, EV_KEY, Event, Kind};
 
 /// A guard against a hang, far past the few seconds a boot takes.

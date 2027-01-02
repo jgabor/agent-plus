@@ -9,10 +9,10 @@
 //! from an OS layer. All of it lives in `t1`, and none of it in `ap`.
 
 use crate::guest_binary;
+use ap::boot::Entry;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use vmm::initramfs::Entry;
 
 /// Where libxkbcommon finds its keymaps on the hosts that run the gate.
 const XKB: &str = "/usr/share/X11/xkb";
@@ -29,13 +29,13 @@ const LOADED: [&str; 1] = ["libEGL.so.1"];
 /// A file of the init's disk, before it borrows its path and contents.
 pub struct File {
     path: String,
-    mode: u32,
+    mode: u16,
     contents: Vec<u8>,
 }
 
 impl File {
     /// The host's file at `from`, at `to` in the guest.
-    fn new(to: &str, mode: u32, from: &Path) -> Self {
+    fn new(to: &str, mode: u16, from: &Path) -> Self {
         let contents = fs::read(from).unwrap_or_else(|error| panic!("{from:?}: {error}"));
         Self {
             path: to.trim_start_matches('/').to_owned(),

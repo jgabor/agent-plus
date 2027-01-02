@@ -6,14 +6,13 @@
 
 #![cfg(target_os = "linux")]
 
-use ap::boot::{self, COMPOSITOR, DESKTOP_MEMORY, Error, Guest, Input, Report};
+use ap::boot::{self, COMPOSITOR, DESKTOP_MEMORY, Entry, Error, Guest, Input, Report};
 use guest::protocol::{Exec, Start, ToGuest};
 use std::fs;
 use std::time::Duration;
 use t1::{desktop, first_difference, guest_binary, kernel, screen_with_window, value};
 use vmm::deadline::Deadline;
 use vmm::gpu::{HEIGHT, WIDTH};
-use vmm::initramfs::Entry;
 
 /// A guard against a hang, far past the few seconds a boot takes.
 const TIMEOUT: Duration = Duration::from_secs(60);

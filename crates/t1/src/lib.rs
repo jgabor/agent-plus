@@ -15,6 +15,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 
 #[cfg(not(target_env = "musl"))]
 pub mod client;
+#[cfg(not(target_env = "musl"))]
 pub mod desktop;
 pub mod devices;
 pub mod guest_binary;

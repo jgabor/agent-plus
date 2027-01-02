@@ -1,15 +1,15 @@
 //! Loads an arm64 `Image`, the kernel's flat binary, and describes the machine
 //! to it in a device tree, as `Documentation/arch/arm64/booting.rst` asks.
 
-use super::{Device, Error, LINES, PAGE_SIZE, check_command_line, u32_at, u64_at, write_initramfs};
+use super::{Device, Error, LINES, check_command_line, u32_at, u64_at};
 #[cfg(target_os = "macos")]
 use crate::Vcpu;
 use crate::serial::REGISTERS;
 use crate::{GuestMemory, OutOfBounds, sys};
 use std::io;
-use std::ops::Range;
 use vm_fdt::FdtWriter;
 
+const PAGE_SIZE: u64 = 4096;
 const HEADER_SIZE: usize = 64;
 const MAGIC: u32 = u32::from_le_bytes(*b"ARM\x64");
 /// The bit of the header's flags that a big-endian kernel sets.
@@ -64,11 +64,6 @@ const TIMER_INTERRUPTS: [u32; 4] = [13, 14, 11, 10];
 #[derive(Debug, PartialEq, Eq)]
 pub struct Entry {
     pub(crate) address: u64,
-    /// The first address after the kernel, including its zeroed tail.
-    kernel_end: u64,
-    // What the device tree says, for `load_initramfs` to write it again.
-    command_line: String,
-    devices: Vec<Device>,
 }
 
 /// Loads the `Image` `file` and its device tree into `memory`, which must be
@@ -99,7 +94,8 @@ pub fn load(
         return Err(Error::Malformed("the file is larger than its kernel"));
     }
     let address = KERNEL_BASE + offset;
-    let kernel_end = address
+    // The kernel's zeroed tail has to fit too.
+    address
         .checked_add(size)
         .filter(|end| *end <= memory.boot_size() as u64)
         .ok_or(OutOfBounds {
@@ -114,30 +110,7 @@ pub fn load(
         command_line.push_str(arguments);
     }
     check_command_line(&command_line)?;
-    let entry = Entry {
-        address,
-        kernel_end,
-        command_line,
-        devices: devices.to_vec(),
-    };
-    write_device_tree(memory, &entry, None)?;
-    Ok(entry)
-}
-
-/// Puts an initramfs at the top of the memory the guest boots with, clear of
-/// the kernel, and tells the kernel where it is. Call it after [`load`].
-pub fn load_initramfs(memory: &GuestMemory, entry: &Entry, image: &[u8]) -> Result<(), Error> {
-    let start = write_initramfs(memory, entry.kernel_end, image)?;
-    write_device_tree(memory, entry, Some(start..start + image.len() as u64))
-}
-
-/// Writes the device tree, in place of any that is there.
-fn write_device_tree(
-    memory: &GuestMemory,
-    entry: &Entry,
-    initramfs: Option<Range<u64>>,
-) -> Result<(), Error> {
-    let tree = device_tree(memory.boot_size() as u64, entry, initramfs)
+    let tree = device_tree(memory.boot_size() as u64, &command_line, devices)
         .map_err(|_| Error::Malformed("no device tree for its machine"))?;
     if DEVICE_TREE_ADDRESS + tree.len() as u64 > KERNEL_BASE {
         return Err(Error::Memory(OutOfBounds {
@@ -146,24 +119,24 @@ fn write_device_tree(
         }));
     }
     memory.write(DEVICE_TREE_ADDRESS, &tree)?;
-    Ok(())
+    Ok(Entry { address })
 }
 
 /// The device tree of a machine that boots with `memory` bytes of RAM at
 /// address 0.
-fn device_tree(memory: u64, entry: &Entry, initramfs: Option<Range<u64>>) -> io::Result<Vec<u8>> {
+fn device_tree(memory: u64, command_line: &str, devices: &[Device]) -> io::Result<Vec<u8>> {
     let seed: [u8; SEED_SIZE] = sys::random()?;
     let mut tree = FdtWriter::new().map_err(io::Error::other)?;
-    describe(&mut tree, memory, entry, &seed, initramfs).map_err(io::Error::other)?;
+    describe(&mut tree, memory, command_line, devices, &seed).map_err(io::Error::other)?;
     tree.finish().map_err(io::Error::other)
 }
 
 fn describe(
     tree: &mut FdtWriter,
     memory: u64,
-    entry: &Entry,
+    command_line: &str,
+    devices: &[Device],
     seed: &[u8],
-    initramfs: Option<Range<u64>>,
 ) -> Result<(), vm_fdt::Error> {
     let root = tree.begin_node("")?;
     tree.property_u32("#address-cells", 2)?;
@@ -172,12 +145,8 @@ fn describe(
     tree.property_string("compatible", "linux,dummy-virt")?;
 
     let chosen = tree.begin_node("chosen")?;
-    tree.property_string("bootargs", &entry.command_line)?;
+    tree.property_string("bootargs", command_line)?;
     tree.property("rng-seed", seed)?;
-    if let Some(Range { start, end }) = initramfs {
-        tree.property_u64("linux,initrd-start", start)?;
-        tree.property_u64("linux,initrd-end", end)?;
-    }
     tree.end_node(chosen)?;
 
     let ram = tree.begin_node("memory@0")?;
@@ -247,7 +216,7 @@ fn describe(
     tree.property_string("clock-names", "apb_pclk")?;
     tree.end_node(clock)?;
 
-    for Device { address, line } in &entry.devices {
+    for Device { address, line } in devices {
         debug_assert!(*line < u32::from(LINES));
         let device = tree.begin_node(&format!("virtio_mmio@{address:x}"))?;
         tree.property_string("compatible", "virtio,mmio")?;
@@ -342,7 +311,6 @@ mod tests {
         let memory = memory();
         let entry = load(&memory, &image(OFFSET, KERNEL_SIZE, 0), "", &[]).unwrap();
         assert_eq!(entry.address, KERNEL_BASE + OFFSET);
-        assert_eq!(entry.kernel_end, KERNEL_BASE + OFFSET + KERNEL_SIZE);
         assert_eq!(read(&memory, entry.address + 0x100, 4), b"code");
     }
 
@@ -448,33 +416,6 @@ mod tests {
         };
         // Nothing else in the two trees can differ.
         assert_ne!(seed(), seed());
-    }
-
-    #[test]
-    fn the_initramfs_ends_the_boot_memory_and_the_device_tree_says_where_it_is() {
-        let memory = memory();
-        let entry = load(&memory, &image(OFFSET, KERNEL_SIZE, 0), "", &DEVICES).unwrap();
-        assert!(!holds(&tree(&memory), b"linux,initrd-start\0"));
-
-        load_initramfs(&memory, &entry, b"archive").unwrap();
-        let start = BOOT_SIZE as u64 - PAGE_SIZE;
-        assert_eq!(read(&memory, start, 7), b"archive");
-        let tree = tree(&memory);
-        for (name, address) in [
-            (&b"linux,initrd-start\0"[..], start),
-            (b"linux,initrd-end\0", start + 7),
-        ] {
-            assert!(holds(&tree, name));
-            assert!(holds(&tree, &address.to_be_bytes()));
-        }
-        assert!(holds(&tree, &cells([DEVICES[1].address, 0x1000])));
-
-        let room = (BOOT_SIZE as u64 - entry.kernel_end) & !(PAGE_SIZE - 1);
-        let mut largest = vec![0; room as usize];
-        load_initramfs(&memory, &entry, &largest).unwrap();
-        largest.push(0);
-        let error = load_initramfs(&memory, &entry, &largest).unwrap_err();
-        assert!(matches!(error, Error::Memory(_)), "{error:?}");
     }
 
     #[test]

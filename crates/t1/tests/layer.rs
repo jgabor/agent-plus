@@ -2,6 +2,10 @@
 
 #![cfg(target_os = "linux")]
 
+mod common;
+
+use ap::boot::{ARGUMENTS, INIT_DEVICE};
+use common::WithInit;
 use erofs::{Dir, File, Node};
 use std::collections::BTreeMap;
 use std::fs;
@@ -11,7 +15,6 @@ use store::Layers;
 use t1::{guest_binary, kernel, target};
 use vmm::block::Block;
 use vmm::boot::Device;
-use vmm::initramfs::{self, Entry};
 use vmm::serial::Serial;
 use vmm::{Bus, GuestMemory, Interrupt, Stop, Vm, boot};
 
@@ -84,13 +87,6 @@ fn the_guest_mounts_a_stored_layer_read_only_as_erofs() {
     fs::remove_dir_all(&root).unwrap();
 
     let image = fs::read(kernel::vmlinux()).unwrap();
-    let init = fs::read(guest_binary::build("layer-init")).unwrap();
-    let initramfs = initramfs::build(&[Entry::File {
-        path: "init",
-        mode: 0o755,
-        contents: &init,
-    }])
-    .unwrap();
 
     let vm = Vm::new(GuestMemory::new(MEMORY).unwrap()).unwrap();
     vm.add_interrupt_controllers().unwrap();
@@ -98,18 +94,18 @@ fn the_guest_mounts_a_stored_layer_read_only_as_erofs() {
         address: DEVICE_ADDRESS,
         line: LINE,
     };
-    let entry = boot::load(vm.memory(), &image, "", &[device]).unwrap();
-    boot::load_initramfs(vm.memory(), &entry, &initramfs).unwrap();
+    let entry = boot::load(vm.memory(), &image, ARGUMENTS, &[INIT_DEVICE, device]).unwrap();
     let mut vcpu = vm.create_vcpu().unwrap();
     vm.expose_cpu_features(&vcpu).unwrap();
     boot::enter(&vcpu, &entry).unwrap();
 
     let serial = &digest[..20];
-    let mut machine = Machine {
+    let machine = Machine {
         block: Block::new(disk, serial.as_bytes(), 256 << 10).unwrap(),
         memory: vm.memory(),
         interrupt: vm.interrupt(LINE),
     };
+    let mut machine = WithInit::new(&vm, &guest_binary::build("layer-init"), &[], machine);
     let mut console = Serial::new();
     let stop = vcpu.run(TIMEOUT, &mut console, &mut machine).unwrap();
 
@@ -125,7 +121,7 @@ fn the_guest_mounts_a_stored_layer_read_only_as_erofs() {
     };
     assert_eq!(status, "ok");
     let mount: Vec<&str> = mount.split(' ').collect();
-    assert_eq!(mount[..3], ["/dev/vda", "/layer", "erofs"], "{mount:?}");
+    assert_eq!(mount[..3], ["/dev/vdb", "/tmp/layer", "erofs"], "{mount:?}");
     assert!(
         mount[3].split(',').any(|option| option == "ro"),
         "{mount:?}"

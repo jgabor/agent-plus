@@ -14,7 +14,7 @@
 
 #![cfg(target_os = "linux")]
 
-use ap::boot::{self, Guest, Report, Shares};
+use ap::boot::{self, Entry, Guest, Report, Shares};
 use ap::fetch;
 use ap::store::Store;
 use guest::protocol::ToGuest;
@@ -30,7 +30,6 @@ use std::time::Duration;
 use t1::started::children;
 use t1::{guest_binary, kernel, target};
 use vmm::deadline::Deadline;
-use vmm::initramfs::Entry;
 
 const OWNER_TEST: &str = "share_owner_process";
 const BASE_VARIABLE: &str = "AP_FLOOR_SHARE_BASE";

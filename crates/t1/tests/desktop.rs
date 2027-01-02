@@ -4,7 +4,7 @@
 
 #![cfg(target_os = "linux")]
 
-use ap::boot::{self, Guest, Input, Report};
+use ap::boot::{self, Entry, Guest, Input, Report};
 use ap::window;
 use guest::protocol::{Button, Computer, Point, ToGuest, ToHost};
 use std::fs;
@@ -16,7 +16,6 @@ use vmm::gpu::{
     HEIGHT, MOTION_HINT_BUFFER_BYTES, MotionHint, SHARED_BYTES, SHARED_HINTS_BYTES, Shared, WIDTH,
     encode_motion_hints, read_shared_hints,
 };
-use vmm::initramfs::Entry;
 use vmm::input::{ABS_X, ABS_Y, BTN_LEFT, EV_ABS, EV_KEY, EV_REL, Event, Kind, REL_WHEEL};
 
 /// A guard against a hang, far past the few seconds a boot takes.

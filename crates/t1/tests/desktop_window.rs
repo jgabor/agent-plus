@@ -9,7 +9,7 @@
 
 #![cfg(target_os = "linux")]
 
-use ap::boot::{self, COMPOSITOR, Guest, Input, Report};
+use ap::boot::{self, COMPOSITOR, Entry, Guest, Input, Report};
 use ap::window::{Screen, Window};
 use compositor::input::{ABS_X, ABS_Y, EV_ABS, EV_KEY, EV_SYN, Event, SYN_REPORT};
 use compositor::{Headless, Socket};
@@ -23,7 +23,6 @@ use std::{env, fs, process, thread};
 use t1::{desktop, first_difference, guest_binary, kernel, screen_with_window, target};
 use vmm::deadline::Deadline;
 use vmm::gpu::Shared;
-use vmm::initramfs::Entry;
 use vmm::input::{Event as Sent, Kind};
 
 /// A guard against a hang, far past the few seconds a boot takes.

@@ -1,6 +1,6 @@
 //! Loads an uncompressed `vmlinux` and enters it through PVH.
 
-use super::{Device, Error, LINES, check_command_line, u32_at, u64_at, write_initramfs};
+use super::{Device, Error, LINES, check_command_line, u32_at, u64_at};
 use crate::kvm::{Regs, Segment, Sregs};
 use crate::{GuestMemory, OutOfBounds, Vcpu};
 use std::io;
@@ -24,7 +24,6 @@ const GDT_ADDRESS: u64 = 0x500;
 /// Where the PVH start info goes.
 pub const START_INFO_ADDRESS: u64 = 0x6000;
 const MEMORY_MAP_ADDRESS: u64 = 0x7000;
-const MODULE_LIST_ADDRESS: u64 = 0x8000;
 /// Where the kernel's command line goes, on a page of its own.
 pub const COMMAND_LINE_ADDRESS: u64 = 0x2_0000;
 /// How every command line starts: with the serial port as the console, and
@@ -67,8 +66,6 @@ const RFLAGS_RESERVED: u64 = 2;
 #[derive(Debug, PartialEq, Eq)]
 pub struct Entry {
     address: u64,
-    /// The first address after the kernel, including its zeroed tail.
-    kernel_end: u64,
 }
 
 /// `len` bytes of `file` at `offset`, if they are all there.
@@ -141,7 +138,6 @@ fn check_elf_header(header: &[u8]) -> Result<(), Error> {
 struct Loaded {
     start: u64,
     file_end: u64,
-    memory_end: u64,
 }
 
 /// Copies one loadable segment into guest memory.
@@ -160,7 +156,8 @@ fn load_segment(memory: &GuestMemory, file: &[u8], header: &[u8]) -> Result<Load
     }
     let bytes = slice(file, offset, file_size)
         .ok_or(Error::Malformed("a segment runs past the end of the file"))?;
-    let memory_end = address
+    // The zeroed tail has to fit too.
+    address
         .checked_add(memory_size)
         .filter(|end| *end <= memory.boot_size() as u64)
         .ok_or(OutOfBounds {
@@ -171,7 +168,6 @@ fn load_segment(memory: &GuestMemory, file: &[u8], header: &[u8]) -> Result<Load
     Ok(Loaded {
         start: address,
         file_end: address + file_size,
-        memory_end,
     })
 }
 
@@ -337,29 +333,7 @@ pub fn load(
         return Err(Error::Malformed("the PVH entry point isn't in a segment"));
     }
     write_boot_data(memory, &command_line(arguments, devices))?;
-    let kernel_end = loaded.iter().map(|segment| segment.memory_end).max();
-    Ok(Entry {
-        address,
-        kernel_end: kernel_end.unwrap_or(HIGH_MEMORY),
-    })
-}
-
-/// Puts an initramfs at the top of the memory the guest boots with, clear of
-/// the kernel, and tells the kernel where it is. Call it after [`load`].
-pub fn load_initramfs(memory: &GuestMemory, entry: &Entry, image: &[u8]) -> Result<(), Error> {
-    let address = write_initramfs(memory, entry.kernel_end, image)?;
-
-    // `struct hvm_modlist_entry`. The kernel takes its first module as the
-    // initramfs.
-    let mut module = [0; 32];
-    module[..8].copy_from_slice(&address.to_le_bytes());
-    module[8..16].copy_from_slice(&(image.len() as u64).to_le_bytes());
-    memory.write(MODULE_LIST_ADDRESS, &module)?;
-
-    // `nr_modules` and `modlist_paddr` in `struct hvm_start_info`.
-    memory.write(START_INFO_ADDRESS + 12, &1_u32.to_le_bytes())?;
-    memory.write(START_INFO_ADDRESS + 16, &MODULE_LIST_ADDRESS.to_le_bytes())?;
-    Ok(())
+    Ok(Entry { address })
 }
 
 /// A segment that spans all 4 GiB from base 0.
@@ -436,7 +410,7 @@ fn start_regs(entry: &Entry) -> Regs {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::boot::{COMMAND_LINE_SIZE, PAGE_SIZE};
+    use crate::boot::COMMAND_LINE_SIZE;
 
     const SIZE: usize = 4 << 20;
     const ADDRESS: u64 = 2 << 20;
@@ -526,10 +500,7 @@ mod tests {
     }
 
     fn entry_at(address: u64) -> Entry {
-        Entry {
-            address,
-            kernel_end: ADDRESS + code_segment().memory_size,
-        }
+        Entry { address }
     }
 
     fn load_with(file: &[u8]) -> Result<Entry, Error> {
@@ -784,10 +755,7 @@ mod tests {
     #[test]
     fn a_segment_may_hold_no_zeroed_tail() {
         let file = with_segment(|s| s.memory_size = s.file_size);
-        assert_eq!(
-            load_with(&file).unwrap().kernel_end,
-            ADDRESS + CODE.len() as u64
-        );
+        assert!(load_with(&file).is_ok());
     }
 
     #[test]
@@ -876,7 +844,7 @@ mod tests {
 
     #[test]
     fn entering_reports_a_vcpu_that_fails() {
-        let vcpu = Vcpu::fake(PAGE_SIZE as usize);
+        let vcpu = Vcpu::fake(4096);
         assert!(enter(&vcpu, &entry_at(ENTRY)).is_err());
         assert!(enter_code(&vcpu, ADDRESS).is_err());
     }
@@ -933,66 +901,28 @@ mod tests {
     }
 
     #[test]
-    fn the_kernel_end_is_past_the_highest_segment() {
-        let mut high = code_segment();
-        high.address = ADDRESS + (1 << 16);
-        high.memory_size = 32;
-        let notes = entry_note(ENTRY);
-        // The highest segment comes first, so the order can't decide it.
-        let file = elf(&[high, code_segment(), note_segment(notes.len())], &notes);
-        assert_eq!(
-            load_with(&file).unwrap().kernel_end,
-            ADDRESS + (1 << 16) + 32
-        );
+    fn every_segment_is_loaded_and_any_can_hold_the_entry() {
+        const HIGH: u64 = ADDRESS + (1 << 16);
+        for entry in [ENTRY, HIGH] {
+            let mut high = code_segment();
+            high.address = HIGH;
+            let notes = entry_note(entry);
+            let file = elf(&[high, code_segment(), note_segment(notes.len())], &notes);
+            let memory = memory();
+            assert_eq!(load(&memory, &file, "", &[]).unwrap().address, entry);
+            for address in [ADDRESS, HIGH] {
+                let mut bytes = vec![0; CODE.len()];
+                memory.read(address, &mut bytes).unwrap();
+                assert_eq!(bytes, CODE);
+            }
+        }
     }
 
     #[test]
-    fn the_initramfs_sits_page_aligned_at_the_top_of_memory() {
-        let memory = memory();
-        let entry = load(&memory, &valid(), "", &[]).unwrap();
-        let image = [0x5a; 5000];
-        load_initramfs(&memory, &entry, &image).unwrap();
-
-        let address = SIZE as u64 - 2 * PAGE_SIZE;
-        let mut bytes = [0; 5000];
-        memory.read(address, &mut bytes).unwrap();
-        assert_eq!(bytes, image);
-
-        assert_eq!(read_u32(&memory, START_INFO_ADDRESS + 12), 1);
-        assert_eq!(
-            read_u64(&memory, START_INFO_ADDRESS + 16),
-            MODULE_LIST_ADDRESS
-        );
-        assert_eq!(read_u64(&memory, MODULE_LIST_ADDRESS), address);
-        assert_eq!(read_u64(&memory, MODULE_LIST_ADDRESS + 8), 5000);
-        assert_eq!(read_u64(&memory, MODULE_LIST_ADDRESS + 16), 0);
-    }
-
-    #[test]
-    fn with_no_initramfs_the_kernel_is_told_of_no_modules() {
+    fn the_kernel_is_told_of_no_modules() {
         let memory = memory();
         load(&memory, &valid(), "", &[]).unwrap();
         assert_eq!(read_u32(&memory, START_INFO_ADDRESS + 12), 0);
-    }
-
-    #[test]
-    fn an_initramfs_may_reach_down_to_the_kernel_but_not_over_it() {
-        let memory = memory();
-        let entry = load(&memory, &valid(), "", &[]).unwrap();
-        let room = (SIZE as u64 - entry.kernel_end) & !(PAGE_SIZE - 1);
-        let fits = vec![1; room as usize];
-        assert_eq!(load_initramfs(&memory, &entry, &fits), Ok(()));
-
-        let over = vec![1; SIZE - ADDRESS as usize];
-        assert!(matches!(
-            load_initramfs(&memory, &entry, &over),
-            Err(Error::Memory(_))
-        ));
-        let beyond = vec![1; SIZE + 1];
-        assert!(matches!(
-            load_initramfs(&memory, &entry, &beyond),
-            Err(Error::Memory(_))
-        ));
     }
 
     fn growable() -> GuestMemory {
@@ -1008,17 +938,6 @@ mod tests {
         assert_eq!(
             read_u64(&memory, MEMORY_MAP_ADDRESS + 32),
             SIZE as u64 - HIGH_MEMORY
-        );
-    }
-
-    #[test]
-    fn the_initramfs_sits_at_the_top_of_what_the_guest_boots_with() {
-        let memory = growable();
-        let entry = load(&memory, &valid(), "", &[]).unwrap();
-        load_initramfs(&memory, &entry, &[0x5a; 5000]).unwrap();
-        assert_eq!(
-            read_u64(&memory, MODULE_LIST_ADDRESS),
-            SIZE as u64 - 2 * PAGE_SIZE
         );
     }
 

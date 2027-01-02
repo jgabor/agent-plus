@@ -2,12 +2,15 @@
 
 #![cfg(target_os = "macos")]
 
+mod common;
+
+use ap::boot::{ARGUMENTS, INIT_DEVICE};
+use common::WithInit;
 use std::collections::BTreeMap;
 use std::fs;
 use std::time::Duration;
 use t1::{guest_binary, kernel};
 use vmm::boot::{DEVICE_TREE_ADDRESS, Device};
-use vmm::initramfs::{self, Entry};
 use vmm::serial::Serial;
 use vmm::{GuestMemory, Stop, Vm, boot};
 
@@ -93,28 +96,24 @@ fn logged(output: &str) -> Properties {
 #[test]
 fn the_guest_s_kernel_reads_the_device_tree_that_ap_wrote() {
     let image = fs::read(kernel::vmlinux()).unwrap();
-    let init = fs::read(guest_binary::build("tree-init")).unwrap();
-    let initramfs = initramfs::build(&[Entry::File {
-        path: "init",
-        mode: 0o755,
-        contents: &init,
-    }])
-    .unwrap();
-    let devices = [5, 6].map(|line| Device {
+    let [one, other] = [5, 6].map(|line| Device {
         address: 0xd000_0000 + u64::from(line) * 0x1000,
         line,
     });
+    let devices = [INIT_DEVICE, one, other];
 
     let vm = Vm::new(GuestMemory::new(MEMORY).unwrap()).unwrap();
     vm.add_interrupt_controllers().unwrap();
-    let entry = boot::load(vm.memory(), &image, LOG_IT_ALL, &devices).unwrap();
-    boot::load_initramfs(vm.memory(), &entry, &initramfs).unwrap();
+    let arguments = format!("{ARGUMENTS} {LOG_IT_ALL}");
+    let entry = boot::load(vm.memory(), &image, &arguments, &devices).unwrap();
     let mut written = written(vm.memory());
     let mut vcpu = vm.create_vcpu().unwrap();
     vm.expose_cpu_features(&vcpu).unwrap();
     boot::enter(&vcpu, &entry).unwrap();
+    let init = guest_binary::build("tree-init");
+    let mut machine = WithInit::new(&vm, &init, &[], ());
     let mut serial = Serial::new();
-    let stop = vcpu.run(TIMEOUT, &mut serial, &mut ()).unwrap();
+    let stop = vcpu.run(TIMEOUT, &mut serial, &mut machine).unwrap();
     let output = String::from_utf8_lossy(serial.output());
     assert_eq!(stop, Stop::Shutdown, "printed:\n{output}");
 
@@ -125,6 +124,6 @@ fn the_guest_s_kernel_reads_the_device_tree_that_ap_wrote() {
     assert_eq!(read, written, "printed:\n{output}");
     assert_eq!(
         read["/chosen/bootargs"],
-        b"console=ttyS0 printk.devkmsg=on\0"
+        b"console=ttyS0 root=/dev/vda rootfstype=erofs init=/init printk.devkmsg=on\0"
     );
 }

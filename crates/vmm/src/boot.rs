@@ -13,7 +13,7 @@ pub use arm64::*;
 #[cfg(target_os = "linux")]
 pub use x86_64::*;
 
-use crate::{GuestMemory, OutOfBounds};
+use crate::OutOfBounds;
 use std::fmt;
 
 /// How many interrupt lines the kernel has. On x86_64 they are the ones the
@@ -25,7 +25,6 @@ pub const LINES: u8 = 24;
 
 /// `COMMAND_LINE_SIZE` on x86 and on arm64, which counts the final NUL.
 const COMMAND_LINE_SIZE: usize = 2048;
-const PAGE_SIZE: u64 = 4096;
 
 /// Why a kernel can't be loaded.
 #[derive(Debug, PartialEq, Eq)]
@@ -82,20 +81,4 @@ fn check_command_line(line: &str) -> Result<(), Error> {
         true => Ok(()),
         false => Err(Error::CommandLine),
     }
-}
-
-/// Puts an initramfs at the top of the memory the guest boots with, clear of
-/// the kernel, which ends at `kernel_end`, and returns its address.
-fn write_initramfs(memory: &GuestMemory, kernel_end: u64, image: &[u8]) -> Result<u64, Error> {
-    let too_large = OutOfBounds {
-        address: kernel_end,
-        len: image.len(),
-    };
-    let address = (memory.boot_size() as u64)
-        .checked_sub(image.len() as u64)
-        .map(|start| start & !(PAGE_SIZE - 1))
-        .filter(|start| *start >= kernel_end)
-        .ok_or(too_large)?;
-    memory.write(address, image)?;
-    Ok(address)
 }

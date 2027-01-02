@@ -221,19 +221,26 @@ fn nothing_is_applied_in_a_share_at_or_beneath_a_second_name_of_your_git() {
 /// From #4307: a commit holds `git`, a second name of your `.git`, at its
 /// root. That is the agent's `HEAD`, a commit before it, one whose whole tree
 /// you already have as your `docs`, or only the last commit, because the
-/// agent started from a commit of yours that holds it. With no second name,
-/// or in another directory, `git` lands.
+/// agent started from a commit of yours that holds it. From #4324: it holds
+/// `git` in `sub`, where you have a `.git` of your own, or in `sub~1`, which is
+/// a second name of your `sub`. With no second name, or in a directory where
+/// you have no `.git`, `git` lands.
 // spec(SHARE): `ap apply` also refuses the branch import if the root directory of a commit it would import holds a second name of your `.git`, such as `GIT~2` on vfat, or `git` when vfat is mounted with `nonumtail`, says why, and everything stays pending.
+// spec(SHARE): The same goes for each other directory of such a commit in which you have a `.git`, such as that of a repository inside the share.
 #[test]
-fn a_branch_with_a_second_name_of_your_git_at_its_root_stays_pending() {
+fn a_branch_with_a_second_name_of_your_git_stays_pending() {
     const HOOK: &str = "git/hooks/post-checkout";
     let bind = ["share/.git", "share/git"];
+    let sub = ["share/sub/.git", "share/sub/git"];
     for (case, binds, refused) in [
         ("head", &[bind][..], true),
         ("before", &[bind], true),
         ("yours", &[bind], true),
         ("last", &[bind], true),
         ("nested", &[bind], false),
+        ("sub", &[sub], true),
+        ("sub~1", &[sub, ["share/sub", "share/sub~1"]], true),
+        ("sub", &[], false),
         ("head", &[], false),
     ] {
         let name = format!("apply-mount-branch-{case}-{refused}");
@@ -251,8 +258,8 @@ fn a_branch_with_a_second_name_of_your_git_at_its_root_stays_pending() {
         repo::capture(share, written);
         let guest = scratch.root.join("guest");
         repo::guest(share, &guest);
-        let tree = |rev: &str| repo::run(&guest, &["rev-parse", &format!("{rev}^{{tree}}")]);
-        let (start, mut named) = (tree("HEAD"), None);
+        let start = repo::run(&guest, &["rev-parse", "HEAD^{tree}"]);
+        let mut named = None;
         match case {
             "yours" => {
                 let docs = repo::run(&guest, &["rev-parse", "HEAD:docs"]);
@@ -261,12 +268,16 @@ fn a_branch_with_a_second_name_of_your_git_at_its_root_stays_pending() {
             }
             "last" => repo::write(written, "new", 0o644, b"new\n"),
             _ => {
-                let path = match case {
-                    "nested" => format!("docs/{HOOK}"),
-                    _ => HOOK.to_owned(),
+                let dir = match case {
+                    "nested" => "docs/",
+                    "sub" => "sub/",
+                    "sub~1" => "sub~1/",
+                    _ => "",
                 };
+                let path = format!("{dir}{HOOK}");
+                repo::commit(&guest, "sub/file", "file\n", "file");
                 repo::commit(&guest, &path, "exit\n", "hook");
-                named = Some(tree("HEAD"));
+                named = Some(repo::run(&guest, &["rev-parse", &format!("HEAD:{dir}")]));
                 match case {
                     "before" => repo::commit_tree(&guest, &start, "without it"),
                     _ => repo::write(written, &path, 0o644, b"exit\n"),
@@ -291,7 +302,11 @@ fn a_branch_with_a_second_name_of_your_git_at_its_root_stays_pending() {
         let (tree, why) = why.split_once(' ').unwrap();
         // The last commit's tree is one that only `ap` made.
         assert!(named.is_none_or(|named| tree == named), "{case}: {said}");
-        let holds = "holds git, which is a second name of your `.git`";
+        let yours = match case {
+            "sub" | "sub~1" => "sub/.git",
+            _ => ".git",
+        };
+        let holds = format!("holds git, which is a second name of your `{yours}`");
         assert_eq!(
             why,
             format!("{holds}, so everything stays pending\n"),

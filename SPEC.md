@@ -3598,7 +3598,8 @@ those can run commands.
   - `ap apply` also refuses the branch import if the root directory of a commit
     it would import holds a second name of your `.git`, such as `GIT~2` on vfat,
     or `git` when vfat is mounted with `nonumtail`, says why, and everything
-    stays pending.
+    stays pending. The same goes for each other directory of such a commit in
+    which you have a `.git`, such as that of a repository inside the share.
   - The files the agent wrote but didn't commit land as one last commit on
     the branch. When nothing is uncommitted, there is no such commit. Its
     author and committer are `Agent+ <ap@localhost>`, its subject is

@@ -775,6 +775,9 @@ pub fn translate(harness: Harness, plugin: &Plugin) -> Result<Rendering, String>
     // Whether the hooks' matchers already name the harness's own tools.
     let own_names = (harness, plugin.format) == (Harness::Codex, Format::Codex);
     let mut events: Vec<(&str, Vec<Value>)> = Vec::new();
+    // The events whose hooks Claude Code and Codex give a call in different
+    // forms.
+    let mut other_calls = Vec::new();
     for hook in &plugin.hooks {
         let event = hook.event.as_str();
         if let Some(unfired) = unfired(harness, event) {
@@ -800,6 +803,8 @@ pub fn translate(harness: Harness, plugin: &Plugin) -> Result<Rendering, String>
             true => plugin::ANTIGRAVITY_GROUPED.contains(&event),
             false => !own_names && TOOL_EVENTS.contains(&event),
         };
+        // A hook with no matcher runs for every tool.
+        let mut other_call = on_tool && !changes_form;
         if on_tool && let Some(Value::String(matcher)) = member(&mut group, "matcher") {
             let tools = if changes_form {
                 let (tools, unknown) = tool_matcher(matcher, harness);
@@ -811,7 +816,8 @@ pub fn translate(harness: Harness, plugin: &Plugin) -> Result<Rendering, String>
                 }
                 tools
             } else {
-                let (tools, unknown) = widened_matcher(matcher, harness);
+                let (tools, unknown, differs) = widened_matcher(matcher, harness);
+                other_call = differs;
                 for part in unknown {
                     warn(format!(
                         "`ap` knows no {shown} tool for `{part}`, so the plugin `{name}`'s \
@@ -892,6 +898,9 @@ pub fn translate(harness: Harness, plugin: &Plugin) -> Result<Rendering, String>
         if some_taken && handlers.is_some_and(<[Value]>::is_empty) {
             continue;
         }
+        if other_call {
+            other_calls.push(event);
+        }
         // Antigravity 1.5.30 runs a `PostToolUse` hook after a tool that failed
         // too. Claude Code 2.1.323 has `PostToolUseFailure` for that, with the
         // same matchers. Codex 0.171.0 has no such event, and counts a command
@@ -937,6 +946,13 @@ pub fn translate(harness: Harness, plugin: &Plugin) -> Result<Rendering, String>
                  `{event}` hooks still run, but one written only for another harness can't {cant}"
             ));
         }
+    }
+    for event in other_calls {
+        warn(format!(
+            "{shown} has its own form for the call of a tool that edits files, starts a subagent, \
+             or reads the web, so the plugin `{name}`'s `{event}` hooks still run, but one written \
+             only for another harness can't read such a call"
+        ));
     }
     // Codex loads hooks only from `.codex-plugin/plugin.json`, which lists
     // each `SKILL.md` below `skills/` as a skill, so a skill that Codex lists
@@ -1794,18 +1810,25 @@ fn tool_matcher(matcher: &str, harness: Harness) -> (Option<String>, Vec<(&'stat
 /// matches added. With it comes each tool or part of the matcher that `ap`
 /// knows no tool for in `harness`. Those stay too, because the two share the
 /// names of MCP servers' tools, and a part that `ap` can't read may match one.
-fn widened_matcher(matcher: &str, harness: Harness) -> (String, Vec<&str>) {
+/// Last comes whether it matches a tool whose `tool_input` has another form in
+/// the other harness. Those are the ones that the two name differently: in
+/// Codex 0.171.0, `apply_patch` has the patch in `command`, and `spawn_agent`
+/// and `webrun` have arguments of their own.
+fn widened_matcher(matcher: &str, harness: Harness) -> (String, Vec<&str>, bool) {
+    if matches!(matcher, "" | "*" | ".*") {
+        return (matcher.to_string(), Vec::new(), true);
+    }
     let to_codex = harness == Harness::Codex;
     let from = match to_codex {
         true => Harness::Claude,
         false => Harness::Codex,
     };
     let written = parts(matcher, from);
-    if matches!(matcher, "*" | ".*") || written.is_empty() {
-        return (matcher.to_string(), Vec::new());
+    if written.is_empty() {
+        return (matcher.to_string(), Vec::new(), false);
     }
     if (written.iter()).any(|part| part.name.is_empty() && !(part.start && part.end)) {
-        return ("*".to_string(), Vec::new());
+        return ("*".to_string(), Vec::new(), true);
     }
     let covers = |part: &Match, harness: Harness, tool: &str| {
         let alias = |(alias, of): &(&str, &str)| *of == tool && part.covers(alias);
@@ -1813,9 +1836,11 @@ fn widened_matcher(matcher: &str, harness: Harness) -> (String, Vec<&str>) {
     };
     let mut names: Vec<&str> = Vec::new();
     let mut unknown = Vec::new();
+    let mut differs = false;
     for part in &written {
         let mut known = part.name.contains("mcp__") || part.every_mcp_tool(from);
         for (tool, claude, codex) in claude_tools() {
+            let renamed = claude.is_some() && codex.is_some() && claude != codex;
             let codex = codex.into_iter().flat_map(|names| names.split('|'));
             let in_claude = match to_codex {
                 true => part.covers(tool),
@@ -1823,6 +1848,7 @@ fn widened_matcher(matcher: &str, harness: Harness) -> (String, Vec<&str>) {
             };
             let in_codex = (codex.clone()).any(|name| covers(part, Harness::Codex, name));
             known |= in_claude || in_codex;
+            differs |= renamed && (in_claude || in_codex);
             if to_codex && in_claude {
                 if codex.clone().next().is_none() {
                     unknown.push(tool);
@@ -1856,7 +1882,7 @@ fn widened_matcher(matcher: &str, harness: Harness) -> (String, Vec<&str>) {
     if listed && !whole_names(&widened, harness) {
         widened = format!("^({widened})$");
     }
-    (widened, unknown)
+    (widened, unknown, differs)
 }
 
 /// Each name that a Claude Code plugin's matcher can have for a tool, with what

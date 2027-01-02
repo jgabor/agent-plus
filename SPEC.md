@@ -4809,7 +4809,7 @@ Each component of a `PLUGIN` goes where this table says:
   `collaborationspawn_agent`, and `WebFetch` and `WebSearch` for `webrun` in
   the same way. So `Edit` alone becomes `Edit|Write` there, because Codex takes
   either name for `apply_patch`. What works in both, such as `Bash`,
-  `Edit|Write`, or `mcp__github__.*`, stays as written with no build warning.
+  `Edit|Write`, or `mcp__github__.*`, stays as written.
 - Such a matcher that is empty, `*`, or `.*` stays as written too, and one with
   a part that is nothing but `.*`, such as `Read|.*`, becomes `*`. `ap` splits
   any other that is a regular expression into parts as it does for Antigravity
@@ -4824,6 +4824,13 @@ Each component of a `PLUGIN` goes where this table says:
   as a regular expression, `ap` writes it so that it matches the same names,
   such as `Bash|Read` for `Bash, Read`, or `^(mcp__my-server__get)$` for
   `mcp__my-server__get`, which Codex reads as regular expressions.
+- Such a hook that runs for a tool that edits files, starts a subagent, or reads
+  the web, as one on `*` does, gets a build warning that names the event,
+  because Claude Code and Codex give its script that call's `tool_input` in
+  different forms, such as the `file_path` of an `Edit` and the whole patch of
+  an `apply_patch` in `command`. `ap` doesn't translate the call, and keeps the
+  hook. One that runs only for `Bash` or MCP servers' tools gets no such
+  warning, because their calls have the same form in both.
 
 ### MCP across harnesses
 

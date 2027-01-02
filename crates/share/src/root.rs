@@ -602,18 +602,18 @@ fn vfat_cuts(long: &str, short: &str, room: usize) -> bool {
 }
 
 /// `name` as msdos keeps it: the 8 bytes before its first dot, and the 3 after
-/// that. A dot before these marks a hidden file, if msdos takes one there. Only
-/// its letters in ASCII have two cases, if msdos `folds` them.
+/// that. A dot before these isn't kept: mounted with `dotsOK=yes`, msdos hides
+/// such a file, and can still open it by its name without the dot. Otherwise it
+/// makes none. Only letters in ASCII have two cases, if msdos `folds` them.
 #[cfg(target_os = "linux")]
 pub(crate) fn msdos_name(name: &[u8], folds: bool) -> Vec<u8> {
-    let named = name.strip_prefix(b".").unwrap_or(name);
-    let mut parts = named.split(|&byte| byte == b'.');
+    let name = name.strip_prefix(b".").unwrap_or(name);
+    let mut parts = name.split(|&byte| byte == b'.');
     let [base, extension] = [8, 3].map(|room| {
         let part = parts.next().unwrap_or_default();
         &part[..part.len().min(room)]
     });
-    let hidden = &name[..name.len() - named.len()];
-    let mut kept = [hidden, base, b".", extension].concat();
+    let mut kept = [base, b".", extension].concat();
     if folds {
         kept.make_ascii_lowercase();
     }
@@ -976,7 +976,7 @@ mod tests {
             (b"SecretLonger", b"secretlo."),
             (b"secretlonger.json.x", b"secretlo.jso"),
             (b"se cret.t", b"se cret.t"),
-            (b".secretlonger.txt", b".secretlo.txt"),
+            (b".secretlonger.txt", b"secretlo.txt"),
             // Only a letter in ASCII has two cases, and a name is cut anywhere.
             ("abcdefg\u{c9}".as_bytes(), b"abcdefg\xc3."),
         ] {

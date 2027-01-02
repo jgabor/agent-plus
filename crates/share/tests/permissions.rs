@@ -1035,7 +1035,7 @@ fn a_rule_covers_each_new_name_that_vfat_or_exfat_could_open_as_its_path() {
     }
 }
 
-// spec(PERMISSIONS): On a drive mounted as `msdos`, which cuts each name to 8 bytes and an extension of 3, a rule also covers a new name that is cut to the same name as its path, such as `secret.txt.x` for `secret.txt`.
+// spec(PERMISSIONS): On a drive mounted as `msdos`, which cuts a dot off the start of each name, and the rest to 8 bytes and an extension of 3, a rule also covers a new name that is cut to the same name as its path, such as `secret.txt.x` for `secret.txt`.
 #[test]
 fn a_rule_covers_each_new_name_that_msdos_cuts_to_the_name_of_its_path() {
     for copy in [false, true] {
@@ -1053,6 +1053,7 @@ fn a_rule_covers_each_new_name_that_msdos_cuts_to_the_name_of_its_path() {
             ("-write:3", "secret.txt"),
             ("-write:3", "secretlo"),
             ("-write:3", "longername.json"),
+            ("-write:3", ".hidden"),
             ("-read:4", "directory/key"),
         ];
         let share = with_rules(share, &rules);
@@ -1075,6 +1076,9 @@ fn a_rule_covers_each_new_name_that_msdos_cuts_to_the_name_of_its_path() {
             // The rule's own path is cut too.
             (b"longerna.jso", true),
             (b"longernames.json5", true),
+            // Mounted with `dotsOK=yes`, msdos can open either as the other.
+            (b".secretlo", true),
+            (b"hidden", true),
             // msdos keeps a space, which vfat leaves out of a short name.
             (b"secre tlo", false),
         ] {

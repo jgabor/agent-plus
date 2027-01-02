@@ -21,7 +21,7 @@ claude> {"type":"assistant","message":{"id":"msg_4","type":"message","role":"ass
   to host: {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"1, 2, 3"}}}}
 host> {"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":"s"}}
   to claude: {"type":"control_request","request_id":"00000000-0000-4000-8000-000000000004","request":{"subtype":"cancel_async_message","message_uuid":"00000000-0000-4000-8000-000000000004"}}
-  to claude: {"type":"control_request","request_id":"ap-1","request":{"subtype":"interrupt"}}
+  to claude: {"type":"control_request","request_id":"ap-1","request":{"subtype":"interrupt","spare_background_tasks":true}}
 # A second cancel has nothing more to interrupt.
 host> {"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":"s"}}
 claude> {"type":"control_response","response":{"subtype":"success","request_id":"ap-1"}}

@@ -4,7 +4,7 @@ host> {"jsonrpc":"2.0","id":1,"method":"session/prompt","params":{"sessionId":"s
   to claude: {"type":"user","message":{"role":"user","content":[{"type":"text","text":"Start the tests"}]},"parent_tool_use_id":null,"session_id":"","uuid":"00000000-0000-4000-8000-000000000001"}
 host> {"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":"s"}}
   to claude: {"type":"control_request","request_id":"00000000-0000-4000-8000-000000000001","request":{"subtype":"cancel_async_message","message_uuid":"00000000-0000-4000-8000-000000000001"}}
-  to claude: {"type":"control_request","request_id":"ap-1","request":{"subtype":"interrupt"}}
+  to claude: {"type":"control_request","request_id":"ap-1","request":{"subtype":"interrupt","spare_background_tasks":true}}
 host> {"jsonrpc":"2.0","id":2,"method":"session/prompt","params":{"sessionId":"s","prompt":[{"type":"text","text":"Start the build"}]}}
 claude> {"type":"command_lifecycle","command_uuid":"00000000-0000-4000-8000-000000000001","state":"queued","uuid":"l1","session_id":"9f0c"}
 claude> {"type":"control_response","response":{"subtype":"success","request_id":"00000000-0000-4000-8000-000000000001","response":{"cancelled":false}}}
@@ -51,7 +51,7 @@ host> {"jsonrpc":"2.0","id":5,"method":"session/prompt","params":{"sessionId":"s
 claude> {"type":"command_lifecycle","command_uuid":"00000000-0000-4000-8000-000000000005","state":"queued","uuid":"l5","session_id":"9f0c"}
 host> {"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":"s"}}
   to claude: {"type":"control_request","request_id":"00000000-0000-4000-8000-000000000005","request":{"subtype":"cancel_async_message","message_uuid":"00000000-0000-4000-8000-000000000005"}}
-  to claude: {"type":"control_request","request_id":"ap-2","request":{"subtype":"interrupt"}}
+  to claude: {"type":"control_request","request_id":"ap-2","request":{"subtype":"interrupt","spare_background_tasks":true}}
 host> {"jsonrpc":"2.0","id":6,"method":"session/prompt","params":{"sessionId":"s","prompt":[{"type":"text","text":"Never mind"}]}}
 claude> {"type":"command_lifecycle","command_uuid":"00000000-0000-4000-8000-000000000005","state":"cancelled","uuid":"l5","session_id":"9f0c"}
   to host: {"jsonrpc":"2.0","id":5,"result":{"stopReason":"cancelled"}}
@@ -73,7 +73,7 @@ claude> {"type":"command_lifecycle","command_uuid":"00000000-0000-4000-8000-0000
 claude> {"type":"command_lifecycle","command_uuid":"00000000-0000-4000-8000-000000000007","state":"started","uuid":"l7","session_id":"9f0c"}
 host> {"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":"s"}}
   to claude: {"type":"control_request","request_id":"00000000-0000-4000-8000-000000000007","request":{"subtype":"cancel_async_message","message_uuid":"00000000-0000-4000-8000-000000000007"}}
-  to claude: {"type":"control_request","request_id":"ap-3","request":{"subtype":"interrupt"}}
+  to claude: {"type":"control_request","request_id":"ap-3","request":{"subtype":"interrupt","spare_background_tasks":true}}
 claude> {"type":"control_response","response":{"subtype":"success","request_id":"00000000-0000-4000-8000-000000000007","response":{"cancelled":false}}}
 claude> {"type":"control_response","response":{"subtype":"success","request_id":"ap-3","response":{"still_queued":[]}}}
 claude> {"type":"result","subtype":"error_during_execution","is_error":true,"num_turns":2,"stop_reason":null,"terminal_reason":"aborted_streaming","session_id":"9f0c","total_cost_usd":0.06,"uuid":"u10","user_message_uuid":"00000000-0000-4000-8000-000000000007","user_message_uuids":["00000000-0000-4000-8000-000000000007"],"queued_turn_count":0,"errors":["Request was aborted."]}
@@ -102,13 +102,13 @@ host> {"jsonrpc":"2.0","id":10,"method":"session/prompt","params":{"sessionId":"
 claude> {"type":"command_lifecycle","command_uuid":"00000000-0000-4000-8000-00000000000a","state":"queued","uuid":"l10","session_id":"9f0c"}
 host> {"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":"s"}}
   to claude: {"type":"control_request","request_id":"00000000-0000-4000-8000-00000000000a","request":{"subtype":"cancel_async_message","message_uuid":"00000000-0000-4000-8000-00000000000a"}}
-  to claude: {"type":"control_request","request_id":"ap-4","request":{"subtype":"interrupt"}}
+  to claude: {"type":"control_request","request_id":"ap-4","request":{"subtype":"interrupt","spare_background_tasks":true}}
 claude> {"type":"control_response","response":{"subtype":"success","request_id":"00000000-0000-4000-8000-00000000000a","response":{"cancelled":false}}}
 claude> {"type":"control_response","response":{"subtype":"success","request_id":"ap-4","response":{"still_queued":["00000000-0000-4000-8000-00000000000a"]}}}
 claude> {"type":"result","subtype":"error_during_execution","is_error":true,"num_turns":2,"stop_reason":null,"terminal_reason":"aborted_streaming","origin":{"kind":"task-notification","producer":"session-task"},"session_id":"9f0c","total_cost_usd":0.08,"uuid":"u13","queued_turn_count":0,"errors":["Request was aborted."]}
   to host: {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"","update":{"sessionUpdate":"usage_update","used":0,"size":0,"cost":{"amount":0.08,"currency":"USD"}}}}
 claude> {"type":"command_lifecycle","command_uuid":"00000000-0000-4000-8000-00000000000a","state":"started","uuid":"l10","session_id":"9f0c"}
-  to claude: {"type":"control_request","request_id":"ap-5","request":{"subtype":"interrupt"}}
+  to claude: {"type":"control_request","request_id":"ap-5","request":{"subtype":"interrupt","spare_background_tasks":true}}
 claude> {"type":"control_response","response":{"subtype":"success","request_id":"ap-5","response":{"still_queued":[]}}}
 claude> {"type":"result","subtype":"error_during_execution","is_error":true,"num_turns":2,"stop_reason":null,"terminal_reason":"aborted_streaming","user_message_uuid":"00000000-0000-4000-8000-00000000000a","user_message_uuids":["00000000-0000-4000-8000-00000000000a"],"session_id":"9f0c","total_cost_usd":0.09,"uuid":"u14","queued_turn_count":0,"errors":["Request was aborted."]}
   to host: {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"","update":{"sessionUpdate":"usage_update","used":0,"size":0,"cost":{"amount":0.09,"currency":"USD"}}}}

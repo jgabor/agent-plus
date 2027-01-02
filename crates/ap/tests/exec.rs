@@ -194,8 +194,8 @@ fn a_run_started_with_another_xdg_runtime_dir_is_reached() {
     }
 }
 
-// spec(Commands): When the agent or the run that a command acts on doesn't exist, the command says so on standard error.
-// spec(Commands): It exits with status 125 if it is `ap run`, `ap attach`, `ap exec`, `ap acp`, `ap mcp`, or `ap inspect --network`, and with status 1 if it is any other.
+// spec(Commands): A command fails when the agent or the run that it acts on doesn't exist.
+// spec(Commands): One that fails says why on standard error, and exits with status 125 if it is `ap run`, `ap attach`, `ap exec`, `ap acp`, `ap api`, `ap mcp`, `ap boot`, or `ap inspect --network`, and with status 1 if it is any other.
 // spec(Commands): `ap attach`, `ap exec`, and `ap mcp` do the same for a run that has finished.
 #[cfg(target_os = "linux")]
 #[test]

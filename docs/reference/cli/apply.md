@@ -124,7 +124,7 @@ When it refuses a branch import, it says why.
 |---|---|
 | 0 | It applied the changes, and nothing stays pending |
 | 1 | Something stays pending, or you gave an agent and several of its runs have pending changes |
-| other than 0 | It failed, such as while the run is active |
+| 1 | It failed, such as while the run is active |
 
 ## Examples
 

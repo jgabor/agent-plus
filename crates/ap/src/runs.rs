@@ -2776,6 +2776,7 @@ mod tests {
     use vmm::deadline::{Deadline, STEP};
 
     // spec(Run): **Time limit.** A run ends once it has run for 24 hours.
+    // spec(Run): Its `ap run` then exits with status 124.
     #[test]
     fn a_run_ends_once_it_has_run_for_24_hours_not_counting_a_suspension() {
         let start = Instant::now();
@@ -2799,6 +2800,7 @@ mod tests {
         assert_eq!(deadline.left_at(now), STEP);
         assert_eq!(deadline.left_at(now + STEP), Duration::ZERO);
         assert_eq!(TIMEOUT, Duration::from_secs(24 * 60 * 60));
+        assert_eq!(Error::TimedOut.exit_code(), 124);
     }
 
     // spec(ap stop): It sends the harness `SIGTERM`, and powers the VM off if the harness hasn't exited 10 seconds later.

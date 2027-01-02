@@ -16,7 +16,19 @@ ap ls
 
 ## Output
 
-`ap ls` lists the agents that you built into your local store.
+`ap ls` prints one line for each agent in your local store, in the order of
+their names. A line has the agent's name, a space, and the directory that it
+was built from:
+
+```
+helper /home/you/agents/helper
+reviewer "/home/you/my agents/review"
+```
+
+It writes a directory as [`ap inspect --grants`](inspect.md) writes a path. So
+one with a space is in quotes, and a control character in one is escaped.
+
+It skips an agent whose record it can't read, and warns on standard error.
 
 ## Exit status
 

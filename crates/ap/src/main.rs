@@ -308,3 +308,21 @@ fn parse_timeout(args: &[OsString]) -> Option<Duration> {
         _ => None,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // spec(ap boot): The machine has `N` seconds to finish, or 30 without `--timeout`.
+    #[test]
+    fn a_boot_has_the_seconds_it_is_given_or_30() {
+        let seconds = |args: &[&str]| {
+            let args: Vec<_> = args.iter().map(OsString::from).collect();
+            parse_boot(&args).unwrap().0.as_secs_f64()
+        };
+        assert_eq!(seconds(&[]), 30.0);
+        assert_eq!(seconds(&["--", "ap"]), 30.0);
+        assert_eq!(seconds(&["--timeout", "90"]), 90.0);
+        assert_eq!(seconds(&["--timeout", "90", "--", "ap"]), 90.0);
+    }
+}

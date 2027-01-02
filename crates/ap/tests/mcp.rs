@@ -343,8 +343,8 @@ fn refused(scratch: &Scratch, run: &str) -> Output {
     output
 }
 
-// spec(Commands): When the agent or the run that a command acts on doesn't exist, the command says so on standard error.
-// spec(Commands): It exits with status 125 if it is `ap run`, `ap attach`, `ap exec`, `ap acp`, `ap mcp`, or `ap inspect --network`, and with status 1 if it is any other.
+// spec(Commands): A command fails when the agent or the run that it acts on doesn't exist.
+// spec(Commands): One that fails says why on standard error, and exits with status 125 if it is `ap run`, `ap attach`, `ap exec`, `ap acp`, `ap api`, `ap mcp`, `ap boot`, or `ap inspect --network`, and with status 1 if it is any other.
 // spec(Commands): `ap acp` and `ap mcp` do so before they read a message.
 // spec(Commands): `ap attach`, `ap exec`, and `ap mcp` do the same for a run that has finished.
 // spec(Commands): They write their own messages, such as a warning, to standard error.
@@ -366,7 +366,7 @@ fn ap_mcp_for_a_run_that_has_finished_or_was_never_there_says_so_and_fails() {
     }
 }
 
-// spec(Commands): When `ap acp`, `ap api`, or `ap mcp` can't serve for any other reason, it says why on standard error and exits with status 125.
+// spec(Commands): One that fails says why on standard error, and exits with status 125 if it is `ap run`, `ap attach`, `ap exec`, `ap acp`, `ap api`, `ap mcp`, `ap boot`, or `ap inspect --network`, and with status 1 if it is any other.
 #[test]
 fn ap_mcp_that_the_run_refuses_says_why_and_fails_before_it_reads_a_message() {
     let scratch = Scratch::new("refused");

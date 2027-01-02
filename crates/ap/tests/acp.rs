@@ -86,8 +86,8 @@ impl Scratch {
     }
 }
 
-// spec(Commands): When the agent or the run that a command acts on doesn't exist, the command says so on standard error.
-// spec(Commands): It exits with status 125 if it is `ap run`, `ap attach`, `ap exec`, `ap acp`, `ap mcp`, or `ap inspect --network`, and with status 1 if it is any other.
+// spec(Commands): A command fails when the agent or the run that it acts on doesn't exist.
+// spec(Commands): One that fails says why on standard error, and exits with status 125 if it is `ap run`, `ap attach`, `ap exec`, `ap acp`, `ap api`, `ap mcp`, `ap boot`, or `ap inspect --network`, and with status 1 if it is any other.
 // spec(Commands): `ap acp` and `ap mcp` do so before they read a message.
 #[test]
 fn ap_acp_with_no_such_agent_says_so_and_fails_before_it_reads_a_message() {
@@ -117,7 +117,7 @@ fn ap_acp_with_no_such_agent_says_so_and_fails_before_it_reads_a_message() {
     }
 }
 
-// spec(Commands): When `ap acp`, `ap api`, or `ap mcp` can't serve for any other reason, it says why on standard error and exits with status 125.
+// spec(Commands): One that fails says why on standard error, and exits with status 125 if it is `ap run`, `ap attach`, `ap exec`, `ap acp`, `ap api`, `ap mcp`, `ap boot`, or `ap inspect --network`, and with status 1 if it is any other.
 #[test]
 fn an_ap_acp_that_can_t_serve_says_why_and_fails_with_status_125() {
     let scratch = Scratch::new("no-store");

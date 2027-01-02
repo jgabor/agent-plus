@@ -422,7 +422,7 @@ fn a_second_ap_api_fails_with_status_125_and_names_the_first() {
     first.connect();
 }
 
-// spec(Commands): When `ap acp`, `ap api`, or `ap mcp` can't serve for any other reason, it says why on standard error and exits with status 125.
+// spec(Commands): One that fails says why on standard error, and exits with status 125 if it is `ap run`, `ap attach`, `ap exec`, `ap acp`, `ap api`, `ap mcp`, `ap boot`, or `ap inspect --network`, and with status 1 if it is any other.
 #[test]
 fn an_ap_api_that_can_t_serve_says_why_and_fails_with_status_125() {
     let scratch = Scratch::new("no-store", true);

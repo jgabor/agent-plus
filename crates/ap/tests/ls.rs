@@ -69,6 +69,7 @@ fn stderr(output: &Output) -> String {
 }
 
 // spec(ap ls): `ap ls` lists the built agents.
+// spec(ap ls): It prints one line for each, in the order of their names, with the agent's name, a space, and the directory that it was built from.
 #[test]
 fn ls_lists_the_built_agents() {
     let scratch = Scratch::new("lists");
@@ -86,6 +87,7 @@ fn ls_prints_nothing_for_an_empty_store() {
     assert_eq!(scratch.ls(), "");
 }
 
+// spec(ap ls): It writes the directory as `ap inspect --grants` writes a path.
 #[test]
 fn ls_escapes_control_characters_in_a_directory() {
     let scratch = Scratch::new("escapes");
@@ -99,6 +101,7 @@ fn ls_escapes_control_characters_in_a_directory() {
     );
 }
 
+// spec(ap ls): It writes the directory as `ap inspect --grants` writes a path.
 #[test]
 fn ls_quotes_a_directory_with_a_space() {
     let scratch = Scratch::new("quotes");

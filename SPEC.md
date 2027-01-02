@@ -618,8 +618,9 @@ directory) and writes an image into the local store.
   `ap run`, or an `ap attach` or `ap exec` that has put your terminal in raw
   mode, even while the terminal takes no output, and the terminal's modes are
   put back.
-- **Time limit.** A run ends once it has run for 24 hours. A suspension of
-  more than two seconds doesn't count toward them.
+- **Time limit.** A run ends once it has run for 24 hours. Its `ap run` then
+  exits with status 124. A suspension of more than two seconds doesn't count
+  toward them.
 - **Sleep.** When a Mac sleeps, its runs pause, and go on from where they were
   when it wakes. The time that a Mac sleeps doesn't count toward a run's 24
   hours. Within 5 seconds of when a Mac wakes, the guest's clock agrees with
@@ -909,12 +910,17 @@ section specifies a command, its entry points there.
 
 Where a command takes `[dir]`, it defaults to the current directory.
 
-When the agent or the run that a command acts on doesn't exist, the command
-says so on standard error. It exits with status 125 if it is `ap run`,
-`ap attach`, `ap exec`, `ap acp`, `ap mcp`, or `ap inspect --network`, and with
-status 1 if it is any other. `ap acp` and `ap mcp` do so before they read a
-message. `ap attach`, `ap exec`, and `ap mcp` do the same for a run that has
-finished. `ap logs` does the same for a log that was deleted, and `ap trace` for
+Unless this file gives another status, a command that succeeds exits with
+status 0. One that fails says why on standard error, and exits with status 125
+if it is `ap run`, `ap attach`, `ap exec`, `ap acp`, `ap api`, `ap mcp`,
+`ap boot`, or `ap inspect --network`, and with status 1 if it is any other.
+
+On bad usage, such as an argument that a command doesn't take, `ap` prints its
+usage, or what is wrong, on standard error, and exits with status 2.
+
+A command fails when the agent or the run that it acts on doesn't exist.
+`ap acp` and `ap mcp` do so before they read a message. `ap attach`, `ap exec`,
+and `ap mcp` do the same for a run that has finished. `ap logs` does the same for a log that was deleted, and `ap trace` for
 a transcript that was deleted.
 
 If `ap ls`, `ap inspect`, `ap logs`, `ap ps`, `ap secret`, or `ap --version`
@@ -937,14 +943,15 @@ their protocol's transport on standard input and output says, and write nothing
 else to standard output. They write their own messages, such as a warning, to
 standard error.
 
-When `ap acp`, `ap api`, or `ap mcp` can't serve for any other reason, it says
-why on standard error and exits with status 125.
-
 ### ap init
 
 `ap init [dir]` writes an Agentfile into `dir`. Its lines include
 [`AUTH login`](#auth), [`NETWORK -`](#network), and [`POLICY -`](#policy).
 The first line is `AGENT claude:latest`.
+
+`ap init` makes `dir`, and each missing directory above it. If `dir` already
+holds an `Agentfile`, even one that is a symlink, `ap init` fails and leaves it
+as it is.
 
 ### ap build
 
@@ -1240,7 +1247,9 @@ It runs three parts, in this order:
 
 ### ap ls
 
-`ap ls` lists the built agents. If a stored agent record is unreadable or uses
+`ap ls` lists the built agents. It prints one line for each, in the order of
+their names, with the agent's name, a space, and the directory that it was built
+from. It writes the directory as `ap inspect --grants` writes a path. If a stored agent record is unreadable or uses
 an unsupported Agentfile edition, `ap ls` and `_ap/agents` (see
 [Messages](#messages)) skip it, warn on standard error, and still list the
 remaining readable agents.
@@ -1419,7 +1428,8 @@ decisions. <!-- waived: pointer -->[Grants](#grants) says what it escapes.
 - It prints the run's output from its start, for an active run up to that
   moment, and exits 0.
 - A headless run's log keeps standard output and standard error apart, and
-  `ap logs` writes each to the same stream.
+  `ap logs` writes the first to its standard output, and the second to its
+  standard error.
 - An interactive run's log holds what the run showed in your terminal,
   filtered as [Run](#run) says.
 - A session's log holds each turn's prompt, with each of its lines started by
@@ -2061,8 +2071,10 @@ machine.
 `ap boot [--timeout N] [-- COMMAND...]` boots a bare machine with no agent.
 Without a command, it prints the machine's kernel release and powers off.
 With a command, it runs the command in the machine and exits with its status.
-A suspension of `ap boot` by job control for more than two seconds doesn't
-count toward its timeout.
+The machine has `N` seconds to finish, or 30 without `--timeout`. When they run
+out, `ap boot` stops the machine, says so on standard error, and exits with
+status 124. A suspension of `ap boot` by job control for more than two seconds
+doesn't count toward its timeout.
 
 ### ap --version
 

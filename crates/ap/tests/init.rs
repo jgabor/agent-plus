@@ -73,6 +73,7 @@ fn init_writes_an_agentfile_into_dir() {
     assert_eq!(names.len(), 1);
 }
 
+// spec(ap init): `ap init` makes `dir`, and each missing directory above it.
 #[test]
 fn init_creates_a_missing_dir() {
     let scratch = Scratch::new("missing-dir");
@@ -153,6 +154,7 @@ fn init_writes_a_formatted_agentfile_that_builds() {
     assert_eq!(stderr(&output), "");
 }
 
+// spec(ap init): If `dir` already holds an `Agentfile`, even one that is a symlink, `ap init` fails and leaves it as it is.
 #[test]
 fn init_never_overwrites_an_agentfile() {
     let scratch = Scratch::new("existing");
@@ -168,6 +170,7 @@ fn init_never_overwrites_an_agentfile() {
     );
 }
 
+// spec(ap init): If `dir` already holds an `Agentfile`, even one that is a symlink, `ap init` fails and leaves it as it is.
 #[test]
 fn init_never_writes_through_a_symlink() {
     let scratch = Scratch::new("symlink");
@@ -177,6 +180,10 @@ fn init_never_writes_through_a_symlink() {
     assert_eq!(output.status.code(), Some(1));
     assert_eq!(stderr(&output), "ap: Agentfile already exists\n");
     assert!(!target.exists());
+    assert_eq!(
+        fs::read_link(scratch.root.join("Agentfile")).unwrap(),
+        target
+    );
 }
 
 #[test]

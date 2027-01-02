@@ -50,7 +50,7 @@ pending changes, it lists them.
 |---|---|
 | 0 | It discarded the changes, or nothing was pending |
 | 1 | You gave an agent, and several of its runs have pending changes |
-| other than 0 | It failed, such as while the run is active |
+| 1 | It failed, such as while the run is active |
 
 ## Examples
 

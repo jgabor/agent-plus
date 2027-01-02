@@ -24,11 +24,11 @@ fn to_claude(name: &str) -> Vec<Value> {
     driven::to_harness("claude", name)
 }
 
-/// How many of the `lines` that Claude Code got are interrupts.
-fn interrupts(lines: &[Value]) -> usize {
+/// The interrupts among the `lines` that Claude Code got.
+fn interrupts(lines: &[Value]) -> Vec<&Value> {
     (lines.iter())
         .filter(|line| text(path(line, &["request", "subtype"])) == Some("interrupt"))
-        .count()
+        .collect()
 }
 
 /// The models that the driver reported in `golden/claude/<name>.txt`.
@@ -429,7 +429,7 @@ fn each_turn_ends_with_its_stop_reason_or_claude_codes_error() {
             Err("Not logged in · Please run /login".to_string()),
         ]
     );
-    assert_eq!(interrupts(&to_claude("stops")), 1);
+    assert_eq!(interrupts(&to_claude("stops")).len(), 1);
 }
 
 // spec(ap acp across harnesses): | A plan, as `plan` | From `TodoWrite`, `TaskCreate`, and `TaskUpdate`, which Claude Code gives only some models | From `update_plan`, which Codex gives a model only when a setting turns it on | Nothing. Its `update_steps` tool comes as a tool call | Nothing |
@@ -529,7 +529,23 @@ fn a_cancel_with_no_prompt_open_stops_only_a_turn_of_claude_codes_own() {
             Ok(StopReason::Cancelled),
         ]
     );
-    assert_eq!(interrupts(&to_claude("own_turn_cancels")), 2);
+    assert_eq!(interrupts(&to_claude("own_turn_cancels")).len(), 2);
+}
+
+// A cancel interrupts a prompt's turn, one of Claude Code's own, and one that a
+// prompt waits behind.
+// spec(ap acp under Claude Code): A `session/cancel` that stops a turn leaves running the agents that Claude Code left in the background, except with a version that can't spare them, such as 2.1.217.
+#[test]
+fn each_cancel_asks_claude_code_to_spare_the_agents_in_the_background() {
+    for name in ["turns", "stops", "own_turns", "own_turn_cancels"] {
+        let sent = to_claude(name);
+        let interrupts = interrupts(&sent);
+        assert!(!interrupts.is_empty(), "{name}");
+        for interrupt in interrupts {
+            let spares = path(interrupt, &["request", "spare_background_tasks"]);
+            assert_eq!(spares, Some(&Value::Bool(true)), "{name}: {interrupt:?}");
+        }
+    }
 }
 
 // spec(ap acp under Claude Code): A run's cost includes such a turn, even when no `session/prompt` follows it.

@@ -51,7 +51,7 @@ use vmm::input::{
     REL_WHEEL,
 };
 
-use crate::keymap::{CHARACTERS, Typed, keymap, position, released_by_command};
+use crate::keymap::{CHARACTERS, Typed, keymap, placed, position, released_by_command};
 
 /// The bytes of a pixel, which are blue, green, red, and one that means
 /// nothing.
@@ -340,6 +340,8 @@ struct Input {
     wheel: [f64; 2],
     /// Whether the window has your keyboard.
     focused: bool,
+    /// The shape of the keyboard that the desktop has the keymap of.
+    shape: u32,
     /// What you last heard of your layout, so that you hear it once.
     told: Option<&'static str>,
 }
@@ -459,7 +461,7 @@ define_class!(
         // SAFETY: the signature is `NSResponder`'s.
         #[unsafe(method(keyUp:))]
         fn key_up(&self, event: &NSEvent) {
-            if let Some(code) = position(event.keyCode()) {
+            if let Some(code) = self.position(event.keyCode()) {
                 self.key(code, false);
             }
         }
@@ -705,9 +707,21 @@ impl View {
         }
     }
 
+    /// Where the keyboard that the desktop has the keymap of has `key`.
+    fn position(&self, key: u16) -> Option<u16> {
+        position(key, self.ivars().input.borrow().shape == ISO)
+    }
+
     /// Presses the key of a `keyDown:`. The desktop repeats a held key itself.
     fn press(&self, event: &NSEvent) {
-        let Some(code) = position(event.keyCode()).filter(|_| !event.isARepeat()) else {
+        if event.isARepeat() {
+            return;
+        }
+        // You can type on another keyboard than before.
+        if shape() != self.ivars().input.borrow().shape {
+            self.use_layout();
+        }
+        let Some(code) = self.position(event.keyCode()) else {
             return;
         };
         self.key(code, true);
@@ -721,7 +735,7 @@ impl View {
     /// Presses or releases the key of a `flagsChanged:`.
     fn modifier(&self, event: &NSEvent) {
         let (key, flags) = (event.keyCode(), event.modifierFlags());
-        let Some(code) = position(key) else {
+        let Some(code) = self.position(key) else {
             return;
         };
         if key == CAPS_LOCK {
@@ -731,7 +745,7 @@ impl View {
         } else if let Some((_, bit, flag)) = MODIFIERS.iter().find(|(known, ..)| *known == key) {
             let mut sides = MODIFIERS.iter().filter(|(.., other)| other == flag);
             if !flags.contains(*flag) {
-                let sides: Vec<_> = sides.map(|(key, ..)| position(*key)).collect();
+                let sides: Vec<_> = sides.map(|(key, ..)| self.position(*key)).collect();
                 self.let_go_of_keys(|code| sides.contains(&Some(code)));
                 return;
             }
@@ -765,11 +779,20 @@ impl View {
     /// Has the desktop use your keyboard layout, in place of any other
     /// window's, and tells you once if it can't.
     fn use_layout(&self) {
-        let (keymap, why) = match Layout::current() {
-            Some(layout) => keymap(Some(&|key, shift, option| layout.typed(key, shift, option))),
-            None => keymap(None),
-        };
         let Shown { desktop, input, .. } = self.ivars();
+        let shape = shape();
+        if mem::replace(&mut input.borrow_mut().shape, shape) != shape {
+            // You would release these where the desktop hasn't heard them held.
+            self.let_go_of_keys(|code| placed(code, true) != code);
+        }
+        let iso = shape == ISO;
+        let (keymap, why) = match Layout::current() {
+            Some(layout) => {
+                let typed = |key, shift, option| layout.typed(key, shift, option);
+                keymap(Some(&typed), iso)
+            }
+            None => keymap(None, iso),
+        };
         let told = mem::replace(&mut input.borrow_mut().told, why);
         if let Some(why) = why.filter(|_| told != why) {
             desktop.tell(why);
@@ -786,8 +809,8 @@ fn hold(held: &mut BTreeSet<u16>, code: u16, pressed: bool) -> bool {
     }
 }
 
-// What `TextInputSources.h`, `Events.h`, and `UnicodeUtilities.h` declare. All
-// of it is for the main thread alone.
+// What `TextInputSources.h`, `Events.h`, `Keyboards.h`, and
+// `UnicodeUtilities.h` declare. All of it is for the main thread alone.
 #[link(name = "Carbon", kind = "framework")]
 unsafe extern "C-unwind" {
     static kTISPropertyUnicodeKeyLayoutData: &'static CFString;
@@ -799,7 +822,9 @@ unsafe extern "C-unwind" {
     /// The source owns what it returns, which is a `CFData` for
     /// [`kTISPropertyUnicodeKeyLayoutData`].
     fn TISGetInputSourceProperty(source: &CFType, key: &CFString) -> Option<NonNull<CFData>>;
+    /// The type of the keyboard that the last event came from.
     fn LMGetKbdType() -> u8;
+    fn KBGetLayoutType(keyboard: i16) -> u32;
     fn UCKeyTranslate(
         layout: *const u8,
         key: u16,
@@ -812,6 +837,16 @@ unsafe extern "C-unwind" {
         length: &mut usize,
         text: *mut u16,
     ) -> i32;
+}
+
+/// `kKeyboardISO`.
+const ISO: u32 = u32::from_be_bytes(*b"ISO ");
+
+/// The shape of the keyboard that you last typed on, such as [`ISO`].
+fn shape() -> u32 {
+    // SAFETY: only a view calls this, on the main thread, and both calls take
+    // and return plain integers.
+    unsafe { KBGetLayoutType(LMGetKbdType().into()) }
 }
 
 /// The data of a keyboard layout, as `UCKeyTranslate` takes it.

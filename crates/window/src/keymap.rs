@@ -7,7 +7,8 @@ use std::collections::BTreeMap;
 use std::fmt::Write;
 
 /// The keys whose characters the layout decides, by their virtual key codes on
-/// a Mac, which `Events.h` names, and their evdev codes.
+/// a Mac, which `Events.h` names, and their evdev codes on a keyboard that
+/// isn't ISO.
 pub const CHARACTERS: [(u16, u16); 51] = [
     (0x12, 2),
     (0x13, 3),
@@ -189,13 +190,25 @@ const OLDER: [(u32, &str); 4] = [
     (0x7e1, "αβγδεζηθικλμνξοπρσςτυφχψω"),
 ];
 
-/// The evdev code of the key with the virtual key code `key`. A few keys, such
-/// as Fn, have none that the guest's keyboard has.
-pub fn position(key: u16) -> Option<u16> {
+/// The evdev code of a key that has `code` in [`CHARACTERS`]. On an ISO
+/// keyboard, a Mac swaps the virtual key codes of the key left of 1 and the one
+/// left of Y or Z, and Linux has both keys where they are.
+pub fn placed(code: u16, iso: bool) -> u16 {
+    match code {
+        41 if iso => 86,
+        86 if iso => 41,
+        _ => code,
+    }
+}
+
+/// The evdev code of the key with the virtual key code `key`, on an ISO
+/// keyboard or on another. A few keys, such as Fn, have none that the guest's
+/// keyboard has.
+pub fn position(key: u16, iso: bool) -> Option<u16> {
     let named = NAMED.iter().map(|(key, code, _)| (*key, *code));
     (CHARACTERS.into_iter().chain(named))
         .find(|(known, _)| *known == key)
-        .map(|(_, code)| code)
+        .map(|(_, code)| placed(code, iso))
 }
 
 /// Whether the desktop hears the key with the evdev code `code` released at
@@ -273,11 +286,15 @@ impl Typed {
 
 /// The keymap that the desktop gets for a Mac's keyboard layout, as XKB text,
 /// and what you hear about it. `layout` says what the key with a virtual key
-/// code types, alone or with Shift, with Option, or with both. Without one, or
-/// with one that types nothing, the keymap is empty, which has the desktop use
-/// its default layout. Each key has one keysym at most at a level, so the text
-/// is far below the 256 KiB that the guest takes.
-pub fn keymap(layout: Option<&dyn Fn(u16, bool, bool) -> Typed>) -> (String, Option<&'static str>) {
+/// code types, alone or with Shift, with Option, or with both, and `iso`
+/// whether the keyboard is ISO. Without a layout, or with one that types
+/// nothing, the keymap is empty, which has the desktop use its default layout.
+/// Each key has one keysym at most at a level, so the text is far below the 256
+/// KiB that the guest takes.
+pub fn keymap(
+    layout: Option<&dyn Fn(u16, bool, bool) -> Typed>,
+    iso: bool,
+) -> (String, Option<&'static str>) {
     let none = || {
         let why = "macOS doesn't say what the keys of your keyboard layout type, so the desktop \
                    uses its default layout";
@@ -297,7 +314,7 @@ pub fn keymap(layout: Option<&dyn Fn(u16, bool, bool) -> Typed>) -> (String, Opt
         let keysyms = held.map(|(shift, option)| layout(key, shift, option).keysym());
         if keysyms.iter().any(|keysym| keysym != "NoSymbol") {
             types = true;
-            add(code, &keysyms.join(", "));
+            add(placed(code, iso), &keysyms.join(", "));
         }
     }
     if !types {

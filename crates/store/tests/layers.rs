@@ -620,7 +620,7 @@ fn a_layer_that_an_image_brings_is_copied_once() {
     copy.read_to_end(&mut read).unwrap();
     assert_eq!(read, DATA);
     assert_eq!(files(&copies), [DATA_SHA256]);
-    assert_eq!(files(&root.join("zstd-layers")), Vec::<String>::new());
+    assert!(!root.join("zstd-layers").exists());
     let agents = Agents::new(&root);
     let image = store::sha256(b"image");
     let held = agents.hold_layers(&image, &[DATA_SHA256]).unwrap();

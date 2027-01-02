@@ -29,6 +29,9 @@ const MOUNTS: &str = "AP_SHARE_PERMISSIONS_MOUNTS";
 const FS_IOC_SETFLAGS: libc::c_long = 0x4008_6602;
 const FS_CASEFOLD_FL: libc::c_int = 0x4000_0000;
 
+/// The server's own number for msdos, which has vfat's type.
+const MSDOS: u32 = 1 << 16 | VFAT;
+
 /// Whether this kernel's `tmpfs` takes `casefold`, as Linux 6.13 and newer
 /// do. The release answers, because a mount that fails on a kernel that has
 /// the option must still fail the test.
@@ -1032,6 +1035,105 @@ fn a_rule_covers_each_new_name_that_vfat_or_exfat_could_open_as_its_path() {
     }
 }
 
+// spec(PERMISSIONS): On a drive mounted as `msdos`, which cuts each name to 8 bytes and an extension of 3, a rule also covers a new name that is cut to the same name as its path, such as `secret.txt.x` for `secret.txt`.
+// spec(PERMISSIONS): There, a `-` rule also covers such a name with a dot before it, such as `.secret` for `secret`, or without the one that its path has, because with `dotsOK=yes` the two can open as one file.
+#[test]
+fn a_rule_covers_each_new_name_that_msdos_cuts_to_the_name_of_its_path() {
+    for copy in [false, true] {
+        let tree = Tree::new(&format!("permissions-msdos-{copy}"));
+        // Mounting msdos takes root, so the server takes the filesystem
+        // beneath its first share for it. Only an empty directory there ignores
+        // case, because in any other one the server sees that names don't.
+        let root = tree.root.join("drive");
+        fs::create_dir(&root).unwrap();
+        let share = match copy {
+            false => direct(&root, Mode::ReadWrite),
+            true => cow_root(&root, &tree.base.join("pending")),
+        };
+        let rules = [
+            ("-write:3", "secret.txt"),
+            ("-write:3", "secretlo"),
+            ("-write:3", "longername.json"),
+            ("-write:3", ".hidden"),
+            ("-read:4", "directory/key"),
+        ];
+        let share = with_rules(share, &rules);
+        let mut guest = Guest::made(move || {
+            share::serve_as(|_| Some(MSDOS));
+            Server::new(vec![share]).unwrap()
+        });
+        guest.create(1, b"other", 0).unwrap();
+        for (name, refused) in [
+            (&b"secret.txt.x"[..], true),
+            (b"secret.txtlonger", true),
+            (b"SECRET.TXT", true),
+            (b"secret.tx", false),
+            (b"secret", false),
+            (b"secretlonger", true),
+            (b"secretlo.", true),
+            (b"secretlo..x", true),
+            (b"secretlo.x", false),
+            (b"secretl", false),
+            // The rule's own path is cut too.
+            (b"longerna.jso", true),
+            (b"longernames.json5", true),
+            // Mounted with `dotsOK=yes`, msdos can open either as the other.
+            (b".secretlo", true),
+            (b"hidden", true),
+            // msdos keeps a space, which vfat leaves out of a short name.
+            (b"secre tlo", false),
+        ] {
+            let step = format!("{}, copy: {copy}", name.escape_ascii());
+            let refused = if refused { EACCES } else { 0 };
+            for removes in [UNLINK, RMDIR] {
+                let made = match removes {
+                    UNLINK => guest.create(1, name, 0).map(drop),
+                    _ => guest.mkdir(1, name).map(drop),
+                };
+                assert_eq!(made.err().unwrap_or(0), refused, "{step}");
+                assert_eq!(guest.remove(removes, 1, name), refused, "{step}");
+            }
+            assert_eq!(guest.rename(1, b"other", 1, name, 0), refused, "{step}");
+            if refused == 0 {
+                assert_eq!(guest.rename(1, name, 1, b"other", 0), 0, "{step}");
+            }
+        }
+        // A directory can't bring a file to a path that a rule denies.
+        let moved = guest.rename(1, b"other", 1, b"director.y.x", 0);
+        assert_eq!(moved, 0, "copy: {copy}");
+        let moved = guest.rename(1, b"director.y.x", 1, b"directories", 0);
+        assert_eq!(moved, EACCES, "copy: {copy}");
+    }
+    // A `+` rule is for the one file that its path and such a name both are. A
+    // dot before one marks another file.
+    let tree = Tree::new("permissions-msdos-only");
+    fs::create_dir(tree.root.join("only")).unwrap();
+    let rules = [
+        ("-write:3", "only"),
+        ("+write:4", "only/freeform"),
+        ("+write:4", "only/.hidden"),
+    ];
+    let share = with_rules(direct(&tree.root, Mode::ReadWrite), &rules);
+    let mut guest = Guest::made(move || {
+        share::serve_as(|_| Some(MSDOS));
+        Server::new(vec![share]).unwrap()
+    });
+    let only = guest.walk("only").unwrap();
+    for (name, allowed) in [
+        (&b"freeforms"[..], true),
+        (b"freeform..x", true),
+        (b"freefor", false),
+        (b"freeform.x", false),
+        (b".freeform", false),
+        (b"hidden", false),
+        (b".hidden.", true),
+    ] {
+        let made = guest.create(only, name, 0).map(drop);
+        let expected = if allowed { Ok(()) } else { Err(EACCES) };
+        assert_eq!(made, expected, "{}", name.escape_ascii());
+    }
+}
+
 // spec(PERMISSIONS): Paths in a share match the way your host's filesystem does, so on macOS, `-read:.env` also covers `.ENV`.
 // spec(PERMISSIONS): On vfat, a `-` rule for a path in ASCII also covers a new name that could open as that path, such as `se cret`, which opens as `secret` too when vfat is mounted with `nonumtail`.
 // spec(PERMISSIONS): On exFAT, a rule also covers a new name that is its path with dots after it, such as `secret.` for `secret`, because exFAT cuts those dots off.
@@ -1155,6 +1257,9 @@ fn a_rule_covers_each_case_of_a_new_name_in_a_directory_closed_at_the_start() {
             assert_eq!(made(b".env"), Err(EACCES), "{step}");
             assert_eq!(made(b".ENV"), refused, "{step}");
             assert_eq!(made(b"se cret"), refused, "{step}");
+            // Only msdos opens this one as `secret`.
+            assert_eq!(made(b"secret..x"), refused, "{step}");
+            assert_eq!(made(b"secrets"), Ok(()), "{step}");
         }
         // A `+` rule is for its own spelling alone.
         let only = guest.walk("outer/only").unwrap();

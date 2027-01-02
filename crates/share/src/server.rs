@@ -52,7 +52,7 @@ thread_local! {
     /// What runs each time a walk up the tree on this thread has read the
     /// identity of a directory above the one it started from.
     static GOING_UP: RefCell<Option<Box<dyn FnMut()>>> = const { RefCell::new(None) };
-    /// The type of filesystem that this thread also takes each one for, by the
+    /// The type of filesystem that this thread takes each one for, by the
     /// device it is on.
     static SERVED_AS: RefCell<Option<Box<ServedAs>>> = const { RefCell::new(None) };
 }
@@ -60,7 +60,7 @@ thread_local! {
 type ServedAs = dyn Fn(u64) -> Option<u32>;
 
 /// Makes this thread take the filesystem on each device for one of the type
-/// that `magic` gives for it, from `<linux/magic.h>`, until it is set again. A
+/// that `magic` gives for it, as [`filesystem`] would, until it is set again. A
 /// test does so, because mounting one takes root.
 #[doc(hidden)]
 pub fn serve_as(magic: impl Fn(u64) -> Option<u32> + 'static) {
@@ -80,8 +80,11 @@ const OUT_HEADER: usize = 16;
 const ROOT: u64 = 1;
 /// The process ID of the guest's init.
 const INIT_PID: u32 = 1;
-/// The filesystem type of vfat and msdos, from `<linux/magic.h>`.
-const MSDOS_SUPER_MAGIC: u32 = 0x4d44;
+/// The filesystem type of vfat, from `<linux/magic.h>`. msdos gives it too.
+const VFAT: u32 = 0x4d44;
+/// What [`filesystem`] gives for msdos, which is a number that no filesystem
+/// has.
+const MSDOS: u32 = 1 << 16 | VFAT;
 /// The filesystem type of overlayfs, from `<linux/magic.h>`.
 const OVERLAYFS_SUPER_MAGIC: u32 = 0x794c_7630;
 /// The most one read, one write, or one directory listing holds.
@@ -250,18 +253,32 @@ fn entry_at(directory: BorrowedFd, name: &CStr) -> Result<(OwnedFd, libc::stat),
     Ok((fd, stat))
 }
 
-/// Whether `directory` is on a filesystem of the type `magic`.
-fn is_on(directory: BorrowedFd, magic: u32) -> bool {
+/// The type of filesystem that `directory` is on, from `<linux/magic.h>`, or
+/// [`MSDOS`].
+fn filesystem(directory: BorrowedFd) -> Option<u32> {
     let served = SERVED_AS.with_borrow(|served| {
         let served = served.as_ref()?;
         served(sys::fstat(directory).ok()?.st_dev)
     });
-    served == Some(magic) || sys::fstatfs(directory).is_ok_and(|stat| stat.f_type as u32 == magic)
+    served.or_else(|| {
+        let stat = sys::fstatfs(directory).ok()?;
+        Some(match stat.f_type as u32 {
+            // msdos says that it takes names of 12 characters, and vfat of 255,
+            // times the most bytes that a character has in the kernel's sets.
+            VFAT if (stat.f_namelen as usize) < NAME_MAX => MSDOS,
+            magic => magic,
+        })
+    })
+}
+
+/// Whether `directory` is on a filesystem of the type `magic`.
+fn is_on(directory: BorrowedFd, magic: u32) -> bool {
+    filesystem(directory) == Some(magic)
 }
 
 /// Whether `directory` is on vfat, or on msdos.
 pub fn on_vfat(directory: BorrowedFd) -> bool {
-    is_on(directory, MSDOS_SUPER_MAGIC)
+    matches!(filesystem(directory), Some(VFAT | MSDOS))
 }
 
 /// The name whose protection an entry made at `name` in `directory` gets. On

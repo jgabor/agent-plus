@@ -2929,11 +2929,15 @@ fn wrapped(text: &str, columns: u16) -> Vec<String> {
 /// text is drawn, and puts them back after. In between, the cursor's position
 /// counts from the top of the screen, and text is drawn plain, but in
 /// [`output::EXACT_COLORS`]. A Linux console doesn't save the font with the
-/// cursor, so [`output::PLAIN`]'s isn't put back.
+/// cursor, so [`output::PLAIN`]'s isn't put back. Left and right margins, which
+/// `line` would wrap in, go off. Then, before the row is cleared, `ESC # 5`
+/// makes it single-width and single-height, because on a row that the guest made
+/// double, only half of `line` fits. xterm ignores that while the margins are
+/// on. Neither is put back.
 fn line_on(row: u16, line: &str) -> String {
     let (end_open, plain) = (output::END_OPEN, output::PLAIN);
     let exact = output::EXACT_COLORS;
-    format!("{end_open}\x1b7\x1b[?6l{plain}\x1b[{row};1H\x1b[2K{exact}{line}\x1b8")
+    format!("{end_open}\x1b7\x1b[?6l\x1b[?69l{plain}\x1b[{row};1H\x1b#5\x1b[2K{exact}{line}\x1b8")
 }
 
 /// Writes output to the run's log, then shows it on `terminal`, so that
@@ -5729,7 +5733,8 @@ mod tests {
     /// Row `row`, cleared, with `text` drawn white on black on it.
     fn on_row(row: u16, text: &str) -> String {
         format!(
-            "\x1b\\\x1b[?2026l\x1b7\x1b[?6l\x1b[0;10m\x1b(B\x0f\x1b[{row};1H\x1b[2K\
+            "\x1b\\\x1b[?2026l\x1b7\x1b[?6l\x1b[?69l\x1b[0;10m\x1b(B\x0f\
+             \x1b[{row};1H\x1b#5\x1b[2K\
              \x1b[38;2;255;255;255;48;2;0;0;0m{text}\x1b8"
         )
     }
@@ -5835,19 +5840,26 @@ mod tests {
         assert_eq!(stdout.take(), "after");
     }
 
-    /// What your terminal gets before a question's text, once `output` from
-    /// the guest has passed the filter and reached it.
-    fn before_the_question_after(output: &[u8]) -> String {
+    /// What your terminal gets as a question about `https://example.com/` opens,
+    /// and as you answer it, once `output` from the guest has passed the filter
+    /// and reached it.
+    fn asked_and_answered_after(output: &[u8]) -> [String; 2] {
         let (stdout, stderr) = (Sent::default(), Sent::default());
         let asking = Asking::new(stdout.clone(), stderr, None, || (SIZE, 0));
         asking.show(false, &Filter::default().push(output));
         assert_eq!(stdout.take().as_bytes(), output);
 
-        let url = "https://example.com/";
-        asking.ask(url.as_bytes());
-        let line = stdout.take();
-        let question = format!("ap: open in your browser? [y/N] {url}");
-        let (before, _) = line.split_once(&question).unwrap();
+        asking.ask(b"https://example.com/");
+        let asked = stdout.take();
+        assert!(asking.answer(b"n"));
+        [asked, stdout.take()]
+    }
+
+    /// What your terminal gets of that before the question's text.
+    fn before_the_question_after(output: &[u8]) -> String {
+        let [asked, _] = asked_and_answered_after(output);
+        let question = "ap: open in your browser? [y/N] https://example.com/";
+        let (before, _) = asked.split_once(question).unwrap();
         before.to_owned()
     }
 
@@ -5893,6 +5905,34 @@ mod tests {
             .flat_map(|(parameters, _)| parameters.split(';'))
             .filter(|parameter| matches!(parameter.parse(), Ok(10..=20)))
             .collect()
+    }
+
+    // spec(Run): The question makes its lines single-width and single-height, even when the guest made them double, and they stay so after it.
+    #[test]
+    fn the_question_makes_a_line_the_guest_made_double_single_for_good() {
+        // The top and bottom halves of double height, and double width.
+        for double in ["\x1b#3", "\x1b#4", "\x1b#6"] {
+            for sent in asked_and_answered_after(format!("\x1b[24;1H{double}").as_bytes()) {
+                // Once the cursor is on the line, and before it is cleared, so
+                // that all of it is cleared. Nothing makes it double again.
+                let (_, on_the_line) = sent.split_once("\x1b[24;1H").unwrap();
+                assert!(on_the_line.starts_with("\x1b#5\x1b[2K"), "{sent:?}");
+                assert_eq!(sent.matches("\x1b#").count(), 1, "{sent:?}");
+            }
+        }
+    }
+
+    // spec(Run): The question turns off any left and right margins that the guest set, and they stay off after it.
+    #[test]
+    fn the_question_turns_the_guest_s_margins_off_for_good() {
+        // The margins are columns 1 and 20. The line was double before, and
+        // xterm makes none single while the margins are on.
+        for sent in asked_and_answered_after(b"\x1b[24;1H\x1b#3\x1b[?69h\x1b[1;20s") {
+            let (before, after) = sent.split_once("\x1b[?69l").unwrap();
+            assert!(!before.contains("\x1b#"), "{sent:?}");
+            assert!(after.contains("\x1b#5"), "{sent:?}");
+            assert!(!after.contains("\x1b[?69"), "{sent:?}");
+        }
     }
 
     // spec(Run): It shows at once, even when the guest has begun a synchronized update or hasn't finished a string sequence, such as an OSC.

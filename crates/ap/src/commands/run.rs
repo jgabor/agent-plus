@@ -1708,9 +1708,8 @@ fn restore(modes: &libc::termios) {
 /// passed on too. While `asking` has a question open, the first key that you
 /// type after it showed answers it instead, as [`Asking::read`] says, and so
 /// does the end of your input, as a no. That key's repeats and release, which
-/// come after it, aren't passed on either. With `left`,
-/// `Ctrl-]` passes on what you typed before it, sets `left`, and hangs up on
-/// the run.
+/// come after it, aren't passed on either. With `left`, `Ctrl-]` passes on
+/// what you typed before it, sets `left`, and hangs up on the run.
 pub(super) fn pass_keys(
     writer: Arc<Mutex<UnixStream>>,
     end: bool,
@@ -2823,16 +2822,10 @@ impl<O: Write, E: Write> Asked<O, E> {
     /// it the time to. Past [`HELD`] bytes, the question closes as a no.
     fn take_before(&mut self) {
         let mut taken = 0;
+        let mut time = Duration::ZERO;
         while let Some(input) = self.input
             && self.opening.is_open()
-            && comes(
-                input,
-                Some(if taken < QUEUE {
-                    Duration::ZERO
-                } else {
-                    ESCAPE_TIME
-                }),
-            )
+            && comes(input, Some(time))
         {
             if self.before.len() > HELD {
                 self.close(0);
@@ -2843,10 +2836,13 @@ impl<O: Write, E: Write> Asked<O, E> {
             if bytes.is_empty() {
                 break;
             }
-            taken += bytes.len();
             self.keys.asking = false;
             self.keys.read(&bytes);
             self.before.extend(self.passes(&bytes));
+            taken += bytes.len();
+            if taken >= QUEUE {
+                time = ESCAPE_TIME;
+            }
         }
         self.keys.since_asked = false;
         self.keys.before_asked = true;
@@ -5069,6 +5065,7 @@ fn place_rule(
 mod tests {
     use std::cell::RefCell;
     use std::fs;
+    use std::io::Read;
     use std::net::{Ipv4Addr, TcpStream};
     use std::os::fd::IntoRawFd;
     use std::os::unix::fs::PermissionsExt;

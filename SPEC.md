@@ -920,8 +920,8 @@ usage, or what is wrong, on standard error, and exits with status 2.
 
 A command fails when the agent or the run that it acts on doesn't exist.
 `ap acp` and `ap mcp` do so before they read a message. `ap attach`, `ap exec`,
-and `ap mcp` do the same for a run that has finished. `ap logs` does the same for a log that was deleted, and `ap trace` for
-a transcript that was deleted.
+and `ap mcp` do the same for a run that has finished. `ap logs` does the same
+for a log that was deleted, and `ap trace` for a transcript that was deleted.
 
 If `ap ls`, `ap inspect`, `ap logs`, `ap ps`, `ap secret`, or `ap --version`
 can't write its standard output, or `ap logs` its standard error, it says so on
@@ -1249,10 +1249,10 @@ It runs three parts, in this order:
 
 `ap ls` lists the built agents. It prints one line for each, in the order of
 their names, with the agent's name, a space, and the directory that it was built
-from. It writes the directory as `ap inspect --grants` writes a path. If a stored agent record is unreadable or uses
-an unsupported Agentfile edition, `ap ls` and `_ap/agents` (see
-[Messages](#messages)) skip it, warn on standard error, and still list the
-remaining readable agents.
+from. It writes the directory as `ap inspect --grants` writes a path. If a
+stored agent record is unreadable or uses an unsupported Agentfile edition,
+`ap ls` and `_ap/agents` (see [Messages](#messages)) skip it, warn on standard
+error, and still list the remaining readable agents.
 
 ### ap inspect
 

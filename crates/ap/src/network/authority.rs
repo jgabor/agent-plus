@@ -272,17 +272,13 @@ mod tests {
     const CONFINED_VARIABLE: &str = "AP_AUTHORITY_CONFINED";
     /// What the confined process prints once its leaf verifies.
     const VERIFIED: &str = "a leaf verified in a confined process";
-    const GETRANDOM: std::ffi::c_long = 318;
-
-    unsafe extern "C" {
-        fn syscall(number: std::ffi::c_long, ...) -> std::ffi::c_long;
-    }
 
     /// The process that [`a_confined_network_process_issues_a_leaf`]
     /// starts. It runs before the test harness, so that it is the process's
     /// only thread, as the network process is in `ap`.
     #[used]
     #[cfg_attr(target_os = "linux", unsafe(link_section = ".init_array"))]
+    #[cfg_attr(target_os = "macos", unsafe(link_section = "__DATA,__mod_init_func"))]
     static CONFINED_PROCESS: extern "C" fn() = confined_process;
 
     extern "C" fn confined_process() {
@@ -296,18 +292,25 @@ mod tests {
     fn confined() -> i32 {
         let now = SystemTime::now();
         let authority = Authority::generate(now).unwrap();
-        let threads = std::fs::read_dir("/proc/self/task").unwrap().count();
-        assert_eq!(threads, 1, "the network process has threads it doesn't own");
+        #[cfg(target_os = "linux")]
+        {
+            let threads = std::fs::read_dir("/proc/self/task").unwrap().count();
+            assert_eq!(threads, 1, "the network process has threads it doesn't own");
+        }
         // Standard input is the link, which the filter lets it read.
         vmm::confine::confine_network_connecting(0).unwrap();
         let leaf = authority.issue("api.example.com", now).unwrap();
         assert!(verifies(&authority, &leaf, "api.example.com", now));
         // glibc can answer from the vDSO without a system call, but musl
         // and older glibc make the call, so this makes it too.
-        let mut bytes = [0u8; 16];
-        // SAFETY: getrandom writes at most `bytes.len()` bytes to it.
-        let drawn = unsafe { syscall(GETRANDOM, bytes.as_mut_ptr(), bytes.len(), 0) };
-        assert_eq!(drawn, bytes.len() as std::ffi::c_long);
+        #[cfg(target_os = "linux")]
+        {
+            let mut bytes = [0u8; 16];
+            // SAFETY: getrandom writes at most `bytes.len()` bytes to it.
+            let drawn =
+                unsafe { libc::syscall(libc::SYS_getrandom, bytes.as_mut_ptr(), bytes.len(), 0) };
+            assert_eq!(drawn, bytes.len() as libc::c_long);
+        }
         // Four megabytes held in small blocks grow the heap, as serving a
         // busy guest does.
         let pages: Vec<Vec<u8>> = (0..1024).map(|_| vec![1; 4096]).collect();
@@ -320,9 +323,7 @@ mod tests {
     /// and issues leaves after, which draws on the random source. This
     /// starts this program again in a process of its own, which makes an
     /// authority, confines itself as the network process does when it may
-    /// connect, and then issues a leaf and verifies it. Only Linux runs the
-    /// process before the test harness.
-    #[cfg(target_os = "linux")]
+    /// connect, and then issues a leaf and verifies it.
     #[test]
     fn a_confined_network_process_issues_a_leaf() {
         let output = std::process::Command::new(std::env::current_exe().unwrap())

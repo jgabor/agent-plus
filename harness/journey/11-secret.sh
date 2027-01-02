@@ -12,6 +12,9 @@ set -eu
 # and no file on your host. Then `ap secret rm` removes the command, and a
 # run without the secret's value must fail before the harness starts.
 
+# shellcheck source=harness/journey/limit.sh
+. "$(dirname "$0")/limit.sh"
+
 # The journey puts the fake harness next to `ap`. It reaches the agent as
 # its Claude Code, as in step 7, and sleeps after it reports, so the run
 # lasts until `ap stop` ends it.
@@ -26,12 +29,12 @@ cp "$fake" "$XDG_CACHE_HOME/ap/$digest"
 
 # The upstream says where it listens on its first line, and keeps each
 # HTTPS request whole in `upstream/requests`. When the script ends, its
-# trap stops the upstream, and the run that a failed check left going. The
-# timeouts stop them if the script dies without its trap.
+# trap stops the upstream, and the run that a failed check left going.
 mkdir upstream
 mkfifo upstream.out
-timeout -k 5 900 fake-upstream upstream >upstream.out &
+fake-upstream upstream >upstream.out &
 upstream=$!
+guard "$upstream" 900
 running=
 trap 'kill $upstream $running 2>/dev/null || true' EXIT
 read -r _ _ _ tls _ <upstream.out || true
@@ -113,13 +116,13 @@ show() {
 # names another host, each with the placeholder in the query, in
 # `Authorization`, which the adapter allows, and in `X-Other`, which it
 # doesn't. It waits for each answer's status line, however late it comes,
-# and closes the connection then. The timeout stops a run that hangs, and
-# with it the VM that its `ap run` holds.
+# and closes the connection then.
 mkfifo hidden.out
 env SSL_CERT_FILE="$PWD/upstream/ca.pem" \
-  timeout -k 10 240 ap run hidden -p 'Use the secret.' </dev/null \
+  ap run hidden -p 'Use the secret.' </dev/null \
   >hidden.out 2>hidden.err &
 running=$!
+guard "$running" 240
 exec 4<hidden.out
 if ! read -r report <&4 || [ "${report#\{\"arguments\":}" = "$report" ]; then
   show hidden.err "ap run hidden didn't start the harness"
@@ -127,11 +130,19 @@ fi
 name=$(ap ps </dev/null | sed -n '2s/ .*//p')
 
 # No process on your host holds the value in its arguments. The pattern
-# keeps `grep`'s own arguments from matching. A host with no `/proc` has
-# no arguments to read this way.
-if [ -r /proc/self/cmdline ] &&
-  holders=$(grep -lsaE -- "$pattern" /proc/[0-9]*/cmdline); then
-  echo "these processes hold the value in their arguments: $holders" >&2
+# keeps `sed`'s own arguments from matching. The run's own arguments show that
+# `ps` lists them. It prints only ids, because your other processes'
+# arguments are yours.
+holders() {
+  ps -A -ww -o pid= -o args= | sed -n "/$1/s/^ *\([0-9]*\) .*/\1/p"
+}
+if [ -z "$(holders 'ap run hidden -p [U]se the secret')" ]; then
+  echo "ps doesn't list the arguments of ap run" >&2
+  exit 1
+fi
+if [ -n "$(holders "$pattern")" ]; then
+  echo "these processes hold the value in their arguments:" \
+    "$(holders "$pattern")" >&2
   exit 1
 fi
 try="
@@ -178,12 +189,12 @@ case "$try" in
     exit 1
     ;;
 esac
-if ! timeout -k 5 300 ap exec "$name" bash -c "$try" </dev/null \
+if ! limited 300 ap exec "$name" bash -c "$try" </dev/null \
   >hidden.tried 2>hidden.tried.err; then
   cat hidden.tried.err >>hidden.tried
   show hidden.tried "ap exec $name failed"
 fi
-if ! timeout -k 5 60 ap stop "$name" </dev/null >/dev/null 2>hidden.stop; then
+if ! limited 60 ap stop "$name" </dev/null >/dev/null 2>hidden.stop; then
   show hidden.stop "ap stop $name failed"
 fi
 cat <&4 >/dev/null
@@ -266,7 +277,7 @@ if [ -n "$(ap secret ls </dev/null)" ]; then
   exit 1
 fi
 status=0
-timeout -k 10 120 ap run hidden -p 'Use the secret.' </dev/null \
+limited 120 ap run hidden -p 'Use the secret.' </dev/null \
   >unset.out 2>unset.err || status=$?
 if [ "$status" -ne 125 ]; then
   show unset.err "ap run without the secret exited $status, not 125"

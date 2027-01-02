@@ -24,6 +24,8 @@ pub mod kernel;
 pub mod network;
 #[cfg(not(target_env = "musl"))]
 pub mod os;
+#[path = "../../fake-upstream/src/outward.rs"]
+pub mod outward;
 pub mod remote;
 pub mod report;
 #[cfg(not(target_env = "musl"))]
@@ -81,14 +83,7 @@ pub fn listening(pid: u32) -> Vec<String> {
 
 /// This host's address on its route out, which isn't a loopback address.
 pub fn outward_address() -> std::net::Ipv4Addr {
-    let socket = std::net::UdpSocket::bind("0.0.0.0:0").unwrap();
-    socket
-        .connect("192.0.2.1:9")
-        .expect("this host has a route out");
-    match socket.local_addr().unwrap().ip() {
-        std::net::IpAddr::V4(address) => address,
-        address => panic!("an IPv4 route out, not {address}"),
-    }
+    outward::outward_address().expect("this host has a route out")
 }
 
 /// A TCP listener on `127.0.0.1` and on `::1`, and a UDP socket on

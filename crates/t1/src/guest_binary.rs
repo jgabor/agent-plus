@@ -51,11 +51,9 @@ pub fn host_ap() -> PathBuf {
         return guest;
     }
     once("ap", "the host's ap", || {
-        let target_directory = target::directory().join("t1-host");
-        cargo("ap", "ap", &target_directory, |cargo| {
+        let program = build_for_host("ap", "ap", |cargo| {
             cargo.env("AP_GUEST", guest);
         });
-        let program = target_directory.join("debug/ap");
         // This signs the program, and then starts it.
         let signed = Command::new(target::workspace().join("harness/sign-macos.sh"))
             .arg(&program)
@@ -74,9 +72,13 @@ pub fn fake_harness() -> PathBuf {
 }
 
 /// Finds or builds the fake upstream, which stands in for a server on your
-/// host.
+/// host, and runs there. So on a Mac it is a program for macOS.
 pub fn fake_upstream() -> PathBuf {
-    build_in("fake-upstream", "fake-upstream")
+    let name = "fake-upstream";
+    match cfg!(target_os = "linux") {
+        true => build_in(name, name),
+        false => once(name, name, || build_for_host(name, name, |_| {})),
+    }
 }
 
 /// Finds or builds the fake client, which stands in for a tool of yours that
@@ -129,6 +131,14 @@ fn cargo_build(package: &str, name: &str, target: &str) -> PathBuf {
         cargo.args(["--target", target]);
     });
     target_directory.join(target).join("debug").join(name)
+}
+
+/// Builds `name` of `package` for this host, with what `set` adds, and
+/// returns its path.
+fn build_for_host(package: &str, name: &str, set: impl FnOnce(&mut Command)) -> PathBuf {
+    let target_directory = target::directory().join("t1-host");
+    cargo(package, name, &target_directory, set);
+    target_directory.join("debug").join(name)
 }
 
 /// Builds `name` of `package` in `directory`, with what `set` adds.

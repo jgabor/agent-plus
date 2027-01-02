@@ -6,9 +6,7 @@ use std::collections::VecDeque;
 use std::fs::File;
 use std::io::{self, Write};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream, UdpSocket};
-#[cfg(target_os = "linux")]
-use std::os::fd::FromRawFd;
-use std::os::fd::{AsRawFd, OwnedFd};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::net::UnixDatagram;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -1143,16 +1141,9 @@ fn open_udp(addresses: &[IpAddr], port: u16) -> Option<UdpSocket> {
 
 /// A non-blocking socket of `kind` that connects to `to`. A TCP connect
 /// goes on after this returns.
-#[cfg(target_os = "linux")]
 fn open(to: SocketAddr, kind: libc::c_int) -> io::Result<OwnedFd> {
     let (family, address, length) = sockaddr(to);
-    // SAFETY: a plain call, whose result is checked.
-    let fd = unsafe { libc::socket(family, kind | libc::SOCK_NONBLOCK | libc::SOCK_CLOEXEC, 0) };
-    if fd < 0 {
-        return Err(io::Error::last_os_error());
-    }
-    // SAFETY: `fd` is new, and nothing else owns it.
-    let socket = unsafe { OwnedFd::from_raw_fd(fd) };
+    let socket = nonblocking_socket(family, kind)?;
     let socket = if kind == libc::SOCK_STREAM {
         // Nagle's algorithm would hold a small write until the destination
         // acknowledges the last one, and the guest can't turn it off here.
@@ -1163,7 +1154,8 @@ fn open(to: SocketAddr, kind: libc::c_int) -> io::Result<OwnedFd> {
         socket
     };
     // SAFETY: `address` holds `length` bytes of a socket address.
-    let connected = unsafe { libc::connect(fd, (&raw const address).cast(), length) };
+    let connected =
+        unsafe { libc::connect(socket.as_raw_fd(), (&raw const address).cast(), length) };
     if connected != 0 {
         let error = io::Error::last_os_error();
         if error.raw_os_error() != Some(libc::EINPROGRESS) {
@@ -1173,21 +1165,52 @@ fn open(to: SocketAddr, kind: libc::c_int) -> io::Result<OwnedFd> {
     Ok(socket)
 }
 
-/// macOS has no `SOCK_NONBLOCK` or `SOCK_CLOEXEC`, and no stand-in for them
-/// yet.
+/// A socket of `kind` in `family` that never blocks, and that a program this
+/// process starts doesn't inherit.
+#[cfg(target_os = "linux")]
+fn nonblocking_socket(family: libc::c_int, kind: libc::c_int) -> io::Result<OwnedFd> {
+    // SAFETY: a plain call, whose result is checked.
+    let fd = unsafe { libc::socket(family, kind | libc::SOCK_NONBLOCK | libc::SOCK_CLOEXEC, 0) };
+    if fd < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: `fd` is new, and nothing else owns it.
+    Ok(unsafe { OwnedFd::from_raw_fd(fd) })
+}
+
+/// A socket of `kind` in `family` that never blocks, and that a program this
+/// process starts doesn't inherit. macOS has no `SOCK_NONBLOCK` or
+/// `SOCK_CLOEXEC`, so this sets each once the socket is made, which Linux's
+/// filter would refuse.
 #[cfg(target_os = "macos")]
-fn open(_to: SocketAddr, _kind: libc::c_int) -> io::Result<OwnedFd> {
-    Err(crate::not_on_macos())
+fn nonblocking_socket(family: libc::c_int, kind: libc::c_int) -> io::Result<OwnedFd> {
+    // SAFETY: a plain call, whose result is checked.
+    let fd = unsafe { libc::socket(family, kind, 0) };
+    if fd < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: `fd` is new, and nothing else owns it.
+    let socket = unsafe { OwnedFd::from_raw_fd(fd) };
+    // SAFETY: neither call takes a pointer, and each result is checked.
+    let set = unsafe {
+        libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) == 0
+            && libc::fcntl(fd, libc::F_SETFL, libc::O_NONBLOCK) == 0
+    };
+    match set {
+        true => Ok(socket),
+        false => Err(io::Error::last_os_error()),
+    }
 }
 
 /// `address` as the socket address that `connect` takes.
-#[cfg(target_os = "linux")]
 fn sockaddr(address: SocketAddr) -> (libc::c_int, libc::sockaddr_storage, libc::socklen_t) {
     // SAFETY: an all-zero `sockaddr_storage` is valid.
     let mut storage: libc::sockaddr_storage = unsafe { std::mem::zeroed() };
     match address {
         SocketAddr::V4(v4) => {
             let raw = libc::sockaddr_in {
+                #[cfg(target_os = "macos")]
+                sin_len: size_of::<libc::sockaddr_in>() as u8,
                 sin_family: libc::AF_INET as libc::sa_family_t,
                 sin_port: v4.port().to_be(),
                 sin_addr: libc::in_addr {
@@ -1205,6 +1228,8 @@ fn sockaddr(address: SocketAddr) -> (libc::c_int, libc::sockaddr_storage, libc::
         }
         SocketAddr::V6(v6) => {
             let raw = libc::sockaddr_in6 {
+                #[cfg(target_os = "macos")]
+                sin6_len: size_of::<libc::sockaddr_in6>() as u8,
                 sin6_family: libc::AF_INET6 as libc::sa_family_t,
                 sin6_port: v6.port().to_be(),
                 sin6_flowinfo: 0,
@@ -1356,7 +1381,6 @@ mod tests {
         assert!(read(closed, "github.com") == (Check::Name, true));
     }
 
-    #[cfg(target_os = "linux")]
     #[test]
     fn a_tcp_connection_to_a_destination_never_holds_back_a_small_write() {
         let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();

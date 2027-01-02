@@ -212,7 +212,7 @@ fn receive_ready(lookups: BorrowedFd) -> io::Result<()> {
 /// A pair of connected sockets that keep message boundaries, and that a
 /// program this process starts doesn't inherit.
 #[cfg(target_os = "linux")]
-fn link() -> io::Result<(OwnedFd, OwnedFd)> {
+pub fn link() -> io::Result<(OwnedFd, OwnedFd)> {
     let mut fds = [0; 2];
     // SAFETY: `fds` has room for the two descriptors the call writes.
     let made = unsafe {
@@ -240,7 +240,7 @@ const LINK_BUFFER: c_int = 1 << 20;
 /// `SOCK_SEQPACKET`, so these are datagram sockets, whose readers ask
 /// [`vmm::net::other_end_closed`] for the end.
 #[cfg(target_os = "macos")]
-fn link() -> io::Result<(OwnedFd, OwnedFd)> {
+pub fn link() -> io::Result<(OwnedFd, OwnedFd)> {
     let (mine, theirs) = UnixDatagram::pair()?;
     for end in [&mine, &theirs] {
         for option in [libc::SO_SNDBUF, libc::SO_RCVBUF] {
@@ -325,10 +325,6 @@ pub fn main(args: &[OsString]) -> u8 {
     }
     share::raise_descriptor_limit();
     let mut stack = stack();
-    // macOS has no profile for a process that connects out, and the proxy
-    // opens no socket there. So a run that opens only its harness's hosts
-    // can't reach them yet, and one that opens more doesn't start.
-    let harness_alone = cfg!(target_os = "macos") && allows_nothing(&network);
     // A proxy that can reach nothing asks for no lookups, so it needs no
     // socket but its link.
     let (mut proxy, confined) = match reaches_nothing(&network, &harness) {
@@ -341,13 +337,7 @@ pub fn main(args: &[OsString]) -> u8 {
                 .decrypting(decryption)
                 .injecting(injection)
                 .reporting(Rc::clone(&reporter)),
-            match harness_alone {
-                true => {
-                    output::eprintln("ap: the harness can't reach its own hosts on macOS yet");
-                    confine(link.as_fd())
-                }
-                false => confine_connecting(link.as_fd()),
-            },
+            confine_connecting(link.as_fd()),
         ),
     };
     let served = confined
@@ -372,15 +362,11 @@ pub fn asks(args: &[OsString]) -> bool {
 /// connection at all.
 fn reaches_nothing(network: &Network, harness: &[String]) -> bool {
     let hosts: Vec<&str> = harness.iter().map(String::as_str).collect();
-    allows_nothing(network)
+    network.default == Sign::Deny
+        && network.rules.iter().all(|rule| rule.sign == Sign::Deny)
         && hosts
             .iter()
             .all(|host| !::net::could_allow(network, &hosts, host))
-}
-
-/// Whether `network` allows no connection, except to the harness's hosts.
-fn allows_nothing(network: &Network) -> bool {
-    network.default == Sign::Deny && network.rules.iter().all(|rule| rule.sign == Sign::Deny)
 }
 
 /// Whether the proxy may decrypt TLS under `network`, with the hidden

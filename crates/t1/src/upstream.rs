@@ -1,6 +1,6 @@
 //! The fake upstream, which stands in for a server on your host, as the
-//! journey runs it: static, for the musl target, on the host. A check that
-//! needs another server serves its own, with [`tls_config`].
+//! journey runs it: on the host, and on Linux, static, for the musl target. A
+//! check that needs another server serves its own, with [`tls_config`].
 
 use std::fs;
 use std::io::{BufRead, BufReader};

@@ -25,9 +25,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use guest::net;
-#[cfg(target_os = "linux")]
-use t1::scratch::Run;
-use t1::scratch::Scratch;
+use t1::scratch::{Run, Scratch};
 use t1::started::{self, Started};
 use t1::{one_port, os, running, target};
 
@@ -52,40 +50,6 @@ const QUIET: Duration = Duration::from_secs(120);
 unsafe extern "C" {
     fn fork() -> c_int;
     fn _exit(status: c_int) -> !;
-    #[cfg(target_os = "linux")]
-    fn socketpair(domain: c_int, kind: c_int, protocol: c_int, fds: *mut c_int) -> c_int;
-}
-
-#[cfg(target_os = "linux")]
-const AF_UNIX: c_int = 1;
-#[cfg(target_os = "linux")]
-const SOCK_SEQPACKET: c_int = 5;
-#[cfg(target_os = "linux")]
-const SOCK_CLOEXEC: c_int = 0o2_000_000;
-
-/// A link like the one `ap run` makes: a pair of sockets that keep message
-/// boundaries.
-#[cfg(target_os = "macos")]
-fn link() -> (UnixDatagram, UnixDatagram) {
-    UnixDatagram::pair().unwrap()
-}
-
-/// A link like the one `ap run` makes: a pair of sockets that keep message
-/// boundaries, and whose reads end once the other end closes.
-#[cfg(target_os = "linux")]
-fn link() -> (UnixDatagram, UnixDatagram) {
-    let mut fds = [0; 2];
-    // SAFETY: `fds` has room for the two descriptors the call writes.
-    let made = unsafe { socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, fds.as_mut_ptr()) };
-    assert_eq!(made, 0, "{}", io::Error::last_os_error());
-    // SAFETY: both descriptors are new, and nothing else owns them. A
-    // datagram socket's calls are the ones a seqpacket socket takes.
-    unsafe {
-        (
-            UnixDatagram::from_raw_fd(fds[0]),
-            UnixDatagram::from_raw_fd(fds[1]),
-        )
-    }
 }
 
 /// The one process under `root` with this `argv[0]`.
@@ -311,7 +275,6 @@ fn floor_closed_network() {
 
 /// The hosts of each provider that `AUTH key` knows under OpenCode, and one
 /// that OpenCode calls for every provider.
-#[cfg(target_os = "linux")]
 const OPENCODE_HOSTS: [&str; 7] = [
     "api.anthropic.com",
     "api.openai.com",
@@ -322,11 +285,8 @@ const OPENCODE_HOSTS: [&str; 7] = [
     "models.opencode.ai",
 ];
 
-// Two of its agents have an open host, and on macOS, no network process
-// connects out yet.
 // spec(NETWORK under OpenCode): OpenCode's hosts are the bound host and the sign-in hosts of that provider's row in the table under [AUTH under OpenCode](#auth-under-opencode).
 // spec(NETWORK under OpenCode): With no `MODEL`, or with a provider outside that table, OpenCode has no harness host, so under `NETWORK -`, the agent can lose its own model.
-#[cfg(target_os = "linux")]
 #[test]
 fn floor_closed_network_opencode_opens_only_its_provider_s_hosts() {
     let scratch = Scratch::new("floor-closed-network-opencode", os::put, TIMEOUT);
@@ -495,7 +455,8 @@ fn attempt(
     attempt: Attempt,
     confine: bool,
 ) -> Result<(ExitStatus, Vec<String>), String> {
-    let (mine, theirs) = link();
+    let (mine, theirs) = ap::network::link().unwrap();
+    let mine = UnixDatagram::from(mine);
     mine.set_read_timeout(Some(QUIET)).unwrap();
     let target = directory.join("unrelated");
     fs::write(&target, TARGET_CONTENTS).unwrap();

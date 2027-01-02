@@ -959,6 +959,7 @@ mod tests {
         // Its names match case-insensitively.
         serve_as(|_| Some(EXFAT_SUPER_MAGIC));
         let rules = rules(&paths);
+        serve_as(|_| None);
         for (path, allowed) in [
             ("src/server/rules.rs", true),
             ("src/SERVER/kept", true),

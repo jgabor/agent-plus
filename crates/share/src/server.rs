@@ -253,8 +253,8 @@ fn entry_at(directory: BorrowedFd, name: &CStr) -> Result<(OwnedFd, libc::stat),
 /// Whether `directory` is on a filesystem of the type `magic`.
 fn is_on(directory: BorrowedFd, magic: u32) -> bool {
     let served = SERVED_AS.with_borrow(|served| {
-        let device = served.as_ref().zip(sys::fstat(directory).ok());
-        device.and_then(|(served, stat)| served(stat.st_dev))
+        let served = served.as_ref()?;
+        served(sys::fstat(directory).ok()?.st_dev)
     });
     served == Some(magic) || sys::fstatfs(directory).is_ok_and(|stat| stat.f_type as u32 == magic)
 }

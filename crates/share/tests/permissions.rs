@@ -412,8 +412,9 @@ fn check_nested_mounts(mount: &Path) {
             mount_tmpfs(&path, c"");
             served.extend(magic.map(|magic| (device(&path), magic)));
         }
-        fs::create_dir(root.join("exact/only")).unwrap();
-        fs::write(root.join("exact/only/both"), "both").unwrap();
+        for dir in ["exact/only", "exact/dir"] {
+            fs::create_dir(root.join(dir)).unwrap();
+        }
         let rules = [
             ("-write:3", "secret"),
             ("-write:4", "usb/secret"),
@@ -424,9 +425,10 @@ fn check_nested_mounts(mount: &Path) {
             ("-write:5", "exact/usb/secret"),
             ("-write:4", "exact/only"),
             ("+write:5", "exact/only/free"),
-            // Two rules for one file, as the two spell its directory.
-            ("-write:5", "exact/only/both"),
-            ("+write:6", "EXACT/only/both"),
+            // Two rules for one path, which spell a directory above it in two
+            // ways.
+            ("-write:5", "exact/dir/both"),
+            ("+write:6", "EXACT/dir/both"),
         ];
         let share = with_rules(direct(&root, Mode::ReadWrite), &rules);
         let mut guest = Guest::made(move || {
@@ -462,11 +464,11 @@ fn check_nested_mounts(mount: &Path) {
                 wrong.push(format!("{path}/{name}: {made:?}"));
             }
         }
-        // Only a share that finds `EXACT` has both rules for the file.
-        let only = guest.walk("exact/only").unwrap();
+        // Only a share that finds `EXACT` has both rules for what is in `dir`.
+        let exact = guest.walk("exact").unwrap();
         for (directory, old, new, refused) in [
             (usb, &b"other"[..], &b"ab ove"[..], true),
-            (only, b"both", b"free", exfat),
+            (exact, b"dir", b"moved", exfat),
         ] {
             let moved = guest.rename(directory, old, directory, new, 0);
             if moved != if refused { EACCES } else { 0 } {

@@ -12,7 +12,7 @@ use common::wait_until;
 #[cfg(target_os = "linux")]
 use common::waits_for_a_lock_on;
 use store::{
-    Agent, Agents, Approvals, DEFAULT_EDITION, Layer, Layers, Runs, TranscriptMark,
+    Agent, Agents, Approvals, DEFAULT_EDITION, FileLock, Layer, Layers, Runs, TranscriptMark,
     remove_unfinished, replace_locked,
 };
 
@@ -453,9 +453,10 @@ fn kill_midway(dir: &Path, helper: &str, prepare: impl Fn(), midway: impl Fn() -
     panic!("{helper} was never killed midway");
 }
 
-/// Whether `dir` holds an unfinished file.
+/// Whether `dir` holds an unfinished file, and not only a lock.
 fn has_unfinished(dir: &Path) -> bool {
-    dir.exists() && files(dir).iter().any(|name| name.starts_with('.'))
+    let unfinished = |name: &String| name.starts_with('.') && !name.ends_with(".lock");
+    dir.exists() && files(dir).iter().any(unfinished)
 }
 
 /// Records an agent with these layers in the store at `root`.
@@ -637,6 +638,30 @@ fn a_layer_that_an_image_brings_is_copied_once() {
     );
     layers.bring(DATA_SHA256, &*frame).unwrap();
     assert_eq!(files(&copies), [DATA_SHA256]);
+}
+
+/// Job control can suspend a run while it makes a copy, and a build that
+/// downloads the same layer doesn't wait for it.
+#[test]
+fn a_copy_being_made_leaves_the_layer_s_lock_free() {
+    struct Looking<'a>(&'a [u8], &'a Path, bool);
+    impl Read for Looking<'_> {
+        fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+            self.2 |= FileLock::try_take(self.1.to_owned())?.is_none();
+            self.0.read(buffer)
+        }
+    }
+    let dir = empty_root("bring-lock");
+    let root = store_root(&dir);
+    let stored = root.join("zstd-layers");
+    fs::create_dir_all(&stored).unwrap();
+    let lock = stored.join(format!(".{DATA_SHA256}.lock"));
+    let frame = store::compress(DATA, 3);
+
+    let mut frame = Looking(&frame, &lock, false);
+    Layers::new(&root).bring(DATA_SHA256, &mut frame).unwrap();
+
+    assert!(!frame.2, "a build would wait for the copy");
 }
 
 #[test]

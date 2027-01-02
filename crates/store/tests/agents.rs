@@ -546,12 +546,9 @@ fn a_run_holds_the_layers_only_of_an_agent_still_in_the_store() {
     let image = sha256(b"image");
     assert!(agents.hold_layers(&image, &digests).unwrap().is_some());
     assert!(agents.hold_layers(&image, &[&image]).unwrap().is_none());
-    // Only the lock on every agent keeps an image's layers.
+    // A removal holds the lock on every agent until what it calls after has
+    // returned.
     let every = || File::open(root.join("agents/.lock")).unwrap();
-    let held = agents.hold_layers(&image, &digests).unwrap();
-    assert!(matches!(every().try_lock(), Err(TryLockError::WouldBlock)));
-    drop(held);
-    // A removal holds that lock until what it calls after has returned.
     let (removed, ()) = agents
         .remove_then(&agents.lock("a").unwrap(), || {
             assert!(matches!(
@@ -567,6 +564,46 @@ fn a_run_holds_the_layers_only_of_an_agent_still_in_the_store() {
     // Nor does an agent that doesn't name one of them hold them.
     assert!(agents.hold_layers("b", &digests).unwrap().is_none());
     assert!(agents.hold_layers("b", &digests[..1]).unwrap().is_some());
+}
+
+/// No record names the layers of an image with no local Agentfile, so a run of
+/// one that is starting keeps every layer, and holds up only the image's own
+/// writers.
+#[test]
+fn a_starting_run_of_an_image_keeps_its_layers_and_holds_up_no_agent() {
+    let root = store_root("hold-image");
+    let agents = Agents::new(&root);
+    let record = |name: &str, contents: &[&str]| {
+        let agent = agent(name, &format!("/work/{name}"), layers(&root, contents));
+        agents.record(&agent, false).unwrap();
+        agent.layers
+    };
+    let a = record("a", &["shared", "only a"]);
+    record("b", &["shared"]);
+    let digests: Vec<&str> = a.iter().map(|layer| layer.digest.as_str()).collect();
+    let image = sha256(b"image");
+
+    let held = agents.hold_layers(&image, &digests).unwrap().unwrap();
+    // The image's other runs don't wait, and neither do another image's.
+    assert!(agents.hold_layers(&image, &digests).unwrap().is_some());
+    let other = agents.try_lock(&sha256(b"other image")).unwrap();
+    assert!(other.is_some());
+    assert!(agents.try_lock(&image).unwrap().is_none());
+    // This would hang if it waited for the run.
+    assert!(agents.remove("a").unwrap());
+    assert!(a.iter().all(|layer| has_layer(&root, &layer.digest)));
+
+    // The run process needs only the lock that keeps the layers.
+    let layers = held.layers.try_clone().unwrap();
+    drop(held);
+    assert!(agents.try_lock(&image).unwrap().is_some());
+    record("b", &["shared", "more"]);
+    assert!(has_layer(&root, digests[1]));
+
+    drop(layers);
+    record("b", &["shared"]);
+    assert!(has_layer(&root, digests[0]));
+    assert!(!has_layer(&root, digests[1]));
 }
 
 #[test]

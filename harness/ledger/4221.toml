@@ -1,0 +1,42 @@
+issue = 4221
+pr = 4362
+commit = "0252cfd5a2c92597e5be775dc768a61e371bb96d"
+base = "14f57a4a027ca65dbae04c50dadc850ad26a0f60"
+batch = { top = "1ba057717fc536b9e50c2a423032ec35ad5d0743", prs = [4362, 4365] }
+date = "2027-01-02"
+host = "linux-x86_64"
+spec = { proven = 2522, promises = 2537, ran = ["ap", "control", "guest", "mcp", "erofs", "lint", "store", "compositor", "fake-harness", "fake-upstream", "fake-vm", "fuzz", "t1", "t2"] }
+journey = { passing = 24, steps = 31 }
+reason = ""
+
+[budgets]
+binary_bytes = 14738480
+boot_ms = 99
+desktop_idle_mib = 1.04
+idle_mib = 38.78
+kernel_bytes = 15655304
+noop_build_ms = 1.56
+os_bytes = 183574528
+run_ms = 126.56
+spec_general = 1915
+spec_general_unproven = 15
+spec_promises = 2537
+spec_unproven = 15
+version_ms = 0.31
+
+[seconds]
+slot = 0.0
+place = 0.0
+activity_lock = 0.0
+start = 21.6
+lint = 155.1
+tests = 336.9
+t2 = 206.0
+journey = 227.5
+bench = 27.4
+steps = { 1 = 0.0, 2 = 0.0, 3 = 0.2, 4 = 0.4, 5 = 16.1, 6 = 0.1, 7 = 0.3, 8 = 14.5, 9 = 0.7, 10 = 5.0, 11 = 1.8, 14 = 15.9, 15 = 2.8, 16 = 7.3, 17 = 13.4, 18 = 2.4, 19 = 7.7, 20 = 6.7, 22 = 15.8, 24 = 0.2, 25 = 3.7, 26 = 6.5, 27 = 26.3, 28 = 7.6 }
+programs = [{ package = "t2", name = "tests/opencode.rs", seconds = 189.8, tests = 45, longest = { name = "a_sign_in_and_each_session_last_in_opencode_s_database", seconds = 85.1 }, sum = 1434.5 }, { package = "t1", name = "tests/floor_guest_host.rs", seconds = 44.6 }, { package = "ap", name = "tests/rm.rs", seconds = 40.9, tests = 27, longest = { name = "a_record_that_can_t_be_read_stops_no_rm_or_reset", seconds = 40.9 }, sum = 42.8 }, { package = "ap", name = "tests/apply.rs", seconds = 32.1, tests = 148, longest = { name = "a_deep_tree_within_the_limits_lands_within_a_fixed_time", seconds = 32.0 }, sum = 199.9 }, { package = "ap", name = "tests/decrypt.rs", seconds = 30.0, tests = 53, longest = { name = "a_client_hello_that_never_ends_is_reset", seconds = 30.0 }, sum = 45.1 }, { package = "t1", name = "tests/run.rs", seconds = 27.1, tests = 134, longest = { name = "ap_stop_keeps_the_harness_s_status_while_nothing_reads_its_output", seconds = 18.0 }, sum = 372.8 }, { package = "ap", name = "tests/build/main.rs", seconds = 26.5, tests = 395, longest = { name = "remote_plugins::a_remote_plugin_whose_hooks_name_many_events_is_read_within_a_bound", seconds = 18.5 }, sum = 341.4 }, { package = "ap", name = "unittests src/lib.rs", seconds = 19.7, tests = 339, longest = { name = "pending::kept::tests::a_move_into_the_home_goes_on_when_another_program_s_write_was_lost", seconds = 19.5 }, sum = 100.2 }, { package = "ap", name = "tests/apply_mount.rs", seconds = 18.4, tests = 6, longest = { name = "a_branch_with_too_many_paths_to_look_up_stays_pending", seconds = 18.4 }, sum = 24.8 }, { package = "t1", name = "tests/desktop_mcp.rs", seconds = 17.8, tests = 17, longest = { name = "chromium_s_text_field_gets_an_emoji_and_with_caps_lock_on_each_letter_as_typed", seconds = 17.8 }, sum = 95.2 }]
+
+[downloads]
+layers = 1
+files = 8

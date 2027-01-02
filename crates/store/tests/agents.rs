@@ -980,6 +980,61 @@ fn removing_an_agent_keeps_layers_of_future_edition_and_skips_freeing_when_unrea
     assert!(has_layer(&root, &kept[0].digest));
 }
 
+/// What can be left of a record that can't be read: nothing, zeros, half of a
+/// line, and bytes that aren't text.
+const DAMAGED: [&[u8]; 4] = [b"", &[0; 40], b"EDITION 1\nDIRECTO", &[0xff, 0xfe]];
+
+#[test]
+fn removing_an_agent_whose_record_can_t_be_read_frees_its_layers() {
+    let root = store_root("remove-damaged");
+    let agents = Agents::new(&root);
+    for damaged in DAMAGED {
+        let kept = agent("kept", "/work/kept", layers(&root, &["shared"]));
+        agents.record(&kept, false).unwrap();
+        let own = layers(&root, &["shared", "own"]);
+        agents
+            .record(&agent("a", "/work/a", own.clone()), false)
+            .unwrap();
+        fs::write(root.join("agents/a"), damaged).unwrap();
+        agents.get("a").unwrap_err();
+
+        assert!(agents.remove("a").unwrap(), "{damaged:?}");
+
+        assert_eq!(agents.get("a").unwrap(), None);
+        assert!(has_layer(&root, &own[0].digest));
+        assert!(!has_layer(&root, &own[1].digest));
+        assert_eq!(agents.get("kept").unwrap(), Some(kept));
+    }
+}
+
+#[test]
+fn only_asking_to_replace_replaces_a_record_that_can_t_be_read() {
+    let root = store_root("replace-damaged");
+    let agents = Agents::new(&root);
+    for damaged in DAMAGED {
+        let old = layers(&root, &["old"]);
+        agents
+            .record(&agent("a", "/work/a", old.clone()), true)
+            .unwrap();
+        fs::write(root.join("agents/a"), damaged).unwrap();
+        let new = agent("a", "/work/a", layers(&root, &["new"]));
+
+        let error = agents.record(&new, false).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::InvalidData, "{damaged:?}");
+        assert_eq!(fs::read(root.join("agents/a")).unwrap(), damaged);
+
+        // No directory is known to move from, and the agent isn't a new one
+        // either, whose name's state would go.
+        let lock = agents.lock("a").unwrap();
+        agents
+            .record_moving(&lock, &new, true, None, |from| panic!("{from:?}"))
+            .unwrap();
+        assert_eq!(agents.get("a").unwrap(), Some(new.clone()));
+        assert!(!has_layer(&root, &old[0].digest));
+        assert!(has_layer(&root, &new.layers[0].digest));
+    }
+}
+
 /// Writes what repositories the home of the agent `name` holds: one shown
 /// from each of `shown`, and `left` to free.
 fn repositories(root: &Path, name: &str, shown: &[&Layer], left: &[&Layer]) -> PathBuf {

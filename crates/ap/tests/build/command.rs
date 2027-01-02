@@ -327,6 +327,68 @@ fn replace_keeps_the_history_that_the_new_directory_has() {
     assert_eq!(sessions_in(&scratch, &old.join("active")), ["before"]);
 }
 
+// spec(Build): When `ap` can't read the record of the agent that has the name, `ap build` is an error, and `ap build --replace` replaces the record.
+// spec(Build): It then keeps the agent's persisted state, and moves no history or pending changes, because it can't tell which directory the agent was built from.
+// spec(Build): It says so in a warning on standard error.
+#[test]
+fn replace_replaces_a_record_that_can_t_be_read_and_keeps_the_history() {
+    let scratch = Scratch::new("replace-damaged");
+    let old = scratch.project("old", "AGENT claude\nOS minimal\nPERSIST sessions\n");
+    scratch.build(&old, &["-t", "agent"]);
+    keep_session(&scratch, &old, "before");
+    let record = scratch.store().join("agents/agent");
+    fs::write(&record, [0; 40]).unwrap();
+    let agentfile = "AGENT claude\nOS minimal\nSYSTEM \"after\"\nPERSIST sessions\n";
+    let moved = scratch.project("moved", agentfile);
+
+    let output = scratch.ap(&moved, &["build", "-t", "agent"]);
+    assert_eq!(output.status.code(), Some(1));
+    let said = stderr(&output);
+    assert!(said.starts_with("ap: agent agent: "), "{said}");
+    assert!(said.contains("--replace"), "{said}");
+    assert_eq!(fs::read(&record).unwrap(), [0; 40]);
+
+    let output = scratch.ap(&moved, &["build", "--replace", "-t", "agent"]);
+    let said = stderr(&output);
+    assert_eq!(output.status.code(), Some(0), "{said}");
+    assert!(said.starts_with("ap: warning: agent agent: "), "{said}");
+    assert_eq!(said.lines().count(), 1, "{said}");
+    let after = scratch.agent("agent");
+    assert_eq!(after.directory, moved.to_str().unwrap());
+    // The old configuration layer is freed, and only the new one is kept.
+    assert_eq!(scratch.layer_files().len(), after.layers.len());
+    assert_eq!(sessions_in(&scratch, &old), ["before"]);
+    assert_eq!(sessions_in(&scratch, &moved), [""; 0]);
+}
+
+// spec(Build): While `ap` can't read another agent's record, `ap rm`, `ap reset`, and rebuilds free no layer, because that agent may need it.
+// spec(Build): They warn on standard error, and name each such agent.
+#[test]
+fn a_rebuild_frees_no_layer_while_another_record_can_t_be_read() {
+    let scratch = Scratch::new("rebuild-beside-damaged");
+    let dir = scratch.project("notes", "AGENT claude\nOS minimal\nSYSTEM \"before\"\n");
+    scratch.build(&dir, &[]);
+    let before = scratch.agent("notes").layers.len();
+    let broken = scratch.store().join("agents/broken");
+    fs::write(&broken, [0; 40]).unwrap();
+
+    scratch.write_agentfile(&dir, "AGENT claude\nOS minimal\nSYSTEM \"after\"\n");
+    let output = scratch.ap(&dir, &["build"]);
+
+    let said = stderr(&output);
+    assert_eq!(output.status.code(), Some(0), "{said}");
+    assert!(said.starts_with("ap: warning: agent broken: "), "{said}");
+    assert!(said.contains("no layer was freed"), "{said}");
+    assert_eq!(said.lines().count(), 1, "{said}");
+    // The old configuration layer stays too.
+    assert_eq!(scratch.layer_files().len(), before + 1);
+
+    // This build changes nothing, so it frees nothing, and has no warning.
+    let output = scratch.ap(&dir, &["build"]);
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert_eq!(stderr(&output), "");
+}
+
 // spec(Build): If the new directory is under the old one, history and pending changes for paths already under the new one stay.
 #[test]
 fn replace_moves_nothing_twice_into_a_directory_under_the_old_one() {

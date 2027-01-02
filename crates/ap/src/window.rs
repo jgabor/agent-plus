@@ -10,12 +10,13 @@
 //! pixel, and draws the file scaled to its own size. Its pointer, scaled
 //! back to the screen, and its keys, as key positions, go to the desktop's
 //! keyboard and pointer. The keymap of your keyboard layout, which your
-//! session gives the window's keyboard, goes to the desktop too, and so
-//! does the layout of it that your session selects, so that those positions
-//! type what they type for you. Another window, on a session with another
-//! layout, may have sent its own since, so both go again each time the
-//! window gets your keyboard or a click, or you select another layout. Its
-//! title is the caller's alone.
+//! session gives the window's keyboard, goes to the desktop too, and so do
+//! the layout of it that your session selects and the locks it has on, such
+//! as Num Lock, so that those positions type what they type for you. Another
+//! window, on a session with another layout, may have sent its own since, so
+//! they all go again each time the window gets your keyboard or a click, or
+//! you select another layout or change a lock. Its title is the caller's
+//! alone.
 //!
 //! The window runs on a thread of its own. It closes when you close it, when
 //! [`Window::close`] closes it, or once the VMM's end of the stream hangs
@@ -697,8 +698,9 @@ pub trait Desktop: Send + 'static {
     /// already changes nothing.
     fn keymap(&self, keymap: &[u8]);
     /// Selects the layout at `index`, from 0, of the keymap the keyboard
-    /// last got, as your session selected it.
-    fn select_layout(&self, index: u32);
+    /// last got, and has Num Lock and Caps Lock on or off as `locked`, a mask
+    /// of that keymap's modifiers, has them, as your session does.
+    fn select_layout(&self, index: u32, locked: u32);
     /// Tells you what the window did in place of what you asked, on
     /// standard error.
     fn tell(&self, message: &str) {
@@ -816,6 +818,9 @@ struct State {
     /// The layout of the keymap that your session last selected, by its
     /// index from 0. A keymap starts at its first.
     layout: u32,
+    /// The modifiers of the keymap that your session last had locked, such
+    /// as Num Lock, as a mask.
+    locked: u32,
     /// Whether the window has your keyboard.
     focused: bool,
     /// The seat's pointer and its keyboard, while it has them.
@@ -828,7 +833,7 @@ enum Unsent {
     /// Why the desktop doesn't take your keymap, for you.
     Refused(String),
     Keymap(Vec<u8>),
-    Layout(u32),
+    Layout(u32, u32),
     /// What the pointer or the keys did.
     Events(Kind, Vec<InputEvent>),
 }
@@ -889,12 +894,13 @@ impl State {
     }
 
     /// Takes the layout of the keymap at `index` that your session
-    /// selected, for the desktop, when it is another.
-    fn select_layout(&mut self, index: u32) {
-        if index == self.layout {
+    /// selected, and the modifiers in `locked` that it has locked, for the
+    /// desktop, when either is another.
+    fn select_layout(&mut self, index: u32, locked: u32) {
+        if (index, locked) == (self.layout, self.locked) {
             return;
         }
-        self.layout = index;
+        (self.layout, self.locked) = (index, locked);
         if self.focused {
             // With its keymap, because the desktop may have another's.
             self.use_layout();
@@ -907,12 +913,12 @@ impl State {
         self.use_layout();
     }
 
-    /// Has the desktop use your keymap, and the layout of it you selected,
-    /// in place of those of any other window.
+    /// Has the desktop use your keymap, the layout of it you selected, and
+    /// your locks, in place of those of any other window.
     fn use_layout(&mut self) {
         if self.keymap.is_some() {
             self.use_keymap();
-            self.unsent.push(Unsent::Layout(self.layout));
+            self.unsent.push(Unsent::Layout(self.layout, self.locked));
         }
     }
 
@@ -929,7 +935,7 @@ impl State {
             match unsent {
                 Unsent::Refused(why) => desktop.tell(&why),
                 Unsent::Keymap(keymap) => desktop.keymap(&keymap),
-                Unsent::Layout(index) => desktop.select_layout(index),
+                Unsent::Layout(index, locked) => desktop.select_layout(index, locked),
                 Unsent::Events(device, events) => desktop.send(device, &events),
             }
         }
@@ -1309,7 +1315,9 @@ fn keyboard(ctx: EventCtx<State, WlKeyboard>) {
         }),
         // GNOME and KDE put each of your input sources in one keymap, and
         // select one by its group.
-        wl_keyboard::Event::Modifiers(modifiers) => state.select_layout(modifiers.group),
+        wl_keyboard::Event::Modifiers(modifiers) => {
+            state.select_layout(modifiers.group, modifiers.mods_locked);
+        }
         _ => {}
     }
 }
@@ -1605,7 +1613,7 @@ mod tests {
         fn open_display(&self) {}
         fn send(&self, _: Kind, _: &[InputEvent]) {}
         fn keymap(&self, _: &[u8]) {}
-        fn select_layout(&self, _: u32) {}
+        fn select_layout(&self, _: u32, _: u32) {}
     }
 
     /// A desktop that keeps what the window asks of it.
@@ -1619,8 +1627,8 @@ mod tests {
             let keymap = format!("keymap {}", String::from_utf8_lossy(keymap));
             self.0.lock().unwrap().push(keymap);
         }
-        fn select_layout(&self, index: u32) {
-            self.0.lock().unwrap().push(format!("layout {index}"));
+        fn select_layout(&self, index: u32, locked: u32) {
+            (self.0.lock().unwrap()).push(format!("layout {index} {locked}"));
         }
         fn tell(&self, message: &str) {
             self.0.lock().unwrap().push(message.to_owned());
@@ -1657,14 +1665,16 @@ mod tests {
         state.keymap(Ok(b"one".to_vec()));
         state.focus();
         // A keymap starts at its first layout, so selecting that is no news.
-        state.select_layout(0);
-        state.select_layout(1);
-        state.select_layout(1);
+        state.select_layout(0, 0);
+        state.select_layout(1, 0);
+        state.select_layout(1, 0);
+        // A lock that changes is.
+        state.select_layout(1, 16);
         state.pass_on(&kept);
         // A new keymap starts at its first layout again, so the second,
-        // selected before, is news.
+        // selected before, is news. The locks stay.
         state.keymap(Ok(b"two".to_vec()));
-        state.select_layout(1);
+        state.select_layout(1, 16);
         state.pass_on(&kept);
         state.pass_on(&kept);
         // Each layout goes with its keymap, because another window may have
@@ -1672,13 +1682,15 @@ mod tests {
         let told = [
             "keymap one",
             "keymap one",
-            "layout 0",
+            "layout 0 0",
             "keymap one",
-            "layout 1",
+            "layout 1 0",
+            "keymap one",
+            "layout 1 16",
             "keymap two",
-            "layout 0",
+            "layout 0 16",
             "keymap two",
-            "layout 1",
+            "layout 1 16",
         ];
         assert_eq!(*kept.0.lock().unwrap(), told);
     }
@@ -1691,12 +1703,12 @@ mod tests {
         state.pass_on(&kept);
         kept.0.lock().unwrap().clear();
         state.keymap(Ok(b"two".to_vec()));
-        state.select_layout(1);
+        state.select_layout(1, 2);
         state.pass_on(&kept);
         assert!(kept.0.lock().unwrap().is_empty());
         state.focus();
         state.pass_on(&kept);
-        assert_eq!(*kept.0.lock().unwrap(), ["keymap two", "layout 1"]);
+        assert_eq!(*kept.0.lock().unwrap(), ["keymap two", "layout 1 2"]);
         // So does why the desktop doesn't take one, which you hear once.
         kept.0.lock().unwrap().clear();
         state.focused = false;
@@ -1706,7 +1718,13 @@ mod tests {
         state.focus();
         state.use_layout();
         state.pass_on(&kept);
-        let told = ["too large", "keymap ", "layout 0", "keymap ", "layout 0"];
+        let told = [
+            "too large",
+            "keymap ",
+            "layout 0 2",
+            "keymap ",
+            "layout 0 2",
+        ];
         assert_eq!(*kept.0.lock().unwrap(), told);
     }
 

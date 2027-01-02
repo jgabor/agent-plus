@@ -35,6 +35,9 @@ const BTN_LEFT: u16 = 0x110;
 const KEY_A: u16 = 30;
 /// The key that types `y` in a US layout, and `z` in a German one.
 const KEY_Y: u16 = 21;
+const KEY_NUMLOCK: u16 = 69;
+/// The mask of Num Lock in the keymap of each layout, where it is `Mod2`.
+const NUM_LOCK: u32 = 16;
 
 // spec(OS): The `desktop` tier starts lazily: when a program in the guest first opens the display, on the first computer-use call, or when a window opens with `--gui`.
 // spec(Run): Closing the window leaves the run running, and the run's end closes the window.
@@ -425,17 +428,28 @@ fn check_layout() {
 /// the compositor's socket in the environment, as a session has it whose
 /// input sources are those two. A key reaches the guest's client as the
 /// keysym it types, under the layout of the keymap that the client last
-/// heard was selected.
+/// heard was selected, and with the locks it last heard of.
 fn check_selected_layout() {
     let compositor = host_compositor();
-    // You selected the second of your session's layouts.
+    let event = |kind, code, value| Event {
+        kind,
+        code,
+        value,
+        time: 0,
+    };
+    let pressed = |code| vec![event(EV_KEY, code, 1), event(EV_KEY, code, 0)];
+    // You selected the second of your session's layouts, and turned Num Lock
+    // on.
     compositor.layout("us,de").unwrap();
     compositor.select_layout(1);
+    compositor.input(pressed(KEY_NUMLOCK));
+    // It answers once it has handled the key.
+    compositor.windows();
     let machine = Machine::new();
     let input = Arc::new(Input::new([-1, -1]));
     let (screen, sharing) = Screen::new().unwrap();
     // The window opens before the machine boots, so the desktop starts
-    // with your keymap, in the layout you selected.
+    // with your keymap, in the layout you selected, and with your lock.
     let window = Window::open(TITLE, &screen, Arc::clone(&input)).unwrap();
     let (said, lines) = mpsc::channel();
     thread::scope(|scope| {
@@ -448,34 +462,30 @@ fn check_selected_layout() {
                 .recv_timeout(TIMEOUT)
                 .unwrap_or_else(|error| panic!("the probe said nothing more: {error}"))
         };
-        let event = |kind, code, value| Event {
-            kind,
-            code,
-            value,
-            time: 0,
-        };
-        let pressed = |code| vec![event(EV_KEY, code, 1), event(EV_KEY, code, 0)];
 
         // The key that types `y` in US English types `z` in German.
         assert_eq!(next(), "shown 1280 300");
         compositor.input(pressed(KEY_Y));
-        assert_eq!(next(), "key 21 1 z");
-        assert_eq!(next(), "key 21 0 z");
+        assert_eq!(next(), format!("key 21 1 z locked {NUM_LOCK}"));
+        assert_eq!(next(), format!("key 21 0 z locked {NUM_LOCK}"));
 
         // You switch to the first layout, and so does the desktop.
         compositor.select_layout(0);
         assert_eq!(next(), "layout English (US)");
         compositor.input(pressed(KEY_Y));
-        assert_eq!(next(), "key 21 1 y");
-        assert_eq!(next(), "key 21 0 y");
+        assert_eq!(next(), format!("key 21 1 y locked {NUM_LOCK}"));
+        assert_eq!(next(), format!("key 21 0 y locked {NUM_LOCK}"));
 
         // A window opened again sends the same keymap, and the first layout,
-        // which you selected since, so the desktop leaves the second.
+        // which you selected since, so the desktop leaves the second. Num Lock
+        // is off since too.
         compositor.select_layout(1);
         assert_eq!(next(), "layout German");
         compositor.close(1);
         window.wait().unwrap();
         compositor.select_layout(0);
+        compositor.input(pressed(KEY_NUMLOCK));
+        compositor.windows();
         let second = Window::open(TITLE, &screen, Arc::clone(&input)).unwrap();
         assert_eq!(next(), "layout English (US)");
         compositor.input(pressed(KEY_Y));

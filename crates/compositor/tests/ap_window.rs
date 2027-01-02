@@ -660,8 +660,8 @@ impl Desktop for Said {
         say(&format!("keymap {}", layout(keymap)));
     }
 
-    fn select_layout(&self, index: u32) {
-        say(&format!("layout {index}"));
+    fn select_layout(&self, index: u32, locked: u32) {
+        say(&format!("layout {index} {locked}"));
     }
 }
 
@@ -786,10 +786,10 @@ impl Started {
     }
 
     /// Reads that the window has the desktop use the keymap `named`, in its
-    /// first layout.
+    /// first layout, with nothing locked.
     fn uses_layout(&mut self, named: &str) {
         assert_eq!(self.next(), format!("keymap {named}"));
-        assert_eq!(self.next(), "layout 0");
+        assert_eq!(self.next(), "layout 0 0");
     }
 
     fn go_on(&mut self) {

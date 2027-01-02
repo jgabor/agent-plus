@@ -25,8 +25,9 @@
 //!
 //! On the guest's devices, the keyboard uses the keymap that the init keeps
 //! at `desktop::KEYMAP`, or the default layout when there is none there, and
-//! selects the layout of it that the init keeps at `desktop::LAYOUT`. It
-//! reads them when it starts, and again when the init asks.
+//! selects the layout of it that the init keeps at `desktop::LAYOUT`, with
+//! the locks kept there. It reads them when it starts, and again when the
+//! init asks.
 //! Headless, it uses the default layout, unless [`Headless::layout`] sets
 //! another. It types a text for the init with keymaps of its own, as
 //! [`typing`] says, and takes the next key with the keymap from before. An
@@ -553,7 +554,8 @@ impl Headless {
     /// returns once it has.
     pub fn select_layout(&self, index: u32) {
         let _ = self.changed(Box::new(move |state| {
-            state.select_layout(index);
+            let locked = state.keyboard.modifier_state().serialized.locked;
+            state.select_layout(index, locked);
             Ok(())
         }));
     }
@@ -1235,7 +1237,12 @@ fn answer(request: ToCompositor, handle: &Handle) -> Option<Vec<FromCompositor>>
                 let reason = "this compositor keeps no keymap";
                 return Some(vec![FromCompositor::Refused(reason.into())]);
             };
-            changed(Box::new(move |state| state.take_keymap(&keymap, &layout)))
+            changed(Box::new(move |state| {
+                // A lock's own key changes the lock too, and would undo what
+                // the init keeps if it came after.
+                state.catch_up();
+                state.take_keymap(&keymap, &layout)
+            }))
         }
         ToCompositor::Type(text) => {
             // How many events the window may not have read yet.
@@ -1606,15 +1613,16 @@ impl State {
 
     /// Gives the keyboard the keymap at `keymap`, as XKB text, or the
     /// default layout when there is none there, and selects the layout of
-    /// it whose index, from 0, `layout` holds as decimal text, or its first
-    /// when there is none there. A keymap the same as the one the keyboard
-    /// has stays as it is, so that its state is what clients last heard.
-    /// Taking it again would start that again, and Smithay tells clients
-    /// nothing of a keymap they have, so they would go on with the old, and
-    /// not hear the layout selected after it when that is the first.
+    /// it whose index, from 0, `layout` holds as decimal text, with the mask
+    /// of its modifiers that are locked after a space. With none there, it
+    /// selects the first, with none locked. A keymap the same as the one the
+    /// keyboard has stays as it is, so that its state is what clients last
+    /// heard. Taking it again would start that again, and Smithay tells
+    /// clients nothing of a keymap they have, so they would go on with the
+    /// old, and not hear the layout selected after it when that is the first.
     /// It gives the default layout, and says why on standard error, when
     /// the keymap can't be read or doesn't compile, and selects the first
-    /// layout, and says why, when the index can't be read.
+    /// layout, with none locked, and says why, when `layout` can't be read.
     fn take_keymap(&mut self, keymap: &Path, layout: &Path) -> Result<(), String> {
         self.restore_keymap()?;
         let read = match fs::read_to_string(keymap) {
@@ -1637,14 +1645,18 @@ impl State {
             Ok(None) => self.take_default(Ok(())),
             Err(reason) => self.take_default(Err(reason)),
         };
-        let index = match fs::read_to_string(layout) {
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(0),
+        let selected = match fs::read_to_string(layout) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok((0, 0)),
             Err(error) => Err(format!("can't read the layout you selected: {error}")),
-            Ok(index) => (index.parse())
-                .map_err(|_| format!("the layout you selected, {index:?}, isn't an index")),
+            Ok(selected) => (selected.split_once(' '))
+                .and_then(|(index, locked)| Some((index.parse().ok()?, locked.parse().ok()?)))
+                .ok_or_else(|| {
+                    format!("the layout you selected, {selected:?}, isn't an index and a mask")
+                }),
         };
-        self.select_layout(*index.as_ref().unwrap_or(&0));
-        (taken.and(index.map(drop))).inspect_err(|reason| eprintln!("compositor: {reason}"))
+        let (index, locked) = *selected.as_ref().unwrap_or(&(0, 0));
+        self.select_layout(index, locked);
+        (taken.and(selected.map(drop))).inspect_err(|reason| eprintln!("compositor: {reason}"))
     }
 
     /// Gives the keyboard the default layout, in place of a keymap that
@@ -1656,11 +1668,40 @@ impl State {
         default.map_err(|error| error.to_string()).and(taken)
     }
 
-    /// Selects the keyboard's layout at `index`, from 0, which tells the
-    /// client with the keyboard when that changes it.
-    fn select_layout(&mut self, index: u32) {
+    /// Selects the keyboard's layout at `index`, from 0, and has Caps Lock
+    /// and Num Lock on or off as `locked`, a mask of its keymap's modifiers,
+    /// has them. Tells the client with the keyboard when that changes either.
+    fn select_layout(&mut self, index: u32, locked: u32) {
         let keyboard = self.keyboard.clone();
-        keyboard.with_xkb_state(self, |mut xkb| xkb.set_layout(Layout(index)));
+        let (caps_lock, num_lock) = keyboard.with_xkb_state(self, |xkb| {
+            let xkb = xkb.xkb().lock().unwrap_or_else(PoisonError::into_inner);
+            // SAFETY: the keymap doesn't outlive `xkb`.
+            let mut state = xkb::State::new(unsafe { xkb.keymap() });
+            state.update_mask(0, 0, locked, 0, 0, 0);
+            let is_locked = |name: &str| state.mod_name_is_active(name, xkb::STATE_MODS_LOCKED);
+            (is_locked(xkb::MOD_NAME_CAPS), is_locked(xkb::MOD_NAME_NUM))
+        });
+        let select = |state: &mut Self| {
+            keyboard.with_xkb_state(state, |mut xkb| xkb.set_layout(Layout(index)));
+        };
+        select(self);
+        let before = keyboard.modifier_state();
+        if (caps_lock, num_lock) == (before.caps_lock, before.num_lock) {
+            return;
+        }
+        // Smithay goes back to the first layout with this, and still tells
+        // clients of the one before, so that has to be the one selected.
+        keyboard.set_modifier_state(ModifiersState {
+            caps_lock,
+            num_lock,
+            ..before
+        });
+        select(self);
+        // Smithay tells the client of a layout that changed, and of no lock.
+        if let Some(focus) = keyboard.current_focus() {
+            let (seat, serial) = (self.seat.clone(), SERIAL_COUNTER.next_serial());
+            focus.modifiers(&seat, self, keyboard.modifier_state(), serial);
+        }
     }
 
     /// Types `part` with its own keymap, which the keyboard keeps until
@@ -1714,18 +1755,10 @@ impl State {
         let keyboard = self.keyboard.clone();
         (keyboard.set_keymap_from_string(self, keymap))
             .map_err(|error| format!("can't put your keyboard layout back: {error}"))?;
-        // A key that was held then may be up now.
-        keyboard.set_modifier_state(ModifiersState {
-            caps_lock: modifiers.caps_lock,
-            num_lock: modifiers.num_lock,
-            ..keyboard.modifier_state()
-        });
-        self.select_layout(modifiers.serialized.layout_effective);
-        // Smithay tells the client of a layout that changed, and of no lock.
-        if let Some(focus) = keyboard.current_focus() {
-            let (seat, serial) = (self.seat.clone(), SERIAL_COUNTER.next_serial());
-            focus.modifiers(&seat, self, keyboard.modifier_state(), serial);
-        }
+        // A key that was held then may be up now, so only the locks are put
+        // back.
+        let before = modifiers.serialized;
+        self.select_layout(before.layout_effective, before.locked);
         Ok(())
     }
 

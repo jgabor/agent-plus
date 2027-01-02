@@ -4,26 +4,29 @@
 
 mod common;
 
-use common::{Compositor, SOCKET};
+use ap::window::{Desktop, Screen, Window as ApWindow};
+use common::{Compositor, Directory, SOCKET};
 use compositor::input::{ABS_X, ABS_Y, EV_ABS, EV_KEY, EV_SYN, Event, SYN_REPORT};
 use guest::mcp::{self, Carried};
 use guest::protocol::{Point, ToCompositor, Window};
 use smithay::input::keyboard::{Keycode, xkb};
 use smithay::reexports::rustix::fs::{MemfdFlags, memfd_create};
 use smithay::reexports::rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
+use std::ffi::OsStr;
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::os::fd::{AsFd, AsRawFd};
-use std::os::unix::fs::FileExt;
+use std::os::unix::fs::{FileExt, symlink};
 use std::os::unix::net::UnixStream;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::slice::from_ref;
-use std::sync::mpsc;
+use std::sync::{Arc, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 use std::{env, fs, mem};
 use vmm::gpu::{LIMIT, QUIET};
+use vmm::input::{Event as Sent, Kind};
 use wayland_client::globals::{GlobalListContents, registry_queue_init};
 use wayland_client::protocol::wl_buffer::WlBuffer;
 use wayland_client::protocol::wl_callback::{self, WlCallback};
@@ -599,6 +602,118 @@ fn a_text_that_no_layout_types_reaches_the_window_and_the_next_key_has_the_layou
     assert_eq!(window.client.typed, expected);
 
     compositor.stop();
+}
+
+/// The keys for Num Lock, the keypad's 7, and `a`.
+const KEY_NUMLOCK: u16 = 69;
+const KEY_KP7: u16 = 71;
+const KEY_A: u16 = 30;
+
+/// A desktop that `ap`'s window shows, whose compositor takes the keymap and
+/// the layout from files, as the init keeps them.
+struct Shown {
+    compositor: Arc<Compositor>,
+    keymap: PathBuf,
+    layout: PathBuf,
+}
+
+impl Shown {
+    fn new(compositor: &Arc<Compositor>) -> Self {
+        let directory = &compositor.directory.link;
+        Self {
+            compositor: Arc::clone(compositor),
+            keymap: directory.join("keymap"),
+            layout: directory.join("layout"),
+        }
+    }
+
+    fn take_keymap(&self) {
+        let (keymap, layout) = (self.keymap.clone(), self.layout.clone());
+        self.compositor.take_keymap(keymap, layout).unwrap();
+    }
+}
+
+impl Desktop for Shown {
+    fn open_display(&self) {}
+
+    fn send(&self, _: Kind, events: &[Sent]) {
+        let events = events
+            .iter()
+            .map(|sent| event(sent.kind, sent.code, sent.value));
+        self.compositor.input(events.collect());
+    }
+
+    fn keymap(&self, keymap: &[u8]) {
+        fs::write(&self.keymap, keymap).unwrap();
+        let _ = fs::remove_file(&self.layout);
+        self.take_keymap();
+    }
+
+    fn select_layout(&self, index: u32, locked: u32) {
+        fs::write(&self.layout, format!("{index} {locked}")).unwrap();
+        self.take_keymap();
+    }
+}
+
+// spec(Run): On Linux, the desktop's Num Lock and Caps Lock become as they are in your session when the window gets your keyboard, and when you click in it or either changes while it has your keyboard.
+#[test]
+fn the_locks_of_your_session_are_those_of_the_desktop_in_its_window() {
+    let reached = Directory::new("compositor-locks");
+    let environment = [
+        ("XDG_RUNTIME_DIR", reached.link.as_os_str()),
+        ("WAYLAND_DISPLAY", OsStr::new(SOCKET)),
+    ];
+    let name = "the_locks_of_your_session_are_those_of_the_desktop_in_its_window";
+    if !alone(name, &environment) {
+        return;
+    }
+    let session = Compositor::start("compositor-locks-session");
+    let socket = Path::new(&env::var_os("XDG_RUNTIME_DIR").unwrap()).join(SOCKET);
+    symlink(session.directory.link.join(SOCKET), socket).unwrap();
+    let desktop = Arc::new(Compositor::start("compositor-locks-desktop"));
+    let mut app = Opened::new(&desktop, "app", None);
+    app.show(&desktop.directory.link.join("app"), 100, 50, 0);
+    // What the app types, each time it has got `a` in either case.
+    let mut typed = Vec::new();
+    let mut hear = || {
+        while !app.client.typed.ends_with(['a', 'A']) {
+            app.queue.blocking_dispatch(&mut app.client).unwrap();
+        }
+        typed.push(mem::take(&mut app.client.typed));
+    };
+
+    // Num Lock is on before the window opens, and no app hears its key.
+    press_keys(&session, &[KEY_NUMLOCK]);
+    // It answers once it has handled the key.
+    session.windows();
+    let (screen, _sharing) = Screen::new().unwrap();
+    let window = ApWindow::open("ap", &screen, Shown::new(&desktop)).unwrap();
+    press_keys(&session, &[KEY_KP7, KEY_A]);
+    hear();
+    // Each lock changes with its key.
+    press_keys(&session, &[KEY_NUMLOCK, KEY_CAPSLOCK, KEY_KP7, KEY_A]);
+    hear();
+
+    // Caps Lock goes off while another window has the keyboard.
+    let mut other = Opened::new(&session, "other", None);
+    other.show(&session.directory.link.join("other"), 100, 50, 0);
+    press_keys(&session, &[KEY_CAPSLOCK]);
+    session.windows();
+    other.close();
+    press_keys(&session, &[KEY_A]);
+    hear();
+
+    // An agent turns it on in the desktop, until you click in the window.
+    press_keys(&desktop, &[KEY_CAPSLOCK, KEY_A]);
+    hear();
+    click(&session, 10, 10);
+    press_keys(&session, &[KEY_A]);
+    hear();
+
+    assert_eq!(typed, ["7a", "A", "a", "A", "a"]);
+    window.close().unwrap();
+    session.stop();
+    Arc::into_inner(desktop).unwrap().stop();
 }
 
 // spec(OS): `type` is the exception, because it types any text: the compositor in the guest, and not the virtual keyboard, types a text with a character that isn't printable ASCII, a newline, or a tab, or that the layout has no keys for.
@@ -1919,19 +2034,22 @@ fn the_compositor_serves_the_accessibility_bus_and_a_window_with_no_app_on_it_ha
 }
 
 /// Set when this program runs again for one test alone, because the test
-/// lowers a limit that belongs to the whole process.
+/// lowers a limit that belongs to the whole process, or needs an environment
+/// of its own.
 const ALONE: &str = "COMPOSITOR_WINDOW_TEST_ALONE";
 const HANG: Duration = Duration::from_secs(60);
 
 /// Whether this program runs for one test alone. When it doesn't, it runs
-/// again for the test `name` alone, which must pass there.
-fn alone(name: &str) -> bool {
+/// again for the test `name` alone, with `environment` added to its own, and
+/// the test must pass there.
+fn alone(name: &str, environment: &[(&str, &OsStr)]) -> bool {
     if env::var_os(ALONE).is_some() {
         return true;
     }
     let alone = (Command::new(env::current_exe().unwrap()))
         .args(["--exact", name])
         .env(ALONE, "")
+        .envs(environment.iter().copied())
         .output()
         .unwrap();
     let said = String::from_utf8_lossy(&alone.stdout);
@@ -1945,7 +2063,10 @@ fn alone(name: &str) -> bool {
 
 #[test]
 fn the_compositor_drops_a_connection_it_has_no_file_for_and_serves_the_rest() {
-    if !alone("the_compositor_drops_a_connection_it_has_no_file_for_and_serves_the_rest") {
+    if !alone(
+        "the_compositor_drops_a_connection_it_has_no_file_for_and_serves_the_rest",
+        &[],
+    ) {
         return;
     }
     let compositor = Compositor::start("compositor-no-file");
@@ -1972,7 +2093,10 @@ fn the_compositor_drops_a_connection_it_has_no_file_for_and_serves_the_rest() {
 
 #[test]
 fn the_compositor_drops_a_connection_it_has_no_thread_for_and_serves_the_rest() {
-    if !alone("the_compositor_drops_a_connection_it_has_no_thread_for_and_serves_the_rest") {
+    if !alone(
+        "the_compositor_drops_a_connection_it_has_no_thread_for_and_serves_the_rest",
+        &[],
+    ) {
         return;
     }
     let compositor = Compositor::start("compositor-no-thread");
@@ -1989,7 +2113,10 @@ fn the_compositor_drops_a_connection_it_has_no_thread_for_and_serves_the_rest() 
 /// Smithay starts a thread as the first pool of its process goes away.
 #[test]
 fn the_compositor_serves_on_when_its_first_pool_goes_away_and_no_thread_can_start() {
-    if !alone("the_compositor_serves_on_when_its_first_pool_goes_away_and_no_thread_can_start") {
+    if !alone(
+        "the_compositor_serves_on_when_its_first_pool_goes_away_and_no_thread_can_start",
+        &[],
+    ) {
         return;
     }
     let compositor = Compositor::start("compositor-no-pool-thread");

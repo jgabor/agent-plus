@@ -66,7 +66,7 @@
 //! request to connect to the desktop's Wayland socket, as a program would,
 //! and close the connection, which starts a desktop that isn't running.
 //! It keeps the last keymap that [`ToGuest::Keymap`] brings at [`KEYMAP`],
-//! and the layout of it that [`ToGuest::Layout`] selects at [`LAYOUT`],
+//! and the layout and the locks that [`ToGuest::Layout`] brings at [`LAYOUT`],
 //! where the compositor reads them when it starts, and tells a running
 //! compositor to read them again.
 //! Once the harness ends, nothing more is served.
@@ -346,7 +346,7 @@ pub fn serve(
             | ToGuest::Terminate
             | ToGuest::OpenDisplay
             | ToGuest::Keymap(_)
-            | ToGuest::Layout(_)
+            | ToGuest::Layout { .. }
             | ToGuest::Png(_)
             | ToGuest::Done
             | ToGuest::Unsettled
@@ -1330,11 +1330,12 @@ fn keep_keymap(keymap: &[u8]) {
     read_again(kept);
 }
 
-/// Keeps `index` at [`LAYOUT`], in place of the one kept before, and tells
-/// a running compositor to read it again with the keymap. A compositor that
-/// isn't running reads them when it starts, so nothing starts one here.
-fn keep_layout(index: u32) {
-    read_again(keep(LAYOUT, index.to_string().as_bytes()));
+/// Keeps `index` and `locked` at [`LAYOUT`], in place of those kept before,
+/// and tells a running compositor to read them again with the keymap. A
+/// compositor that isn't running reads them when it starts, so nothing starts
+/// one here.
+fn keep_layout(index: u32, locked: u32) {
+    read_again(keep(LAYOUT, format!("{index} {locked}").as_bytes()));
 }
 
 /// Keeps `bytes` at `path`, in place of what was there, or keeps nothing
@@ -2578,7 +2579,7 @@ fn feed(
                         keep_keymap(&whole);
                     }
                 }
-                ToGuest::Layout(index) => keep_layout(index),
+                ToGuest::Layout { index, locked } => keep_layout(index, locked),
                 _ => break,
             }
         }

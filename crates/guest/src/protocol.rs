@@ -196,9 +196,11 @@ pub enum ToGuest {
     /// layout, and one past [`MAX_KEYMAP`] bytes is dropped. A keymap
     /// starts at its first layout.
     Keymap(Vec<u8>),
-    /// Selects the layout at this index, from 0, of the last keymap, which
-    /// a window on the host sends when your session selects another.
-    Layout(u32),
+    /// Selects the layout at `index`, from 0, of the last keymap, and has
+    /// Caps Lock and Num Lock as `locked` has them, a mask of the keymap's
+    /// modifiers. A window on the host sends it when your session selects
+    /// another layout or changes a lock, and when it may not be the desktop's.
+    Layout { index: u32, locked: u32 },
     /// Starts the harness as [`ToGuest::Start`] does, for a session that
     /// the driver talks with, as [`crate::session`] says. A session's
     /// harness has no terminal and no prompt.
@@ -967,7 +969,15 @@ impl ToGuest {
             OPEN_DISPLAY if payload.is_empty() => Ok(Some(ToGuest::OpenDisplay)),
             OPEN_DISPLAY => Err(ProtocolError::Malformed),
             KEYMAP => Ok(Some(ToGuest::Keymap(payload.to_vec()))),
-            LAYOUT => Ok(Some(ToGuest::Layout(read_id(payload)?))),
+            LAYOUT => {
+                let (index, locked) = payload
+                    .split_at_checked(4)
+                    .ok_or(ProtocolError::Malformed)?;
+                Ok(Some(ToGuest::Layout {
+                    index: read_id(index)?,
+                    locked: read_id(locked)?,
+                }))
+            }
             TOOL => Ok(Some(ToGuest::Tool(Tool::read(payload)?))),
             TIME => match payload.try_into() {
                 Ok(nanos) => Ok(Some(ToGuest::Time(Duration::from_nanos(
@@ -1068,7 +1078,10 @@ impl ToGuest {
             ToGuest::Terminate => write_frame(writer, TERMINATE, &[]),
             ToGuest::OpenDisplay => write_frame(writer, OPEN_DISPLAY, &[]),
             ToGuest::Keymap(part) => write_frame(writer, KEYMAP, part),
-            ToGuest::Layout(index) => write_frame(writer, LAYOUT, &index.to_le_bytes()),
+            ToGuest::Layout { index, locked } => {
+                let body = [index.to_le_bytes(), locked.to_le_bytes()];
+                write_frame(writer, LAYOUT, body.as_flattened())
+            }
             ToGuest::Connect(port) => write_frame(writer, CONNECT, &port.to_le_bytes()),
             ToGuest::Tool(tool) => write_frame(writer, TOOL, &tool.payload()?),
             ToGuest::Time(time) => {

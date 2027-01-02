@@ -92,6 +92,14 @@ impl Layers {
         FileLock::take(self.dir.join(format!(".{digest}.lock")), File::lock)
     }
 
+    /// Takes the lock on the uncompressed copy of the layer with this digest,
+    /// for the run that makes it. It isn't the one from [`Layers::lock`], so
+    /// while job control suspends that run, a download of the layer goes on.
+    fn lock_copy(&self, digest: &str) -> io::Result<FileLock> {
+        create_private_dir(&self.plain)?;
+        FileLock::take(self.plain.join(format!(".{digest}.lock")), File::lock)
+    }
+
     /// Takes a build's hold on the store's layers, which lasts until the
     /// returned file closes. While a build has it, only the layers that a
     /// record named are freed. So a build that takes it before it puts its
@@ -155,7 +163,7 @@ impl Layers {
         }
         let frame = self.frame(digest)?;
         // So that what this removes below is never what `bring` copied.
-        let _lock = self.lock(digest)?;
+        let _lock = self.lock_copy(digest)?;
         match File::open(&path) {
             Ok(file) => return Ok(file),
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
@@ -195,7 +203,7 @@ impl Layers {
         if self.has(digest)? {
             return Ok(());
         }
-        let _lock = self.lock(digest)?;
+        let _lock = self.lock_copy(digest)?;
         if self.has(digest)? {
             return Ok(());
         }
@@ -251,8 +259,7 @@ impl Layers {
     /// live writer holds, and each copy whose layer is gone, which a kill
     /// between the two removals of a free leaves, or which an image brought.
     /// A copy of a layer in `used` stays, and so does every copy when that is
-    /// unknown. The caller holds the lock on the store's agents, so no run is
-    /// about to open one.
+    /// unknown, as while a run is about to open one that no record names.
     pub(crate) fn remove_leftovers(&self, used: Option<&HashSet<String>>) -> io::Result<()> {
         remove_unfinished(&self.dir)?;
         remove_unfinished(&self.plain)?;
@@ -595,7 +602,8 @@ impl Drop for Partial {
 /// The stem of a layer's file until its digest is known.
 const UNNAMED: &str = "layer";
 
-/// Whether `name` is one that [`Partial::locked`] or [`Layers::lock`] gives.
+/// Whether `name` is one that [`Partial::locked`], [`Layers::lock`], or
+/// [`Layers::lock_copy`] gives.
 fn is_unfinished(name: &str) -> bool {
     (name.strip_prefix('.'))
         .and_then(|name| name.split_once('.'))
@@ -604,8 +612,9 @@ fn is_unfinished(name: &str) -> bool {
 
 /// Removes each file that a killed [`LayerWriter`], [`Layers::open`], or
 /// [`replace_locked`] left unfinished in `dir`, which may not exist, and each
-/// lock that a killed [`Layers::lock`] left. One that a live writer holds
-/// stays. The error is the first one, and what comes after it is removed too.
+/// lock on a layer or its copy that a killed process left. One that a live
+/// writer holds stays. The error is the first one, and what comes after it is
+/// removed too.
 pub fn remove_unfinished(dir: &Path) -> io::Result<()> {
     let mut removed = Ok(());
     for name in entries(dir)? {
@@ -633,7 +642,7 @@ fn remove_unheld(path: &Path) -> io::Result<()> {
 }
 
 /// Locks `file`, unless another holds its lock, and returns whether it did.
-fn try_lock(file: &File) -> io::Result<bool> {
+pub(crate) fn try_lock(file: &File) -> io::Result<bool> {
     match file.try_lock() {
         Ok(()) => Ok(true),
         Err(TryLockError::WouldBlock) => Ok(false),

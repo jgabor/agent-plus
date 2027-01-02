@@ -560,7 +560,7 @@ fn a_run_of_an_export_suspended_while_it_starts_holds_up_no_agent() {
     let kernel = scratch.store().join("layers");
     fs::create_dir_all(&kernel).unwrap();
     fs::write(kernel.join(ap::fetch::kernel().sha256), "a kernel").unwrap();
-    let codex = SIMPLE.replace("claude", "codex");
+    let codex = SIMPLE.replace("claude", "codex:0.137.0");
     let codex_grants = SIMPLE_GRANTS.replace("claude", "codex");
     let dir = scratch.project("notes", &codex, "notes");
     scratch.build(&dir, &codex_grants);

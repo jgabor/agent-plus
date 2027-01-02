@@ -1278,7 +1278,7 @@ fn a_name_that_vfat_could_open_as_a_protected_one_is_not_made_there() {
         fs::write(root.join("headed/HEAD"), b"host").unwrap();
         let directory = OwnedFd::from(File::open(root).unwrap());
         let mut guest = Guest::made(move || {
-            share::serve_as(vfat.then_some(VFAT));
+            share::serve_as(move |_| vfat.then_some(VFAT));
             Server::new(vec![Root::new(directory, Mode::ReadWrite)]).unwrap()
         });
         let refused = |error: i32| if vfat { error } else { 0 };

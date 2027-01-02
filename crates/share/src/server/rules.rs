@@ -47,7 +47,7 @@ use super::paths::{Paths, Place, names};
 use super::{
     Answer, BATCH_FORGET, CREATE, FORGET, LINK, LOOKUP, MKDIR, MKNOD, OPEN, OPENDIR, READLINK,
     REMOVEXATTR, RENAME, RENAME2, RMDIR, ROOT, Request, SETATTR, SETXATTR, SYMLINK, UNLINK,
-    VfatName, aliased, beneath, entry_name, fold_bytes, forgets, is, is_on, join, on_vfat,
+    VfatName, aliased, beneath, entry_name, errno, fold_bytes, forgets, is, is_on, join, on_vfat,
     two_names, u32_at, u64_at, visit_entries, writes,
 };
 use crate::root::fold_undotted;
@@ -79,10 +79,9 @@ const CASE_INSENSITIVE_FS: [u32; 5] = [
 const IMPURE: &[u8] = b"trusted.overlay.impure\0";
 
 /// How the names in a directory match.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Match {
     /// Byte for byte.
-    #[default]
     Exact,
     /// Case-insensitively.
     Folded,
@@ -126,9 +125,9 @@ struct Tree {
     /// `write`.
     winners: [Winner; 2],
     beneath: BTreeMap<Vec<u8>, Tree>,
-    /// How the names in this directory match, and so do those in each one
-    /// beneath it, unless it is `Exact`. None beneath it says so.
-    matching: Match,
+    /// How the names in this directory match, or `None` if they match as those
+    /// in the one above it do.
+    matching: Option<Match>,
 }
 
 impl Tree {
@@ -144,37 +143,49 @@ impl Tree {
         tree
     }
 
-    /// Finds the directories in which rules name something, from this one,
-    /// `dir`, down, whose names don't match byte for byte, and returns whether
-    /// there is any. `dir` is the error that opening it gave, if it gave one. A
-    /// file share has `only` one file.
-    fn find_matches(&mut self, dir: Result<BorrowedFd, i32>, only: Option<&CStr>) -> bool {
+    /// Finds how names match in the directories in which rules name something,
+    /// from this one, `dir`, down, and returns whether any doesn't match them
+    /// byte for byte. `dir` is the error that opening it gave, if it gave one.
+    /// `above` is the device of the one above it, if names there don't match
+    /// byte for byte. A file share has `only` one file.
+    fn find_matches(
+        &mut self,
+        dir: Result<BorrowedFd, i32>,
+        above: Option<u64>,
+        only: Option<&CStr>,
+    ) -> bool {
         if self.beneath.is_empty() {
             return false;
         }
         // Opening `.` tells whether `dir` can be searched.
-        let dir = dir.and_then(|dir| open_dir(dir, b"").map(|_| dir));
+        let dir = dir.and_then(|dir| {
+            open_dir(dir, b"")?;
+            Ok((dir, sys::fstat(dir).map_err(errno)?.st_dev))
+        });
         self.matching = match dir {
-            Err(_) => UNKNOWN,
-            Ok(dir) if is_on(dir, EXFAT_SUPER_MAGIC) => Match::Exfat,
-            Ok(dir) => match (on_vfat(dir), is_case_insensitive(dir, only)) {
+            Err(_) => Some(UNKNOWN),
+            // The agent can replace any directory but a mount, and names in the
+            // new one match as those in the one above it do.
+            Ok((_, device)) if above == Some(device) => None,
+            Ok((dir, _)) if is_on(dir, EXFAT_SUPER_MAGIC) => Some(Match::Exfat),
+            Ok((dir, _)) => Some(match (on_vfat(dir), is_case_insensitive(dir, only)) {
                 (true, folds) => Match::Vfat { folds },
                 (false, true) => Match::Folded,
                 (false, false) => Match::Exact,
-            },
+            }),
         };
-        let Ok(dir) = dir else { return true };
-        let found = self.matching != Match::Exact;
-        if found || only.is_some() {
+        let Ok((dir, device)) = dir else { return true };
+        let mut found = self.matching != Some(Match::Exact);
+        if only.is_some() {
             return found;
         }
-        let mut found = false;
+        let above = found.then_some(device);
         for (name, tree) in &mut self.beneath {
             if !tree.beneath.is_empty()
                 && let Some(dir) = open_dir(dir, name).transpose()
             {
                 let dir = dir.as_ref().map(AsFd::as_fd).map_err(|&error| error);
-                found |= tree.find_matches(dir, None);
+                found |= tree.find_matches(dir, above, None);
             }
         }
         found
@@ -431,7 +442,7 @@ impl Rules {
             return Ok(None);
         }
         let mut tree = Tree::new(&rules);
-        let root = match tree.find_matches(Ok(root), only) {
+        let root = match tree.find_matches(Ok(root), None, only) {
             false => None,
             true => Some(root.try_clone_to_owned()?),
         };
@@ -467,17 +478,14 @@ impl Rules {
             let own = trees.iter().map(|covers| covers.winner(access));
             own.fold(above.winners[access], Winner::max)
         });
-        let (matching, dir) = match above.matching {
-            Match::Exact => {
-                let mut matching = trees.iter().map(|covers| covers.tree.matching);
-                let matching = matching.find(|&matching| matching != Match::Exact);
-                let dir = match self.root.as_ref().filter(|_| matching.is_some()) {
-                    Some(root) => open_dir(root.as_fd(), path),
-                    None => Ok(dir),
-                };
-                (matching.unwrap_or_default(), dir)
-            }
-            matching => (matching, Ok(dir)),
+        // A path that could only open as another is a new one.
+        let mut own = trees.iter().filter(|covers| !covers.maybe);
+        let own = own.find_map(|covers| covers.tree.matching);
+        let matching = own.unwrap_or(above.matching);
+        let dir = match (&self.root, above.matching, matching) {
+            (_, _, Match::Exact) => Ok(None),
+            (Some(root), Match::Exact, _) => open_dir(root.as_fd(), path),
+            _ => Ok(dir),
         };
         At {
             trees,
@@ -544,12 +552,6 @@ impl Rules {
     fn check_in(&self, at: &At, path: &[u8]) -> Result<(), i32> {
         if !at.allows(false) || !at.allows(true) {
             return Err(libc::EACCES);
-        }
-        if at.matching == Match::Exact {
-            return at.names().try_for_each(|(name, covers)| {
-                let path = join(path, name);
-                self.check_in(&self.step(at, &path, vec![covers], None), &path)
-            });
         }
         // In a directory that can't be searched, each name is taken for one that
         // is missing. That hides no denial, because names that are taken apart
@@ -790,6 +792,7 @@ impl Rules {
 
 #[cfg(test)]
 mod tests {
+    use super::super::serve_as;
     use super::super::tests::{compared, outside};
     use super::*;
     use std::fs::File;
@@ -953,10 +956,10 @@ mod tests {
             .chain(["src/server/kept".to_owned()])
             .collect();
         let paths: Vec<_> = paths.iter().map(|path| ("-write:3", &path[..])).collect();
-        let mut rules = rules(&paths);
-        // As on a filesystem whose names match case-insensitively.
-        rules.tree.matching = Match::Folded;
-        rules.root = Some(File::open(env!("CARGO_MANIFEST_DIR")).unwrap().into());
+        // Its names match case-insensitively.
+        serve_as(|_| Some(EXFAT_SUPER_MAGIC));
+        let rules = rules(&paths);
+        serve_as(|_| None);
         for (path, allowed) in [
             ("src/server/rules.rs", true),
             ("src/SERVER/kept", true),

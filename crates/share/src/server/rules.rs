@@ -365,11 +365,12 @@ fn casefold_flag(dir: BorrowedFd) -> bool {
 }
 
 /// Probes whether `dir` resolves `name` with its ASCII case flipped to the
-/// same entry. Returns `None` if `name` has no ASCII letter, is a hard link,
-/// or can't be opened.
+/// same entry. Returns `None` if `name` has no ASCII letter, isn't UTF-8, which
+/// a casefolded directory compares byte for byte, is a hard link, or can't be
+/// opened.
 fn probe_entry(dir: BorrowedFd, name: &CStr) -> Option<bool> {
     let bytes = name.to_bytes();
-    if !bytes.iter().any(u8::is_ascii_alphabetic) {
+    if str::from_utf8(bytes).is_err() || !bytes.iter().any(u8::is_ascii_alphabetic) {
         return None;
     }
     let flipped: Vec<u8> = bytes
@@ -539,20 +540,23 @@ impl Rules {
                 }
                 matching => {
                     let (this, dir) = part(matching, &at.dir, name)?;
-                    // How vfat reads a new name, and whether msdos folds it.
-                    let (vfat, msdos) = match (matching, &this) {
-                        (Match::Vfat { .. }, Part::Named(_)) => (Some(VfatName::new(name)), None),
-                        (Match::Msdos { folds }, Part::Named(_)) => (None, Some(folds)),
-                        (Match::Unknown, Part::Named(_)) => (Some(VfatName::new(name)), Some(true)),
-                        _ => (None, None),
+                    // How vfat reads a new name, whether msdos folds it, and how
+                    // a casefolded directory does, if this could be any of them.
+                    let (vfat, msdos, folded) = match (matching, &this) {
+                        (Match::Vfat { .. }, Part::Named(_)) => {
+                            (Some(VfatName::new(name)), None, None)
+                        }
+                        (Match::Msdos { folds }, Part::Named(_)) => (None, Some(folds), None),
+                        (Match::Unknown, Part::Named(_)) => {
+                            let folded = fold_bytes(name);
+                            (Some(VfatName::new(name)), Some(true), Some(folded))
+                        }
+                        _ => (None, None, None),
                     };
-                    // vfat reads some names as others, before it folds them.
-                    let folded =
-                        (matching == Match::Unknown && vfat.is_some()).then(|| fold_bytes(name));
                     let opens = |other| {
                         vfat.as_ref().is_some_and(|new| new.opens(other))
-                            || folded.as_ref().is_some_and(|new| *new == fold_bytes(other))
                             || msdos.is_some_and(|folds| msdos_opens(name, other, folds))
+                            || folded.as_ref().is_some_and(|new| *new == fold_bytes(other))
                     };
                     let mut trees = Vec::new();
                     for (other, mut covers) in at.names() {

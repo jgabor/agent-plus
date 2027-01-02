@@ -4023,10 +4023,11 @@ PERMISSIONS -read:.env
   hard link, that could open as that path on another filesystem, such as `.ENV`
   for `.env`. There, a `+` rule covers a new name only as its path spells it.
 - The same holds in a directory that your user can go through but not list when
-  the run starts, unless the filesystem's type, or a file that a rule names
-  there, shows whether case matters. In both, a `-` rule for a path outside
-  ASCII also covers a new name that differs from it only in case, such as `CAFÉ`
-  for `café`.
+  the run starts, unless the filesystem's type, or what a rule names there,
+  shows whether case matters. `ap` treats a directory beneath one of these, on
+  the same filesystem, as it treats that one. In each, a `-` rule for a path
+  outside ASCII also covers a name that could open as that path in the same way,
+  such as `CAFÉ` for `café`.
 - In a directory whose names don't match byte for byte, access to a file also
   fails while `ap` can't tell whether a rule names it, such as once your user
   can't go through that directory.

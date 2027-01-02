@@ -9,7 +9,7 @@
 mod traced;
 
 use acp::{StopReason, TurnUsage};
-use guest::claude_trace::Reader;
+use guest::claude_trace::{Copies, Older, Reader};
 #[cfg(target_os = "linux")]
 use guest::protocol::SessionFormat;
 use guest::transcript::{Event, Reader as _};
@@ -120,6 +120,23 @@ fn claude_session_golden_edge_cases_pass_acp_schema_and_sdk() {
             thought_tokens: None,
         })
     );
+}
+
+// spec(ap trace under Claude Code): Where Claude Code's session file holds half of a surrogate pair, the transcript has U+FFFD in its place.
+// spec(ap trace under Claude Code): Where that makes two names in one object the same, the transcript leaves the entry out, and `ap trace` says so on standard error.
+#[test]
+fn half_of_a_surrogate_pair_is_replaced() {
+    play_golden("trace_halves");
+    // An entry with such a half is known as a copy too, even one that is left
+    // out.
+    for content in [r#""\ud83d""#, r#"{"a\ud83d":1,"a\ud83e":2}"#] {
+        let uuid = "a0000000-0000-4000-8000-000000000001";
+        let line =
+            format!(r#"{{"type":"user","uuid":"{uuid}","message":{{"content":{content}}}}}"#);
+        let copies = Copies::default();
+        Older(copies.clone()).feed(line.as_bytes(), &mut 0);
+        assert_eq!(Reader::new(copies).feed(line.as_bytes(), &mut 0), []);
+    }
 }
 
 #[test]

@@ -849,10 +849,21 @@ directory) and writes an image into the local store.
   it, and once too much waits, `ap` leaves out places that your pointer passed,
   and then new presses and scrolling, but never a release or your pointer's last
   place. If your layout's keymap is larger than 256 KiB, `ap` says so, and the
-  desktop uses its default layout. `ap` draws no title bar of its own, so where
-  your desktop draws none, the window has none. Closing the window leaves the
-  run running, and the run's end closes the window. Nothing is copied between
-  your clipboard and the guest's.
+  desktop uses its default layout. On a Mac, a key types in the desktop what it
+  types in the keyboard layout that you selected, or in the one that your input
+  method uses, alone or with Shift, the right Option key, or both. There, the
+  right Option key is AltGr, the left one is Alt, Command is Super, Clear is Num
+  Lock, and Help is Insert. While you hold Command, the desktop hears each key
+  but a modifier released at once, because macOS doesn't say when you release
+  it. A dead key stays dead if XKB has a dead key for the accent that it adds to
+  letters, and any other types what it types before a space. If it adds more
+  than one accent, it is the one that most letters get, or the first in Unicode
+  of those that as many get. A key that types more than one character at once
+  types nothing. If macOS doesn't say what the keys of your layout type, `ap`
+  says so, and the desktop uses its default layout. `ap` draws no title bar of
+  its own, so where your desktop draws none, the window has none. Closing the
+  window leaves the run running, and the run's end closes the window. Nothing is
+  copied between your clipboard and the guest's.
 - **Recording.** With `OS desktop`, `ap run --record=<path> <agent>` records the
   agent's desktop to `<path>` as AV1 video in a WebM container. `ap` reads the
   guest's framebuffer and encodes the video on your host, outside the guest.

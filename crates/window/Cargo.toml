@@ -11,16 +11,18 @@ publish.workspace = true
 dispatch2 = { version = "0.3.1", default-features = false, features = ["alloc"] }
 objc2 = { version = "0.6.5", default-features = false, features = ["std"] }
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSApplication", "NSEvent", "NSGraphics", "NSGraphicsContext", "NSResponder", "NSRunningApplication", "NSView", "NSWindow", "objc2-core-foundation", "objc2-core-graphics"] }
-objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["CFDictionary"] }
+objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["CFData", "CFDictionary"] }
 objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["CGColorSpace", "CGContext", "CGDataProvider", "CGImage", "CGSession"] }
-objc2-foundation = { version = "0.3.2", default-features = false, features = ["NSGeometry", "NSNotification", "NSObject", "NSString"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["NSDistributedNotificationCenter", "NSGeometry", "NSNotification", "NSObject", "NSString"] }
+vmm = { path = "../vmm" }
 
-# What reads AppKit's own picture of a window back.
+# What reads AppKit's own picture of a window back, and makes events for it.
 [target.'cfg(target_os = "macos")'.dev-dependencies]
 libc = "0.2"
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSBitmapImageRep", "NSColorSpace", "NSImageRep"] }
 objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["CFRunLoop"] }
-objc2-foundation = { version = "0.3.2", default-features = false, features = ["NSArray", "NSDate", "NSEnumerator", "NSRunLoop"] }
+objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["CGEvent", "CGEventSource", "CGEventTypes", "CGRemoteOperation"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["NSArray", "NSDate", "NSDictionary", "NSEnumerator", "NSRunLoop"] }
 
 # AppKit works only on a process's main thread, and libtest gives each test a
 # thread of its own, so this program has its own `main`.

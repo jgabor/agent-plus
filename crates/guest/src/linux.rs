@@ -406,8 +406,8 @@ impl System for Linux {
                 )?;
             }
         }
-        // This program runs from the first root's disk, so that root can't be
-        // unmounted, and the stack is moved over it.
+        // This program keeps the first root's disk in use, so a pivot would
+        // free nothing. The stack is moved over that root instead.
         env::set_current_dir(STACK)?;
         mount_with(".", "/", "", MS_MOVE, "")?;
         unix_fs::chroot(".")?;

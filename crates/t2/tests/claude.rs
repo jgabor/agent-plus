@@ -1269,13 +1269,27 @@ fn claude_code_starts_a_turn_of_its_own_which_answers_no_prompt() {
 // Claude Code notes in the conversation that a turn was interrupted, so the
 // next request to the model holds that note only if the cancel stopped the
 // turn. A cancel alone would only refuse the tool call, and the turn would go
-// on.
+// on. The agent in the background reads a pipe, which Claude Code doesn't ask
+// about. A write to that pipe waits for its reader, so it ends only if the
+// agent still runs.
 // spec(ap acp under Claude Code): A `session/cancel` stops such a turn when no `session/prompt` is open, too.
+// spec(ap acp under Claude Code): A `session/cancel` that stops a turn leaves running the agents that Claude Code left in the background, except with a version that can't spare them, such as 2.1.217.
 #[cfg(target_os = "linux")]
 #[test]
-fn a_cancel_stops_a_turn_of_claude_codes_own_with_no_prompt_open() {
+fn a_cancel_stops_a_turn_of_claude_codes_own_and_no_agent_in_the_background() {
     let scratch = Scratch::new("claude-cancel-own-turn");
     let (upstream, _upstream, mut client, session) = start_session(&scratch);
+    let pipe = "/home/agent/project/pipe";
+    let made = scratch.ap(&["exec", &session, "mkfifo", pipe]);
+    assert_eq!(made.status.code(), Some(0), "{made:?}");
+    let reads = r#"calls: [{"name":"Bash","input":{"command":"cat pipe","timeout":600000}}]"#;
+    let agent = format!(
+        r#"calls: [{{"name":"Agent","input":{{"description":"Read the pipe","prompt":{},"subagent_type":"general-purpose","run_in_background":true}}}}]"#,
+        json::string(reads),
+    );
+    let (first, reason, _) = client.turn(&session, &agent);
+    assert_eq!(reason, "end_turn", "{first:?}");
+
     start_own_turn(&scratch, &mut client, &session);
     client.cancel(&session);
 
@@ -1284,6 +1298,15 @@ fn a_cancel_stops_a_turn_of_claude_codes_own_with_no_prompt_open() {
     let asked = requests(&upstream);
     let stopped = |request: &String| request.contains("[Request interrupted by user");
     assert!(asked.iter().any(stopped), "{asked:?}");
+
+    let write = format!("echo the agent went on > {pipe}");
+    let wrote = scratch.ap(&["exec", &session, "timeout", "30", "sh", "-c", &write]);
+    assert_eq!(wrote.status.code(), Some(0), "no agent reads: {wrote:?}");
+    let read = |message: &Value| {
+        at(message, &["params", "update", "status"]).as_deref() == Some("completed")
+            && format!("{message:?}").contains("the agent went on")
+    };
+    while !read(&client.next()) {}
 }
 
 // spec(AGENT across harnesses): | `claude` | The `model` of the first `system/init` event that `stream-json` writes, which comes as the session's first turn starts |

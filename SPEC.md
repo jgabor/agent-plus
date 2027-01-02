@@ -4948,9 +4948,9 @@ goes through a symlink.
   Claude Code lets join it, which ends with it.
 - A `session/cancel` for a prompt that waits behind such a turn stops both.
 - A `session/cancel` stops such a turn when no `session/prompt` is open, too.
-- A `session/cancel` that stops a turn leaves running the agents that Claude Code
-  left in the background, except with a version that can't spare them, such as
-  2.1.217.
+- A `session/cancel` that stops a turn leaves running the agents that Claude
+  Code left in the background, except with a version that can't spare them, such
+  as 2.1.217.
 - While Claude Code runs no turn and no `session/prompt` is open, a
   `session/cancel` stops nothing, neither the agents that Claude Code left in
   the background nor the next `session/prompt`.

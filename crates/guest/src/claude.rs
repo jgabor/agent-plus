@@ -18,9 +18,10 @@
 //! prompt that hasn't started to run later, so a cancel withdraws it first. A
 //! prompt that Claude Code drops before it starts gets no `result`, and ends
 //! as cancelled.
-//! An interrupt also ends the agents that Claude Code left in the background,
-//! so a cancel with no prompt open sends one only while a turn runs, which is
-//! from its `system/init` to its `result`.
+//! Each interrupt asks Claude Code to spare the agents that it left in the
+//! background, which 2.1.323 does, and 2.1.217 doesn't. So a cancel with no
+//! prompt open sends one only while a turn runs, which is from its
+//! `system/init` to its `result`.
 //! 2.1.217 writes these lines, and 2.1.190 doesn't. The `result` of a version
 //! that never wrote one answers the prompt that waits, even if it ends a turn
 //! of Claude Code's own.
@@ -456,11 +457,15 @@ impl Claude {
         sent
     }
 
-    /// Interrupts the turn that runs.
+    /// Interrupts the turn that runs, and spares the agents in the background.
+    /// A subagent that the turn itself waits for still ends with it.
     fn interrupt(&mut self) -> Option<Out> {
         self.running = false;
         self.sent += 1;
-        let interrupt = vec![("subtype", text("interrupt"))];
+        let interrupt = vec![
+            ("subtype", text("interrupt")),
+            ("spare_background_tasks", Value::Bool(true)),
+        ];
         request(&format!("ap-{}", self.sent), interrupt)
     }
 

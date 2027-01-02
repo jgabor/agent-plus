@@ -47,9 +47,10 @@ use super::paths::{Paths, Place, names};
 use super::{
     Answer, BATCH_FORGET, CREATE, FORGET, LINK, LOOKUP, MKDIR, MKNOD, OPEN, OPENDIR, READLINK,
     REMOVEXATTR, RENAME, RENAME2, RMDIR, ROOT, Request, SETATTR, SETXATTR, SYMLINK, UNLINK,
-    VfatName, aliased, beneath, entry_name, fold_bytes, forgets, is, join, on_vfat, two_names,
-    u32_at, u64_at, visit_entries, writes,
+    VfatName, aliased, beneath, entry_name, fold_bytes, forgets, is, is_on, join, on_vfat,
+    two_names, u32_at, u64_at, visit_entries, writes,
 };
+use crate::root::fold_undotted;
 use crate::{Rule, sys};
 
 /// `FS_IOC_GETFLAGS` (`_IOR('f', 1, long)`) and `FS_CASEFOLD_FL`, from
@@ -57,11 +58,14 @@ use crate::{Rule, sys};
 const FS_IOC_GETFLAGS: libc::c_long = 0x8008_6601;
 const FS_CASEFOLD_FL: libc::c_int = 0x4000_0000;
 
+/// The filesystem type of exFAT, from `<linux/magic.h>`.
+const EXFAT_SUPER_MAGIC: u32 = 0x2011_bab0;
+
 /// Filesystem magic numbers from `<linux/magic.h>` that are case-insensitive
 /// across the whole mount, used when a directory has no entries to probe.
-const CASE_INSENSITIVE_FS: [u32; 6] = [
+/// exFAT has a [`Match`] of its own.
+const CASE_INSENSITIVE_FS: [u32; 5] = [
     super::MSDOS_SUPER_MAGIC,
-    0x2011_bab0, // EXFAT_SUPER_MAGIC
     0x517b,      // SMB_SUPER_MAGIC
     0xff53_4d42, // CIFS_SUPER_MAGIC
     0xfe53_4d42, // SMB2_SUPER_MAGIC
@@ -82,6 +86,9 @@ enum Match {
     Exact,
     /// Case-insensitively.
     Folded,
+    /// Case-insensitively, and without the dots at their end, which exFAT cuts
+    /// off. Mounted with `keep_last_dots`, it makes no name that has them.
+    Exfat,
     /// As vfat's do, which are case-insensitive if it `folds` them, as it
     /// doesn't when mounted with `iocharset=utf8`.
     Vfat { folds: bool },
@@ -101,7 +108,7 @@ enum Part {
     /// `(st_dev, st_ino)`.
     Inode(u64, u64),
     /// The name of a missing or hard-linked entry, folded if its directory
-    /// folds names.
+    /// folds names, and on exFAT without the dots at its end.
     Named(Vec<u8>),
 }
 
@@ -149,6 +156,7 @@ impl Tree {
         let dir = dir.and_then(|dir| open_dir(dir, b"").map(|_| dir));
         self.matching = match dir {
             Err(_) => UNKNOWN,
+            Ok(dir) if is_on(dir, EXFAT_SUPER_MAGIC) => Match::Exfat,
             Ok(dir) => match (on_vfat(dir), is_case_insensitive(dir, only)) {
                 (true, folds) => Match::Vfat { folds },
                 (false, true) => Match::Folded,
@@ -256,6 +264,7 @@ fn part(matching: Match, dir: &Directory, name: &[u8]) -> Result<(Part, Option<O
     let named = || {
         let name = match matching {
             Match::Folded | Match::Vfat { folds: true } => fold_bytes(name),
+            Match::Exfat => fold_undotted(name),
             Match::Exact | Match::Vfat { folds: false } => name.to_vec(),
         };
         (Part::Named(name), None)

@@ -832,12 +832,22 @@ fn a_rule_matches_paths_the_way_the_host_filesystem_does() {
 }
 
 // spec(PERMISSIONS): On vfat, a `-` rule for a path in ASCII also covers a new name that could open as that path, such as `se cret`, which opens as `secret` too when vfat is mounted with `nonumtail`.
+// spec(PERMISSIONS): On exFAT, a rule also covers a new name that is its path with dots after it, such as `secret.` for `secret`, because exFAT cuts those dots off.
 #[test]
-fn a_rule_covers_each_new_name_that_vfat_could_open_as_its_path() {
-    // Mounting vfat takes root, so the server takes the filesystem beneath
-    // its first share for vfat.
-    for (vfat, copy) in [(true, false), (true, true), (false, false), (false, true)] {
-        let tree = Tree::new(&format!("permissions-vfat-{vfat}-{copy}"));
+fn a_rule_covers_each_new_name_that_vfat_or_exfat_could_open_as_its_path() {
+    // Mounting either takes root, so the server takes the filesystem beneath
+    // its first share for it.
+    let types = [None, Some(VFAT), Some(EXFAT)];
+    for (magic, copy) in types
+        .into_iter()
+        .flat_map(|magic| [(magic, false), (magic, true)])
+    {
+        let served = match magic {
+            Some(VFAT) => "vfat",
+            Some(_) => "exfat",
+            None => "itself",
+        };
+        let tree = Tree::new(&format!("permissions-{served}-{copy}"));
         let root = &tree.root;
         for dir in ["there", "only"] {
             fs::create_dir(root.join(dir)).unwrap();
@@ -859,17 +869,28 @@ fn a_rule_covers_each_new_name_that_vfat_could_open_as_its_path() {
         .map(|(rule, path)| Rule::read(rule, path.to_owned()).unwrap())
         .into();
         let mut guest = Guest::made(move || {
-            share::serve_as_vfat(vfat);
+            share::serve_as(magic);
             Server::new(vec![share]).unwrap()
         });
-        let refused = if vfat { EACCES } else { 0 };
+        // exFAT only cuts the dots off the end of a name.
+        let refused = |name: &[u8]| match magic {
+            Some(VFAT) => EACCES,
+            Some(_) if name.ends_with(b".") => EACCES,
+            _ => 0,
+        };
         let there = guest.walk("there").unwrap();
-        for (dir, name) in [1, there]
-            .into_iter()
-            .flat_map(|dir| ["s:0065cret", "se cret", "secret."].map(|name| (dir, name)))
-        {
-            let step = format!("{name} in {dir}, vfat: {vfat}, copy: {copy}");
+        // exFAT itself opens a `secret` that is there as `secret.`, which the
+        // filesystem beneath doesn't.
+        let dirs = if magic == Some(EXFAT) {
+            &[1][..]
+        } else {
+            &[1, there]
+        };
+        let names = ["s:0065cret", "se cret", "secret.", "SECRET.."];
+        for (dir, name) in dirs.iter().flat_map(|&dir| names.map(|name| (dir, name))) {
+            let step = format!("{name} in {dir}, served as {served}, copy: {copy}");
             let name = name.as_bytes();
+            let refused = refused(name);
             for removes in [UNLINK, RMDIR] {
                 let made = match removes {
                     UNLINK => guest.create(dir, name, 0).map(drop),
@@ -879,17 +900,31 @@ fn a_rule_covers_each_new_name_that_vfat_could_open_as_its_path() {
                 assert_eq!(guest.remove(removes, dir, name), refused, "{step}");
             }
             assert_eq!(guest.rename(1, b"other", dir, name, 0), refused, "{step}");
-            if !vfat {
+            if refused == 0 {
                 assert_eq!(guest.rename(dir, name, 1, b"other", 0), 0, "{step}");
             }
         }
-        // A name that vfat opens as no rule's path is free.
+        // A name that opens as no rule's path is free.
         guest.create(1, b"secrets", 0).unwrap();
         // A directory can't bring a file to a path that a rule denies.
-        assert_eq!(guest.rename(1, b"other", 1, b"ab ove", 0), refused);
-        // A `+` rule is only for its path.
+        for name in [&b"ab ove"[..], b"above."] {
+            let moved = guest.rename(1, b"other", 1, name, 0);
+            assert_eq!(moved, refused(name), "served as {served}");
+            if moved == 0 {
+                assert_eq!(guest.rename(1, name, 1, b"other", 0), 0);
+            }
+        }
+        // A `+` rule is only for its path, which has more spellings on exFAT.
         let only = guest.walk("only").unwrap();
-        assert_eq!(guest.create(only, b"fr ee", 0).map(drop), Err(EACCES));
+        for (name, allowed) in [
+            (&b"fr ee"[..], false),
+            (b"free.", magic == Some(EXFAT)),
+            (b"FREE", magic == Some(EXFAT)),
+        ] {
+            let made = guest.create(only, name, 0).map(drop);
+            let expected = if allowed { Ok(()) } else { Err(EACCES) };
+            assert_eq!(made, expected, "{name:?} served as {served}");
+        }
         guest.create(only, b"free", 0).unwrap();
     }
 }
@@ -932,7 +967,7 @@ fn a_directory_that_can_t_be_searched_refuses_only_what_is_in_it() {
         set_searchable(&work.join("locked"), vfat);
         let root = with_rules(direct(&tree.root, mode), &rules);
         let mut guest = Guest::made(move || {
-            share::serve_as_vfat(vfat);
+            share::serve_as(vfat.then_some(VFAT));
             Server::new(vec![root]).unwrap()
         });
         set_searchable(&locked, true);

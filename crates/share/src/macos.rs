@@ -95,9 +95,9 @@ pub mod server {
         None
     }
 
-    /// No server makes an entry, so `vfat` changes nothing.
+    /// No server makes an entry, so `magic` changes nothing.
     #[doc(hidden)]
-    pub fn serve_as_vfat(_vfat: bool) {}
+    pub fn serve_as(_magic: Option<u32>) {}
 
     /// No server lists a `.git`, so `hook` never runs.
     #[doc(hidden)]

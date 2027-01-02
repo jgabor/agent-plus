@@ -3974,6 +3974,8 @@ PERMISSIONS -read:.env
 - On vfat, a `-` rule for a path in ASCII also covers a new name that could open
   as that path, such as `se cret`, which opens as `secret` too when vfat is
   mounted with `nonumtail`.
+- On exFAT, a rule also covers a new name that is its path with dots after it,
+  such as `secret.` for `secret`, because exFAT cuts those dots off.
 - In a directory that your user can't go through when the run starts, a `-`
   rule for a path in ASCII also covers a new name, or a file with more than one
   hard link, that could open as that path on another filesystem, such as `.ENV`

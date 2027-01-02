@@ -221,9 +221,8 @@ impl Tree {
 #[derive(Clone, Copy)]
 struct Covers<'a> {
     tree: &'a Tree,
-    /// Whether it is for a path that this one could only open as, on vfat, on
-    /// msdos, or in a [`Match::Unknown`] directory. So its rules can deny this
-    /// one, and allow nothing more.
+    /// Whether it is for a path that this one, which is new, could only open
+    /// as. So its rules can deny this one, and allow nothing more.
     maybe: bool,
 }
 
@@ -233,8 +232,9 @@ impl Covers<'_> {
     }
 }
 
-/// The directory at a path, `None` if there is none, or the error that opening
-/// it gave. So a request fails with the error only if it needs a name there.
+/// The entry at a path, `None` if there is none, or the error that opening it
+/// gave. So a request fails with the error only if it needs a name there. An
+/// entry that is no directory has no names beneath it.
 type Directory = Result<Option<OwnedFd>, i32>;
 
 /// What the rules have at a path.
@@ -247,7 +247,7 @@ struct At<'a> {
     winners: [Winner; 2],
     /// How the names in it match, if it is a directory.
     matching: Match,
-    /// The directory there, unless `matching` is `Exact`.
+    /// The entry there, unless `matching` is `Exact`.
     dir: Directory,
 }
 
@@ -543,8 +543,8 @@ impl Rules {
     }
 
     /// What the rules have at `path`, right beneath `above`: `trees`, and
-    /// what they have above it. `dir` is the directory there, unless the names
-    /// in `above` match byte for byte.
+    /// what they have above it. `dir` is the entry there, unless the names in
+    /// `above` match byte for byte.
     fn step<'a>(
         &self,
         above: &At,
@@ -575,8 +575,7 @@ impl Rules {
 
     /// What the rules have at `path`. In a directory whose names don't match
     /// byte for byte, a name of theirs is one of `path`'s when both are the
-    /// same [`Part`]. On vfat, on msdos, and where the server can't tell how they
-    /// match, a new name of `path`'s could be another too.
+    /// same [`Part`]. A new name of `path`'s is also one that it could open as.
     fn at(&self, path: &[u8]) -> Result<At<'_>, i32> {
         let root = Covers {
             tree: &self.tree,

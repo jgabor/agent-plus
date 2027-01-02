@@ -1194,11 +1194,12 @@ fn a_rule_holds_while_you_create_or_replace_the_file_that_it_names() {
     let mut guest = changed(root, &rules, Some(EXFAT), 1, move || {
         // The server holds the file it looked up, so that the filesystem gives
         // it no other number, and no other file the same one.
-        let number = first.metadata().unwrap().ino();
+        let number = |file: fs::Metadata| (file.dev(), file.ino());
+        let looked_up = number(first.metadata().unwrap());
         let mut held = fs::read_dir("/proc/self/fd")
             .unwrap()
             .filter_map(|fd| fs::metadata(fd.unwrap().path()).ok());
-        assert!(held.any(|file| file.ino() == number), "it is closed");
+        assert!(held.any(|file| number(file) == looked_up), "it is closed");
         fs::remove_file(&first).unwrap();
         replace(&path);
     });

@@ -82,10 +82,9 @@ const ROOT: u64 = 1;
 const INIT_PID: u32 = 1;
 /// The filesystem type of vfat, from `<linux/magic.h>`. msdos gives it too.
 const VFAT: u32 = 0x4d44;
-/// The longest name that msdos says it takes, and what [`filesystem`] gives for
-/// its type, which is a number that no filesystem has.
-const MSDOS_NAME_MAX: u32 = 12;
-const MSDOS: u32 = MSDOS_NAME_MAX << 16 | VFAT;
+/// What [`filesystem`] gives for msdos, which is a number that no filesystem
+/// has.
+const MSDOS: u32 = 1 << 16 | VFAT;
 /// The filesystem type of overlayfs, from `<linux/magic.h>`.
 const OVERLAYFS_SUPER_MAGIC: u32 = 0x794c_7630;
 /// The most one read, one write, or one directory listing holds.
@@ -264,7 +263,9 @@ fn filesystem(directory: BorrowedFd) -> Option<u32> {
     served.or_else(|| {
         let stat = sys::fstatfs(directory).ok()?;
         Some(match stat.f_type as u32 {
-            VFAT if stat.f_namelen as u32 == MSDOS_NAME_MAX => MSDOS,
+            // msdos says that it takes names of 12 characters, and vfat of 255,
+            // times the most bytes that a character has in the kernel's sets.
+            VFAT if (stat.f_namelen as usize) < NAME_MAX => MSDOS,
             magic => magic,
         })
     })

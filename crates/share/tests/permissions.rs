@@ -29,9 +29,8 @@ const MOUNTS: &str = "AP_SHARE_PERMISSIONS_MOUNTS";
 const FS_IOC_SETFLAGS: libc::c_long = 0x4008_6602;
 const FS_CASEFOLD_FL: libc::c_int = 0x4000_0000;
 
-/// What the server takes a filesystem for that has vfat's type, and that says
-/// that no name on it is longer than 12 bytes, as msdos does.
-const MSDOS: u32 = 12 << 16 | VFAT;
+/// The server's own number for msdos, which has vfat's type.
+const MSDOS: u32 = 1 << 16 | VFAT;
 
 /// Whether this kernel's `tmpfs` takes `casefold`, as Linux 6.13 and newer
 /// do. The release answers, because a mount that fails on a kernel that has

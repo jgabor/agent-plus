@@ -32,18 +32,18 @@
 //! servers only once it takes a prompt, so until then the guest lists them
 //! with the user's, as [`crate::agent::add_project_servers`] says.
 //!
-//! Then it passes the host's prompts and cancels to the harness,
-//! each for the harness's session, and the host's answer to each of the
-//! harness's permission requests (unless configured to answer permission
-//! requests with `reject_once` inside the driver). When the host's input
-//! ends, so does the harness's, once what the host sent has reached it. It
-//! passes to the host only a session's update, a permission request, and
-//! the answer to one of the host's prompts, each as the harness wrote it.
-//! It answers every other request from the harness with an error, and drops
-//! everything else that either side sends. A line from the harness that is
-//! longer than an ACP message, or nests too deep to read, never reaches the
-//! host as it is: of a tool call's update with a status, only the call's ID and status do, and of an
-//! answer to one of the host's prompts, only an error that says so. A
+//! Then it passes the host's prompts and cancels to the harness, each for the
+//! harness's session, and the host's answer to each of the harness's
+//! permission requests (unless configured to answer permission requests with
+//! `reject_once` inside the driver). When the host's input ends, so does the
+//! harness's, once what the host sent has reached it. It passes to the host
+//! only a session's update, a permission request, and the answer to one of the
+//! host's prompts, each as the harness wrote it. It answers every other
+//! request from the harness with an error, and drops everything else that
+//! either side sends. A line from the harness that is longer than an ACP
+//! message, or nests too deep to read, never reaches the host as it is: of a
+//! tool call's update with a status, only the call's ID and status do, and of
+//! an answer to one of the host's prompts, only an error that says so. A
 //! permission request is answered as no, any other request with an error, an
 //! answer to one of the driver's own requests fails the session, and the rest
 //! is dropped.

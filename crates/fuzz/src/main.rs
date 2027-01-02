@@ -5805,14 +5805,17 @@ fn pass_through_input(input: &str) -> (usize, bool) {
                 passed.host_sends(message);
                 driver.host_message(message.as_bytes())
             }
-            None if outlined(&deepened(line)) => pass_through_outlined(&mut driver, line, &passed),
             None => {
-                let line = &deepened(line);
-                passed.harness_says(line);
-                let (first, second) = line.as_bytes().split_at(line.len() / 2);
+                let full = deepened(line);
+                let (first, second) = full.as_bytes().split_at(full.len() / 2);
                 let mut sent = driver.harness_output(first);
                 sent.extend(driver.harness_output(&[second, b"\n"].concat()));
-                sent
+                if outlined(&full) {
+                    pass_through_outlined(line, &full, sent, &passed)
+                } else {
+                    passed.harness_says(&full);
+                    sent
+                }
             }
         };
         passed.check(input, sent);
@@ -5963,26 +5966,23 @@ fn statuses(sent: &[guest::session::Out]) -> Vec<(String, acp::ToolStatus)> {
     sent.iter().filter_map(status).collect()
 }
 
-/// Gives the pass-through driver `line` from the harness, [`deepened`], for
-/// which [`outlined`] holds, and returns what it sends the host, and the
-/// failure of the session: only the ID and status of the call that a
-/// `tool_call_update` gives a status, if the harness has named its session, an
-/// error for an answer to a prompt, a failure for one to a request of the
-/// driver's own, and nothing for any other message. `passed` says what the
-/// driver has asked and sent before. The harness gets the one answer to a
-/// request, a no to a permission request and an error to any other, unless its
-/// ID leaves an answer no room. The driver doesn't check that all of such a
-/// line is JSON, or JSON-RPC, so one that isn't may get an answer, give a
-/// status, or be an answer too.
+/// Returns what reaches the host of what the pass-through driver `sent` for
+/// `full`, which is `line` from the harness, [`deepened`], and for which
+/// [`outlined`] holds, and the failure of the session: only the ID and status
+/// of the call that a `tool_call_update` gives a status, if the harness has
+/// named its session, an error for an answer to a prompt, a failure for one to
+/// a request of the driver's own, and nothing for any other message. `passed`
+/// says what the driver has asked and sent before. The harness gets the one
+/// answer to a request, a no to a permission request and an error to any other,
+/// unless its ID leaves an answer no room. The driver doesn't check that all of
+/// such a line is JSON, or JSON-RPC, so one that isn't may get an answer, give
+/// a status, or be an answer too.
 fn pass_through_outlined(
-    driver: &mut guest::session::PassThrough,
     line: &str,
+    full: &str,
+    sent: Vec<guest::session::Out>,
     passed: &PassedThrough,
 ) -> Vec<guest::session::Out> {
-    let full = deepened(line);
-    let (first, second) = full.as_bytes().split_at(full.len() / 2);
-    let mut sent = driver.harness_output(first);
-    sent.extend(driver.harness_output(&[second, b"\n"].concat()));
     let (harness, host): (Vec<_>, Vec<_>) =
         (sent.into_iter()).partition(|out| matches!(out, guest::session::Out::Harness(_)));
     let mut updates = Vec::new();
@@ -6032,7 +6032,7 @@ fn pass_through_outlined(
     let expected = status(&read).filter(|only| named && status(&wider).as_ref() == Some(only));
     // In a line this short, no ID is too long without the gap. A name with
     // the gap in it can be another's in only one of the two.
-    if read.is_ok() && wider.is_ok() && line.len() <= 4 << 10 {
+    if read.is_ok() && wider.is_ok() && nested(line).len() <= 4 << 10 {
         assert_eq!(updates, Vec::from_iter(expected), "{line:?}");
     } else {
         let only = |sent| status(sent).as_ref() == Some(sent);
@@ -6052,7 +6052,7 @@ fn pass_through_outlined(
         acp::Id::Null | acp::Id::Number(_) => true,
     };
     // A reader with no limit says what the line is.
-    let message = extensions::json::object(shallow(&full).as_bytes(), usize::MAX).ok();
+    let message = extensions::json::object(shallow(full).as_bytes(), usize::MAX).ok();
     match message.and_then(|message| acp::Envelope::read(message).ok()) {
         Some(acp::Envelope::Request { id, method, .. }) if has_room(&id) => {
             let asked = method == acp::Method::RequestPermission.name();

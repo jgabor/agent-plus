@@ -85,8 +85,15 @@ pub mod server {
         }
     }
 
-    /// macOS has none of the options of Linux's vfat that open a new entry by
-    /// a name of git's that it wasn't given, so no directory counts as vfat.
+    /// No directory counts as vfat, because neither of macOS's `msdos` drivers
+    /// opens a new entry by a name of git's that it wasn't given. FSKit's, which
+    /// attached images use, opens an entry with a long name by no short one,
+    /// and takes no character for a letter in ASCII but that letter in its
+    /// other case. That was checked on macOS 27.3.1 with FAT12, FAT16, and
+    /// FAT32 images, with names such as `.gıt`, `.gİt`, and `H EAD`.
+    /// `msdosfs.kext` was only read, in Apple's source (`msdosfs-788.100.31`).
+    /// It opens an entry by its short name too, but that name has a `~` and a
+    /// number if a character of the long one was dropped or replaced.
     pub fn on_vfat(_directory: BorrowedFd) -> bool {
         false
     }

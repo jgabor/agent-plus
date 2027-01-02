@@ -570,6 +570,12 @@ pub fn persisted(
             opencode::SIGN_IN_HOLDS_HISTORY,
         ),
     };
+    let mut managed = managed.to_vec();
+    // The sign-in's share covers the plugins' data directories that `ap build`
+    // made. A kept home has them too, with what the agent wrote in them.
+    if harness == Harness::Codex && !home {
+        managed.push(codex::PLUGIN_DATA);
+    }
     let beneath = |root: &str| -> Vec<&'static str> {
         (managed.iter())
             .filter_map(|path| path.strip_prefix(root)?.strip_prefix('/'))

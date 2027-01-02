@@ -254,6 +254,8 @@ pub struct ReadPlugin {
     /// The file of each of its commands and subagents, by its path in the
     /// plugin, for `ap lint`, and so only with a limit.
     pub files: BTreeMap<String, Vec<u8>>,
+    /// The data directory in the guest that `ap build` makes for it, if any.
+    pub data: Option<String>,
 }
 
 /// What the lock pins for another repository that a marketplace's entry
@@ -1094,6 +1096,7 @@ fn place_plugin(
     );
     let mut plugin_texts = texts(&plugin.skills, as_written);
     let mut component_files = BTreeMap::new();
+    let mut data = None;
     if limited {
         let commands = plugin
             .commands
@@ -1261,6 +1264,7 @@ fn place_plugin(
             plugin.servers = servers;
         }
         plugins.warnings.extend(rendering.warnings);
+        data = rendering.data;
     }
     let number = plugins.read.len() + 1;
     let place = crate::adapter::plugin_dir(harness, number, &plugin.name);
@@ -1271,6 +1275,7 @@ fn place_plugin(
         plugin,
         texts: plugin_texts,
         files: component_files,
+        data,
     });
     Ok(())
 }

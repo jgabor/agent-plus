@@ -2774,7 +2774,7 @@ fn plan(
                     });
                 }
             }
-            if let Some(data) = ap::adapter::plugin::data_dir(harness, &one.name) {
+            if let Some(data) = read.data {
                 made.extend((one.servers.iter()).filter_map(|one| starts_below(one, &data)));
                 made.push(data);
             }

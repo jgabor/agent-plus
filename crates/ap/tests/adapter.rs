@@ -4023,7 +4023,20 @@ fn home_paths(harness: agentfile::Harness) -> BTreeSet<String> {
     paths.push(format!("{}/review", adapter::skills(harness)));
     let plugin = adapter::plugin_dir(harness, 1, "tools");
     paths.push(format!("{}/{plugin}", adapter::plugins(harness)));
-    paths.extend(adapter::plugin::data_dir(harness, "tools"));
+    let files = [
+        (".claude-plugin/plugin.json", r#"{"name": "tools"}"#),
+        (
+            "hooks/hooks.json",
+            r#"{"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "true"}]}]}}"#,
+        ),
+    ];
+    let names = files.iter().map(|(path, _)| *path);
+    let plugin = extensions::plugin::read("tools", names, harness, |path| {
+        let found = files.iter().find(|(one, _)| *one == path);
+        Ok(std::io::Cursor::new(found.unwrap().1))
+    })
+    .unwrap();
+    paths.extend(adapter::plugin::translate(harness, &plugin).unwrap().data);
 
     for login in [false, true] {
         let key = Some(&b"placeholder"[..]);

@@ -5895,6 +5895,20 @@ mod tests {
             .collect()
     }
 
+    // spec(Run): The question makes each line it is on single-width and single-height, even when the guest made it double-width or double-height, and the line stays so after the question.
+    #[test]
+    fn the_question_makes_a_line_the_guest_made_double_normal_again() {
+        for double in ["\x1b#3", "\x1b#4", "\x1b#6"] {
+            let output = format!("\x1b[24;1H{double}");
+            let before = before_the_question_after(output.as_bytes());
+            // It is made so once the cursor is on it, and before it is
+            // cleared, so that all of it is cleared.
+            let (_, on_the_line) = before.rsplit_once("\x1b[24;1H").unwrap();
+            assert!(on_the_line.starts_with("\x1b#5\x1b[2K"), "{before:?}");
+            assert!(!on_the_line.contains(double), "{before:?}");
+        }
+    }
+
     // spec(Run): It shows at once, even when the guest has begun a synchronized update or hasn't finished a string sequence, such as an OSC.
     #[test]
     fn the_question_ends_the_guest_s_synchronized_update() {

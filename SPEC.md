@@ -693,9 +693,11 @@ directory) and writes an image into the local store.
   has begun a synchronized update or hasn't finished a string sequence, such as
   an OSC. What the guest then sends of a sequence that the question ended shows
   as text. `ap` doesn't select the guest's font again after the question. The
-  first key you type answers it, and reaches nothing else. While it is open, the
-  harness's output waits, so that nothing draws over the question. Past 1 MiB of
-  it, the question closes as a no. What your terminal sends on its own, such as
+  question makes each line it is on single-width and single-height, even when
+  the guest made it double-width or double-height, and the line stays so after
+  the question. The first key you type answers it, and reaches nothing else.
+  While it is open, the harness's output waits, so that nothing draws over the
+  question. Past 1 MiB of it, the question closes as a no. What your terminal sends on its own, such as
   the reply to a guest's query or a report of the focus or the mouse, doesn't
   answer the question, and is dropped while it is open. What you type in the
   form of one, such as F3 with a modifier on some terminals, counts as one. When

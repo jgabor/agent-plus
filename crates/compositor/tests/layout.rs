@@ -839,6 +839,30 @@ fn a_mac_s_keys_that_linux_names_otherwise_have_their_place() {
     }
 }
 
+// spec(Run): The desktop's Caps Lock becomes as it is on your Mac, and its Num Lock goes on, because a Mac's keypad always types numbers, when the window opens or gets your keyboard, when you click in it, and when Caps Lock or your layout changes while it has your keyboard.
+#[test]
+fn a_mac_s_locks_are_those_of_the_desktop() {
+    // Under the Mac's own keymap, and under the desktop's default one.
+    for keymap in [
+        of_a_mac(&typed_on_a_mac(MACS[0].1), false),
+        common::compiled(include_str!("../../vmm/src/us.xkb")),
+    ] {
+        for (caps_lock, letter) in [(true, "A"), (false, "a")] {
+            let mut state = xkb::State::new(&keymap);
+            state.update_mask(0, 0, mac::locks(caps_lock), 0, 0, 0);
+            let locked = |name: &str| state.mod_name_is_active(name, xkb::STATE_MODS_LOCKED);
+            assert_eq!(locked(xkb::MOD_NAME_CAPS), caps_lock);
+            assert!(locked(xkb::MOD_NAME_NUM));
+            // `kVK_ANSI_A` and `kVK_ANSI_Keypad7`.
+            let typed = [0x00, 0x59].map(|key| {
+                let code = mac::position(key, false).unwrap();
+                state.key_get_utf8(keycode(code))
+            });
+            assert_eq!(typed, [letter, "7"]);
+        }
+    }
+}
+
 // The authors of the US and the German keymap know nothing of a Mac, and their
 // keys are where an ANSI and an ISO keyboard have them.
 // spec(Run): A key has the position in the desktop that it has on your keyboard.

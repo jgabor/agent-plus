@@ -13,10 +13,11 @@
 //! title is the caller's alone.
 //!
 //! Your pointer, scaled back to the screen, and your keys, as key positions,
-//! go to the caller's [`Desktop`], and so does the keymap of your keyboard
-//! layout, so that those positions type what they type for you. Another
-//! window may have sent its own since, so it goes again each time the window
-//! gets your keyboard or a click.
+//! go to the caller's [`Desktop`], and so do the keymap of your keyboard
+//! layout and whether Caps Lock is on, so that those positions type what they
+//! type for you. Another window may have sent its own since, and Caps Lock may
+//! have changed in another app, so both go again each time the window gets
+//! your keyboard or a click.
 
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
@@ -51,7 +52,7 @@ use vmm::input::{
     REL_WHEEL,
 };
 
-use crate::keymap::{CHARACTERS, Typed, keymap, placed, position, released_by_command};
+use crate::keymap::{CHARACTERS, Typed, keymap, locks, placed, position, released_by_command};
 
 /// The bytes of a pixel, which are blue, green, red, and one that means
 /// nothing.
@@ -87,6 +88,9 @@ pub trait Desktop: 'static {
     /// layout for an empty one. One that the keyboard has already changes
     /// nothing.
     fn keymap(&self, keymap: &[u8]);
+    /// Has Caps Lock and Num Lock on or off as `locked`, a mask of the
+    /// modifiers of the keymap that the keyboard last got, has them.
+    fn lock(&self, locked: u32);
     /// Tells you what the window did in place of what you asked.
     fn tell(&self, message: &str);
 }
@@ -739,9 +743,11 @@ impl View {
             return;
         };
         if key == CAPS_LOCK {
-            // This comes once each time that Caps Lock goes on or off.
+            // This comes once each time that Caps Lock goes on or off. The
+            // key changes the desktop's too, which may not have been the same.
             self.key(code, true);
             self.key(code, false);
+            self.lock(flags);
         } else if let Some((_, bit, flag)) = MODIFIERS.iter().find(|(known, ..)| *known == key) {
             let mut sides = MODIFIERS.iter().filter(|(.., other)| other == flag);
             if !flags.contains(*flag) {
@@ -776,8 +782,14 @@ impl View {
         }
     }
 
-    /// Has the desktop use your keyboard layout, in place of any other
-    /// window's, and tells you once if it can't.
+    /// Has the desktop's locks be as `flags` has Caps Lock.
+    fn lock(&self, flags: NSEventModifierFlags) {
+        let caps_lock = flags.contains(NSEventModifierFlags::CapsLock);
+        self.ivars().desktop.lock(locks(caps_lock));
+    }
+
+    /// Has the desktop use your keyboard layout and your Caps Lock, in place
+    /// of any other window's, and tells you once if it can't use the layout.
     fn use_layout(&self) {
         let Shown { desktop, input, .. } = self.ivars();
         let shape = shape();
@@ -798,6 +810,8 @@ impl View {
             desktop.tell(why);
         }
         desktop.keymap(keymap.as_bytes());
+        // A new keymap starts with no lock on, so they come after it.
+        self.lock(NSEvent::modifierFlags_class());
     }
 }
 

@@ -15,6 +15,7 @@ fn main() {
         return;
     }
     mac::fails_unless_done();
+    mac::keep_caps_lock();
     for (name, check) in mac::CHECKS {
         // AppKit lets go of what a check used when the pool ends.
         objc2::rc::autoreleasepool(|_| check(name));
@@ -36,8 +37,8 @@ mod mac {
 
     use dispatch2::DispatchQueue;
     use objc2::rc::{Retained, autoreleasepool};
-    use objc2::runtime::{Imp, Sel};
-    use objc2::{AllocAnyThread, MainThreadMarker, MainThreadOnly, sel};
+    use objc2::runtime::{AnyClass, Imp, Sel};
+    use objc2::{AllocAnyThread, ClassType, MainThreadMarker, MainThreadOnly, sel};
     use objc2_app_kit::{
         NSApplication, NSBitmapFormat, NSBitmapImageRep, NSColorSpace, NSDeviceRGBColorSpace,
         NSEvent, NSEventMask, NSEventModifierFlags, NSEventType, NSView, NSWindow,
@@ -58,7 +59,7 @@ mod mac {
     type Check = fn(&str);
 
     /// Each check, and its name, which is its window's title.
-    pub const CHECKS: [(&str, Check); 15] = [
+    pub const CHECKS: [(&str, Check); 16] = [
         ("a screen that its memory doesn't hold is refused", refused),
         ("the picture is the screen, at its size and scaled", picture),
         ("a change draws its own part again", change),
@@ -77,6 +78,7 @@ mod mac {
             "the desktop gets the keyboard layout that the Mac has",
             layout,
         ),
+        ("the desktop's Caps Lock is the Mac's", caps_lock),
     ];
 
     const WIDTH: u32 = 320;
@@ -412,9 +414,16 @@ mod mac {
         Wheel(u16, i32),
         Key(u16, i32),
         Keymap(String),
+        Locked(u32),
         Told(String),
     }
-    use Sent::{At, Button, Key, Keymap, Told, Wheel};
+    use Sent::{At, Button, Key, Keymap, Locked, Told, Wheel};
+
+    /// The masks of the locks with Caps Lock off, and with it on. XKB has
+    /// `Lock` as its second modifier, and `Mod2`, which is Num Lock, as its
+    /// fifth.
+    const OFF: Sent = Locked(0x10);
+    const ON: Sent = Locked(0x12);
 
     impl Desktop for Heard {
         fn send(&self, device: Kind, events: &[Event]) {
@@ -437,6 +446,10 @@ mod mac {
             self.0.borrow_mut().push(Keymap(keymap));
         }
 
+        fn lock(&self, locked: u32) {
+            self.0.borrow_mut().push(Locked(locked));
+        }
+
         fn tell(&self, message: &str) {
             self.0.borrow_mut().push(Told(message.to_owned()));
         }
@@ -447,10 +460,11 @@ mod mac {
             self.0.take()
         }
 
-        /// Takes what came, which has to be one keymap.
+        /// Takes what came, which has to be one keymap, and the locks, which
+        /// a new keymap turns off.
         fn take_keymap(&self) -> String {
             match &self.take()[..] {
-                [Keymap(keymap)] => keymap.clone(),
+                [Keymap(keymap), OFF] => keymap.clone(),
                 other => panic!("{other:?}"),
             }
         }
@@ -513,7 +527,7 @@ mod mac {
         assert_eq!(heard.take(), []);
         // A drag goes on past the edge, along it.
         mouse(&appkits, NSEventType::LeftMouseDown, (50.0, 60.0));
-        assert_eq!(heard.take()[1..], [At(50, 60), Button(0x110, 1)]);
+        assert_eq!(heard.take()[2..], [At(50, 60), Button(0x110, 1)]);
         for (kind, at, screen) in [
             (NSEventType::LeftMouseDragged, (7.0, 8.0), (7, 8)),
             (NSEventType::LeftMouseDragged, (-50.0, 8.0), (0, 8)),
@@ -544,7 +558,7 @@ mod mac {
             mouse(&appkits, down, (30.0, 40.0));
             let sent = heard.take();
             assert!(matches!(sent[0], Keymap(_)), "{sent:?}");
-            assert_eq!(sent[1..], [At(30, 40), Button(code, 1)]);
+            assert_eq!(sent[1..], [OFF, At(30, 40), Button(code, 1)]);
             mouse(&appkits, dragged, (5.0, 6.0));
             mouse(&appkits, up, (7.0, 8.0));
             assert_eq!(heard.take(), [At(5, 6), At(7, 8), Button(code, 0)]);
@@ -706,7 +720,7 @@ mod mac {
         send(DOWN, 0x00, 0, false);
         let sent = heard.take();
         assert!(
-            matches!(sent[..], [Key(86, 0), Keymap(_), Key(30, 1)]),
+            matches!(sent[..], [Key(86, 0), Keymap(_), OFF, Key(30, 1)]),
             "{sent:?}"
         );
         send(UP, 0x32, 0, false);
@@ -758,10 +772,11 @@ mod mac {
         send(FLAGS, 0x3c, 0, false);
         let sent = [Key(42, 1), Key(54, 1), Key(42, 0), Key(54, 0)];
         assert_eq!(heard.take(), sent);
-        // Caps Lock goes on, and off again.
-        for flags in [1 << 16, 0] {
+        // Caps Lock goes on, and off again. The desktop's may not have been
+        // the same before, so it hears which after the key.
+        for (flags, locks) in [(1 << 16, ON), (0, OFF)] {
             send(FLAGS, 0x39, flags, false);
-            assert_eq!(heard.take(), [Key(58, 1), Key(58, 0)]);
+            assert_eq!(heard.take(), [Key(58, 1), Key(58, 0), locks]);
         }
     }
 
@@ -811,6 +826,45 @@ mod mac {
             assert_eq!(heard.take(), [Button(0x110, 0), Key(30, 0), Key(54, 0)]);
             lose(&appkits, resigned);
             assert_eq!(heard.take(), []);
+        }
+    }
+
+    static CAPS_LOCK: AtomicBool = AtomicBool::new(false);
+
+    /// Has AppKit say that the Mac's Caps Lock is as [`CAPS_LOCK`] has it, from
+    /// now on, because changing the real one changes it for the whole Mac.
+    pub fn keep_caps_lock() {
+        type Flags = extern "C-unwind" fn(&AnyClass, Sel) -> NSEventModifierFlags;
+        extern "C-unwind" fn flags(_: &AnyClass, _: Sel) -> NSEventModifierFlags {
+            match CAPS_LOCK.load(Ordering::Relaxed) {
+                true => NSEventModifierFlags::CapsLock,
+                false => NSEventModifierFlags::empty(),
+            }
+        }
+        let method = NSEvent::class().class_method(sel!(modifierFlags)).unwrap();
+        // SAFETY: the function has the signature of `NSEvent`'s class method
+        // `modifierFlags`, and any thread can call it.
+        unsafe { method.set_implementation(mem::transmute::<Flags, Imp>(flags)) };
+    }
+
+    fn caps_lock(name: &str) {
+        // SAFETY: the names are constants of AppKit.
+        let (gained, lost) = unsafe {
+            (
+                NSWindowDidBecomeKeyNotification,
+                NSWindowDidResignKeyNotification,
+            )
+        };
+        let (_window, appkits, heard) = heard(name);
+        for (on, locks) in [(true, ON), (false, OFF)] {
+            // It changes while another app has the keyboard.
+            CAPS_LOCK.store(on, Ordering::Relaxed);
+            assert_eq!(heard.take(), []);
+            say(&appkits, gained);
+            let sent = heard.take();
+            assert!(matches!(sent[0], Keymap(_)), "{sent:?}");
+            assert_eq!(sent[1..], [locks], "Caps Lock is on: {on}");
+            say(&appkits, lost);
         }
     }
 
@@ -913,7 +967,7 @@ mod mac {
         }
         let sent = focused.take();
         assert!(
-            sent.iter().all(|sent| *sent == Keymap(keymap.clone())),
+            (sent.chunks(2)).all(|sent| *sent == [Keymap(keymap.clone()), OFF]),
             "{sent:?}"
         );
         assert_eq!(heard.take(), []);

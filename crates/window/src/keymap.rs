@@ -218,6 +218,14 @@ pub fn released_by_command(code: u16) -> bool {
     !matches!(code, 29 | 42 | 54 | 56 | 97 | 100 | 125 | 126)
 }
 
+/// The locks of the desktop's keyboard while the Mac's Caps Lock is on or off,
+/// as a mask of a keymap's modifiers. Num Lock is always on, because a Mac has
+/// none, and its keypad always types numbers.
+pub fn locks(caps_lock: bool) -> u32 {
+    // `Lock` and `Mod2` are the same bits in every keymap.
+    u32::from(caps_lock) << 1 | 1 << 4
+}
+
 /// What a key types, with what is held with it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Typed {

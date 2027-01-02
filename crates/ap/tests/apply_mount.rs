@@ -317,16 +317,19 @@ fn a_branch_with_a_second_name_of_your_git_stays_pending() {
     }
 }
 
-/// One commit holds 300 entries, each with a name of 4,000 bytes, in each of
-/// 62 directories that you have too, which is 70 MiB of paths. They are
-/// directories, and no two of the 62 are the same, or they are files, and all
-/// 62 are. The commit after it holds none of them.
+/// The commits hold more than 64 MiB of paths in directories that you have too,
+/// and the last one holds none of them. One commit holds 300 directories in
+/// each of 62, or the same 300 files, each with a name of 4,000 bytes. Or 120
+/// commits each hold another version of 120 directories, at a path of 3,400
+/// bytes. That is 46 MiB, and as much again for the file in each, because one
+/// commit's 120 are the same.
 // spec(SHARE): To find such a name, `ap apply` looks up at most a million paths of those commits in your directories, and 64 MiB of them, and past that, it refuses the branch import, says why, and everything stays pending.
-// spec(SHARE): Where those commits hold the same directory in more than one place, every path in it counts toward both limits for each place after the first.
+// spec(SHARE): A directory counts toward both limits once for each version of it that those commits hold.
+// spec(SHARE): Where they hold the same directory in more than one place, every path in it counts again for each place after the first.
 #[test]
 fn a_branch_with_too_many_paths_to_look_up_stays_pending() {
-    for (case, same) in [("040000 tree", false), ("100644 blob", true)] {
-        let scratch = Scratch::new(&format!("apply-mount-paths-{same}"), "share", &[]);
+    for case in ["dirs", "files", "versions"] {
+        let scratch = Scratch::new(&format!("apply-mount-paths-{case}"), "share", &[]);
         let (share, written) = (&scratch.share, &scratch.written);
         fs::create_dir_all(share).unwrap();
         repo::run(share, &["init", "-q"]);
@@ -336,26 +339,56 @@ fn a_branch_with_too_many_paths_to_look_up_stays_pending() {
         let guest = scratch.root.join("guest");
         repo::guest(share, &guest);
         let start = repo::run(&guest, &["rev-parse", "HEAD^{tree}"]);
-        let id = match same {
-            true => repo::run(&guest, &["rev-parse", "HEAD:README"]),
-            false => start.clone(),
+        let file = repo::run(&guest, &["rev-parse", "HEAD:README"]);
+        // One tree for each of `trees`, which says what each entry is.
+        let make = |trees: Vec<Vec<String>>| -> Vec<String> {
+            let text: String = trees.iter().map(|tree| tree.concat() + "\n").collect();
+            let made = repo::run_with(&guest, &["mktree", "--batch"], text.as_bytes());
+            made.lines().map(str::to_owned).collect()
         };
-        let mut trees = String::new();
-        for dir in 0..62 {
-            fs::create_dir(share.join(format!("{dir:02}"))).unwrap();
-            let first = if same { 0 } else { dir };
-            for name in first..first + 300 {
-                trees.push_str(&format!("{case} {id}\t{name:04000}\n"));
+        let dir = |tree: &str, name: &str| format!("040000 tree {tree}\t{name}\n");
+        let blob = |name: &str| format!("100644 blob {file}\t{name}\n");
+        let mut yours = share.clone();
+        let (count, roots) = match case {
+            "versions" => {
+                let files = (0..120).map(|version| vec![blob(&format!("{version:03}"))]);
+                let mut trees = make(files.collect());
+                let same = |tree: &String| -> Vec<String> {
+                    (0..120)
+                        .map(|name| dir(tree, &format!("{name:03}")))
+                        .collect()
+                };
+                trees = make(trees.iter().map(same).collect());
+                let name = "d".repeat(240);
+                for _ in 0..14 {
+                    trees = make(trees.iter().map(|tree| vec![dir(tree, &name)]).collect());
+                    yours.push(&name);
+                }
+                (120, trees)
             }
-            trees.push('\n');
+            _ => {
+                let entries = |first: usize| match case {
+                    "files" => (0..300)
+                        .map(|name| blob(&format!("{name:04000}")))
+                        .collect(),
+                    // No two of the 62 are the same.
+                    _ => (first..first + 300)
+                        .map(|name| dir(&start, &format!("{name:04000}")))
+                        .collect(),
+                };
+                let trees = make((0..62).map(entries).collect());
+                let wide = trees.iter().enumerate();
+                let wide = wide.map(|(name, tree)| dir(tree, &format!("{name:03}")));
+                (62, make(vec![wide.collect()]))
+            }
+        };
+        for name in 0..count {
+            fs::create_dir_all(yours.join(format!("{name:03}"))).unwrap();
         }
-        let trees = repo::run_with(&guest, &["mktree", "--batch"], trees.as_bytes());
-        let wide: String = (trees.lines().enumerate())
-            .map(|(dir, tree)| format!("040000 tree {tree}\t{dir:02}\n"))
-            .collect();
-        let wide = repo::run_with(&guest, &["mktree"], wide.as_bytes());
-        repo::commit_tree(&guest, &wide, "wide");
-        repo::commit_tree(&guest, &start, "without it");
+        for root in &roots {
+            repo::commit_tree(&guest, root, "wide");
+        }
+        repo::commit_tree(&guest, &start, "without them");
         repo::land(&guest, share, written);
 
         let output = scratch.output("apply");

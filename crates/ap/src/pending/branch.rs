@@ -1039,6 +1039,7 @@ fn no_second_git(
             join(&mut inner, name);
             inner
         };
+        let above = path.len() + usize::from(!path.is_empty());
         let dot_git = at(b".git");
         let git = opened(host.stat(&dot_git))?.is_some();
         // The trees share most of their names, so each is looked up once. If
@@ -1064,7 +1065,7 @@ fn no_second_git(
                 };
                 if new || again {
                     paths += 1;
-                    bytes += path.len() + 1 + name.0.len();
+                    bytes += above + name.0.len();
                 }
                 if paths > MAX_PATHS || bytes > MAX_READ {
                     return Err(git::Error::Corrupt(

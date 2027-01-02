@@ -5579,6 +5579,9 @@ ends then, with status 1.
 - Under `AGENT opencode`, a `SKILL` with the name of a plugin that has
   skills is an error, because its folder would hide that plugin's skills
   from OpenCode.
+- Under `AGENT opencode`, a plugin's skill named `venv` produces a build
+  warning that names it and its plugin, because OpenCode never looks in a
+  folder with that name, and is still installed.
 - A plugin whose folder OpenCode wouldn't read, such as one named `.tools`
   or `node_modules`, is an error that names it. A command or a subagent whose
   name can't be a file's, such as one with a `/`, gets a build warning that

@@ -1312,9 +1312,11 @@ fn each_rule_reads_every_plugin_skill_of_one_bare_name() {
     }
 
     // OpenCode shows a plugin's skill by its bare name, so `ap build` reports
-    // the second `review`, and no rule flags it.
+    // the second `review`, and no rule flags it. It doesn't take a skill named
+    // `venv`, so no rule reads that one.
     let agentfile = "AGENT opencode\nPLUGIN ./a\nPLUGIN ./b\nPLUGIN ./c\n";
-    scratch.write(&[("Agentfile", agentfile)]);
+    let venv = skill_md("venv", &numbered("V", 497));
+    scratch.write(&[("Agentfile", agentfile), ("c/skills/venv/SKILL.md", &venv)]);
     assert_eq!(
         printed(&scratch.ap(&["lint"]), 0),
         ["Agentfile:4: warning: skill-size: skill synced has 501 lines, over 500"]

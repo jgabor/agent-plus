@@ -1475,11 +1475,16 @@ fn plugged(scratch: &Scratch, subagents: &[(&str, &str)]) -> &'static str {
 // spec(PLUGIN under OpenCode): Under OpenCode, a plugin keeps its other files in a directory of its own, and its MCP servers get its directory in the guest in place of `${CLAUDE_PLUGIN_ROOT}` and `${PLUGIN_ROOT}`, and a data directory of its own, `~/.local/share/ap/plugins/<plugin>`, in place of `${CLAUDE_PLUGIN_DATA}` and `${PLUGIN_DATA}`.
 // spec(PLUGIN under OpenCode): Under OpenCode, `ap` writes the plugin's directory in the guest in place of `${CLAUDE_PLUGIN_ROOT}`, and its data directory in place of `${CLAUDE_PLUGIN_DATA}`, in a plugin's commands, its subagents, and each skill's `SKILL.md`, because OpenCode gives the model each of them as written, and sets no such variable for a command's shell.
 // spec(PLUGIN under OpenCode): For the same reason, in the skill's `SKILL.md`, a path that starts with `../` and names a file or a folder of the plugin, or goes through a symlink in it, becomes its path in the guest.
+// spec(PLUGIN under OpenCode): Under `AGENT opencode`, a plugin's skill named `venv` produces a build warning that names it and its plugin, because OpenCode never looks in a folder with that name, and is still installed.
 #[test]
 fn opencode_lists_each_component_of_a_plugin() {
     let scratch = Scratch::new("opencode-plugin");
     let lines = extensions(&scratch, "opencode");
     let line = plugged(&scratch, &[("looker", "Read")]);
+    let venv = scratch.root.join("opencode/plugin/skills/venv");
+    fs::create_dir_all(&venv).unwrap();
+    let described = "---\nname: venv\ndescription: Says hello.\n---\nHello.\n";
+    fs::write(venv.join("SKILL.md"), described).unwrap();
     build(&scratch, &format!("NETWORK -\n{lines}{line}"));
     let mut run = Interactive::start(scratch.run("opencode"));
     let name = listed(&scratch, &mut run);
@@ -1503,6 +1508,15 @@ fn opencode_lists_each_component_of_a_plugin() {
         field(tidy.unwrap(), "content").trim(),
         "Tidy the plugins.\nRead /usr/local/lib/ap/plugins/tools/about.txt, and keep \
          /home/agent/.local/share/ap/plugins/tools."
+    );
+    // OpenCode finds every skill in the plugin's folder at once, and `venv` is
+    // there, beside the one that it lists.
+    let there = "test -f ~/.config/opencode/skills/tools/venv/SKILL.md";
+    let there = scratch.ap(&["exec", &name, "sh", "-c", there]);
+    assert_eq!(there.status.code(), Some(0), "{there:?}");
+    assert!(
+        !skills.iter().any(|one| field(one, "name") == "venv"),
+        "{skills:?}"
     );
     let agents = agents(&scratch, &mut run, &name, "/home/agent", &["tools/looker"]);
     let looker = agent(&agents, "tools/looker");

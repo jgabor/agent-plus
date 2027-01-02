@@ -1,6 +1,6 @@
 # What only the arm64 guest kernel needs, over `config`.
 
-CONFIG_LOCALVERSION="-ap.1"
+CONFIG_LOCALVERSION="-ap.2"
 
 # A device tree declares the memory and every device, PSCI turns the VM off,
 # and the interrupts come from a GICv3 and the CPU's own timer. arm64 always has

@@ -8,15 +8,10 @@ CONFIG_64BIT=y
 # CONFIG_MODULES is not set
 # CONFIG_PCI is not set
 
-# An uncompressed initramfs, and the ELF binaries in it.
-CONFIG_BLK_DEV_INITRD=y
-# CONFIG_RD_GZIP is not set
-# CONFIG_RD_BZIP2 is not set
-# CONFIG_RD_LZMA is not set
-# CONFIG_RD_XZ is not set
-# CONFIG_RD_LZO is not set
-# CONFIG_RD_LZ4 is not set
-# CONFIG_RD_ZSTD is not set
+# No initramfs: the kernel mounts its first root from a disk.
+# CONFIG_BLK_DEV_INITRD is not set
+
+# ELF programs, such as the init.
 CONFIG_BINFMT_ELF=y
 
 # `#!` scripts: shell scripts, and a Node entry point with a shebang.

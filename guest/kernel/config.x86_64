@@ -1,6 +1,6 @@
 # What only the x86_64 guest kernel needs, over `config`.
 
-CONFIG_LOCALVERSION="-ap.10"
+CONFIG_LOCALVERSION="-ap.11"
 
 # Nothing gives the guest ACPI tables. arm64 has no such option without EFI,
 # which its kernel leaves out.

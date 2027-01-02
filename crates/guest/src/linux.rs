@@ -298,7 +298,8 @@ pub struct Linux;
 
 impl System for Linux {
     fn mount(&mut self, wanted: &Mount) -> io::Result<()> {
-        // An initramfs may hold only the init, so mount points may not exist.
+        // The first root's disk has a directory for each mount, but the
+        // devtmpfs at `/dev` starts with none for the two inside it.
         match fs::create_dir(path(wanted.target)) {
             Err(error) if error.kind() != io::ErrorKind::AlreadyExists => return Err(error),
             _ => {}
@@ -405,8 +406,8 @@ impl System for Linux {
                 )?;
             }
         }
-        // A kernel whose first root is an initramfs can't pivot away from
-        // it, so the stack is moved over the first root instead.
+        // This program keeps the first root's disk in use, so a pivot would
+        // free nothing. The stack is moved over that root instead.
         env::set_current_dir(STACK)?;
         mount_with(".", "/", "", MS_MOVE, "")?;
         unix_fs::chroot(".")?;

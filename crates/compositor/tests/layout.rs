@@ -495,7 +495,9 @@ fn each_name_that_vmm_lists_is_libxkbcommon_s() {
         let keysym = xkb::keysym_from_name(name, xkb::KEYSYM_NO_FLAGS);
         if keysym != Keysym::NoSymbol {
             assert_eq!(u32::from_str_radix(number, 16), Ok(keysym.raw()), "{name}");
-            let character = twin(keysym).map(|_| xkb::keysym_to_utf32(keysym));
+            // A few names are of Unicode's own keysyms, such as `squareroot`.
+            let older = twin(keysym).filter(|twin| keysym < *twin);
+            let character = older.map(|_| xkb::keysym_to_utf32(keysym));
             let listed = (words.next()).map(|point| u32::from_str_radix(point, 16).unwrap());
             assert_eq!(listed, character, "{name}");
             known += 1;

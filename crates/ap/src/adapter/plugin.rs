@@ -791,7 +791,7 @@ pub fn translate(harness: Harness, plugin: &Plugin) -> Result<Rendering, String>
         let mut group = hook.group.clone();
         if harness == Harness::Antigravity
             && event == "SessionStart"
-            && let Some(matcher) = group.get("matcher").filter(|it| !at_startup(it))
+            && let Some(matcher) = group.get("matcher").filter(|it| !runs_for(it, "startup"))
         {
             let matcher = match matcher {
                 Value::String(matcher) => matcher.clone(),
@@ -910,22 +910,32 @@ pub fn translate(harness: Harness, plugin: &Plugin) -> Result<Rendering, String>
         // same matchers. Codex 0.171.0 has no such event, and counts a command
         // as a tool that worked, whatever its exit code, as
         // `ExecCommandToolOutput` in `codex-rs/core/src/tools/context.rs` says.
-        let after_tool = plugin.format == Format::Antigravity && event == "PostToolUse";
-        let on: &[&str] = match harness {
-            Harness::Claude if after_tool => &["PostToolUse", "PostToolUseFailure"],
-            _ => &[event],
-        };
-        let matcher = group.get("matcher").and_then(Value::as_str);
-        if harness == Harness::Codex && after_tool && matcher != Some("Bash") {
-            warn(format!(
-                "{shown} runs `{event}` hooks after a command that fails, but not after any other \
-                 tool that fails, so the plugin `{name}`'s don't run then"
-            ));
+        let mut failed = None;
+        if event == "PostToolUse" {
+            let matcher = group.get("matcher");
+            match (harness, plugin.format) {
+                (Harness::Claude, Format::Antigravity) => failed = Some(group.clone()),
+                (Harness::Claude, Format::Codex)
+                    if matcher.is_none_or(|it| runs_for(it, "Bash")) =>
+                {
+                    failed = Some(for_commands(&group));
+                }
+                (Harness::Codex, Format::Antigravity)
+                    if matcher.and_then(Value::as_str) != Some("Bash") =>
+                {
+                    warn(format!(
+                        "{shown} runs `{event}` hooks after a command that fails, but not after \
+                         any other tool that fails, so the plugin `{name}`'s don't run then"
+                    ));
+                }
+                _ => {}
+            }
         }
-        for &event in on {
+        let failed = failed.map(|group| ("PostToolUseFailure", group));
+        for (event, group) in [(event, group)].into_iter().chain(failed) {
             match events.iter_mut().find(|(seen, _)| *seen == event) {
-                Some((_, groups)) => groups.push(group.clone()),
-                None => events.push((event, vec![group.clone()])),
+                Some((_, groups)) => groups.push(group),
+                None => events.push((event, vec![group])),
             }
         }
     }
@@ -1639,18 +1649,25 @@ fn antigravity_front(agent: &Agent, plugin: &str) -> (String, Vec<String>) {
     (front, warnings)
 }
 
-/// Whether a `SessionStart` group with `matcher` runs when a conversation
-/// starts, the only time Antigravity 1.5.30 runs one: with an empty matcher,
-/// `*`, or one that matches Claude Code's name for that, `startup`.
-fn at_startup(matcher: &Value) -> bool {
+/// Whether a group with `matcher` runs for `name` in Claude Code: a tool's, or
+/// for `SessionStart`, what started the session. `startup` is a conversation
+/// that starts, the only time Antigravity 1.5.30 runs such a group.
+fn runs_for(matcher: &Value, name: &str) -> bool {
     match matcher {
         Value::Null => true,
         Value::String(matcher) => {
             matches!(matcher.as_str(), "" | "*")
-                || (parts(matcher, Harness::Claude).iter()).any(|part| part.covers("startup"))
+                || (parts(matcher, Harness::Claude).iter()).any(|part| part.covers(name))
         }
         _ => false,
     }
+}
+
+/// `group` with a matcher for `Bash` alone.
+fn for_commands(group: &Value) -> Value {
+    let bash = ("matcher".to_string(), Value::String("Bash".to_string()));
+    let others = (group.as_object().into_iter().flatten()).filter(|(key, _)| key != "matcher");
+    Value::Object([bash].into_iter().chain(others.cloned()).collect())
 }
 
 /// `command`, from a hook of a plugin read in `format`, as `harness` runs it.

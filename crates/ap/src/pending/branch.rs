@@ -1084,7 +1084,7 @@ fn no_second_git(
                     return Err(holds_git(&id, &name.0, &why));
                 }
                 let mut index = None;
-                if name.1 && opened(host.dir(&inner, DIR_SEARCH))?.is_some() {
+                if name.1 && opened(host.dir(&inner, SEARCH))?.is_some() {
                     index = Some(dirs.len());
                     dirs.push((inner, BTreeSet::from([entry.id])));
                 }

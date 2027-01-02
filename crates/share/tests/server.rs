@@ -2025,15 +2025,18 @@ mod macos {
             ("+write:4", "out"),
             ("-write:5", "out/kept"),
             ("-write:6", "out/lin\u{e9}"),
+            ("+write:7", "\u{e9}t\u{e9}"),
         ];
         let mut guest = guest_with_rules(root, &rules);
         for name in [".env", ".ENV", "caf\u{e9}", "cafe\u{301}", "CAFE\u{301}"] {
             assert_eq!(guest.read_file(name), Err(EACCES), "{name}");
         }
         assert_eq!(guest.read_file("hello.txt").unwrap(), INSIDE);
-        // A rule that allows a path allows it in another case.
+        // A rule that allows a path allows it in another case, and by another
+        // form of the same letters.
         assert_eq!(guest.mkdir(1, b"other"), Err(EACCES));
         assert_eq!(guest.mkdir(1, "ou\u{200c}t".as_bytes()), Err(EACCES));
+        guest.mkdir(1, "e\u{301}Te\u{301}".as_bytes()).unwrap();
         let out = guest.mkdir(1, b"OUT").unwrap();
         for name in ["kept", "KEPT", "\u{212a}ept", "LINE\u{301}"] {
             let made = guest.create(out, name.as_bytes(), 0);

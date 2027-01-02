@@ -639,6 +639,11 @@ pub fn renameat2(
         )
     })
     .map(drop)
+    .map_err(|failed| match failed.raw_os_error() {
+        // The filesystem can't do that, as HFS+ can't exchange two files.
+        Some(libc::ENOTSUP) => error(libc::EINVAL),
+        _ => failed,
+    })
 }
 
 /// An open file description lock: `F_OFD_SETLK` or `F_OFD_GETLK`, which

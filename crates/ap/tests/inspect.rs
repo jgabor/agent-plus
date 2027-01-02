@@ -272,8 +272,8 @@ fn inspect_escapes_the_path_of_an_agentfile_whose_approval_is_damaged() {
     assert_eq!(printed(&network, 125), [says.as_str()]);
 }
 
-// spec(Commands): When the agent or the run that a command acts on doesn't exist, the command says so on standard error.
-// spec(Commands): It exits with status 125 if it is `ap run`, `ap attach`, `ap exec`, `ap acp`, `ap mcp`, or `ap inspect --network`, and with status 1 if it is any other.
+// spec(Commands): A command fails when the agent or the run that it acts on doesn't exist.
+// spec(Commands): One that fails says why on standard error, and exits with status 125 if it is `ap run`, `ap attach`, `ap exec`, `ap acp`, `ap api`, `ap mcp`, `ap boot`, or `ap inspect --network`, and with status 1 if it is any other.
 #[test]
 fn inspect_an_unknown_agent_exits_1_and_names_it() {
     let scratch = Scratch::new("unknown");
@@ -486,6 +486,7 @@ fn inspect_network_reads_each_form_of_destination() {
     );
 }
 
+// spec(Commands): On bad usage, such as an argument that a command doesn't take, `ap` prints its usage, or what is wrong, on standard error, and exits with status 2.
 // spec(ap inspect): A destination with a sign is bad usage, and the message says that `ap run --network` is where a rule goes.
 #[test]
 fn inspect_network_refuses_a_rule_with_its_sign() {
@@ -850,8 +851,8 @@ fn inspect_network_says_that_a_host_s_decryption_can_still_deny_udp() {
     notes_name(&scratch, "secrets", &["shown.example.com"], NAME_CHECK);
 }
 
-// spec(Commands): When the agent or the run that a command acts on doesn't exist, the command says so on standard error.
-// spec(Commands): It exits with status 125 if it is `ap run`, `ap attach`, `ap exec`, `ap acp`, `ap mcp`, or `ap inspect --network`, and with status 1 if it is any other.
+// spec(Commands): A command fails when the agent or the run that it acts on doesn't exist.
+// spec(Commands): One that fails says why on standard error, and exits with status 125 if it is `ap run`, `ap attach`, `ap exec`, `ap acp`, `ap api`, `ap mcp`, `ap boot`, or `ap inspect --network`, and with status 1 if it is any other.
 // spec(ap inspect): If the agent has no approved grants, it says so on standard error and exits with status 125.
 #[test]
 fn inspect_network_exits_125_when_it_can_t_answer() {

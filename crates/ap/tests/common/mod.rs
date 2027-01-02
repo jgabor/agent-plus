@@ -13,6 +13,7 @@ pub mod repo;
 #[cfg(target_os = "linux")]
 pub mod starts;
 
+use std::collections::BTreeSet;
 use std::ffi::CString;
 use std::fs;
 use std::io::{self, Read, Write};
@@ -425,6 +426,14 @@ pub fn stdout(output: &Output) -> String {
 /// What `ap` printed on standard error.
 pub fn stderr(output: &Output) -> String {
     String::from_utf8_lossy(&output.stderr).into_owned()
+}
+
+/// Each command that `usage`, the usage message of `ap`, lists.
+pub fn commands(usage: &str) -> BTreeSet<String> {
+    (usage.lines())
+        .filter_map(|line| line.trim_start_matches("usage:").trim().strip_prefix("ap "))
+        .map(|line| line.split(' ').next().unwrap().to_owned())
+        .collect()
 }
 
 /// Writes `prefix` to `path`, then extends it to `len` bytes as a sparse file.

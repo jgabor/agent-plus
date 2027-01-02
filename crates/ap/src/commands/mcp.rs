@@ -17,10 +17,10 @@ use guest::protocol::Tool;
 
 use super::exec::connect;
 
-/// Reads `ap mcp`'s argument, the run's name.
+/// Reads `ap mcp`'s argument, the run's name. Anything else is bad usage.
 pub fn parse(args: &[OsString]) -> Option<String> {
     match args {
-        [run] => Some(run.to_string_lossy().into_owned()),
+        [run] if !run.as_encoded_bytes().starts_with(b"-") => Some(run.to_str()?.to_owned()),
         _ => None,
     }
 }

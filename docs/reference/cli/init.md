@@ -18,12 +18,16 @@ ap init [dir]
 
 | Argument | Meaning |
 |---|---|
-| `dir` | The directory to write the Agentfile into |
+| `dir` | The directory to write the Agentfile into. The default is the current directory |
 
 ## Output
 
-`ap init` writes `Agentfile` into `dir`. Like every Agentfile, it starts
-with an `AGENT` line. It also holds these three lines:
+`ap init` writes `Agentfile` into `dir`, and makes `dir`, and each missing
+directory above it, first. If `dir` already holds an `Agentfile`, even one
+that is a symlink, `ap init` fails and leaves it as it is.
+
+Like every Agentfile, the new one starts with an `AGENT` line. It also holds
+these three lines:
 
 ```
 AUTH login
@@ -46,7 +50,7 @@ way. The two lines are there so you see where to open it.
 | Status | When |
 |---|---|
 | 0 | It wrote the Agentfile |
-| other than 0 | It didn't |
+| 1 | It didn't, such as when `dir` already holds an Agentfile. It says why on standard error |
 
 ## Examples
 

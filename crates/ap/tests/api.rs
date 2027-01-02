@@ -291,17 +291,9 @@ fn ap_api_serves_acp_version_1_with_ap_s_own_methods_and_leaves_the_rest_to_comm
         assert_eq!(code.map(line).as_deref(), Some("-32601"), "{answer:?}");
     }
     // They stay commands of `ap`.
-    let usage = scratch.ap(&[]);
-    let usage = String::from_utf8(usage.stderr).unwrap();
+    let commands = common::commands(&common::stderr(&scratch.ap(&[])));
     for command in ["build", "update", "diff", "apply", "discard", "secret"] {
-        let listed = (usage.lines()).any(|listed| {
-            let listed = listed.trim_start_matches("usage:").trim_start();
-            listed
-                .strip_prefix("ap ")
-                .and_then(|rest| rest.split(' ').next())
-                == Some(command)
-        });
-        assert!(listed, "{command}: {usage}");
+        assert!(commands.contains(command), "{command}: {commands:?}");
     }
 }
 
@@ -422,7 +414,7 @@ fn a_second_ap_api_fails_with_status_125_and_names_the_first() {
     first.connect();
 }
 
-// spec(Commands): When `ap acp`, `ap api`, or `ap mcp` can't serve for any other reason, it says why on standard error and exits with status 125.
+// spec(Commands): One that fails says why on standard error, and exits with status 125 if it is `ap run`, `ap attach`, `ap exec`, `ap acp`, `ap api`, `ap mcp`, `ap boot`, or `ap inspect --network`, and with status 1 if it is any other.
 #[test]
 fn an_ap_api_that_can_t_serve_says_why_and_fails_with_status_125() {
     let scratch = Scratch::new("no-store", true);

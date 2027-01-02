@@ -76,5 +76,17 @@ registry, and `ap pull` will fetch one from a registry.
 A run's name, which commands such as `ap logs` take, is the 8 characters
 that [`ap ps`](ps.md) lists, such as `k3x9q2mf`.
 
+## Exit statuses
+
+Each command's page lists what its exit status means. These hold for every
+command, unless its page gives another status:
+
+| Status | When |
+|---|---|
+| 0 | The command succeeded |
+| 1 | The command failed. It says why on standard error |
+| 2 | Bad usage, such as an argument that the command doesn't take. `ap` prints its usage, or what is wrong, on standard error |
+| 125 | The command failed, and it is `ap run`, `ap attach`, `ap exec`, `ap acp`, `ap api`, `ap mcp`, `ap boot`, or `ap inspect --network`. It says why on standard error |
+
 [Commands in SPEC.md](https://github.com/jgabor/agent-plus/blob/main/SPEC.md#commands)
 is the contract that these pages explain.

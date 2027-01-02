@@ -69,9 +69,19 @@ fn ap_boot_boots_a_machine_that_holds_no_agent() {
         let missing = ap_boot(agent, &["--timeout", "30", "--", agent]);
         assert_eq!(missing.status.code(), Some(127), "{missing:?}");
     }
+}
 
+// spec(ap boot): When they run out, `ap boot` stops the machine, says so on standard error, and exits with status 124.
+#[test]
+fn ap_boot_stops_a_machine_that_outlives_its_timeout() {
     let stopped = ap_boot("stopped", &["--timeout", "0"]);
     assert_eq!(stopped.status.code(), Some(TIMED_OUT), "{stopped:?}");
+    assert_eq!(text(&stopped.stdout), "", "{stopped:?}");
+    assert_eq!(
+        text(&stopped.stderr),
+        "ap: the guest didn't finish before the timeout\n",
+        "{stopped:?}"
+    );
 }
 
 // spec(ap boot): Without a command, it prints the machine's kernel release and powers off.

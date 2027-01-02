@@ -27,12 +27,15 @@ ap boot [--timeout <n>] [-- <command> [<arg>...]]
 
 | Option | Meaning |
 |---|---|
-| `--timeout <n>` | Set the machine's timeout. Time that job control holds `ap boot` suspended for more than two seconds doesn't count toward it |
+| `--timeout <n>` | Give the machine `<n>` seconds to finish. The default is 30. Time that job control holds `ap boot` suspended for more than two seconds doesn't count toward it |
 
 ## Output
 
 Without a command, `ap boot` prints the machine's kernel release, and
 powers the machine off. With a command, it shows what the command prints.
+
+When the timeout runs out, `ap boot` stops the machine, and says so on
+standard error.
 
 ## Exit status
 
@@ -40,6 +43,8 @@ powers the machine off. With a command, it shows what the command prints.
 |---|---|
 | 0 | Without a command, the machine booted |
 | the command's | With a command, the command ran, and exited |
+| 124 | The timeout ran out, and `ap boot` stopped the machine |
+| 125 | `ap boot` failed for any other reason, such as when it can't start a VM. It says why on standard error |
 
 ## Examples
 

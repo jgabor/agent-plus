@@ -16,7 +16,21 @@ ap ls
 
 ## Output
 
-`ap ls` lists the agents that you built into your local store.
+`ap ls` prints one line for each agent in your local store, in the order of
+their names. A line has the agent's name, a space, and the directory that it
+was built from:
+
+```
+helper /home/you/agents/helper
+reviewer "/home/you/my agents/review"
+```
+
+In a directory, a backslash shows as `\\`, and `ap ls` escapes what an approval
+prompt escapes in a path, such as a control character. If the directory holds a
+space or a double quote, the result is then in quotes, as an argument in an
+Agentfile is, with each `"` and `\` in it after another `\`.
+
+It skips an agent whose record it can't read, and warns on standard error.
 
 ## Exit status
 

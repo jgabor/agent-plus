@@ -66,7 +66,7 @@ or uses its config.
 |---|---|
 | 0 | It showed the changes, or there were none |
 | 1 | You gave an agent, and several of its runs have pending changes |
-| other than 0 | It couldn't show the changes |
+| 1 | It couldn't show the changes |
 
 ## Examples
 

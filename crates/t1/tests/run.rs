@@ -3101,8 +3101,8 @@ fn started_as(ap_run: u32, program: &[u8]) -> u32 {
 // spec(ap stop): On success, it prints nothing and exits 0.
 // spec(ap stop): If the harness exits after `SIGTERM`, the run's `ap run` exits with the harness's status.
 // spec(ap stop): On a finished run, `ap stop` does nothing and exits 0.
-// spec(Commands): When the agent or the run that a command acts on doesn't exist, the command says so on standard error.
-// spec(Commands): It exits with status 125 if it is `ap run`, `ap attach`, `ap exec`, `ap acp`, `ap mcp`, or `ap inspect --network`, and with status 1 if it is any other.
+// spec(Commands): A command fails when the agent or the run that it acts on doesn't exist.
+// spec(Commands): One that fails says why on standard error, and exits with status 125 if it is `ap run`, `ap attach`, `ap exec`, `ap acp`, `ap api`, `ap mcp`, `ap boot`, or `ap inspect --network`, and with status 1 if it is any other.
 #[test]
 fn ap_stop_sends_the_harness_sigterm_and_returns_once_the_vm_has_stopped() {
     let scratch = scratch("stop");
@@ -4554,10 +4554,10 @@ fn no_log(output: &Output, name: &str) {
 }
 
 // spec(ap logs): It prints the run's output from its start, for an active run up to that moment, and exits 0.
-// spec(ap logs): A headless run's log keeps standard output and standard error apart, and `ap logs` writes each to the same stream.
+// spec(ap logs): A headless run's log keeps standard output and standard error apart, and `ap logs` writes the first to its standard output, and the second to its standard error.
 // spec(ap logs): A finished run's log is kept until `ap rm <agent>` or `ap reset <agent>` deletes it.
-// spec(Commands): When the agent or the run that a command acts on doesn't exist, the command says so on standard error.
-// spec(Commands): It exits with status 125 if it is `ap run`, `ap attach`, `ap exec`, `ap acp`, `ap mcp`, or `ap inspect --network`, and with status 1 if it is any other.
+// spec(Commands): A command fails when the agent or the run that it acts on doesn't exist.
+// spec(Commands): One that fails says why on standard error, and exits with status 125 if it is `ap run`, `ap attach`, `ap exec`, `ap acp`, `ap api`, `ap mcp`, `ap boot`, or `ap inspect --network`, and with status 1 if it is any other.
 // spec(Commands): `ap logs` does the same for a log that was deleted, and `ap trace` for a transcript that was deleted.
 // spec(ap ps): `ap ps -a` also lists the finished runs whose logs are kept.
 // spec(ap ps): It adds each run's status: `running`, or `exited` and the run's exit status.

@@ -60,7 +60,7 @@ first. When it waits for an [`ap apply`](apply.md) or
 | Status | When |
 |---|---|
 | 0 | It removed the agent |
-| other than 0 | It refused, because the agent's runs have pending changes, or it failed |
+| 1 | It refused, because the agent's runs have pending changes, or it failed |
 
 ## Examples
 

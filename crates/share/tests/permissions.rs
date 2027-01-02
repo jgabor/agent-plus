@@ -1357,7 +1357,7 @@ fn a_rule_covers_each_case_of_a_new_name_in_a_directory_closed_at_the_start() {
     }
 }
 
-// spec(PERMISSIONS): The same holds in a directory that your user can go through but not list when the run starts, unless a file that a rule names there shows whether case matters.
+// spec(PERMISSIONS): The same holds in a directory that your user can go through but not list when the run starts, unless the filesystem's type, or a file that a rule names there, shows whether case matters.
 // spec(PERMISSIONS): In both, a `-` rule for a path outside ASCII also covers a new name that differs from it only in case, such as `CAFÉ` for `café`.
 #[test]
 fn a_rule_covers_each_case_of_a_new_name_in_a_directory_that_can_t_be_listed() {

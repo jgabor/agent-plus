@@ -95,10 +95,11 @@ enum Match {
     /// As [`msdos_name`] keeps them, which is case-insensitively if it `folds`
     /// them, as msdos doesn't when mounted with `nocase`.
     Msdos { folds: bool },
-    /// In a way that the server can't tell, because it can't search the
-    /// directory when it starts. The agent could open it later, so a rule that
-    /// denies its path also covers each name that could open as it on any
-    /// filesystem, and one that allows its path covers no other new name.
+    /// In a way that the server can't tell when it starts, because it can't
+    /// search the directory, or can't list it and finds nothing there that
+    /// shows it. The agent could open it later, so a rule that denies its path
+    /// also covers each name that could open as it on any filesystem, and one
+    /// that allows its path covers no other new name.
     Unknown,
 }
 
@@ -172,13 +173,14 @@ impl Tree {
             // new one match as those in the one above it do.
             Ok((_, device)) if above == Some(device) => None,
             Ok((dir, _)) => {
-                let folds = || is_case_insensitive(dir, only);
-                Some(match filesystem(dir) {
-                    Some(EXFAT_SUPER_MAGIC) => Match::Exfat,
-                    Some(VFAT) => Match::Vfat { folds: folds() },
-                    Some(MSDOS) => Match::Msdos { folds: folds() },
-                    _ if folds() => Match::Folded,
-                    _ => Match::Exact,
+                let folds = is_case_insensitive(dir, only, self.beneath.keys());
+                Some(match (filesystem(dir), folds) {
+                    (Some(EXFAT_SUPER_MAGIC), _) => Match::Exfat,
+                    (_, None) => Match::Unknown,
+                    (Some(VFAT), Some(folds)) => Match::Vfat { folds },
+                    (Some(MSDOS), Some(folds)) => Match::Msdos { folds },
+                    (_, Some(true)) => Match::Folded,
+                    (_, Some(false)) => Match::Exact,
                 })
             }
         };
@@ -418,23 +420,23 @@ fn case_insensitive_fs(dir: BorrowedFd) -> bool {
     filesystem(dir).is_some_and(|magic| CASE_INSENSITIVE_FS.contains(&magic))
 }
 
-/// Whether entries inside `dir` match case-insensitively on the host.
-fn is_case_insensitive(dir: BorrowedFd, only: Option<&CStr>) -> bool {
+/// Whether entries inside `dir` match case-insensitively on the host, or
+/// `None` if the server can't list `dir` and nothing else tells. Of the entries
+/// there, it then finds only those with one of the `names` that rules have.
+fn is_case_insensitive<'a>(
+    dir: BorrowedFd,
+    only: Option<&CStr>,
+    mut names: impl Iterator<Item = &'a Vec<u8>>,
+) -> Option<bool> {
     if let Ok(opened) = sys::open_beneath(dir, c".", libc::O_RDONLY | libc::O_DIRECTORY) {
         if casefold_flag(opened.as_fd()) {
-            return true;
+            return Some(true);
         }
-        if let Some(probed) = probe_dir(opened.as_fd(), only) {
-            return probed;
-        }
-        return case_insensitive_fs(opened.as_fd());
+        let probed = probe_dir(opened.as_fd(), only);
+        return Some(probed.unwrap_or_else(|| case_insensitive_fs(dir)));
     }
-    if let Some(name) = only
-        && let Some(probed) = probe_entry(dir, name)
-    {
-        return probed;
-    }
-    case_insensitive_fs(dir)
+    let probed = names.find_map(|name| probe_entry(dir, &CString::new(&name[..]).ok()?));
+    probed.or_else(|| case_insensitive_fs(dir).then_some(true))
 }
 
 impl Rules {
@@ -544,8 +546,12 @@ impl Rules {
                         (Match::Unknown, Part::Named(_)) => (Some(VfatName::new(name)), Some(true)),
                         _ => (None, None),
                     };
+                    // vfat reads some names as others, before it folds them.
+                    let folded =
+                        (matching == Match::Unknown && vfat.is_some()).then(|| fold_bytes(name));
                     let opens = |other| {
                         vfat.as_ref().is_some_and(|new| new.opens(other))
+                            || folded.as_ref().is_some_and(|new| *new == fold_bytes(other))
                             || msdos.is_some_and(|folds| msdos_opens(name, other, folds))
                     };
                     let mut trees = Vec::new();

@@ -11,6 +11,9 @@ set -eu
 # got back, what reached the upstream, what `ap logs` shows, and the hosts
 # that `ap run` printed as blocked.
 
+# shellcheck source=harness/journey/limit.sh
+. "$(dirname "$0")/limit.sh"
+
 # The journey puts the fake harness next to `ap`. It reaches each agent as
 # its Claude Code, as in step 7, and sleeps after it reports, so the run
 # lasts until `ap stop` ends it.
@@ -25,12 +28,12 @@ cp "$fake" "$XDG_CACHE_HOME/ap/$digest"
 
 # The upstream says where it listens on its first line, then notes what
 # reached it in `upstream/seen`. When the script ends, its trap stops the
-# upstream, and the run that a failed check left going. The timeouts stop
-# them if the script dies without its trap.
+# upstream, and the run that a failed check left going.
 mkdir upstream
 mkfifo upstream.out
-timeout -k 5 900 fake-upstream upstream >upstream.out &
+fake-upstream upstream >upstream.out &
 upstream=$!
+guard "$upstream" 900
 running=
 trap 'kill $upstream $running 2>/dev/null || true' EXIT
 read -r _ plain _ tls _ address port <upstream.out || true
@@ -98,14 +101,14 @@ lookup() {
 # tries the script `$3` in its guest, and stops it. The guest's lines go to
 # `$1.tried`, the run's standard error to `$1.err`, and `ap logs` to
 # `$1.logs` and `$1.logs.err`. The harness ends on `ap stop`'s `SIGTERM`,
-# so `ap run` must exit with its status, 143. The timeout stops a run that
-# hangs, and with it the VM that its `ap run` holds, after the guest's
-# script has had its time.
+# so `ap run` must exit with its status, 143. Its guard stops a run that
+# hangs after the guest's script has had its time.
 run() {
   mkfifo "$1.out"
-  env ${2:+"$2"} timeout -k 10 240 ap run "$1" -p 'Try the network.' </dev/null \
+  env ${2:+"$2"} ap run "$1" -p 'Try the network.' </dev/null \
     >"$1.out" 2>"$1.err" &
   running=$!
+  guard "$running" 240
   exec 4<"$1.out"
   if ! read -r report <&4 || [ "${report#\{\"arguments\":}" = "$report" ]; then
     echo "ap run $1 didn't start the harness:" >&2
@@ -113,13 +116,13 @@ run() {
     exit 1
   fi
   name=$(ap ps </dev/null | sed -n '2s/ .*//p')
-  if ! timeout -k 5 180 ap exec "$name" bash -c "$try$3" </dev/null \
+  if ! limited 180 ap exec "$name" bash -c "$try$3" </dev/null \
     >"$1.tried" 2>"$1.tried.err"; then
     echo "ap exec $name failed:" >&2
     cat "$1.tried" "$1.tried.err" >&2
     exit 1
   fi
-  if ! timeout -k 5 60 ap stop "$name" </dev/null >/dev/null 2>"$1.stop"; then
+  if ! limited 60 ap stop "$name" </dev/null >/dev/null 2>"$1.stop"; then
     echo "ap stop $name failed:" >&2
     cat "$1.stop" >&2
     exit 1
@@ -134,7 +137,7 @@ run() {
     cat "$1.err" >&2
     exit 1
   fi
-  if ! timeout -k 5 60 ap logs "$name" </dev/null >"$1.logs" \
+  if ! limited 60 ap logs "$name" </dev/null >"$1.logs" \
     2>"$1.logs.err"; then
     echo "ap logs $name failed:" >&2
     cat "$1.logs.err" >&2

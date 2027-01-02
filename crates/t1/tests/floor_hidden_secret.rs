@@ -9,8 +9,6 @@
 //! hold it. On the host, it reads the environment and arguments of each
 //! process that `ap run` started.
 
-#![cfg(target_os = "linux")]
-
 use std::fs;
 use std::io::{BufRead, BufReader};
 use std::process::Stdio;
@@ -19,7 +17,7 @@ use std::time::{Duration, Instant};
 
 use t1::report::seen;
 use t1::scratch::Scratch;
-use t1::started::{Started, descendants};
+use t1::started::{self, Started, arguments_and_environment};
 use t1::{guest_binary, os, upstream};
 
 /// How long `ap` may take before `timeout` stops it, and the VM it holds
@@ -37,6 +35,15 @@ fn pattern() -> String {
     format!("{before}[{}]{}", &after[..1], &after[1..])
 }
 
+/// A share for the agents, so that a run has a share server too, whose
+/// arguments and environment the check reads. On macOS, `ap run` starts no
+/// share yet.
+const SHARE: &str = if cfg!(target_os = "linux") {
+    "SHARE ./notes ro\n"
+} else {
+    ""
+};
+
 /// Held by each test for as long as it runs. They boot a VM each, and the
 /// kernel they prepare is a file of this process's.
 static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
@@ -53,14 +60,7 @@ fn agentfile_for(harness: &str, lines: &str) -> String {
 
 /// The one process under `root` with this `argv[0]`.
 fn started_as(root: u32, program: &str) -> u32 {
-    let argv0 = format!("{program}\0");
-    let found: Vec<u32> = descendants(root)
-        .into_iter()
-        .filter(|pid| {
-            fs::read(format!("/proc/{pid}/cmdline"))
-                .is_ok_and(|cmdline| cmdline.starts_with(argv0.as_bytes()))
-        })
-        .collect();
+    let found = started::started_as(root, format!("{program}\0").as_bytes());
     assert_eq!(found.len(), 1, "{program}: {found:?}");
     found[0]
 }
@@ -145,8 +145,10 @@ fn check_hidden_secret(test_name: &str, harness: &str, swaps_goog: bool) {
         "hidden",
         &agentfile_for(
             harness,
-            "NETWORK -\nNETWORK +host.ap.internal\n\
-             SECRET SECRET @host.ap.internal\nSHARE ./notes ro\n",
+            &format!(
+                "NETWORK -\nNETWORK +host.ap.internal\n\
+                 SECRET SECRET @host.ap.internal\n{SHARE}"
+            ),
         ),
     );
 
@@ -277,24 +279,17 @@ fn floor_hidden_secret_opencode_swaps_x_goog_api_key() {
 /// arguments or its environment. Each environment holds `HOME`, so an
 /// unreadable one doesn't pass for one without the value.
 fn no_process_holds_the_value(run: &Started) {
-    let ap_run = started_as(run.0.id(), guest_binary::ap().to_str().unwrap());
-    let environment = fs::read(format!("/proc/{ap_run}/environ")).unwrap();
-    assert!(holds(&environment, VALUE), "the test passed no value");
-    for program in [
-        "ap-run-process",
-        "ap-share-server",
-        "ap-network",
-        "ap-run-cleanup",
-    ] {
-        let pid = started_as(ap_run, program);
-        let environment = fs::read(format!("/proc/{pid}/environ")).unwrap();
-        assert!(holds(&environment, "HOME="), "{program} has no environment");
-        for (file, bytes) in [
-            ("cmdline", fs::read(format!("/proc/{pid}/cmdline")).unwrap()),
-            ("environ", environment),
-        ] {
-            assert!(!holds(&bytes, VALUE), "{program}'s {file} holds the value");
-        }
+    let ap_run = started_as(run.0.id(), guest_binary::host_ap().to_str().unwrap());
+    let held = arguments_and_environment(ap_run).unwrap();
+    assert!(holds(&held, VALUE), "the test passed no value");
+    let server = (!SHARE.is_empty()).then_some("ap-share-server");
+    for program in ["ap-run-process", "ap-network", "ap-run-cleanup"]
+        .into_iter()
+        .chain(server)
+    {
+        let held = arguments_and_environment(started_as(ap_run, program)).unwrap();
+        assert!(holds(&held, "HOME="), "{program} has no environment");
+        assert!(!holds(&held, VALUE), "{program} was started with the value");
     }
 }
 
@@ -320,7 +315,7 @@ fn check_auth_key(
         "keyed",
         &agentfile_for(
             agent,
-            &format!("{lines}NETWORK -\nNETWORK +host.ap.internal\nAUTH key\nSHARE ./notes ro\n"),
+            &format!("{lines}NETWORK -\nNETWORK +host.ap.internal\nAUTH key\n{SHARE}"),
         ),
     );
 

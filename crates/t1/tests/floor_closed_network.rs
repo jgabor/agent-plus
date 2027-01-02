@@ -25,9 +25,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use guest::net;
-#[cfg(target_os = "linux")]
-use t1::scratch::Run;
-use t1::scratch::Scratch;
+use t1::scratch::{Run, Scratch};
 use t1::started::{self, Started};
 use t1::{one_port, os, running, target};
 
@@ -311,7 +309,6 @@ fn floor_closed_network() {
 
 /// The hosts of each provider that `AUTH key` knows under OpenCode, and one
 /// that OpenCode calls for every provider.
-#[cfg(target_os = "linux")]
 const OPENCODE_HOSTS: [&str; 7] = [
     "api.anthropic.com",
     "api.openai.com",
@@ -322,11 +319,8 @@ const OPENCODE_HOSTS: [&str; 7] = [
     "models.opencode.ai",
 ];
 
-// Two of its agents have an open host, and on macOS, no network process
-// connects out yet.
 // spec(NETWORK under OpenCode): OpenCode's hosts are the bound host and the sign-in hosts of that provider's row in the table under [AUTH under OpenCode](#auth-under-opencode).
 // spec(NETWORK under OpenCode): With no `MODEL`, or with a provider outside that table, OpenCode has no harness host, so under `NETWORK -`, the agent can lose its own model.
-#[cfg(target_os = "linux")]
 #[test]
 fn floor_closed_network_opencode_opens_only_its_provider_s_hosts() {
     let scratch = Scratch::new("floor-closed-network-opencode", os::put, TIMEOUT);

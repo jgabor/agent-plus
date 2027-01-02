@@ -18,9 +18,10 @@
 //! network, has one in [`confine_network`], or in
 //! [`confine_network_connecting`] once it may connect out.
 //!
-//! macOS has no seccomp. There, [`confine`] and [`confine_network`] put the
-//! process in macOS's sandbox, which refuses what it doesn't allow with an
-//! error, and the other processes have no profile yet.
+//! macOS has no seccomp. There, [`confine`], [`confine_network`], and
+//! [`confine_network_connecting`] put the process in macOS's sandbox, which
+//! refuses what it doesn't allow with an error, and the share server and its
+//! times process have no profile yet.
 
 #[cfg(target_os = "macos")]
 use std::ffi::c_char;
@@ -451,6 +452,13 @@ fn network_rules(link: RawFd) -> Vec<Rule> {
 /// source, to sign a certificate for a name it decrypts, and for the TLS it
 /// speaks. It still can't start a process, or open a file, and the only
 /// sockets it can make are IPv4 and IPv6 ones.
+#[cfg_attr(
+    not(any(target_os = "linux", test)),
+    expect(
+        dead_code,
+        reason = "macOS has no filter, and only tests use this there"
+    )
+)]
 fn network_connecting_rules(link: RawFd) -> Vec<Rule> {
     use Rule::{Allow, AllowIf, When};
     let no_delay = AllowIf(SETSOCKOPT, 2, vec![TCP_NODELAY]);
@@ -638,6 +646,16 @@ pub fn confine(readable: &[RawFd]) -> io::Result<()> {
 #[cfg(target_os = "macos")]
 const PROFILE: &std::ffi::CStr = c"(version 1)(deny default)";
 
+/// What a network process that may connect out may do in macOS's sandbox:
+/// what [`PROFILE`] allows, and connect and send to IPv4 and IPv6 addresses.
+/// It can't bind an address, or listen. The sandbox has no rule that refuses
+/// to make a Unix socket, under [`PROFILE`] either, but it refuses to bind
+/// one, to connect one, and to send from one to an address, so the process
+/// reaches nobody with it.
+#[cfg(target_os = "macos")]
+const CONNECTING_PROFILE: &std::ffi::CStr =
+    c"(version 1)(deny default)(allow network-outbound (remote ip))";
+
 /// Confines every thread of this process, for the rest of its life. Call it
 /// once the VM is set up, because no file can be opened after. macOS's sandbox
 /// doesn't check a read of a descriptor that is already open, so this can't
@@ -645,17 +663,17 @@ const PROFILE: &std::ffi::CStr = c"(version 1)(deny default)";
 /// sandbox already can't enter another, so this fails there.
 #[cfg(target_os = "macos")]
 pub fn confine(_readable: &[RawFd]) -> io::Result<()> {
-    enter_sandbox()
+    enter_sandbox(PROFILE)
 }
 
-/// Puts this process in a sandbox with [`PROFILE`].
+/// Puts this process in a sandbox with `profile`.
 #[cfg(target_os = "macos")]
-fn enter_sandbox() -> io::Result<()> {
+fn enter_sandbox(profile: &std::ffi::CStr) -> io::Result<()> {
     let mut error = std::ptr::null_mut();
     // SAFETY: the profile is a C string, and the call sets `error` to null or
     // to a C string, which is freed once, after its last use.
     unsafe {
-        if sandbox_init(PROFILE.as_ptr(), 0, &raw mut error) == 0 {
+        if sandbox_init(profile.as_ptr(), 0, &raw mut error) == 0 {
             return Ok(());
         }
         if error.is_null() {
@@ -720,20 +738,28 @@ pub fn confine_network(link: RawFd) -> io::Result<()> {
 /// process that is in a sandbox already.
 #[cfg(target_os = "macos")]
 pub fn confine_network(_link: RawFd) -> io::Result<()> {
-    enter_sandbox()
+    enter_sandbox(PROFILE)
 }
 
 /// Confines the network process as [`confine_network`] does, but lets it
 /// make IPv4 and IPv6 sockets, and connect out on them.
+#[cfg(target_os = "linux")]
 pub fn confine_network_connecting(link: RawFd) -> io::Result<()> {
     install(&network_connecting_rules(link))
+}
+
+/// Confines the network process as [`confine_network`] does, but lets it
+/// make IPv4 and IPv6 sockets, and connect out on them.
+#[cfg(target_os = "macos")]
+pub fn confine_network_connecting(_link: RawFd) -> io::Result<()> {
+    enter_sandbox(CONNECTING_PROFILE)
 }
 
 fn install(rules: &[Rule]) -> io::Result<()> {
     load(&compile(rules))
 }
 
-/// macOS has no seccomp, so nothing can confine a process there yet.
+/// macOS has no seccomp, so nothing can install a filter there.
 #[cfg(target_os = "macos")]
 fn load(_instructions: &[Instruction]) -> io::Result<()> {
     supported()
@@ -968,14 +994,15 @@ mod tests {
     #[test]
     fn every_filter_says_that_the_host_is_not_supported() {
         for confined in [
-            // A Mac has these two, and each would confine every other test.
+            // A Mac has these three, and each would confine every other test.
             #[cfg(target_os = "linux")]
             confine(&[]),
             #[cfg(target_os = "linux")]
             confine_network(0),
+            #[cfg(target_os = "linux")]
+            confine_network_connecting(0),
             confine_share_server(0, Changes::Nothing, &[], None),
             share_times_filter(0).install(),
-            confine_network_connecting(0),
         ] {
             let error = confined.unwrap_err();
             assert_eq!(error.kind(), io::ErrorKind::Unsupported);

@@ -2,7 +2,6 @@
 //! the network from inside its guest, and the listeners that it reaches.
 
 use std::fmt::Debug;
-use std::fs;
 use std::io::{self, BufRead, BufReader, ErrorKind, Read, Write};
 use std::net::{TcpListener, TcpStream, UdpSocket};
 use std::sync::{Arc, Mutex};
@@ -11,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use crate::running;
 use crate::scratch::{Run, Scratch};
-use crate::started::{Started, descendants};
+use crate::started::{Started, started_as};
 
 /// A Claude Code agent with the `NETWORK` lines of `network`, whose fake
 /// harness reports, then sleeps.
@@ -181,7 +180,11 @@ impl<T: Clone + Debug + Send + 'static> Seen<T> {
                 )]
                 thread::sleep(LOOK_EVERY);
             }
-            taken.map(|(stream, _)| stream)
+            let (stream, _) = taken?;
+            // On macOS, it starts as its listener is, and each read would
+            // fail until the guest sends.
+            stream.set_nonblocking(false)?;
+            Ok(stream)
         };
         Seen::start(take, serve)
     }
@@ -261,10 +264,5 @@ pub fn udp_echo(socket: UdpSocket, tag: &'static str) -> Seen {
 
 /// The processes under `root` that started as the network process.
 pub fn network_processes(root: u32) -> Vec<u32> {
-    (descendants(root).into_iter())
-        .filter(|pid| {
-            fs::read(format!("/proc/{pid}/cmdline"))
-                .is_ok_and(|cmdline| cmdline.starts_with(b"ap-network\0"))
-        })
-        .collect()
+    started_as(root, b"ap-network\0")
 }

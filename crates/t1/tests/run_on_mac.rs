@@ -204,27 +204,6 @@ fn killing_ap_run_ends_its_run_suspended_or_not() {
     }
 }
 
-/// The network process has no profile yet for a run that connects out. So a
-/// run that opens only its harness's hosts says that it can't reach them, and
-/// one that opens another host doesn't start, rather than run unconfined.
-#[test]
-fn a_run_that_would_connect_out_says_so_or_does_not_start() {
-    let scratch = scratch("connects", "");
-    let closed = scratch.ap(&["run", "agent", "-p", "hi"]);
-    assert_eq!(closed.status.code(), Some(STATUS), "{closed:?}");
-    let says = "ap: the harness can't reach its own hosts on macOS yet\n";
-    assert_eq!(String::from_utf8_lossy(&closed.stderr), says);
-
-    let open = scratch.ap(&["run", "--network=+example.com", "agent", "-p", "hi"]);
-    assert_eq!(open.status.code(), Some(125), "{open:?}");
-    assert_eq!(open.stdout, b"", "{open:?}");
-    let says = "can't confine this process on this host yet";
-    assert!(
-        String::from_utf8_lossy(&open.stderr).contains(says),
-        "{open:?}"
-    );
-}
-
 /// `ap` in a terminal of its own, which this test uses as you would.
 struct Terminal {
     ap: Started,

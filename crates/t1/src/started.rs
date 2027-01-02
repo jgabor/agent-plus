@@ -192,6 +192,8 @@ pub fn descendants(pid: u32) -> Vec<u32> {
 /// starts with `program`, such as an `argv[0]` and the NUL that ends it.
 pub fn started_as(pid: u32, program: &[u8]) -> Vec<u32> {
     let mut found = descendants(pid);
+    #[cfg(target_os = "macos")]
+    let command_line = arguments_and_environment;
     found.retain(|pid| command_line(*pid).is_some_and(|line| line.starts_with(program)));
     found
 }
@@ -204,9 +206,17 @@ fn command_line(pid: u32) -> Option<Vec<u8>> {
 }
 
 /// The command line of process `pid`, each argument followed by a NUL, and
+/// then its environment, or `None` if either can't be read.
+#[cfg(target_os = "linux")]
+pub fn arguments_and_environment(pid: u32) -> Option<Vec<u8>> {
+    let environment = fs::read(format!("/proc/{pid}/environ")).ok()?;
+    Some([command_line(pid)?, environment].concat())
+}
+
+/// The command line of process `pid`, each argument followed by a NUL, and
 /// then its environment, or `None` if it can't be read.
 #[cfg(target_os = "macos")]
-fn command_line(pid: u32) -> Option<Vec<u8>> {
+pub fn arguments_and_environment(pid: u32) -> Option<Vec<u8>> {
     let mut name = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid as libc::c_int];
     // The most that arguments and an environment take, macOS's `ARG_MAX`.
     let mut bytes = vec![0; 1 << 20];

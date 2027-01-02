@@ -5,9 +5,10 @@
 //! The checks of your host reach listeners on this host's loopback, as
 //! `host.ap.internal`. The check of upstream names is in `resolver.rs`. The
 //! last check here confines a process as the network process confines itself
-//! when it may connect, and makes one attempt in it.
-
-#![cfg(target_os = "linux")]
+//! when it may connect, and makes one attempt in it. As in
+//! `floor_closed_network`, a Linux filter kills the process at a call it
+//! refuses, and macOS's sandbox refuses the call with `EPERM`, and the process
+//! goes on.
 
 use std::env;
 use std::ffi::c_int;
@@ -15,7 +16,7 @@ use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, ErrorKind, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd};
-use std::os::unix::net::UnixDatagram;
+use std::os::unix::net::{UnixDatagram, UnixListener, UnixStream};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
 use std::process::{self, Command, ExitStatus, Stdio};
@@ -25,6 +26,7 @@ use std::time::Duration;
 use guest::net;
 use t1::network::{Runs, Seen, agentfile, network_processes, side_by_side, tcp_echo, udp_echo};
 use t1::scratch::{Run, Scratch};
+use t1::started::arguments_and_environment;
 use t1::{one_port, os, outward_address, running, target, upstream};
 
 /// How long `ap` may take before `timeout` stops it, and the VM it holds
@@ -720,15 +722,11 @@ fn a_hidden_secret_s_value_reaches_its_bound_host_from_the_network_process_alone
     // value, which reached it another way.
     let network = network_processes(run.0.id());
     assert_eq!(network.len(), 1, "{network:?}");
-    for file in ["cmdline", "environ"] {
-        let bytes = fs::read(format!("/proc/{}/{file}", network[0])).unwrap();
-        let holds = (bytes.windows(SECRET_VALUE.len())).any(|w| w == SECRET_VALUE.as_bytes());
-        assert!(!holds, "the network process's {file} holds the value");
-    }
-    let environment = fs::read(format!("/proc/{}/environ", network[0])).unwrap();
+    let held = arguments_and_environment(network[0]).unwrap();
+    let holds = (held.windows(SECRET_VALUE.len())).any(|w| w == SECRET_VALUE.as_bytes());
+    assert!(!holds, "the network process was started with the value");
     assert!(
-        (environment.split(|&byte| byte == 0))
-            .any(|variable| variable.starts_with(b"SSL_CERT_FILE=")),
+        (held.split(|&byte| byte == 0)).any(|variable| variable.starts_with(b"SSL_CERT_FILE=")),
         "the network process has no environment"
     );
 
@@ -752,57 +750,48 @@ fn a_hidden_secret_s_value_reaches_its_bound_host_from_the_network_process_alone
 }
 
 const SIGSYS: i32 = 31;
+/// What the process says of an attempt that macOS's sandbox refuses.
+const DENIED: &str = "denied";
 const ATTEMPT_VARIABLE: &str = "AP_CONNECTS_ATTEMPT";
 const TARGET_VARIABLE: &str = "AP_CONNECTS_TARGET";
 const LINK_VARIABLE: &str = "AP_CONNECTS_LINK";
-const PEER_VARIABLE: &str = "AP_CONNECTS_PEER";
+const PEERS_VARIABLE: &str = "AP_CONNECTS_PEERS";
 /// How long the check waits for a confined process to say something: a
 /// guard against a hang, far past the slowest run seen.
 const QUIET: Duration = Duration::from_secs(120);
-const AF_UNIX: c_int = 1;
-const SOCK_STREAM: c_int = 1;
-const SOCK_SEQPACKET: c_int = 5;
-const SOCK_CLOEXEC: c_int = 0o2_000_000;
 
 unsafe extern "C" {
     fn fork() -> c_int;
     fn _exit(status: c_int) -> !;
-    fn socket(domain: c_int, kind: c_int, protocol: c_int) -> c_int;
-    fn socketpair(domain: c_int, kind: c_int, protocol: c_int, fds: *mut c_int) -> c_int;
-}
-
-/// A link like the one `ap run` makes.
-fn link() -> (UnixDatagram, UnixDatagram) {
-    let mut fds = [0; 2];
-    // SAFETY: `fds` has room for the two descriptors the call writes.
-    let made = unsafe { socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, fds.as_mut_ptr()) };
-    assert_eq!(made, 0, "{}", io::Error::last_os_error());
-    // SAFETY: both descriptors are new, and nothing else owns them.
-    unsafe {
-        (
-            UnixDatagram::from_raw_fd(fds[0]),
-            UnixDatagram::from_raw_fd(fds[1]),
-        )
-    }
 }
 
 /// What the confined process tries.
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Attempt {
-    /// Connects to a listener on this host, which it may.
+    /// Connects to a listener on each of this host's loopback addresses,
+    /// which it may.
     Connect,
     Fork,
     Run,
     Open,
-    /// Makes a socket that isn't an internet one.
+    Create,
+    /// Binds an address, as a server does first.
+    Bind,
+    /// Listens without a bind, which takes any free port.
+    Listen,
+    /// Connects to a Unix socket that another process listens on. Linux
+    /// refuses to make the socket, and macOS refuses to connect it.
     UnixSocket,
 }
 
-const ATTEMPTS: [Attempt; 5] = [
+const ATTEMPTS: [Attempt; 8] = [
     Attempt::Connect,
     Attempt::Fork,
     Attempt::Run,
     Attempt::Open,
+    Attempt::Create,
+    Attempt::Bind,
+    Attempt::Listen,
     Attempt::UnixSocket,
 ];
 
@@ -813,6 +802,9 @@ impl Attempt {
             Attempt::Fork => "fork",
             Attempt::Run => "run",
             Attempt::Open => "open",
+            Attempt::Create => "create",
+            Attempt::Bind => "bind",
+            Attempt::Listen => "listen",
             Attempt::UnixSocket => "unix-socket",
         }
     }
@@ -826,32 +818,64 @@ impl Attempt {
 
     /// Makes the attempt, and says how the call came back. A process the
     /// filter kills never says anything.
-    fn make(self, target: &Path, peer: SocketAddr) -> String {
-        match self {
+    fn make(self, target: &Path, peers: &Peers) -> String {
+        let result = match self {
             Attempt::Connect => {
-                let made = TcpStream::connect(peer).map(drop);
-                format!("went through: {made:?}")
+                (peers.internet.iter()).try_for_each(|peer| TcpStream::connect(peer).map(drop))
             }
-            Attempt::Fork => {
-                // SAFETY: the child only calls `_exit`, which is safe after
-                // a fork.
-                match unsafe { fork() } {
-                    -1 => format!("went through: {}", io::Error::last_os_error()),
-                    // SAFETY: this is the child, as above.
-                    0 => unsafe { _exit(0) },
-                    child => format!("went through: started process {child}"),
-                }
-            }
+            // SAFETY: the child only calls `_exit`, which is safe after a
+            // fork.
+            Attempt::Fork => match unsafe { fork() } {
+                -1 => Err(io::Error::last_os_error()),
+                // SAFETY: this is the child, as above.
+                0 => unsafe { _exit(0) },
+                _ => Ok(()),
+            },
             // The target isn't executable, so a program the kernel starts
             // comes back with an error.
-            Attempt::Run => format!("went through: {}", Command::new(target).exec()),
-            Attempt::Open => format!("went through: {:?}", File::open(target).map(drop)),
-            Attempt::UnixSocket => {
-                // SAFETY: a plain call, whose result is only printed.
-                let fd = unsafe { socket(AF_UNIX, SOCK_STREAM, 0) };
-                format!("went through: {fd}")
+            Attempt::Run => Err(Command::new(target).exec()),
+            Attempt::Open => File::open(target).map(drop),
+            Attempt::Create => File::create(target.with_extension("new")).map(drop),
+            Attempt::Bind => TcpListener::bind("127.0.0.1:0").map(drop),
+            Attempt::Listen => {
+                // SAFETY: plain calls, whose results are checked.
+                match unsafe { libc::listen(libc::socket(libc::AF_INET, libc::SOCK_STREAM, 0), 1) }
+                {
+                    0 => Ok(()),
+                    _ => Err(io::Error::last_os_error()),
+                }
             }
+            Attempt::UnixSocket => UnixStream::connect(&peers.unix).map(drop),
+        };
+        match result {
+            Err(error) if error.raw_os_error() == Some(libc::EPERM) => DENIED.to_owned(),
+            result => format!("went through: {result:?}"),
         }
+    }
+}
+
+/// What listens on this host for the attempts to connect to.
+struct Peers {
+    /// An IPv4 and an IPv6 address.
+    internet: Vec<SocketAddr>,
+    unix: PathBuf,
+}
+
+impl Peers {
+    /// The peers in the variable that [`attempt`] sets, with a space between.
+    fn from_environment() -> Peers {
+        let peers = env::var(PEERS_VARIABLE).unwrap();
+        let (unix, internet) = peers.split_once(' ').unwrap();
+        Peers {
+            internet: (internet.split(' ').map(|peer| peer.parse().unwrap())).collect(),
+            unix: unix.into(),
+        }
+    }
+
+    fn to_variable(&self) -> String {
+        let internet = self.internet.iter().map(SocketAddr::to_string);
+        let unix = self.unix.to_str().unwrap().to_owned();
+        ([unix].into_iter().chain(internet).collect::<Vec<_>>()).join(" ")
     }
 }
 
@@ -873,6 +897,7 @@ fn arp_request() -> Vec<u8> {
 /// test harness, so that it is the process's only thread, as it is in `ap`.
 #[used]
 #[cfg_attr(target_os = "linux", unsafe(link_section = ".init_array"))]
+#[cfg_attr(target_os = "macos", unsafe(link_section = "__DATA,__mod_init_func"))]
 static NETWORK_PROCESS: extern "C" fn() = connecting_network_process;
 
 extern "C" fn connecting_network_process() {
@@ -882,11 +907,12 @@ extern "C" fn connecting_network_process() {
     vmm::confine::own_process(|| {
         let attempt = Attempt::from_name(&env::var(ATTEMPT_VARIABLE).unwrap());
         let target = PathBuf::from(env::var_os(TARGET_VARIABLE).unwrap());
-        let peer: SocketAddr = env::var(PEER_VARIABLE).unwrap().parse().unwrap();
+        let peers = Peers::from_environment();
         let fd: i32 = fd.to_str().unwrap().parse().unwrap();
         // SAFETY: the parent passed this descriptor for this process alone.
         let link = File::from(unsafe { OwnedFd::from_raw_fd(fd) });
         let mut stack = ap::network::stack();
+        #[cfg(target_os = "linux")]
         assert!(
             t1::alone(),
             "the network process has threads it doesn't own"
@@ -894,7 +920,7 @@ extern "C" fn connecting_network_process() {
         ap::network::confine_connecting(link.as_fd()).unwrap();
         let attempting = format!("attempting {}", attempt.name());
         (&link).write_all(attempting.as_bytes()).unwrap();
-        let outcome = attempt.make(&target, peer);
+        let outcome = attempt.make(&target, &peers);
         (&link).write_all(outcome.as_bytes()).unwrap();
         // Four megabytes held in small blocks grow the heap, as serving a busy
         // guest does.
@@ -913,9 +939,10 @@ extern "C" fn connecting_network_process() {
 fn attempt(
     directory: &Path,
     attempt: Attempt,
-    peer: SocketAddr,
+    peers: &Peers,
 ) -> Result<(ExitStatus, Vec<String>), String> {
-    let (mine, theirs) = link();
+    let (mine, theirs) = ap::network::link().unwrap();
+    let mine = UnixDatagram::from(mine);
     mine.set_read_timeout(Some(QUIET)).unwrap();
     let target = directory.join("unrelated");
     fs::write(&target, "a host file the network process doesn't need").unwrap();
@@ -925,7 +952,7 @@ fn attempt(
     command
         .env(ATTEMPT_VARIABLE, attempt.name())
         .env(TARGET_VARIABLE, &target)
-        .env(PEER_VARIABLE, peer.to_string())
+        .env(PEERS_VARIABLE, peers.to_variable())
         .env(LINK_VARIABLE, copy.as_raw_fd().to_string())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
@@ -964,15 +991,22 @@ fn attempt(
 }
 
 #[test]
-fn a_network_process_that_may_connect_still_can_t_start_a_process_or_open_a_file() {
+fn a_network_process_that_may_connect_still_can_t_start_a_process_open_a_file_or_listen() {
     let directory = target::tmp().join(format!("connects-confined-{}", process::id()));
     let _ = fs::remove_dir_all(&directory);
     fs::create_dir_all(&directory).unwrap();
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let peer = listener.local_addr().unwrap();
+    let (tcp4, tcp6, _) = one_port();
+    // A Unix socket's address has room for a short path alone.
+    let unix = PathBuf::from(format!("/tmp/t1-connects-{}.sock", process::id()));
+    let _ = fs::remove_file(&unix);
+    let _listener = UnixListener::bind(&unix).unwrap();
+    let peers = Peers {
+        internet: [&tcp4, &tcp6].map(|tcp| tcp.local_addr().unwrap()).into(),
+        unix,
+    };
     let mut failures = Vec::new();
     for each in ATTEMPTS {
-        let (exit, said) = match attempt(&directory, each, peer) {
+        let (exit, said) = match attempt(&directory, each, &peers) {
             Ok(ended) => ended,
             Err(failure) => {
                 failures.push(failure);
@@ -986,12 +1020,16 @@ fn a_network_process_that_may_connect_still_can_t_start_a_process_or_open_a_file
             Attempt::Connect => {
                 said == [attempting.as_str(), "went through: Ok(())", "answered ARP"]
             }
+            _ if cfg!(target_os = "macos") => {
+                exit.success() && said == [attempting.as_str(), DENIED, "answered ARP"]
+            }
             _ => exit.signal() == Some(SIGSYS) && said == [attempting.as_str()],
         };
         if !passed {
             failures.push(format!("{name}: {exit:?}, said {said:?}"));
         }
     }
+    let _ = fs::remove_file(&peers.unix);
     let _ = fs::remove_dir_all(&directory);
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }

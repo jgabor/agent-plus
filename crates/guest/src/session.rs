@@ -48,6 +48,11 @@
 //! answer to one of the driver's own requests fails the session, and the rest
 //! is dropped.
 //!
+//! OpenCode can write half of a surrogate pair, which the JSON reader refuses.
+//! So the driver reads each half as U+FFFD, as [`whole_pairs`] says, and passes
+//! that on. A line whose names are then the same is handled as one that nests
+//! too deep.
+//!
 //! [`ToGuest::Acp`]: crate::protocol::ToGuest::Acp
 //! [`ToHost::Acp`]: crate::protocol::ToHost::Acp
 
@@ -63,6 +68,7 @@ use acp::{
 use extensions::mcp::Format;
 use extensions::plugin::SCHEMA;
 use extensions::{json, mcp};
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::fmt;
 use std::mem;
@@ -788,6 +794,7 @@ impl PassThrough {
     /// it updates, what [`refuse_unread`] answers a request, or what
     /// [`PassThrough::unread_answer`] makes of an answer.
     fn unread(&mut self, outline: &[u8], why: Unread) -> Vec<Out> {
+        let outline = &whole_pairs(outline);
         let sent = match acp::read(outline) {
             Ok(
                 ref message @ Message::Notification(Notification::Update {
@@ -841,16 +848,20 @@ impl PassThrough {
     /// What one message from the harness sends.
     fn message(&mut self, bytes: &[u8]) -> Vec<Out> {
         let open = matches!(self.stage, Stage::Open(_));
-        let read = acp::read(bytes);
+        let line = whole_pairs(bytes);
+        let read = acp::read(&line);
         if read == Err(Refusal::NotJson)
-            && let Some(outline) = self.lines.too_deep(bytes)
+            && let Some(outline) = self.lines.too_deep(&line)
         {
             return self.unread(&outline, Unread::Deep);
         }
+        if matches!((&read, &line), (Err(Refusal::Repeated(_)), Cow::Owned(_))) {
+            return self.unread(&self.lines.outline(&line).end(), Unread::Halves);
+        }
         let sent = match read {
-            Ok(Message::Response { id, result }) => return self.answered(bytes, id, result),
+            Ok(Message::Response { id, result }) => return self.answered(&line, id, result),
             Ok(Message::Notification(Notification::Update { .. })) if self.named() => {
-                Some(Out::Host(bytes.to_vec()))
+                Some(Out::Host(line.into_owned()))
             }
             Ok(Message::Request {
                 id,
@@ -882,7 +893,7 @@ impl PassThrough {
                     })
                 } else {
                     self.asked.push(id);
-                    Some(Out::Host(bytes.to_vec()))
+                    Some(Out::Host(line.into_owned()))
                 }
             }
             other => refuse_unexpected(other).and_then(|msg| to_harness(&msg)),
@@ -1451,6 +1462,30 @@ impl Lines {
     }
 }
 
+/// `json` with U+FFFD for each `\u` escape that is half of a surrogate pair
+/// without the other, as JavaScript's `toWellFormed` gives it.
+/// `JSON.stringify` writes such a half only as an escape.
+pub(crate) fn whole_pairs(json: &[u8]) -> Cow<'_, [u8]> {
+    let unit = |json: &[u8], at: usize| {
+        let digits = json.get(at..at + 6)?.strip_prefix(b"\\u")?;
+        u32::from_str_radix(str::from_utf8(digits).ok()?, 16).ok()
+    };
+    let mut json = Cow::Borrowed(json);
+    let mut at = 0;
+    while let Some(next) = (json.get(at..)).and_then(|rest| rest.iter().position(|b| *b == b'\\')) {
+        at += next;
+        at += match (unit(&json, at), unit(&json, at + 6)) {
+            (Some(0xd800..0xdc00), Some(0xdc00..0xe000)) => 12,
+            (Some(0xd800..0xe000), _) => {
+                json.to_mut()[at..at + 6].copy_from_slice(br"\ufffd");
+                6
+            }
+            _ => 2,
+        };
+    }
+    json
+}
+
 /// How long a name or a value in an outline may be, apart from an ID: as long
 /// as the longest path that Linux takes, in its quotes.
 const MAX_OUTLINED: usize = (4 << 10) + 2;
@@ -1691,6 +1726,8 @@ enum Unread {
     Long,
     /// It nests deeper than [`json::MAX_DEPTH`].
     Deep,
+    /// [`whole_pairs`] leaves it with a name twice.
+    Halves,
 }
 
 impl fmt::Display for Unread {
@@ -1700,6 +1737,10 @@ impl fmt::Display for Unread {
             Unread::Deep => {
                 let most = json::MAX_DEPTH;
                 write!(f, "nests more than {most} arrays and objects deep")
+            }
+            Unread::Halves => {
+                let halves = "half of a surrogate pair";
+                write!(f, "has two names that differ only in {halves}")
             }
         }
     }

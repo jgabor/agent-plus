@@ -173,7 +173,8 @@ fn push_component_rows(
     sorted.sort_by_key(|item| item.line);
     let mut named = HashSet::new();
     for item in sorted {
-        if !named.insert(item.name.as_str()) {
+        // As in `distinct_skills`, one past the size takes no name.
+        if !matches!(item.body, ComponentBody::OverLimit) && !named.insert(item.name.as_str()) {
             continue;
         }
         match item.body {
@@ -405,6 +406,15 @@ pub fn find(reading: build::Reading) -> Vec<Finding> {
         }
         _ => None,
     };
+    let cost = &texts.cost;
+    for (kind, parts) in [("command", &cost.commands), ("subagent", &cost.subagents)] {
+        let past = (parts.iter()).filter(|part| matches!(part.body, ComponentBody::OverLimit));
+        findings.extend(past.map(|part| Finding {
+            line: part.line,
+            level: Level::Warning,
+            message: lint::past_skill_size(kind, &part.name),
+        }));
+    }
     let found = lint::check(&system, &written, system_limit, &skills);
     findings.extend(found.into_iter().map(|finding| Finding {
         line: finding.line,

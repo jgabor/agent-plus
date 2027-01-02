@@ -28,7 +28,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use agentfile::{Add, Harness};
-use extensions::plugin::{Body, CLAUDE_CODE, Plugin};
+use extensions::plugin::{Body, CLAUDE_CODE, Kind, Plugin};
 use graviola::hashing::sha2::Sha256Context;
 
 use crate::adapter::plugin::Places;
@@ -254,6 +254,8 @@ pub struct ReadPlugin {
     /// The file of each of its commands and subagents, by its path in the
     /// plugin, for `ap lint`, and so only with a limit.
     pub files: BTreeMap<String, Vec<u8>>,
+    /// What [`take_past`] gave of its commands and subagents.
+    pub past: Vec<(Kind, String)>,
     /// The data directory in the guest that `ap build` makes for it, if any.
     pub data: Option<String>,
 }
@@ -535,6 +537,7 @@ impl Layer {
     /// than `limit` fails with [`past_size`]. A `SKILL.md` longer than `limit`
     /// is kept in the plugin's `texts` for `ap lint`, and left out of its
     /// `skills`, and its only warning is that it is too long for the harness.
+    /// That of a command or a subagent is left out too, as [`take_past`] says.
     /// A plugin that an entry names in another repository is read
     /// from where `elsewhere`, which is asked about each, has it. It is `None`
     /// when `elsewhere` doesn't have them all.
@@ -1065,11 +1068,11 @@ fn place_plugin(
     };
     let open = |path: &str| {
         let is_skill = extensions::skill::holder(&inside(path)).is_some();
-        // Claude Code names some skills by their front matter, which the
-        // warning of one that it never loads for its size has to give.
-        match is_skill && harness == Harness::Claude {
+        // Front matter can name a skill or a subagent, and what `ap lint` says
+        // of one past the limit has to give that name.
+        match is_skill {
             true => reader.front(&inside(path)),
-            false => bytes(path, is_skill),
+            false => bytes(path, false),
         }
         .map(Cursor::new)
     };
@@ -1080,6 +1083,7 @@ fn place_plugin(
     let within =
         |one: &extensions::skill::Skill| !past(&extensions::skill::skill_md(&one.directory));
     let as_written = |path: &str| bytes(path, true);
+    let past_parts = take_past(&mut plugin, harness, past);
     plugins.warnings.extend(skill_warnings(
         &mut plugin.skills,
         Some(&plugin.name),
@@ -1088,12 +1092,9 @@ fn place_plugin(
         |path| reader.size(&inside(path)),
     ));
     let long = take_long_parts(&mut plugin, harness, |path| reader.size(&inside(path)));
-    plugins.warnings.extend(
-        (long.iter())
-            // A limited read says nothing of a file past the limit.
-            .filter(|(file, _)| !past(file))
-            .map(|(file, why)| format!("{}: {why}", at(&inside(file)))),
-    );
+    let long = long.iter();
+    let long = long.map(|(file, why)| format!("{}: {why}", at(&inside(file))));
+    plugins.warnings.extend(long);
     let mut plugin_texts = texts(&plugin.skills, as_written);
     let mut component_files = BTreeMap::new();
     let mut data = None;
@@ -1275,6 +1276,7 @@ fn place_plugin(
         plugin,
         texts: plugin_texts,
         files: component_files,
+        past: past_parts,
         data,
     });
     Ok(())
@@ -1582,6 +1584,31 @@ pub fn too_long(harness: Harness, in_plugin: bool, size: usize) -> Option<usize>
 fn never_loaded(most: usize, harness: Harness, what: &str) -> String {
     let harness = crate::adapter::name(harness);
     format!("it is over {most} bytes, so {harness} never loads the {what}")
+}
+
+/// Takes each command and subagent whose file `past` says is longer than the
+/// limit out of `plugin`, so that nothing else is said of it. Gives the name of
+/// each one that `harness` takes, as the harness shows it. The file of each of
+/// those is a `SKILL.md`, because a plugin with another that is too long isn't
+/// read.
+fn take_past(
+    plugin: &mut Plugin,
+    harness: Harness,
+    past: impl Fn(&str) -> bool,
+) -> Vec<(Kind, String)> {
+    use crate::adapter::{plugin as parts, shown, shown_agent};
+    let commands = parts::taken_commands(harness, plugin).into_iter();
+    let commands = commands.filter(|one| past(one.file())).map(|one| {
+        let name = shown(harness, &plugin.name, Kind::Command, &one.name);
+        (Kind::Command, name)
+    });
+    let agents = parts::taken_agents(harness, plugin).into_iter();
+    let agents = (agents.filter(|one| past(&one.file)))
+        .map(|one| (Kind::Agent, shown_agent(harness, &plugin.name, one)));
+    let names = commands.chain(agents).collect();
+    plugin.commands.retain(|one| !past(one.file()));
+    plugin.agents.retain(|one| !past(&one.file));
+    names
 }
 
 /// Each command's and subagent's file in `plugin` that is too long for

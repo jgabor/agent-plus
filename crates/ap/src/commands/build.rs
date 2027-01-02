@@ -571,8 +571,8 @@ pub enum PromptState {
     NotChecked,
 }
 
-/// A plugin command or subagent that the harness takes, as `ap lint --cost`
-/// accounts for it.
+/// A plugin command or subagent that the harness takes, as `ap lint` accounts
+/// for it.
 pub struct CostComponent {
     pub line: usize,
     pub name: String,
@@ -580,11 +580,11 @@ pub struct CostComponent {
     pub body: ComponentBody,
 }
 
-/// Measured body size of a plugin command or subagent for `ap lint --cost`.
+/// Measured body size of a plugin command or subagent.
 pub enum ComponentBody {
     /// Body byte length after front matter.
     Bytes(usize),
-    /// The file exceeded [`lint::MAX_FILE`].
+    /// The file, a `SKILL.md`, exceeded [`lint::MAX_FILE`].
     OverLimit,
     /// The file could not be read.
     Unreadable,
@@ -1714,7 +1714,6 @@ fn parse_command_markdown(raw: &[u8], manifest_desc: Option<&str>) -> (Option<St
 fn command_cost(
     files: &BTreeMap<String, Vec<u8>>,
     command: &extensions::plugin::Command,
-    limit: Option<usize>,
 ) -> (Option<String>, ComponentBody) {
     let raw = match &command.body {
         extensions::plugin::Body::Inline(text) => text.as_bytes(),
@@ -1725,9 +1724,6 @@ fn command_cost(
             bytes
         }
     };
-    if limit.is_some_and(|max| raw.len() > max) {
-        return (command.description.clone(), ComponentBody::OverLimit);
-    }
     let (desc, body_bytes) = parse_command_markdown(raw, command.description.as_deref());
     (desc, ComponentBody::Bytes(body_bytes))
 }
@@ -1737,14 +1733,10 @@ fn command_cost(
 fn agent_body(
     files: &BTreeMap<String, Vec<u8>>,
     agent: &extensions::plugin::Agent,
-    limit: Option<usize>,
 ) -> ComponentBody {
     let Some(bytes) = files.get(&agent.file) else {
         return ComponentBody::Unreadable;
     };
-    if limit.is_some_and(|max| bytes.len() > max) {
-        return ComponentBody::OverLimit;
-    }
     ComponentBody::Bytes(bytes.len().saturating_sub(agent.body))
 }
 
@@ -2708,8 +2700,20 @@ fn plan(
                     } else {
                         Vec::new()
                     };
+                for (kind, name) in read.past {
+                    let parts = match kind {
+                        Kind::Command => &mut resolved.texts.cost.commands,
+                        _ => &mut resolved.texts.cost.subagents,
+                    };
+                    parts.push(CostComponent {
+                        line,
+                        name,
+                        description: None,
+                        body: ComponentBody::OverLimit,
+                    });
+                }
                 for command in commands {
-                    let (description, body) = command_cost(&read.files, command, limit);
+                    let (description, body) = command_cost(&read.files, command);
                     resolved.texts.cost.commands.push(CostComponent {
                         line,
                         name: ap::adapter::shown(harness, &one.name, Kind::Command, &command.name),
@@ -2718,7 +2722,7 @@ fn plan(
                     });
                 }
                 for agent in subagents {
-                    let body = agent_body(&read.files, agent, limit);
+                    let body = agent_body(&read.files, agent);
                     resolved.texts.cost.subagents.push(CostComponent {
                         line,
                         name: ap::adapter::shown_agent(harness, &one.name, agent),

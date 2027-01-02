@@ -8,7 +8,8 @@
 //! - `system-unread` flags a `SYSTEM` text, as the adapter writes it, of more
 //!   bytes than the harness reads.
 //! - `skill-size` flags a skill whose `SKILL.md` has more than
-//!   [`SKILL_LINES`] lines.
+//!   [`SKILL_LINES`] lines. [`past_skill_size`] words it for any `SKILL.md`
+//!   past [`MAX_FILE`].
 //! - `duplicate-text` flags a paragraph of [`PARAGRAPH_WORDS`] words or more
 //!   that is twice in the `SYSTEM` text and the skills' bodies.
 //! - `rule-conflict` flags two lines in the `SYSTEM` text and the skills'
@@ -141,7 +142,7 @@ pub fn check(
     for skill in skills {
         let name = skill.name;
         let message = if skill.text.len() > MAX_FILE {
-            format!("skill-size: the SKILL.md of skill {name} {}", past_size())
+            past_skill_size("skill", name)
         } else {
             read.push(skill);
             match lines(skill.text) {
@@ -162,6 +163,12 @@ pub fn check(
     found.extend(trigger_overlap(&read));
     found.sort_by(|a, b| (a.line, &a.message).cmp(&(b.line, &b.message)));
     found
+}
+
+/// What `skill-size` says of a `SKILL.md` past [`MAX_FILE`], which is that of
+/// the `kind` of component named `name`, such as a `skill`.
+pub fn past_skill_size(kind: &str, name: &str) -> String {
+    format!("skill-size: the SKILL.md of {kind} {name} {}", past_size())
 }
 
 /// What a size finding says of a text past [`MAX_FILE`].

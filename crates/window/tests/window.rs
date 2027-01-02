@@ -829,23 +829,21 @@ mod mac {
         }
     }
 
-    thread_local! {
-        static CAPS_LOCK: Cell<bool> = const { Cell::new(false) };
-    }
+    static CAPS_LOCK: AtomicBool = AtomicBool::new(false);
 
     /// Has AppKit say that the Mac's Caps Lock is as [`CAPS_LOCK`] has it, from
     /// now on, because changing the real one changes it for the whole Mac.
     pub fn keep_caps_lock() {
         type Flags = extern "C-unwind" fn(&AnyClass, Sel) -> NSEventModifierFlags;
         extern "C-unwind" fn flags(_: &AnyClass, _: Sel) -> NSEventModifierFlags {
-            match CAPS_LOCK.get() {
+            match CAPS_LOCK.load(Ordering::Relaxed) {
                 true => NSEventModifierFlags::CapsLock,
                 false => NSEventModifierFlags::empty(),
             }
         }
         let method = NSEvent::class().class_method(sel!(modifierFlags)).unwrap();
         // SAFETY: the function has the signature of `NSEvent`'s class method
-        // `modifierFlags`, which only the main thread calls here.
+        // `modifierFlags`, and any thread can call it.
         unsafe { method.set_implementation(mem::transmute::<Flags, Imp>(flags)) };
     }
 
@@ -860,7 +858,7 @@ mod mac {
         let (_window, appkits, heard) = heard(name);
         for (on, locks) in [(true, ON), (false, OFF)] {
             // It changes while another app has the keyboard.
-            CAPS_LOCK.set(on);
+            CAPS_LOCK.store(on, Ordering::Relaxed);
             assert_eq!(heard.take(), []);
             say(&appkits, gained);
             let sent = heard.take();

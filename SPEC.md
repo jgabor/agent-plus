@@ -506,16 +506,16 @@ directory) and writes an image into the local store.
   such as one that a failed or killed build stored. While a run of an image with
   no local Agentfile starts, they free no layer, and a later `ap rm`, or a later
   rebuild that changes the agent, frees what they left. While the store has an
-  agent's record that `ap` can't read, `ap rm` and a rebuild that changes the
-  agent free no layer, because that agent may need it. They warn on standard
-  error, and name each such agent. `ap build` also removes what a killed `ap
-  build` left unfinished in the download cache, and keeps what another build is
-  still fetching. The build goes on when it can't remove something there, and
-  prints nothing about it. Only you can read a store that `ap` makes, because
-  its directory has mode `0700`. `ap` makes each missing directory above it with
-  that mode too, and a directory that is already there keeps its mode. `ap`
-  makes the download cache's directory in the same way, so only you can read a
-  cache that `ap` makes.
+  agent's record that `ap` can't read, `ap rm`, `ap reset`, and a rebuild that
+  changes the agent free no layer, because that agent may need it. They warn on
+  standard error, and name each such agent. `ap build` also removes what a
+  killed `ap build` left unfinished in the download cache, and keeps what
+  another build is still fetching. The build goes on when it can't remove
+  something there, and prints nothing about it. Only you can read a store that
+  `ap` makes, because its directory has mode `0700`. `ap` makes each missing
+  directory above it with that mode too, and a directory that is already there
+  keeps its mode. `ap` makes the download cache's directory in the same way, so
+  only you can read a cache that `ap` makes.
 - **Lockfile.** `ap build` writes `Agentfile.lock` next to the Agentfile. It
   records the resolved harness version and digest, the OS image digest, the
   commit for every source, and the digest of every file `ap`
@@ -1697,7 +1697,8 @@ powers the VM off if the harness hasn't exited 10 seconds later.
 specifies `ap reset <digest>`.
 
 - On success, `ap reset <agent>` exits 0 and prints nothing, except on
-  standard error when it waits (see [SHARE](#share)).
+  standard error when it waits (see [SHARE](#share)) or warns that it freed no
+  layer (see [Build](#build)).
 - While a run of the agent is active, it refuses, even with `--force`. It
   names each active run on standard error and exits 1.
 - Without `--force`, while the agent has pending changes, it lists the runs

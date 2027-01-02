@@ -368,7 +368,7 @@ fn replace_replaces_a_record_that_can_t_be_read_and_keeps_the_history() {
     assert_eq!(shares[0].root, old);
 }
 
-// spec(Build): While the store has an agent's record that `ap` can't read, `ap rm` and a rebuild that changes the agent free no layer, because that agent may need it.
+// spec(Build): While the store has an agent's record that `ap` can't read, `ap rm`, `ap reset`, and a rebuild that changes the agent free no layer, because that agent may need it.
 // spec(Build): They warn on standard error, and name each such agent.
 #[test]
 fn a_rebuild_frees_no_layer_while_another_record_can_t_be_read() {

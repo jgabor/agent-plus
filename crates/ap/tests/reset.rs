@@ -177,7 +177,7 @@ fn stderr(output: &Output) -> String {
 const AGENTFILE: &str = "AGENT claude\nOS minimal\nADD ./data\nAUTH login\nNETWORK -\nPOLICY -\n";
 const GRANTS: &str = "AGENT claude\nNETWORK -\nPOLICY -\n";
 
-// spec(ap reset): On success, `ap reset <agent>` exits 0 and prints nothing, except on standard error when it waits (see [SHARE](#share)).
+// spec(ap reset): On success, `ap reset <agent>` exits 0 and prints nothing, except on standard error when it waits (see [SHARE](#share)) or warns that it freed no layer (see [Build](#build)).
 // spec(PERSIST): `ap reset <agent>` deletes it.
 // spec(ap logs): A finished run's log is kept until `ap rm <agent>` or `ap reset <agent>` deletes it.
 // spec(ap trace): A run's transcript is kept and deleted with its log, so a finished run's transcript is kept until `ap rm <agent>` or `ap reset <agent>` deletes it.
@@ -333,7 +333,7 @@ fn reset_refuses_for_pending_changes_unless_forced() {
     assert!(Agents::new(scratch.store()).get("notes").unwrap().is_some());
 }
 
-// spec(ap reset): On success, `ap reset <agent>` exits 0 and prints nothing, except on standard error when it waits (see [SHARE](#share)).
+// spec(ap reset): On success, `ap reset <agent>` exits 0 and prints nothing, except on standard error when it waits (see [SHARE](#share)) or warns that it freed no layer (see [Build](#build)).
 // spec(SHARE): `ap apply`, `ap discard`, `ap rm`, `ap reset`, and `ap build --replace` take turns, even for different runs, because two runs can change the same file, and none may delete or move what an `ap apply` is landing or still uses.
 // spec(SHARE): One that waits for its turn says so on standard error, even if it then succeeds.
 #[cfg(target_os = "linux")]
@@ -383,7 +383,7 @@ fn reset_force_waits_for_an_apply_that_is_landing_the_changes() {
     assert!(!runs.list_pending().unwrap().contains(&run));
 }
 
-// spec(ap reset): On success, `ap reset <agent>` exits 0 and prints nothing, except on standard error when it waits (see [SHARE](#share)).
+// spec(ap reset): On success, `ap reset <agent>` exits 0 and prints nothing, except on standard error when it waits (see [SHARE](#share)) or warns that it freed no layer (see [Build](#build)).
 // spec(SHARE): `ap apply`, `ap discard`, `ap rm`, `ap reset`, and `ap build --replace` take turns, even for different runs, because two runs can change the same file, and none may delete or move what an `ap apply` is landing or still uses.
 // spec(SHARE): One that waits for its turn says so on standard error, even if it then succeeds.
 #[cfg(target_os = "linux")]

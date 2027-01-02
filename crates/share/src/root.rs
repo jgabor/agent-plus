@@ -601,6 +601,25 @@ fn vfat_cuts(long: &str, short: &str, room: usize) -> bool {
     least <= room && ends.contains(&short.len())
 }
 
+/// `name` as msdos keeps it: the 8 bytes before its first dot, and the 3 after
+/// that. A dot before these marks a hidden file, if msdos takes one there. Only
+/// its letters in ASCII have two cases, if msdos `folds` them.
+#[cfg(target_os = "linux")]
+pub(crate) fn msdos_name(name: &[u8], folds: bool) -> Vec<u8> {
+    let named = name.strip_prefix(b".").unwrap_or(name);
+    let mut parts = named.split(|&byte| byte == b'.');
+    let [base, extension] = [8, 3].map(|room| {
+        let part = parts.next().unwrap_or_default();
+        &part[..part.len().min(room)]
+    });
+    let hidden = &name[..name.len() - named.len()];
+    let mut kept = [hidden, base, b".", extension].concat();
+    if folds {
+        kept.make_ascii_lowercase();
+    }
+    kept
+}
+
 /// The protected entry that a new entry `name` can open as on vfat, as git
 /// and `ap` spell it.
 #[cfg(target_os = "linux")]
@@ -945,6 +964,25 @@ mod tests {
             let read = VfatName::new(new);
             assert_eq!(read.opens(name.as_bytes()), opens, "{new:?} as {name:?}");
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn msdos_keeps_the_start_of_a_name_and_of_its_extension() {
+        for (name, kept) in [
+            (&b"secret"[..], &b"secret."[..]),
+            (b"secret.", b"secret."),
+            (b"secret..txt", b"secret."),
+            (b"SecretLonger", b"secretlo."),
+            (b"secretlonger.json.x", b"secretlo.jso"),
+            (b"se cret.t", b"se cret.t"),
+            (b".secretlonger.txt", b".secretlo.txt"),
+            // Only a letter in ASCII has two cases, and a name is cut anywhere.
+            ("abcdefg\u{c9}".as_bytes(), b"abcdefg\xc3."),
+        ] {
+            assert_eq!(msdos_name(name, true), kept, "{}", name.escape_ascii());
+        }
+        assert_eq!(msdos_name(b"Secret.Text", false), b"Secret.Tex");
     }
 
     #[cfg(target_os = "linux")]

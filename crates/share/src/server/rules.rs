@@ -45,12 +45,12 @@ use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
 use super::cow::{Cow, Layer};
 use super::paths::{Paths, Place, names};
 use super::{
-    Answer, BATCH_FORGET, CREATE, FORGET, LINK, LOOKUP, MKDIR, MKNOD, OPEN, OPENDIR, READLINK,
-    REMOVEXATTR, RENAME, RENAME2, RMDIR, ROOT, Request, SETATTR, SETXATTR, SYMLINK, UNLINK,
-    VfatName, aliased, beneath, entry_name, errno, fold_bytes, forgets, is, is_on, join, on_vfat,
-    two_names, u32_at, u64_at, visit_entries, writes,
+    Answer, BATCH_FORGET, CREATE, FORGET, LINK, LOOKUP, MKDIR, MKNOD, MSDOS, OPEN, OPENDIR,
+    READLINK, REMOVEXATTR, RENAME, RENAME2, RMDIR, ROOT, Request, SETATTR, SETXATTR, SYMLINK,
+    UNLINK, VFAT, VfatName, aliased, beneath, entry_name, errno, filesystem, fold_bytes, forgets,
+    is, join, two_names, u32_at, u64_at, visit_entries, writes,
 };
-use crate::root::fold_undotted;
+use crate::root::{fold_undotted, msdos_name};
 use crate::{Rule, sys};
 
 /// `FS_IOC_GETFLAGS` (`_IOR('f', 1, long)`) and `FS_CASEFOLD_FL`, from
@@ -61,11 +61,12 @@ const FS_CASEFOLD_FL: libc::c_int = 0x4000_0000;
 /// The filesystem type of exFAT, from `<linux/magic.h>`.
 const EXFAT_SUPER_MAGIC: u32 = 0x2011_bab0;
 
-/// Filesystem magic numbers from `<linux/magic.h>` that are case-insensitive
-/// across the whole mount, used when a directory has no entries to probe.
-/// exFAT has a [`Match`] of its own.
-const CASE_INSENSITIVE_FS: [u32; 5] = [
-    super::MSDOS_SUPER_MAGIC,
+/// Types of [`filesystem`] that are case-insensitive across the whole mount,
+/// used when a directory has no entries to probe. exFAT has a [`Match`] of its
+/// own.
+const CASE_INSENSITIVE_FS: [u32; 6] = [
+    VFAT,
+    MSDOS,
     0x517b,      // SMB_SUPER_MAGIC
     0xff53_4d42, // CIFS_SUPER_MAGIC
     0xfe53_4d42, // SMB2_SUPER_MAGIC
@@ -91,13 +92,15 @@ enum Match {
     /// As vfat's do, which are case-insensitive if it `folds` them, as it
     /// doesn't when mounted with `iocharset=utf8`.
     Vfat { folds: bool },
+    /// As [`msdos_name`] keeps them, which is case-insensitively if it `folds`
+    /// them, as msdos doesn't when mounted with `nocase`.
+    Msdos { folds: bool },
+    /// In a way that the server can't tell, because it can't search the
+    /// directory when it starts. The agent could open it later, so a rule that
+    /// denies its path also covers each name that could open as it on any
+    /// filesystem, and one that allows its path covers no other new name.
+    Unknown,
 }
-
-/// How names match in a directory that the server can't search when it
-/// starts. The agent could open it later, so a rule that denies its path also
-/// covers each name that could open as it on any filesystem, and one that
-/// allows its path covers no other new name.
-const UNKNOWN: Match = Match::Vfat { folds: false };
 
 /// What a name is in a directory whose names don't match byte for byte. Two
 /// names that are the same `Part` there are one entry's.
@@ -107,7 +110,8 @@ enum Part {
     /// `(st_dev, st_ino)`.
     Inode(u64, u64),
     /// The name of a missing or hard-linked entry, folded if its directory
-    /// folds names, and on exFAT without the dots at its end.
+    /// folds names, on exFAT without the dots at its end, and on msdos as it
+    /// keeps the name.
     Named(Vec<u8>),
 }
 
@@ -163,16 +167,20 @@ impl Tree {
             Ok((dir, sys::fstat(dir).map_err(errno)?.st_dev))
         });
         self.matching = match dir {
-            Err(_) => Some(UNKNOWN),
+            Err(_) => Some(Match::Unknown),
             // The agent can replace any directory but a mount, and names in the
             // new one match as those in the one above it do.
             Ok((_, device)) if above == Some(device) => None,
-            Ok((dir, _)) if is_on(dir, EXFAT_SUPER_MAGIC) => Some(Match::Exfat),
-            Ok((dir, _)) => Some(match (on_vfat(dir), is_case_insensitive(dir, only)) {
-                (true, folds) => Match::Vfat { folds },
-                (false, true) => Match::Folded,
-                (false, false) => Match::Exact,
-            }),
+            Ok((dir, _)) => {
+                let folds = || is_case_insensitive(dir, only);
+                Some(match filesystem(dir) {
+                    Some(EXFAT_SUPER_MAGIC) => Match::Exfat,
+                    Some(VFAT) => Match::Vfat { folds: folds() },
+                    Some(MSDOS) => Match::Msdos { folds: folds() },
+                    _ if folds() => Match::Folded,
+                    _ => Match::Exact,
+                })
+            }
         };
         let Ok((dir, device)) = dir else { return true };
         let mut found = self.matching != Some(Match::Exact);
@@ -197,7 +205,7 @@ impl Tree {
 struct Covers<'a> {
     tree: &'a Tree,
     /// Whether it is for a path that this one could only open as, on vfat or
-    /// in an [`UNKNOWN`] directory. So its rules can deny this one, and allow
+    /// in an [`Match::Unknown`] directory. So its rules can deny this one, and allow
     /// nothing more.
     maybe: bool,
 }
@@ -276,7 +284,8 @@ fn part(matching: Match, dir: &Directory, name: &[u8]) -> Result<(Part, Option<O
         let name = match matching {
             Match::Folded | Match::Vfat { folds: true } => fold_bytes(name),
             Match::Exfat => fold_undotted(name),
-            Match::Exact | Match::Vfat { folds: false } => name.to_vec(),
+            Match::Msdos { folds } => msdos_name(name, folds),
+            Match::Exact | Match::Vfat { folds: false } | Match::Unknown => name.to_vec(),
         };
         (Part::Named(name), None)
     };
@@ -406,7 +415,7 @@ fn probe_dir(dir: BorrowedFd, only: Option<&CStr>) -> Option<bool> {
 }
 
 fn case_insensitive_fs(dir: BorrowedFd) -> bool {
-    sys::fstatfs(dir).is_ok_and(|stat| CASE_INSENSITIVE_FS.contains(&(stat.f_type as u32)))
+    filesystem(dir).is_some_and(|magic| CASE_INSENSITIVE_FS.contains(&magic))
 }
 
 /// Whether entries inside `dir` match case-insensitively on the host.
@@ -497,7 +506,8 @@ impl Rules {
 
     /// What the rules have at `path`. In a directory whose names don't match
     /// byte for byte, a name of theirs is one of `path`'s when both are the
-    /// same [`Part`]. On vfat, a new name of `path`'s could be another too.
+    /// same [`Part`]. On vfat, and where the server can't tell how they match, a
+    /// new name of `path`'s could be another too.
     fn at(&self, path: &[u8]) -> Result<At<'_>, i32> {
         let root = Covers {
             tree: &self.tree,
@@ -528,14 +538,23 @@ impl Rules {
                 matching => {
                     let (this, dir) = part(matching, &at.dir, name)?;
                     let new = match (matching, &this) {
-                        (Match::Vfat { .. }, Part::Named(_)) => Some(VfatName::new(name)),
+                        (Match::Vfat { .. } | Match::Unknown, Part::Named(_)) => {
+                            Some(VfatName::new(name))
+                        }
                         _ => None,
+                    };
+                    let opens = |other| {
+                        new.as_ref().is_some_and(|new| {
+                            new.opens(other)
+                                || matching == Match::Unknown
+                                    && msdos_name(name, true) == msdos_name(other, true)
+                        })
                     };
                     let mut trees = Vec::new();
                     for (other, mut covers) in at.names() {
                         let same = other == name || part(matching, &at.dir, other)?.0 == this;
                         covers.maybe |= !same;
-                        if same || new.as_ref().is_some_and(|new| new.opens(other)) {
+                        if same || opens(other) {
                             trees.push(covers);
                         }
                     }

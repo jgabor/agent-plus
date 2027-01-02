@@ -1200,6 +1200,7 @@ fn persisted_start(harness: agentfile::Harness, login: bool, sessions: bool, hom
 // spec(PERSIST under Claude Code): Claude Code's `.claude.json` isn't a credential file, and the adapter prepares it only when it is absent.
 // spec(Guest environment under Claude Code): | `CLAUDE_CONFIG_DIR` | A run of `claude` with `AUTH login` (see [AUTH under Claude Code](#auth-under-claude-code)) |
 // spec(Guest environment under Codex): | `CODEX_SQLITE_HOME` | A run of `codex` with `PERSIST sessions` and no `PERSIST home` (see [PERSIST under Codex](#persist-under-codex)) |
+// spec(PLUGIN under Codex): A run with `AUTH login` has it too.
 #[test]
 fn each_adapter_keeps_the_sign_in_from_auth_login_with_or_without_sessions() {
     for (dir, harness) in [

@@ -65,6 +65,10 @@
 //! Code waits for an answer, and the line that ends the turn then repeats what
 //! was denied. It reads a line that nests too deep for the JSON reader, such as
 //! one with the input of an MCP server's tool, the same way.
+//!
+//! A string of Claude Code's may hold half of a surrogate pair, as JavaScript's
+//! can, and the JSON reader refuses that. So the driver reads each half as
+//! U+FFFD, as [`whole_pairs`] says.
 
 use crate::session::{
     Closing, Drive, Lines, Out, answer, answer_with_usage, ask, call_update, chosen,
@@ -77,6 +81,7 @@ use acp::{
     ToolContent, ToolKind, ToolStatus, TurnUsage, UsageUpdate, Value,
 };
 use extensions::json;
+use std::borrow::Cow;
 use std::collections::{BTreeMap, VecDeque};
 use std::mem;
 
@@ -556,8 +561,14 @@ impl Claude {
     /// What one line of Claude Code's sends: nothing for a line that
     /// [`Lines::read`] takes for no message.
     fn line(&mut self, line: &[u8]) -> Vec<Out> {
-        let message = match self.lines.read(line) {
+        let line = whole_pairs(line);
+        let message = match self.lines.read(&line) {
             Ok(Some(message)) => message,
+            // Names that differed only in such halves are now the same.
+            Ok(None) if matches!(line, Cow::Owned(_)) => {
+                let outline = self.lines.outline(&line).end();
+                return self.long_line(&outline);
+            }
             Ok(None) => return Vec::new(),
             Err(outline) => return self.long_line(&outline),
         };
@@ -596,13 +607,14 @@ impl Claude {
         }
     }
 
-    /// What a line of Claude Code's that is too long or too deep sends, from
-    /// its `outline`: how each tool call in it ended, or the plan it made, the
-    /// answer to a request, or the turn's end. The `result` of a turn holds the
-    /// input of each call that was denied, so a no to a question that is too
-    /// long or too deep makes that line so as well.
+    /// What a line of Claude Code's that is too long or too deep sends, or one
+    /// that [`whole_pairs`] leaves with a name twice, from its `outline`: how
+    /// each tool call in it ended, or the plan it made, the answer to a
+    /// request, or the turn's end. The `result` of a turn holds the input of
+    /// each call that was denied, so a no to such a question makes that line so
+    /// as well.
     fn long_line(&mut self, outline: &[u8]) -> Vec<Out> {
-        let message = outlined(outline).unwrap_or(Value::Null);
+        let message = outlined(&whole_pairs(outline)).unwrap_or(Value::Null);
         match string(&message, "type") {
             Some("user") => self.long_results(&message),
             // An ID that is too long itself is no string here, and gets no
@@ -801,6 +813,30 @@ impl Claude {
         self.asked.insert(self.sent, asked);
         vec![sent]
     }
+}
+
+/// `json` with U+FFFD for each `\u` escape that is half of a surrogate pair
+/// without the other, as JavaScript's `toWellFormed` gives it.
+/// `JSON.stringify` writes such a half only as an escape.
+fn whole_pairs(json: &[u8]) -> Cow<'_, [u8]> {
+    let unit = |json: &[u8], at: usize| {
+        let digits = json.get(at..at + 6)?.strip_prefix(b"\\u")?;
+        u32::from_str_radix(str::from_utf8(digits).ok()?, 16).ok()
+    };
+    let mut json = Cow::Borrowed(json);
+    let mut at = 0;
+    while let Some(next) = (json.get(at..)).and_then(|rest| rest.iter().position(|b| *b == b'\\')) {
+        at += next;
+        at += match (unit(&json, at), unit(&json, at + 6)) {
+            (Some(0xd800..0xdc00), Some(0xdc00..0xe000)) => 12,
+            (Some(0xd800..0xe000), _) => {
+                json.to_mut()[at..at + 6].copy_from_slice(br"\ufffd");
+                6
+            }
+            _ => 2,
+        };
+    }
+    json
 }
 
 /// The blocks of the message in one of Claude Code's lines.

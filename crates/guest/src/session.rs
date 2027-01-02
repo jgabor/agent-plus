@@ -1439,9 +1439,15 @@ impl Lines {
     /// The outline of `line`, which isn't too long for a message, if it nests
     /// too deep to read.
     fn too_deep(&self, line: &[u8]) -> Option<Vec<u8>> {
+        let outline = self.outline(line);
+        (outline.deepest > json::MAX_DEPTH).then(|| outline.end())
+    }
+
+    /// The outline of `line`.
+    pub(crate) fn outline(&self, line: &[u8]) -> Outline {
         let mut outline = Outline::new(self.outlined);
         outline.read(line);
-        (outline.deepest > json::MAX_DEPTH).then(|| outline.end())
+        outline
     }
 }
 
@@ -1472,7 +1478,7 @@ enum Outlined {
 /// A line longer than [`MAX_MESSAGE`], read as it comes, or one that nests too
 /// deep to read: its JSON with only the members that a driver names. It
 /// doesn't check that the rest of the line is JSON.
-struct Outline {
+pub(crate) struct Outline {
     outlined: Outlined,
     kept: Vec<u8>,
     /// Whether each object or array that the next byte is in is an object,
@@ -1634,7 +1640,7 @@ impl Outline {
 
     /// The outline, once the line has ended. It is empty if it would be too
     /// long.
-    fn end(self) -> Vec<u8> {
+    pub(crate) fn end(self) -> Vec<u8> {
         self.kept
     }
 }

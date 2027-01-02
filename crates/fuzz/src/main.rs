@@ -2502,8 +2502,28 @@ const TARGETS: [Target; 59] = [
                 "\n",
                 r#"{"type":"result","subtype":"success","is_error":false,"stop_reason":"end_turn"}"#,
             ),
+            // Half of a surrogate pair in a question, its answer, and the
+            // call's result. Then a question whose names are the same without
+            // such halves, and the turn's end, which repeats it.
+            concat!(
+                r#">{"jsonrpc":"2.0","id":7,"method":"session/prompt","params":{"sessionId":"run","prompt":[{"type":"text","text":"hi"}]}}"#,
+                "\n",
+                r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"mcp__n__find","input":{"a":"\ud83d"}}]},"parent_tool_use_id":null}"#,
+                "\n",
+                r#"{"type":"control_request","request_id":"r1","request":{"subtype":"can_use_tool","tool_name":"mcp__n__find","input":{"a":"\ud83d"},"tool_use_id":"t1"}}"#,
+                "\n",
+                r#">{"jsonrpc":"2.0","id":1,"result":{"outcome":{"outcome":"selected","optionId":"allow_once"}}}"#,
+                "\n",
+                r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"\ude00\ud83d\ud83d\ude00"}]}}"#,
+                "\n",
+                r#"{"type":"control_request","request_id":"r2","request":{"subtype":"can_use_tool","tool_name":"mcp__n__find","input":{"a\ud83d":1,"a\ud83e":2},"tool_use_id":"t2"}}"#,
+                "\n",
+                r#"{"type":"result","subtype":"success","is_error":false,"stop_reason":"end_turn","permission_denials":[{"tool_input":{"a\ud83d":1,"a\ud83e":2}}]}"#,
+            ),
         ],
         words: &[
+            "\\ud83d",
+            "\\ude00",
             "^",
             "\"type\":\"system\",",
             "\"subtype\":\"init\",",
@@ -4052,6 +4072,8 @@ const TARGETS: [Target; 59] = [
             r#"{"type":"assistant","message":{"content":[{"type":"text","text":"%"}]}}"#,
         ],
         words: &[
+            "\\ud83d",
+            "\\ude00",
             "%",
             "{",
             "}",
@@ -5861,6 +5883,34 @@ fn unlimited(line: &str) -> Option<acp::Value> {
     message.repeated().is_none().then_some(message)
 }
 
+/// `json` with U+FFFD for each half of a surrogate pair that an escape writes
+/// without the other, as [`String::from_utf16_lossy`] reads a run of escapes.
+fn whole_pairs(json: &str) -> String {
+    let unit = |json: &str| {
+        let digits = json.strip_prefix("\\u")?.get(..4)?;
+        let hex = digits.bytes().all(|byte| byte.is_ascii_hexdigit());
+        hex.then(|| u16::from_str_radix(digits, 16).unwrap())
+    };
+    let (mut whole, mut rest) = (String::new(), json);
+    while let Some(at) = rest.find('\\') {
+        whole.push_str(&rest[..at]);
+        rest = &rest[at..];
+        let mut units = Vec::new();
+        while let Some(unit) = unit(rest) {
+            units.push(unit);
+            rest = &rest[6..];
+        }
+        if units.is_empty() {
+            let end = rest.char_indices().nth(2).map_or(rest.len(), |(at, _)| at);
+            whole.push_str(&rest[..end]);
+            rest = &rest[end..];
+        }
+        let units = String::from_utf16_lossy(&units);
+        whole.extend(units.encode_utf16().map(|unit| format!("\\u{unit:04x}")));
+    }
+    whole + rest
+}
+
 /// `json` with `0` for each array or object that more than half of
 /// [`JSON_DEPTH`] others hold, so that the JSON reader takes it.
 fn shallow(json: &str) -> String {
@@ -6324,12 +6374,13 @@ fn claude_input(input: &str) -> (usize, bool) {
             }
             None => {
                 let line = deepened(line);
-                drove.claude_says(&line);
+                let whole = whole_pairs(&line);
+                drove.claude_says(&whole);
                 let (first, second) = line.as_bytes().split_at(line.len() / 2);
                 let mut sent = driver.harness_output(first);
                 sent.extend(driver.harness_output(&[second, b"\n"].concat()));
-                if outlined(&line) {
-                    drove.long_line(input, &line, &sent);
+                if outlined(&line) || whole != line && unlimited(&whole).is_none() {
+                    drove.long_line(input, &whole, &sent);
                 }
                 sent
             }
@@ -6386,7 +6437,7 @@ struct Drove {
 
 impl Drove {
     /// Checks what the driver `sent` for `line`, for which [`outlined`]
-    /// holds: the status of each tool call that it ends, in order, a no to
+    /// holds, or which [`whole_pairs`] leaves with a name twice: the status of each tool call that it ends, in order, a no to
     /// the request that it is, or the end of the turn.
     fn long_line(&mut self, input: &str, line: &str, sent: &[guest::session::Out]) {
         let ended = statuses(sent);
@@ -12561,6 +12612,7 @@ mod tests {
                 (2, true),
                 (2, true),
                 (0, true),
+                (4, true),
                 (4, true),
                 (4, true)
             ]

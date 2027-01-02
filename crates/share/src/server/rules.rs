@@ -95,10 +95,11 @@ enum Match {
     /// As [`msdos_name`] keeps them, which is case-insensitively if it `folds`
     /// them, as msdos doesn't when mounted with `nocase`.
     Msdos { folds: bool },
-    /// In a way that the server can't tell, because it can't search the
-    /// directory when it starts. The agent could open it later, so a rule that
-    /// denies its path also covers each name that could open as it on any
-    /// filesystem, and one that allows its path covers no other new name.
+    /// In a way that the server can't tell when it starts, because it can't
+    /// search the directory, or can't list it and finds nothing there that
+    /// shows it. The agent could open it later, so a rule that denies its path
+    /// also covers each name that could open as it on any filesystem, and one
+    /// that allows its path covers no other new name.
     Unknown,
 }
 
@@ -172,13 +173,14 @@ impl Tree {
             // new one match as those in the one above it do.
             Ok((_, device)) if above == Some(device) => None,
             Ok((dir, _)) => {
-                let folds = || is_case_insensitive(dir, only);
-                Some(match filesystem(dir) {
-                    Some(EXFAT_SUPER_MAGIC) => Match::Exfat,
-                    Some(VFAT) => Match::Vfat { folds: folds() },
-                    Some(MSDOS) => Match::Msdos { folds: folds() },
-                    _ if folds() => Match::Folded,
-                    _ => Match::Exact,
+                let folds = is_case_insensitive(dir, only, self.beneath.keys());
+                Some(match (filesystem(dir), folds) {
+                    (Some(EXFAT_SUPER_MAGIC), _) => Match::Exfat,
+                    (_, None) => Match::Unknown,
+                    (Some(VFAT), Some(folds)) => Match::Vfat { folds },
+                    (Some(MSDOS), Some(folds)) => Match::Msdos { folds },
+                    (_, Some(true)) => Match::Folded,
+                    (_, Some(false)) => Match::Exact,
                 })
             }
         };
@@ -363,11 +365,12 @@ fn casefold_flag(dir: BorrowedFd) -> bool {
 }
 
 /// Probes whether `dir` resolves `name` with its ASCII case flipped to the
-/// same entry. Returns `None` if `name` has no ASCII letter, is a hard link,
-/// or can't be opened.
+/// same entry. Returns `None` if `name` has no ASCII letter, isn't UTF-8, which
+/// a casefolded directory compares byte for byte, is a hard link, or can't be
+/// opened.
 fn probe_entry(dir: BorrowedFd, name: &CStr) -> Option<bool> {
     let bytes = name.to_bytes();
-    if !bytes.iter().any(u8::is_ascii_alphabetic) {
+    if str::from_utf8(bytes).is_err() || !bytes.iter().any(u8::is_ascii_alphabetic) {
         return None;
     }
     let flipped: Vec<u8> = bytes
@@ -418,23 +421,23 @@ fn case_insensitive_fs(dir: BorrowedFd) -> bool {
     filesystem(dir).is_some_and(|magic| CASE_INSENSITIVE_FS.contains(&magic))
 }
 
-/// Whether entries inside `dir` match case-insensitively on the host.
-fn is_case_insensitive(dir: BorrowedFd, only: Option<&CStr>) -> bool {
+/// Whether entries inside `dir` match case-insensitively on the host, or
+/// `None` if the server can't list `dir` and nothing else tells. Of the entries
+/// there, it then finds only those with one of the `names` that rules have.
+fn is_case_insensitive<'a>(
+    dir: BorrowedFd,
+    only: Option<&CStr>,
+    mut names: impl Iterator<Item = &'a Vec<u8>>,
+) -> Option<bool> {
     if let Ok(opened) = sys::open_beneath(dir, c".", libc::O_RDONLY | libc::O_DIRECTORY) {
         if casefold_flag(opened.as_fd()) {
-            return true;
+            return Some(true);
         }
-        if let Some(probed) = probe_dir(opened.as_fd(), only) {
-            return probed;
-        }
-        return case_insensitive_fs(opened.as_fd());
+        let probed = probe_dir(opened.as_fd(), only);
+        return Some(probed.unwrap_or_else(|| case_insensitive_fs(dir)));
     }
-    if let Some(name) = only
-        && let Some(probed) = probe_entry(dir, name)
-    {
-        return probed;
-    }
-    case_insensitive_fs(dir)
+    let probed = names.find_map(|name| probe_entry(dir, &CString::new(&name[..]).ok()?));
+    probed.or_else(|| case_insensitive_fs(dir).then_some(true))
 }
 
 impl Rules {
@@ -537,16 +540,23 @@ impl Rules {
                 }
                 matching => {
                     let (this, dir) = part(matching, &at.dir, name)?;
-                    // How vfat reads a new name, and whether msdos folds it.
-                    let (vfat, msdos) = match (matching, &this) {
-                        (Match::Vfat { .. }, Part::Named(_)) => (Some(VfatName::new(name)), None),
-                        (Match::Msdos { folds }, Part::Named(_)) => (None, Some(folds)),
-                        (Match::Unknown, Part::Named(_)) => (Some(VfatName::new(name)), Some(true)),
-                        _ => (None, None),
+                    // How vfat reads a new name, whether msdos folds it, and how
+                    // a casefolded directory does, if this could be any of them.
+                    let (vfat, msdos, folded) = match (matching, &this) {
+                        (Match::Vfat { .. }, Part::Named(_)) => {
+                            (Some(VfatName::new(name)), None, None)
+                        }
+                        (Match::Msdos { folds }, Part::Named(_)) => (None, Some(folds), None),
+                        (Match::Unknown, Part::Named(_)) => {
+                            let folded = fold_bytes(name);
+                            (Some(VfatName::new(name)), Some(true), Some(folded))
+                        }
+                        _ => (None, None, None),
                     };
                     let opens = |other| {
                         vfat.as_ref().is_some_and(|new| new.opens(other))
                             || msdos.is_some_and(|folds| msdos_opens(name, other, folds))
+                            || folded.as_ref().is_some_and(|new| *new == fold_bytes(other))
                     };
                     let mut trees = Vec::new();
                     for (other, mut covers) in at.names() {

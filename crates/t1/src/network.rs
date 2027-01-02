@@ -198,7 +198,7 @@ impl<T: Clone + Debug + Send + 'static> Seen<T> {
     /// All it saw, for a check that nothing else came. What could connect to
     /// it must have ended, as [`Runs::stop`] makes sure, so whatever it sent
     /// waits here already, unless a relay passes it on, as one does on a Mac
-    /// for `fake_upstream::listen_outward`. Wait for that with
+    /// for [`crate::outward::listen_outward`]. Wait for that with
     /// [`Seen::settled`] first.
     #[track_caller]
     pub fn all(&self) -> Vec<T> {

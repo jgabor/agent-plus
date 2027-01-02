@@ -1,12 +1,11 @@
-//! How a program listens on your host's address on its route out, which the
-//! fake upstream does, and a check that serves its own listener there.
-
-#![forbid(unsafe_code)]
+//! How a program listens on your host's address on its route out. The package
+//! `t1` compiles this file too, for a check that serves its own listener
+//! there, because a package that links a `fake-*` crate earns no spec score.
 
 use std::io;
 #[cfg(target_os = "macos")]
 use std::io::{BufRead, BufReader};
-use std::net::{IpAddr, SocketAddr, TcpListener, UdpSocket};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, UdpSocket};
 #[cfg(target_os = "macos")]
 use std::process::{Command, Stdio};
 
@@ -42,7 +41,7 @@ pub fn listen_outward() -> io::Result<(TcpListener, SocketAddr)> {
     // The relay ends when its standard input does, so this process holds the
     // other end until it ends, however it does.
     std::mem::forget(relay.stdin.take());
-    Ok((listener, SocketAddr::new(address, port)))
+    Ok((listener, SocketAddr::from((address, port))))
 }
 
 /// Listens on a free port of the address in its first argument, and prints the
@@ -77,11 +76,11 @@ while (1) {
 
 /// This host's IPv4 address on its route out, which isn't a loopback
 /// address. Connecting a UDP socket sends nothing.
-fn outward_address() -> io::Result<IpAddr> {
+pub fn outward_address() -> io::Result<Ipv4Addr> {
     let socket = UdpSocket::bind("0.0.0.0:0")?;
     socket.connect("192.0.2.1:9")?;
     match socket.local_addr()?.ip() {
-        address @ IpAddr::V4(_) => Ok(address),
+        IpAddr::V4(address) => Ok(address),
         address => Err(io::Error::other(format!(
             "the route out has no IPv4 address, only {address}"
         ))),

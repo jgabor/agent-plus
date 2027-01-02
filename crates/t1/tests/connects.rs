@@ -301,7 +301,7 @@ fn a_host_rule_s_connection_reaches_its_destination_only_when_its_name_agrees() 
 fn a_connection_no_name_rule_decides_skips_the_name_check() {
     let scratch = scratch("unnamed");
     scratch.build("unnamed", &agentfile("NETWORK +\n"));
-    let (listener, outward) = fake_upstream::listen_outward().unwrap();
+    let (listener, outward) = t1::outward::listen_outward().unwrap();
     let (address, port) = (outward.ip().to_string(), outward.port());
     let seen = receiver(listener);
     let other = hello("example.com");

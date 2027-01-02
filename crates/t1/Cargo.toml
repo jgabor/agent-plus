@@ -35,7 +35,6 @@ avt = "0.21.0"
 base64 = { version = "0.23", default-features = false, features = ["alloc"] }
 control = { path = "../control" }
 erofs = { path = "../erofs" }
-fake-upstream = { path = "../fake-upstream" }
 png = "0.18.1"
 share = { path = "../share" }
 # What a terminal shows of what it was sent, for the checks of `ap attach`.

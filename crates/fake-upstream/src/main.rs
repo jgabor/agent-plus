@@ -76,6 +76,8 @@
 
 #![forbid(unsafe_code)]
 
+mod outward;
+
 use std::env;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Read, Write};
@@ -182,7 +184,7 @@ fn serve(directory: &Path) -> io::Result<()> {
 
     let plain = TcpListener::bind("127.0.0.1:0")?;
     let tls = TcpListener::bind("127.0.0.1:0")?;
-    let (address, outward) = fake_upstream::listen_outward()?;
+    let (address, outward) = outward::listen_outward()?;
     let at = |listener: &TcpListener| listener.local_addr().map(|a| a.port());
     let mut stdout = io::stdout();
     writeln!(

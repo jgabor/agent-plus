@@ -11,7 +11,7 @@
 
 use agentfile::printable;
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap};
 use std::ffi::OsStr;
 use std::io::Read;
 use std::ops::Bound;
@@ -984,7 +984,8 @@ impl Share<'_> {
                     if !objects.is_empty() {
                         fsck(root, &quarantine.0, tip, &agent.yours)?;
                     }
-                    no_second_git(&host, roots, &held, &agent).map_err(read_failed)?;
+                    let held = held.with_total(MAX_OBJECTS);
+                    no_second_git(&host, roots, &held, &agent.yours).map_err(read_failed)?;
                     import.head = Some(tip);
                     import.objects = objects;
                     import.quarantine = Some(quarantine);
@@ -1018,88 +1019,73 @@ fn no_vfat_git(host: &Host, object: &Object) -> Result<(), git::Error> {
 
 /// Fails if a commit whose root tree is one of `roots` holds a second name of
 /// your `.git`, such as `GIT~2` on vfat, in any directory where you have one.
-/// A tree that isn't in the quarantine `held` is yours already, maybe as
+/// A tree that isn't in the quarantine `held` is in `yours` already, maybe as
 /// another directory of a commit of yours. `git fsck` has checked the names,
 /// and one too long for any path opens nothing.
 fn no_second_git(
     host: &Host,
     roots: BTreeSet<Id>,
     held: &Repository,
-    agent: &Agent,
+    yours: &Repository,
 ) -> Result<(), git::Error> {
     // Your directories left to look in, each with the trees that a checkout
-    // would write there.
-    let mut dirs: Vec<(Vec<u8>, BTreeSet<Id>)> = vec![(Vec::new(), roots)];
+    // would write there. The agent can put one tree in each of them, and your
+    // filesystem can take many names for one, so the paths have a limit.
+    let mut dirs = vec![(Vec::new(), roots)];
+    let (mut paths, mut bytes) = (0, 0);
     while let Some((path, trees)) = dirs.pop() {
         let at = |name: &[u8]| {
             let mut inner = path.clone();
             join(&mut inner, name);
             inner
         };
-        let yours = at(b".git");
-        let git = opened(host.stat(&yours))?.is_some();
-        // The trees share most of their names, so each is looked up once,
-        // unless there are too many to hold.
-        let (mut looked_up, mut bytes) = (HashSet::new(), 0);
-        // The place in `dirs` of each name that opens a directory of yours,
-        // and of each such directory. Your filesystem can take many names for
-        // one, such as `SUB` and `sub`, and each is looked in once.
-        let mut names: HashMap<_, usize> = HashMap::new();
-        let mut numbers: HashMap<_, usize> = HashMap::new();
+        let dot_git = at(b".git");
+        let git = opened(host.stat(&dot_git))?.is_some();
+        // The trees share most of their names, so each is looked up once. If
+        // it opens a directory of yours, this is that one's place in `dirs`.
+        let mut names: HashMap<_, Option<usize>> = HashMap::new();
         for id in trees {
-            let entries = match held.object(&id)? {
-                Some(tree) => tree.entries()?,
-                None => agent.object(&id)?.entries()?,
+            let tree = match held.object(&id)? {
+                Some(tree) => tree,
+                None => yours.object(&id)?.ok_or_else(|| {
+                    git::Error::Corrupt(format!("your repository is missing the tree {id}"))
+                })?,
             };
-            for entry in entries {
+            for entry in tree.entries()? {
                 let is_dir = entry.mode == TREE;
+                if !git && !is_dir || entry.name.len() >= PATH_MAX {
+                    continue;
+                }
+                let inner = at(&entry.name);
                 let name = (entry.name, is_dir);
-                if !git && !is_dir || name.0.len() >= PATH_MAX || looked_up.contains(&name) {
+                let known = names.get(&name).copied();
+                match known {
+                    Some(None) => continue,
+                    Some(Some(index)) if !dirs[index].1.insert(entry.id) => continue,
+                    _ => {}
+                }
+                paths += 1;
+                bytes += inner.len();
+                if paths > MAX_PATHS || bytes > MAX_READ {
+                    return Err(git::Error::Corrupt(
+                        "the branch's commits hold more than the million paths, or the 64 MiB of them, that `ap` looks up in your directories".to_owned(),
+                    ));
+                }
+                if known.is_some() {
                     continue;
                 }
-                if let Some(&index) = names.get(&name) {
-                    dirs[index].1.insert(entry.id);
-                    continue;
-                }
-                let inner = at(&name.0);
                 if git && opened(host.opens_git(&inner).map(Some))? == Some(true) {
                     let mut quoted = Vec::new();
-                    quote(&mut quoted, b"", &yours);
-                    let yours = String::from_utf8_lossy(&quoted);
-                    let why = format!("which is a second name of your `{yours}`");
+                    quote(&mut quoted, b"", &dot_git);
+                    let quoted = String::from_utf8_lossy(&quoted);
+                    let why = format!("which is a second name of your `{quoted}`");
                     return Err(holds_git(&id, &name.0, &why));
                 }
-                let number = |path: &[u8]| {
-                    opened(host.stat(path)).map(|stat| stat.map(|stat| (stat.dev(), stat.ino())))
-                };
-                // `dir` stays open while the numbers are compared, as in
-                // [`Host::opens_git`].
-                let dir = match is_dir {
-                    true => opened(host.dir(&inner, DIR_SEARCH))?,
-                    false => None,
-                };
-                let found = match dir {
-                    Some(_) => number(&inner)?,
-                    None => None,
-                };
-                let Some(found) = found else {
-                    if looked_up.len() >= MAX_PATHS || bytes >= MAX_READ {
-                        looked_up.clear();
-                        bytes = 0;
-                    }
-                    bytes += name.0.len();
-                    looked_up.insert(name);
-                    continue;
-                };
-                let index = match numbers.get(&found) {
-                    Some(&index) if number(&dirs[index].0)? == Some(found) => index,
-                    _ => {
-                        dirs.push((inner, BTreeSet::new()));
-                        dirs.len() - 1
-                    }
-                };
-                dirs[index].1.insert(entry.id);
-                numbers.insert(found, index);
+                let mut index = None;
+                if is_dir && opened(host.dir(&inner, DIR_SEARCH))?.is_some() {
+                    index = Some(dirs.len());
+                    dirs.push((inner, BTreeSet::from([entry.id])));
+                }
                 names.insert(name, index);
             }
         }

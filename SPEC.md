@@ -4835,6 +4835,12 @@ Each component of a `PLUGIN` goes where this table says:
   Antigravity. Codex runs such a hook after a command that fails, but not after
   any other tool that fails, such as a subagent that doesn't start, so one kept
   on any tool but `run_command` gets a build warning that says so.
+- For Claude Code, a `PostToolUse` hook from a Codex plugin that runs for `Bash`
+  goes on `PostToolUseFailure` too, for `Bash` alone, so that it also runs after
+  a command that failed, and after no other tool that did, as in Codex. On that
+  event, Claude Code gives the hook the command's output in `error` and not in
+  `tool_response`, and ignores an `additionalContext` whose `hookEventName` is
+  `PostToolUse`, because `ap` doesn't translate the call or the answer.
 - For Claude Code, the `tools` of a subagent from an Antigravity plugin get the
   names that the matcher of an Antigravity plugin's hook gets, except for
   `call_mcp_tool`, and `read_file` is `Glob` and `Grep` too, and `search_web` is

@@ -1137,6 +1137,70 @@ fn an_antigravity_plugin_s_hook_after_a_tool_runs_after_one_that_failed() {
     }
 }
 
+// spec(PLUGIN across harnesses): For Claude Code, a `PostToolUse` hook from a Codex plugin that runs for `Bash` goes on `PostToolUseFailure` too, for `Bash` alone, so that it also runs after a command that failed, and after no other tool that did, as in Codex.
+#[test]
+fn a_codex_plugin_s_hook_after_a_command_runs_after_one_that_failed() {
+    // Each group's matcher, if it has one, and whether Codex runs its hook
+    // after a command.
+    let cases = [
+        (None, true),
+        (Some(""), true),
+        (Some("*"), true),
+        (Some(".*"), true),
+        (Some("Bash"), true),
+        (Some("^Bash$"), true),
+        (Some("Ba.*"), true),
+        (Some("Bash|apply_patch"), true),
+        (Some("^(apply_patch|Bash)$"), true),
+        (Some("apply_patch"), false),
+        (Some("mcp__github__.*"), false),
+        (Some("BashOutput"), false),
+        // Codex reads this as a regular expression.
+        (Some("Bash, Read"), false),
+    ];
+    let [(agent, _, folder, before), _] = hook_folders();
+    // Codex runs a hook where the harness is, so `ap` writes no `cd`.
+    let before = before.split_once("; ").unwrap().1.replace('"', "\\\"");
+    let scratch = Scratch::new("plugin-codex-after-failure");
+    let line = "PLUGIN ./tools";
+    let dir = scratch.project("notes", &format!("AGENT {agent}\nOS minimal\n{line}\n"));
+    for folder in [".codex-plugin", "hooks"] {
+        fs::create_dir_all(dir.join("tools").join(folder)).unwrap();
+    }
+    let manifest = dir.join("tools/.codex-plugin/plugin.json");
+    fs::write(manifest, "{\"name\": \"tools\"}\n").unwrap();
+    let group = |at: usize, matcher: Option<&str>, before: &str| {
+        let matcher = matcher.map(|matcher| format!("\"matcher\": \"{matcher}\", "));
+        format!(
+            "{{{}\"hooks\": [{{\"type\": \"command\", \"command\": \"{before}echo {at}\"}}]}}",
+            matcher.unwrap_or_default()
+        )
+    };
+    let groups: Vec<String> = (cases.iter().enumerate())
+        .map(|(at, (matcher, _))| group(at, *matcher, ""))
+        .collect();
+    let groups = groups.join(", ");
+    let hooks =
+        format!("{{\"hooks\": {{\"PreToolUse\": [{groups}], \"PostToolUse\": [{groups}]}}}}");
+    fs::write(dir.join("tools/hooks/hooks.json"), hooks).unwrap();
+
+    let output = scratch.ap(&dir, &["build"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let found = plugin_files(&scratch, "notes", line, &folder);
+    let hooks = extensions::json::parse(&file_text(&found, "hooks/hooks.json")).unwrap();
+    let hooks = hooks.get("hooks").unwrap();
+    let after = hooks
+        .get("PostToolUse")
+        .and_then(|groups| groups.as_array());
+    assert_eq!(after.map(|groups| groups.len()), Some(cases.len()));
+    let failed: Vec<String> = (cases.iter().enumerate())
+        .filter(|(_, (_, runs))| *runs)
+        .map(|(at, _)| group(at, Some("Bash"), &before))
+        .collect();
+    let failed = extensions::json::parse(&format!("[{}]", failed.join(", "))).unwrap();
+    assert_eq!(hooks.get("PostToolUseFailure"), Some(&failed));
+}
+
 // spec(PLUGIN across harnesses): The matcher of a `PreToolUse`, `PermissionRequest`, or `PostToolUse` hook from a Claude Code plugin keeps what it has for Codex, and gets Codex's names for the tools that it matches in Claude Code, unless it matches them already.
 // spec(PLUGIN across harnesses): They are `apply_patch` for `Edit`, `Write`, and `MultiEdit`, `spawn_agent` and `collaborationspawn_agent` for `Agent` and `Task`, and `webrun` for `WebFetch` and `WebSearch`.
 // spec(PLUGIN across harnesses): For Claude Code, the matcher of a Codex plugin's hook on one of those events gets `Edit` and `Write` for `apply_patch`, `Agent` for `spawn_agent` and `collaborationspawn_agent`, and `WebFetch` and `WebSearch` for `webrun` in the same way.

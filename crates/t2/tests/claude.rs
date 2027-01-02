@@ -497,6 +497,8 @@ fn exists(scratch: &Scratch, name: &str, file: &str) -> bool {
 // Claude Code reads what the fake writes, so this is the fake's oracle.
 // spec(PLUGIN across harnesses): The matcher of a `PreToolUse` or `PostToolUse` hook from an Antigravity plugin gets the harness's names for the tools that it matches in Antigravity, where it is a regular expression for a whole name.
 // spec(PLUGIN across harnesses): A `PostToolUse` hook from an Antigravity plugin goes on `PostToolUseFailure` too for Claude Code, so that it also runs after a tool that failed, as in Antigravity.
+// spec(PLUGIN across harnesses): For Claude Code, a `PostToolUse` hook from a Codex plugin that runs for `Bash` goes on `PostToolUseFailure` too, for `Bash` alone, so that it also runs after a command that failed, and after no other tool that did, as in Codex.
+// spec(PLUGIN across harnesses): On that event, Claude Code gives the hook the command's output in `error` and not in `tool_response`, and ignores an `additionalContext` whose `hookEventName` is `PostToolUse`, because `ap` doesn't translate the call or the answer.
 // spec(PLUGIN across harnesses): Such a hook on `Glob` or `Grep`, which Claude Code has only in an agent or subagent without `Bash`, or on `webrun`, which Codex has only with some models, runs only there, and gets a build warning that says so.
 // spec(PLUGIN across harnesses): A plugin in Antigravity's format that keeps a hook on `PreToolUse` or `PostToolUse` under Claude Code or Codex gets a build warning that names the event, because a script written only for Antigravity can't read the call, which it gets in `tool_name` and `tool_input` and not in `toolCall`, and can't deny it with a `decision` of `deny`.
 // spec(PLUGIN across harnesses): A plugin in Antigravity's format that keeps a `SessionStart` hook under Claude Code or Codex gets a build warning that names the event, because `ap` doesn't translate the hook's answer, and neither harness gives the model the `injectSteps` in it.
@@ -508,10 +510,24 @@ fn claude_code_runs_a_tool_in_the_guest() {
     let (_upstream, port) = start_upstream(&upstream);
     let pin = pin("claude");
     let line = native_hook(&scratch, "claude");
+    // A Codex plugin's hook that runs for every tool, keeps the call, and
+    // answers as one written for Codex does.
+    let codex = scratch.root.join("claude/after");
+    for folder in [".codex-plugin", "hooks"] {
+        fs::create_dir_all(codex.join(folder)).unwrap();
+    }
+    let manifest = codex.join(".codex-plugin/plugin.json");
+    fs::write(manifest, r#"{"name": "after"}"#).unwrap();
+    let codex_hooked = "/tmp/codex-after-hooked";
+    let hooks = format!(
+        r#"{{"hooks": {{"PostToolUse": [{{"hooks": [{{"type": "command", "command":
+            "cat > {codex_hooked}; echo '{{\"hookSpecificOutput\": {{\"hookEventName\": \"PostToolUse\", \"additionalContext\": \"Codex-context.\"}}}}'"}}]}}]}}}}"#
+    );
+    fs::write(codex.join("hooks/hooks.json"), hooks).unwrap();
     scratch.build(
         "claude",
         &format!(
-            "AGENT claude:{}\nOS minimal\nMODE full\n{UPSTREAM_LINES}{line}",
+            "AGENT claude:{}\nOS minimal\nMODE full\n{UPSTREAM_LINES}{line}PLUGIN ./after\n",
             pin.version
         ),
         &pin.lock,
@@ -519,6 +535,7 @@ fn claude_code_runs_a_tool_in_the_guest() {
     let (_run, name) = run_with_upstream(&scratch, "claude", &upstream);
     let mut arguments = ap::adapter::claude::arguments(pin.version, None, None, Mode::Full);
     arguments.extend(plugin_arguments("native"));
+    arguments.extend(plugin_arguments("after"));
     // What a run with `prompt` and `more` arguments showed, and the event it
     // starts with, which lists its tools.
     let run = |prompt: &str, more: &[&str]| {
@@ -590,6 +607,39 @@ fn claude_code_runs_a_tool_in_the_guest() {
         let named = call.get("hook_event_name").and_then(Value::as_str);
         assert_eq!(named, Some(event), "{text}{shown}");
         assert_eq!(call.get("error").is_some(), prompt.is_some(), "{text}");
+    }
+
+    // So does the Codex plugin's, and not after another tool that fails. The
+    // model gets its context only after a command that worked.
+    let works = r#"calls: [{"name": "Bash", "input": {"command": "echo ran"}}]"#;
+    let fails = r#"calls: [{"name": "Bash", "input": {"command": "echo ran; exit 3"}}]"#;
+    let unread = r#"calls: [{"name": "Read", "input": {"file_path": "/none"}}]"#;
+    for (prompt, event) in [
+        (works, Some("PostToolUse")),
+        (fails, Some("PostToolUseFailure")),
+        (unread, None),
+    ] {
+        scratch.ap(&["exec", &name, "rm", "-f", codex_hooked]);
+        forget_requests(&upstream);
+        let (_, shown) = run(prompt, &[]);
+        let asked = requests(&upstream);
+        let context = asked.iter().any(|it| it.contains("Codex-context."));
+        assert_eq!(context, event == Some("PostToolUse"), "{shown}{asked:?}");
+        let Some(event) = event else {
+            let failed = asked.iter().any(|it| it.contains(r#""is_error":true"#));
+            assert!(failed, "{shown}{asked:?}");
+            assert!(!hooked(codex_hooked), "{shown}");
+            continue;
+        };
+        let call = scratch.ap(&["exec", &name, "cat", codex_hooked]);
+        let text = String::from_utf8_lossy(&call.stdout);
+        let call = json::parse(&text).unwrap_or_else(|| panic!("no call: {call:?}{shown}"));
+        let named = call.get("hook_event_name").and_then(Value::as_str);
+        assert_eq!(named, Some(event), "{text}{shown}");
+        let failed = event == "PostToolUseFailure";
+        let error = call.get("error").and_then(Value::as_str);
+        assert_eq!(error.is_some_and(|it| it.contains("ran")), failed, "{text}");
+        assert_eq!(call.get("tool_response").is_none(), failed, "{text}");
     }
 }
 

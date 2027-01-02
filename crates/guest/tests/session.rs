@@ -641,6 +641,108 @@ fn a_line_that_nests_too_deep_to_read_is_answered_without_the_host() {
     );
 }
 
+// spec(Messages): Where OpenCode writes such a half, the client gets U+FFFD too.
+// spec(Messages): A line of OpenCode's that repeats a name because of that goes the way of one of Claude Code's.
+// spec(Messages): A tool call of OpenCode's that the client allows gets the half itself, because an answer in ACP holds no input.
+#[test]
+fn a_question_of_opencode_s_with_half_of_a_surrogate_pair_is_answered_and_its_call_ends() {
+    // What OpenCode 2.5.1 writes, shortened, when the model gives an MCP
+    // server's tool this input, and the tool's result holds a half too.
+    let question = |input: &str| {
+        format!(
+            r#"{{"jsonrpc":"2.0","id":0,"method":"session/request_permission","params":{{"sessionId":"harness","toolCall":{{"toolCallId":"c","title":"n_find","kind":"other","status":"pending","rawInput":{input}}},"options":[{{"optionId":"once","kind":"allow_once","name":"Allow once"}},{{"optionId":"reject","kind":"reject_once","name":"Reject"}}]}}}}"#
+        )
+    };
+    let ended = |id: &str, input: &str| {
+        format!(
+            r#"{{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":"harness","update":{{"sessionUpdate":"tool_call_update","toolCallId":"{id}","status":"completed","rawInput":{input},"content":[{{"type":"content","content":{{"type":"text","text":"found \ud83d"}}}}]}}}}}}"#
+        )
+    };
+    let only_status = |id: &str| {
+        let message = Message::Notification(Notification::Update {
+            session_id: "harness".to_owned(),
+            update: SessionUpdate::ToolCallUpdate(ToolCallUpdate {
+                id: id.to_owned(),
+                status: Some(ToolStatus::Completed),
+                ..ToolCallUpdate::default()
+            }),
+        });
+        Out::Host(message.write().unwrap().into_bytes())
+    };
+    let mut driver = opened();
+    driver.host_message(&prompt(7, "run", "hi"));
+    let says = |driver: &mut PassThrough, line: &str| {
+        driver.harness_output(format!("{line}\n").as_bytes())
+    };
+
+    // A low half before a high one, beside a whole pair and a backslash before
+    // a `u`. The harness gets only the option, so its call keeps the halves.
+    let halves = r#"{"a":"\ude00\ud83d\ud83d\ude00\\ud83d"}"#;
+    let whole = r#"{"a":"\ufffd\ufffd\ud83d\ude00\\ud83d"}"#;
+    assert_eq!(
+        says(&mut driver, &question(halves)),
+        [Out::Host(question(whole).into_bytes())]
+    );
+    let allowed =
+        br#"{"jsonrpc":"2.0","id":0,"result":{"outcome":{"outcome":"selected","optionId":"once"}}}"#;
+    assert_eq!(
+        driver.host_message(allowed),
+        [Out::Harness([&allowed[..], b"\n"].concat())]
+    );
+    let end = ended("c", whole).replace(r"found \ud83d", r"found \ufffd");
+    assert_eq!(
+        says(&mut driver, &ended("c", halves)),
+        [Out::Host(end.into_bytes())]
+    );
+
+    // Two names that differ only in such a half. The question is answered as
+    // no without the client, which gets the call's status alone, and an error
+    // for its prompt.
+    let names = r#"{"a\ud83d":1,"a\ud83e":2}"#;
+    let sent = says(&mut driver, &question(names));
+    let [no] = &sent[..] else {
+        panic!("{sent:?}");
+    };
+    let cancelled = json::parse(r#"{"outcome":{"outcome":"cancelled"}}"#).unwrap();
+    assert_eq!(
+        line(no),
+        Message::Response {
+            id: Id::Number(0),
+            result: Ok(cancelled),
+        }
+    );
+    assert_eq!(says(&mut driver, &ended("c", names)), [only_status("c")]);
+    let answer = format!(
+        r#"{{"jsonrpc":"2.0","id":7,"result":{{"stopReason":"end_turn","_meta":{names}}}}}"#
+    );
+    let error = Message::Response {
+        id: Id::Number(7),
+        result: Err(Error {
+            code: Error::INTERNAL,
+            message: "the answer has two names that differ only in half of a surrogate pair"
+                .to_owned(),
+            data: None,
+        }),
+    };
+    assert_eq!(
+        says(&mut driver, &answer),
+        [Out::Host(error.write().unwrap().into_bytes())]
+    );
+
+    // An update that is too long as well, and whose ID holds a half.
+    let long = format!(r#"{{"a":"{}"}}"#, " ".repeat(acp::MAX_MESSAGE));
+    assert_eq!(
+        says(&mut driver, &ended(r"c\ud83d", &long)),
+        [only_status("c\u{fffd}")]
+    );
+
+    // A line that isn't JSON is still dropped, and so is one that repeats a
+    // name as the harness writes it.
+    for input in [r"\ud83d", r#"{"a":"\ud83d""#, r#"{"a":1,"a":2}"#] {
+        assert_eq!(says(&mut driver, &question(input)), [], "{input}");
+    }
+}
+
 // spec(Messages): Where a `tool_call_update` of Antigravity's or OpenCode's is longer than 4 MiB, `ap` sends one with only the call's ID and status in its place, if it has a status and no ID in it is longer than 4 KiB.
 #[test]
 fn a_tool_call_ends_when_the_update_that_ends_it_is_too_long() {

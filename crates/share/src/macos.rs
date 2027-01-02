@@ -85,8 +85,13 @@ pub mod server {
         }
     }
 
-    /// macOS has none of the options of Linux's vfat that open a new entry by
-    /// a name of git's that it wasn't given, so no directory counts as vfat.
+    /// No directory counts as vfat, because macOS's driver, `msdos`, opens no
+    /// new entry by a name of git's that it wasn't given. It opens one that has
+    /// a long name only by that name, never by its short one, and takes no
+    /// character for a letter in ASCII but that letter in its other case. It
+    /// has no options that change this. Checked on macOS 27.3 with FAT12,
+    /// FAT16, and FAT32 images, with names such as `.gıt`, `.gİt`, and
+    /// `H EAD`.
     pub fn on_vfat(_directory: BorrowedFd) -> bool {
         false
     }

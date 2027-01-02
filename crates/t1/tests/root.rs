@@ -164,6 +164,8 @@ fn the_guest_runs_from_its_layers_under_a_tmpfs_upper_layer() {
     let root: Vec<&str> = seen["root"].split(' ').collect();
     assert_eq!(root.get(2), Some(&"overlay"), "{seen:?}");
     assert_eq!(seen["exe"], "/bin/probe", "{seen:?}");
+    // The init's disk comes before the layers'.
+    assert_eq!(seen["read_ahead"], "128 256 256", "{seen:?}");
     assert_eq!(seen["found"], "false", "{seen:?}");
     assert_eq!(seen["wrote"], "true", "{seen:?}");
     assert_eq!(seen["remade"], "true", "{seen:?}");

@@ -48,6 +48,15 @@ fn read(path: &str) -> String {
     fs::read_to_string(path).unwrap_or_else(|error| format!("unreadable: {error}"))
 }
 
+/// How many KiB Linux reads around what a program touches of each disk, in the
+/// order it found them.
+fn read_ahead() -> String {
+    let of = |disk| read(&format!("/sys/block/{disk}/queue/read_ahead_kb"));
+    ["vda", "vdb", "vdc"]
+        .map(|disk| of(disk).trim().to_owned())
+        .join(" ")
+}
+
 /// `rm -r dir && mkdir dir`, on a directory from a lower layer.
 fn remake() -> String {
     match fs::remove_dir_all(REPLACED).and_then(|()| fs::create_dir(REPLACED)) {
@@ -153,6 +162,7 @@ fn main() {
     println!("kept={}", read("/etc/kept"));
     println!("root={root}");
     println!("exe={exe}");
+    println!("read_ahead={}", read_ahead());
     println!("found={found}");
     println!("wrote={wrote}");
     println!("remade={}", remake());

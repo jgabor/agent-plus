@@ -14,7 +14,7 @@ use std::env;
 use std::ffi::c_int;
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, ErrorKind, Read, Write};
-use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::net::{SocketAddr, TcpListener, TcpStream, UdpSocket};
 use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::net::{UnixDatagram, UnixListener, UnixStream};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
@@ -779,11 +779,13 @@ enum Attempt {
     /// Listens without a bind, which takes any free port.
     Listen,
     /// Connects to a Unix socket that another process listens on. Linux
-    /// refuses to make the socket, and macOS refuses to connect it.
-    UnixSocket,
+    /// refuses to make the socket, and macOS refuses each use of it.
+    UnixConnect,
+    UnixBind,
+    UnixSend,
 }
 
-const ATTEMPTS: [Attempt; 8] = [
+const ATTEMPTS: [Attempt; 10] = [
     Attempt::Connect,
     Attempt::Fork,
     Attempt::Run,
@@ -791,7 +793,9 @@ const ATTEMPTS: [Attempt; 8] = [
     Attempt::Create,
     Attempt::Bind,
     Attempt::Listen,
-    Attempt::UnixSocket,
+    Attempt::UnixConnect,
+    Attempt::UnixBind,
+    Attempt::UnixSend,
 ];
 
 impl Attempt {
@@ -804,7 +808,9 @@ impl Attempt {
             Attempt::Create => "create",
             Attempt::Bind => "bind",
             Attempt::Listen => "listen",
-            Attempt::UnixSocket => "unix-socket",
+            Attempt::UnixConnect => "unix-connect",
+            Attempt::UnixBind => "unix-bind",
+            Attempt::UnixSend => "unix-send",
         }
     }
 
@@ -835,7 +841,8 @@ impl Attempt {
             Attempt::Run => Err(Command::new(target).exec()),
             Attempt::Open => File::open(target).map(drop),
             Attempt::Create => File::create(target.with_extension("new")).map(drop),
-            Attempt::Bind => TcpListener::bind("127.0.0.1:0").map(drop),
+            // A TCP listener sets an option first, which Linux refuses too.
+            Attempt::Bind => UdpSocket::bind("127.0.0.1:0").map(drop),
             Attempt::Listen => {
                 // SAFETY: plain calls, whose results are checked.
                 match unsafe { libc::listen(libc::socket(libc::AF_INET, libc::SOCK_STREAM, 0), 1) }
@@ -844,7 +851,10 @@ impl Attempt {
                     _ => Err(io::Error::last_os_error()),
                 }
             }
-            Attempt::UnixSocket => UnixStream::connect(&peers.unix).map(drop),
+            Attempt::UnixConnect => UnixStream::connect(&peers.unix).map(drop),
+            Attempt::UnixBind => UnixDatagram::bind(peers.unix.with_extension("new")).map(drop),
+            Attempt::UnixSend => UnixDatagram::unbound()
+                .and_then(|from| from.send_to(b"ping", &peers.unix).map(drop)),
         };
         match result {
             Err(error) if error.raw_os_error() == Some(libc::EPERM) => DENIED.to_owned(),

@@ -1706,9 +1706,9 @@ fn answer_unread(id: Id, why: Unread) -> Message {
 }
 
 /// The message from the harness that can't be read, and whose [`Outline`] is
-/// `outline`, as far as JSON-RPC says. The outline has none of
-/// an answer's result or error, so one with an ID and no method is taken for
-/// an answer, whose result here is `null`.
+/// `outline`, as far as JSON-RPC says. The outline has none of an answer's
+/// result or error, so one with an ID and no method is taken for an answer,
+/// whose result here is `null`.
 fn unread_envelope(outline: &[u8]) -> Option<Envelope> {
     let Ok(Value::Object(mut members)) = json::object(outline, usize::MAX) else {
         return None;

@@ -5955,15 +5955,16 @@ fn statuses(sent: &[guest::session::Out]) -> Vec<(String, acp::ToolStatus)> {
 }
 
 /// Gives the pass-through driver `line` from the harness, [`deepened`], for
-/// which [`outlined`] holds, and returns what it sends the host, and the failure of the session: only the ID
-/// and status of the call that a `tool_call_update` gives a status, if the
-/// harness has named its session, an error for an answer to a prompt, a failure
-/// for one to a request of the driver's own, and nothing for any other message.
-/// `passed` says what the driver has asked and sent before. The harness gets
-/// the one answer to a request, a no to a permission request and an error to
-/// any other, unless its ID leaves an answer no room. The driver doesn't check
-/// that all of such a line is JSON, or JSON-RPC, so one that isn't may get
-/// an answer, give a status, or be an answer too.
+/// which [`outlined`] holds, and returns what it sends the host, and the
+/// failure of the session: only the ID and status of the call that a
+/// `tool_call_update` gives a status, if the harness has named its session, an
+/// error for an answer to a prompt, a failure for one to a request of the
+/// driver's own, and nothing for any other message. `passed` says what the
+/// driver has asked and sent before. The harness gets the one answer to a
+/// request, a no to a permission request and an error to any other, unless its
+/// ID leaves an answer no room. The driver doesn't check that all of such a
+/// line is JSON, or JSON-RPC, so one that isn't may get an answer, give a
+/// status, or be an answer too.
 fn pass_through_outlined(
     driver: &mut guest::session::PassThrough,
     line: &str,

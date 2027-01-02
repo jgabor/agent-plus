@@ -2929,11 +2929,13 @@ fn wrapped(text: &str, columns: u16) -> Vec<String> {
 /// text is drawn, and puts them back after. In between, the cursor's position
 /// counts from the top of the screen, and text is drawn plain, but in
 /// [`output::EXACT_COLORS`]. A Linux console doesn't save the font with the
-/// cursor, so [`output::PLAIN`]'s isn't put back.
+/// cursor, so [`output::PLAIN`]'s isn't put back. Before the row is cleared,
+/// `ESC # 5` makes it single-width and single-height, because on a row that the
+/// guest made double, only half of `line` fits. That isn't put back either.
 fn line_on(row: u16, line: &str) -> String {
     let (end_open, plain) = (output::END_OPEN, output::PLAIN);
     let exact = output::EXACT_COLORS;
-    format!("{end_open}\x1b7\x1b[?6l{plain}\x1b[{row};1H\x1b[2K{exact}{line}\x1b8")
+    format!("{end_open}\x1b7\x1b[?6l{plain}\x1b[{row};1H\x1b#5\x1b[2K{exact}{line}\x1b8")
 }
 
 /// Writes output to the run's log, then shows it on `terminal`, so that
@@ -5729,7 +5731,7 @@ mod tests {
     /// Row `row`, cleared, with `text` drawn white on black on it.
     fn on_row(row: u16, text: &str) -> String {
         format!(
-            "\x1b\\\x1b[?2026l\x1b7\x1b[?6l\x1b[0;10m\x1b(B\x0f\x1b[{row};1H\x1b[2K\
+            "\x1b\\\x1b[?2026l\x1b7\x1b[?6l\x1b[0;10m\x1b(B\x0f\x1b[{row};1H\x1b#5\x1b[2K\
              \x1b[38;2;255;255;255;48;2;0;0;0m{text}\x1b8"
         )
     }
@@ -5895,17 +5897,27 @@ mod tests {
             .collect()
     }
 
-    // spec(Run): The question makes each line it is on single-width and single-height, even when the guest made it double-width or double-height, and the line stays so after the question.
+    // spec(Run): The question makes its lines single-width and single-height, even when the guest made them double, and they stay so after it.
     #[test]
-    fn the_question_makes_a_line_the_guest_made_double_normal_again() {
+    fn the_question_makes_a_line_the_guest_made_double_single_for_good() {
+        // The top and bottom halves of double height, and double width.
         for double in ["\x1b#3", "\x1b#4", "\x1b#6"] {
+            let (stdout, stderr) = (Sent::default(), Sent::default());
+            let asking = Asking::new(stdout.clone(), stderr, None, || (SIZE, 0));
             let output = format!("\x1b[24;1H{double}");
-            let before = before_the_question_after(output.as_bytes());
-            // It is made so once the cursor is on it, and before it is
-            // cleared, so that all of it is cleared.
-            let (_, on_the_line) = before.rsplit_once("\x1b[24;1H").unwrap();
-            assert!(on_the_line.starts_with("\x1b#5\x1b[2K"), "{before:?}");
-            assert!(!on_the_line.contains(double), "{before:?}");
+            asking.show(false, &Filter::default().push(output.as_bytes()));
+            assert_eq!(stdout.take(), output);
+
+            asking.ask(b"https://example.com");
+            let asked = stdout.take();
+            assert!(asking.answer(b"n"));
+            for sent in [asked, stdout.take()] {
+                // Once the cursor is on the line, and before it is cleared, so
+                // that all of it is cleared. Nothing makes it double again.
+                let (_, on_the_line) = sent.split_once("\x1b[24;1H").unwrap();
+                assert!(on_the_line.starts_with("\x1b#5\x1b[2K"), "{sent:?}");
+                assert_eq!(sent.matches("\x1b#").count(), 1, "{sent:?}");
+            }
         }
     }
 

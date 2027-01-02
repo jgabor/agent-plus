@@ -1437,25 +1437,24 @@ fn a_rule_covers_each_case_of_a_new_name_in_a_directory_that_can_t_be_listed() {
     }
 
     // A `+` rule is for its own spelling alone, unless the type of the
-    // filesystem says that case doesn't matter.
-    for magic in [None, Some(EXFAT)] {
+    // filesystem says that case doesn't matter. The share is the directory
+    // itself, so the server learns nothing from one above it.
+    for magic in [None, Some(EXFAT), Some(VFAT)] {
         let tree = Tree::new(&format!("permissions-unlisted-{magic:?}"));
-        let blind = tree.root.join("blind");
-        fs::create_dir(&blind).unwrap();
-        fs::set_permissions(&blind, fs::Permissions::from_mode(0o311)).unwrap();
-        let rules = [("-write:3", "blind"), ("+write:4", "blind/free")];
+        let rules = [("-write:3", ""), ("+write:4", "free")];
         let share = with_rules(direct(&tree.root, Mode::ReadWrite), &rules);
+        let set_mode = |mode| fs::set_permissions(&tree.root, fs::Permissions::from_mode(mode));
+        set_mode(0o311).unwrap();
         let mut guest = Guest::made(move || {
             share::serve_as(move |_| magic);
             Server::new(vec![share]).unwrap()
         });
-        let directory = guest.walk("blind").unwrap();
-        let made = guest.create(directory, b"FREE", 0).map(drop);
+        let made = guest.create(1, b"FREE", 0).map(drop);
         let expected = magic.map(drop).ok_or(EACCES);
         assert_eq!(made, expected, "served as {magic:?}");
-        guest.create(directory, b"free", 0).unwrap();
+        guest.create(1, b"free", 0).unwrap();
         drop(guest);
-        fs::set_permissions(&blind, fs::Permissions::from_mode(0o700)).unwrap();
+        set_mode(0o700).unwrap();
     }
 }
 

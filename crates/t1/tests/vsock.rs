@@ -1,10 +1,13 @@
 //! Echoes bytes through a real guest over virtio-vsock.
 
+mod common;
+
+use ap::boot::{ARGUMENTS, INIT_DEVICE};
+use common::WithInit;
 use std::fs;
 use std::time::Duration;
 use t1::{guest_binary, kernel};
 use vmm::boot::Device;
-use vmm::initramfs::{self, Entry};
 use vmm::serial::Serial;
 use vmm::vsock::{Connection, Vsock};
 use vmm::{Bus, GuestMemory, Interrupt, Stop, Vm, boot};
@@ -85,13 +88,6 @@ fn device_offset(address: u64) -> Option<u64> {
 #[test]
 fn bytes_echo_through_a_real_guest_over_vsock() {
     let image = fs::read(kernel::vmlinux()).unwrap();
-    let init = fs::read(guest_binary::build("vsock-echo")).unwrap();
-    let initramfs = initramfs::build(&[Entry::File {
-        path: "init",
-        mode: 0o755,
-        contents: &init,
-    }])
-    .unwrap();
 
     let vm = Vm::new(GuestMemory::new(MEMORY).unwrap()).unwrap();
     vm.add_interrupt_controllers().unwrap();
@@ -99,14 +95,13 @@ fn bytes_echo_through_a_real_guest_over_vsock() {
         address: DEVICE_ADDRESS,
         line: LINE,
     };
-    let entry = boot::load(vm.memory(), &image, "", &[device]).unwrap();
-    boot::load_initramfs(vm.memory(), &entry, &initramfs).unwrap();
+    let entry = boot::load(vm.memory(), &image, ARGUMENTS, &[INIT_DEVICE, device]).unwrap();
     let mut vcpu = vm.create_vcpu().unwrap();
     vm.expose_cpu_features(&vcpu).unwrap();
     boot::enter(&vcpu, &entry).unwrap();
 
     let payload: Vec<u8> = (0..PAYLOAD).map(|i| (i % 251) as u8).collect();
-    let mut machine = Machine {
+    let machine = Machine {
         vsock: Vsock::new(GUEST_CID, &[PORT]),
         memory: vm.memory(),
         interrupt: vm.interrupt(LINE),
@@ -115,6 +110,7 @@ fn bytes_echo_through_a_real_guest_over_vsock() {
         sent: 0,
         echoed: Vec::new(),
     };
+    let mut machine = WithInit::new(&vm, &guest_binary::build("vsock-echo"), &[], machine);
     let mut serial = Serial::new();
     let stop = vcpu.run(TIMEOUT, &mut serial, &mut machine).unwrap();
 
@@ -124,5 +120,6 @@ fn bytes_echo_through_a_real_guest_over_vsock() {
         output.contains(&format!("vsock-echo: Ok({PAYLOAD})")),
         "printed:\n{output}"
     );
+    let machine = machine.rest;
     assert!(machine.echoed == machine.payload, "the echo differs");
 }

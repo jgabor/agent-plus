@@ -33,7 +33,6 @@ use vmm::block::{Block, Disk};
 use vmm::deadline::Deadline;
 use vmm::fs::{Fs, Relay as ShareRelay};
 use vmm::gpu::{Gpu, HEIGHT, Settle, Settling, Shared, WIDTH};
-use vmm::initramfs::Entry;
 use vmm::input::{
     ABS_X, ABS_Y, BTN_LEFT, BTN_MIDDLE, BTN_RIGHT, EV_ABS, EV_KEY, EV_REL, Event as InputEvent,
     Full, Input as InputDevice, Kind, Layout, MAX_QUEUED, REL_HWHEEL, REL_WHEEL,
@@ -54,6 +53,7 @@ use crate::targz::GzipReader;
 
 mod disk;
 
+pub use disk::Entry;
 use disk::InitDisk;
 
 /// The guest's `ap`, as a gzip file or a raw static arm64 ELF, because a Linux
@@ -100,7 +100,7 @@ const DESKTOP_DEVICES: usize = if USES_VIRTIO_MEM { 4 } else { 3 };
 /// The disk that holds the init, in a slot of its own before the others. Its
 /// line is a PC's second serial port's, which no machine has. Line 4 is the
 /// console's.
-const INIT_DEVICE: loader::Device = loader::Device {
+pub const INIT_DEVICE: loader::Device = loader::Device {
     address: DEVICE_ADDRESS - DEVICE_SIZE,
     line: 3,
 };
@@ -118,7 +118,7 @@ const INIT_READ_AHEAD: u32 = 128 << 10;
 const LAYER_READ_AHEAD: u32 = 256 << 10;
 /// What `ap` tells the kernel of every machine: to start [`INIT_PATH`] from
 /// its first disk, which is [`INIT_DEVICE`], because it finds them in order.
-const ARGUMENTS: &str = "root=/dev/vda rootfstype=erofs init=/init";
+pub const ARGUMENTS: &str = "root=/dev/vda rootfstype=erofs init=/init";
 const GUEST_CID: u64 = 3;
 #[cfg(target_os = "linux")]
 const RELEASE_FILE: &str = "/proc/sys/kernel/osrelease";
@@ -195,7 +195,7 @@ pub struct Guest<'a> {
     pub kernel: Cow<'a, [u8]>,
     /// A static program, which runs as `/init`. The guest reads it as it runs.
     pub init: Box<dyn Disk>,
-    /// More files for the guest's root filesystem.
+    /// More files for the init's disk.
     pub files: &'a [Entry<'a>],
     /// An agent's layers, bottom first. With any, the guest's root is these
     /// layers stacked under a writable layer that ends with the machine.
@@ -1148,6 +1148,11 @@ pub fn boot_desktop(
     )
 }
 
+/// The disk at [`INIT_DEVICE`], which holds `init` and `files`.
+pub fn init_disk(init: Box<dyn Disk>, files: &[Entry]) -> io::Result<Block> {
+    Block::new(InitDisk::new(init, files)?, b"init", INIT_READ_AHEAD)
+}
+
 /// Boots `guest` with `shares`, a network device on `link`, and a desktop
 /// if it has one, whose init is told that the agent may call an agent if
 /// `calls`, and hands what the guest sends to `on_report`.
@@ -1179,8 +1184,7 @@ fn boot_machine(
     let run_frame = guest.request.as_ref().map(request_frame).transpose()?;
     let wants_status = run_frame.is_some();
     let turns = turns(guest.request.as_ref());
-    let init = InitDisk::new(guest.init, guest.files)
-        .and_then(|disk| Block::new(disk, b"init", INIT_READ_AHEAD))
+    let init = init_disk(guest.init, guest.files)
         .map_err(|error| failed("can't make the init's disk", error))?;
 
     let vm_failed = |error: io::Error| failed("can't start the VM", error);

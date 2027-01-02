@@ -9,7 +9,7 @@
 
 #![cfg(target_os = "linux")]
 
-use ap::boot::{self, COMPOSITOR, Guest, Input, Report};
+use ap::boot::{self, COMPOSITOR, Entry, Guest, Input, Report};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use extensions::json::{self, Value};
@@ -22,7 +22,6 @@ use t1::scratch::{Run, Scratch};
 use t1::{desktop, first_difference, first_difference_in, guest_binary, kernel, os, pattern};
 use vmm::deadline::Deadline;
 use vmm::gpu::{HEIGHT, LIMIT, QUIET, WIDTH};
-use vmm::initramfs::Entry;
 
 /// A guard against a hang, far past the few seconds a boot takes.
 const TIMEOUT: Duration = Duration::from_secs(60);

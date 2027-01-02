@@ -14,12 +14,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::Duration;
 
-use ap::boot::{self, Guest, Report};
+use ap::boot::{self, Entry, Guest, Report};
 use guest::net;
 use guest::protocol::ToGuest;
 use t1::{guest_binary, kernel};
 use vmm::deadline::Deadline;
-use vmm::initramfs::Entry;
 
 const CHILD_TEST: &str = "booted_process";
 const LINK_VARIABLE: &str = "AP_NET_LINK";

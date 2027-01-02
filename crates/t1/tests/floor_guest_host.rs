@@ -53,7 +53,7 @@ use acp::{
 };
 use agentfile::{Harness, Policy, Sign};
 use ap::approval::{self, Opening};
-use ap::boot::{self, FromGuest, Guest, Input, Report};
+use ap::boot::{self, Entry, FromGuest, Guest, Input, Report};
 use ap::damage::Damage;
 use ap::filter::Filter;
 use ap::session::{MAX_TRANSCRIPT_BYTES, ModelRecorder, SessionTranscript};
@@ -87,7 +87,6 @@ use store::{Runs, TranscriptMark};
 use t1::{guest_binary, kernel, target};
 use vmm::deadline::Deadline;
 use vmm::gpu::{DAMAGE, SHARED_BYTES, Shared};
-use vmm::initramfs::Entry;
 
 const OWNER_DIRECTORY: &str = "AP_FLOOR_OWNER_DIRECTORY";
 const OWNER_VMM: &str = "AP_FLOOR_OWNER_VMM";

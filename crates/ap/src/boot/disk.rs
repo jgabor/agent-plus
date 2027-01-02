@@ -14,9 +14,23 @@ use std::os::fd::RawFd;
 use guest::MOUNTS;
 use guest::linux::UPPER;
 use vmm::block::Disk;
-use vmm::initramfs::Entry;
 
 use super::INIT_PATH;
+
+/// One thing to put on the init's disk. A path is relative to its root, and
+/// the disk gets the directories above it too.
+#[derive(Clone, Copy)]
+pub enum Entry<'a> {
+    File {
+        path: &'a str,
+        mode: u16,
+        contents: &'a [u8],
+    },
+    Symlink {
+        path: &'a str,
+        target: &'a str,
+    },
+}
 
 /// An EROFS image, with the blocks of the init still in the init's own file.
 pub struct InitDisk {
@@ -47,7 +61,7 @@ impl InitDisk {
                     path,
                     mode,
                     contents,
-                } => (path, crate::source::file(mode as u16, Vec::from(contents))),
+                } => (path, crate::source::file(mode, Vec::from(contents))),
                 Entry::Symlink { path, target } => {
                     let link = erofs::Symlink {
                         mode: 0o777,

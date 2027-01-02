@@ -1,9 +1,12 @@
-//! Boots the pinned kernel to a static init in an in-memory initramfs.
+//! Boots the pinned kernel to a static init on a disk.
 
+mod common;
+
+use ap::boot::{ARGUMENTS, INIT_DEVICE};
+use common::WithInit;
 use std::fs;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use t1::{guest_binary, kernel};
-use vmm::initramfs::{self, Entry};
 use vmm::serial::Serial;
 use vmm::{GuestMemory, Stop, Vm, boot};
 
@@ -18,24 +21,18 @@ const CLEAN_RESTART: &str = "reboot: Restarting system";
 fn boot_test_init() -> String {
     let _vm = t1::one_vm();
     let image = fs::read(kernel::vmlinux()).unwrap();
-    let init = fs::read(guest_binary::build("test-init")).unwrap();
-    let initramfs = initramfs::build(&[Entry::File {
-        path: "init",
-        mode: 0o755,
-        contents: &init,
-    }])
-    .unwrap();
 
     let vm = Vm::new(GuestMemory::new(MEMORY).unwrap()).unwrap();
     vm.add_interrupt_controllers().unwrap();
-    let entry = boot::load(vm.memory(), &image, "", &[]).unwrap();
-    boot::load_initramfs(vm.memory(), &entry, &initramfs).unwrap();
+    let entry = boot::load(vm.memory(), &image, ARGUMENTS, &[INIT_DEVICE]).unwrap();
     let mut vcpu = vm.create_vcpu().unwrap();
     vm.expose_cpu_features(&vcpu).unwrap();
     boot::enter(&vcpu, &entry).unwrap();
 
+    let init = guest_binary::build("test-init");
+    let mut machine = WithInit::new(&vm, &init, &[], ());
     let mut serial = Serial::new();
-    let stop = vcpu.run(TIMEOUT, &mut serial, &mut ()).unwrap();
+    let stop = vcpu.run(TIMEOUT, &mut serial, &mut machine).unwrap();
 
     let output = String::from_utf8_lossy(serial.output()).into_owned();
     assert!(
@@ -47,7 +44,7 @@ fn boot_test_init() -> String {
 }
 
 #[test]
-fn the_kernel_runs_init_from_the_initramfs_and_powers_off() {
+fn the_kernel_runs_init_from_its_disk_and_powers_off() {
     let output = boot_test_init();
     assert!(output.contains(CLEAN_RESTART), "printed:\n{output}");
 }
@@ -88,6 +85,7 @@ fn a_guest_starts_with_the_host_s_time() {
 #[cfg(target_os = "linux")]
 mod held {
     use super::*;
+    use ap::boot::Entry;
     use guest::protocol::{PORT, ToGuest, ToHost};
     use std::thread;
     use vmm::boot::Device;
@@ -101,7 +99,7 @@ mod held {
     /// Where the kernel also writes its log, a byte at a time, from early in
     /// its boot, to the first register of a serial port.
     const LOG_ADDRESS: u64 = DEVICE_ADDRESS + DEVICE_SIZE;
-    const ARGUMENTS: &str = "earlycon=uart8250,mmio,0xd0001000 keep_bootcon";
+    const LOG_EARLY: &str = "earlycon=uart8250,mmio,0xd0001000 keep_bootcon";
     /// What the kernel logs while it counts ticks, and then as it stops.
     const COUNTS_TICKS: &str = "Mount-cache";
     const HAS_KVM_S_CLOCK: &str = "Switched to clocksource kvm-clock";
@@ -190,15 +188,12 @@ mod held {
     fn a_guest_held_still_as_its_kernel_boots_has_the_host_s_time() {
         let _vm = t1::one_vm();
         let image = fs::read(kernel::vmlinux()).unwrap();
-        let init = fs::read(guest_binary::ap()).unwrap();
         let program = fs::read(guest_binary::build("test-init")).unwrap();
-        let file = |path, contents| Entry::File {
-            path,
+        let files = [Entry::File {
+            path: "test-init",
             mode: 0o755,
-            contents,
-        };
-        let initramfs =
-            initramfs::build(&[file("init", &init), file("test-init", &program)]).unwrap();
+            contents: &program,
+        }];
 
         let vm = Vm::new(GuestMemory::new(MEMORY).unwrap()).unwrap();
         vm.add_interrupt_controllers().unwrap();
@@ -206,13 +201,13 @@ mod held {
             address: DEVICE_ADDRESS,
             line: LINE,
         };
-        let entry = boot::load(vm.memory(), &image, ARGUMENTS, &[device]).unwrap();
-        boot::load_initramfs(vm.memory(), &entry, &initramfs).unwrap();
+        let arguments = format!("{ARGUMENTS} {LOG_EARLY}");
+        let entry = boot::load(vm.memory(), &image, &arguments, &[INIT_DEVICE, device]).unwrap();
         let mut vcpu = vm.create_vcpu().unwrap();
         vm.expose_cpu_features(&vcpu).unwrap();
         boot::enter(&vcpu, &entry).unwrap();
 
-        let mut machine = Machine {
+        let machine = Machine {
             vsock: Vsock::new(GUEST_CID, &[PORT]),
             memory: vm.memory(),
             interrupt: vm.interrupt(LINE),
@@ -221,9 +216,10 @@ mod held {
             log: Vec::new(),
             told: None,
         };
+        let mut machine = WithInit::new(&vm, &guest_binary::ap(), &files, machine);
         let mut serial = Serial::new();
         let stop = vcpu.run(TIMEOUT, &mut serial, &mut machine).unwrap();
-        let after = now();
+        let (after, machine) = (now(), machine.rest);
 
         let output = String::from_utf8_lossy(serial.output()).into_owned();
         assert_eq!(stop, Stop::Shutdown, "printed:\n{output}");

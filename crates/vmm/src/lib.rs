@@ -14,7 +14,6 @@ pub mod confine;
 pub mod deadline;
 pub mod fs;
 pub mod gpu;
-pub mod initramfs;
 pub mod input;
 pub mod net;
 pub mod serial;

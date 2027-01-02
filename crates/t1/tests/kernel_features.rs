@@ -4,11 +4,14 @@
 
 #![cfg(target_os = "linux")]
 
+mod common;
+
+use ap::boot::{ARGUMENTS, INIT_DEVICE};
+use common::WithInit;
 use std::fs;
 use std::time::Duration;
 use t1::scratch::{Run, Scratch};
 use t1::{guest_binary, kernel, os};
-use vmm::initramfs::{self, Entry};
 use vmm::serial::Serial;
 use vmm::{GuestMemory, Stop, Vm, boot};
 
@@ -36,24 +39,18 @@ const NEEDED: [&str; 13] = [
 #[test]
 fn the_guest_kernel_has_what_runs_shares_and_harnesses_need() {
     let image = fs::read(kernel::vmlinux()).unwrap();
-    let init = fs::read(guest_binary::build("features-init")).unwrap();
-    let initramfs = initramfs::build(&[Entry::File {
-        path: "init",
-        mode: 0o755,
-        contents: &init,
-    }])
-    .unwrap();
 
     let vm = Vm::new(GuestMemory::new(MEMORY).unwrap()).unwrap();
     vm.add_interrupt_controllers().unwrap();
-    let entry = boot::load(vm.memory(), &image, "", &[]).unwrap();
-    boot::load_initramfs(vm.memory(), &entry, &initramfs).unwrap();
+    let entry = boot::load(vm.memory(), &image, ARGUMENTS, &[INIT_DEVICE]).unwrap();
     let mut vcpu = vm.create_vcpu().unwrap();
     vm.expose_cpu_features(&vcpu).unwrap();
     boot::enter(&vcpu, &entry).unwrap();
 
+    let init = guest_binary::build("features-init");
+    let mut machine = WithInit::new(&vm, &init, &[], ());
     let mut serial = Serial::new();
-    let stop = vcpu.run(TIMEOUT, &mut serial, &mut ()).unwrap();
+    let stop = vcpu.run(TIMEOUT, &mut serial, &mut machine).unwrap();
 
     let output = String::from_utf8_lossy(serial.output());
     assert_eq!(stop, Stop::Shutdown, "printed:\n{output}");

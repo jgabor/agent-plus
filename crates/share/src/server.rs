@@ -1024,8 +1024,8 @@ impl Share {
 
     /// Gives the guest a node for `name` in `directory`, and answers with
     /// its entry. `file` is the file, held, and what `fstat` says of it, and
-    /// `place` is the directory's. A file the server knows keeps its node, and a fixed one
-    /// stays fixed, whichever name it is found by.
+    /// `place` is the directory's. A file the server knows keeps its node, and
+    /// a fixed one stays fixed, whichever name it is found by.
     fn remember(
         &mut self,
         directory: Rc<OwnedFd>,

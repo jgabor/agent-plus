@@ -376,8 +376,9 @@ fn spelled(matching: Match, name: &[u8]) -> Vec<u8> {
     }
 }
 
-/// `name` as [`spelled`] gives it, but the same for each new name that could open
-/// as it. Where the server can't tell, a casefolded directory could fold it.
+/// `name` as [`spelled`] gives it, but the same for each new name that could
+/// open as it. Where the server can't tell, a casefolded directory could fold
+/// it.
 fn folded(matching: Match, name: &[u8]) -> Vec<u8> {
     match matching {
         Match::Exfat => fold_undotted(name),

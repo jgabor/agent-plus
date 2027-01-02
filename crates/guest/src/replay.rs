@@ -12,12 +12,15 @@
 //! or added by the current run. Where only the harness knows which session a
 //! run resumes, [`find_session`] asks it first. What OpenCode copied into a
 //! fork of a session is known by its ID, and left out.
+//!
+//! OpenCode can replay half of a surrogate pair, which the JSON reader refuses,
+//! so each half is read as U+FFFD, as [`whole_pairs`] says.
 
 use crate::agent;
 use crate::linux;
 use crate::session::{
     Lines, authenticate_line, check_initialize_auth, encode_line, fallback_auth, initialize_line,
-    refuse_unexpected,
+    refuse_unexpected, whole_pairs,
 };
 use acp::{
     Answer, ConfigOption, Content, Error, Id, LoadSession, MAX_MESSAGE, Message, Method,
@@ -789,7 +792,7 @@ impl Replayer {
         emit: &mut impl FnMut(Vec<u8>) -> bool,
     ) -> Vec<Vec<u8>> {
         match line {
-            Some(line) => return self.message(line, emit),
+            Some(line) => return self.message(&whole_pairs(line), emit),
             None if matches!(self.stage, Stage::Loading { .. }) => self.unread_update(None, emit),
             None => self.left_out = true,
         }

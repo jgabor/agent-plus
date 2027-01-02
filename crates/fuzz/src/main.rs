@@ -2504,7 +2504,8 @@ const TARGETS: [Target; 59] = [
             ),
             // Half of a surrogate pair in a question, its answer, and the
             // call's result. Then a question whose names are the same without
-            // such halves, and the turn's end, which repeats it.
+            // such halves, a line that isn't JSON, and the turn's end, which
+            // repeats the question's input.
             concat!(
                 r#">{"jsonrpc":"2.0","id":7,"method":"session/prompt","params":{"sessionId":"run","prompt":[{"type":"text","text":"hi"}]}}"#,
                 "\n",
@@ -2517,6 +2518,8 @@ const TARGETS: [Target; 59] = [
                 r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"\ude00\ud83d\ud83d\ude00"}]}}"#,
                 "\n",
                 r#"{"type":"control_request","request_id":"r2","request":{"subtype":"can_use_tool","tool_name":"mcp__n__find","input":{"a\ud83d":1,"a\ud83e":2},"tool_use_id":"t2"}}"#,
+                "\n",
+                r#"{"type":"control_request","request_id":"r3","request":{"subtype":"can_use_tool"},"x":\ud83d}"#,
                 "\n",
                 r#"{"type":"result","subtype":"success","is_error":false,"stop_reason":"end_turn","permission_denials":[{"tool_input":{"a\ud83d":1,"a\ud83e":2}}]}"#,
             ),
@@ -5895,7 +5898,7 @@ fn whole_pairs(json: &str) -> String {
     while let Some(at) = rest.find('\\') {
         whole.push_str(&rest[..at]);
         rest = &rest[at..];
-        let mut units = Vec::new();
+        let (run, mut units) = (rest, Vec::new());
         while let Some(unit) = unit(rest) {
             units.push(unit);
             rest = &rest[6..];
@@ -5905,10 +5908,32 @@ fn whole_pairs(json: &str) -> String {
             whole.push_str(&rest[..end]);
             rest = &rest[end..];
         }
-        let units = String::from_utf16_lossy(&units);
-        whole.extend(units.encode_utf16().map(|unit| format!("\\u{unit:04x}")));
+        let read = String::from_utf16_lossy(&units);
+        for (at, (unit, read)) in units.iter().zip(read.encode_utf16()).enumerate() {
+            whole.push_str(match *unit == read {
+                true => &run[6 * at..][..6],
+                false => "\\ufffd",
+            });
+        }
     }
     whole + rest
+}
+
+/// `value` without each member whose name holds U+FFFD, which no driver reads,
+/// so that two that [`whole_pairs`] gave one name don't hide the rest.
+fn without_replaced(value: acp::Value) -> acp::Value {
+    match value {
+        acp::Value::Array(values) => {
+            acp::Value::Array(values.into_iter().map(without_replaced).collect())
+        }
+        acp::Value::Object(members) => acp::Value::Object(
+            (members.into_iter())
+                .filter(|(name, _)| !name.contains('\u{fffd}'))
+                .map(|(name, value)| (name, without_replaced(value)))
+                .collect(),
+        ),
+        value => value,
+    }
 }
 
 /// `json` with `0` for each array or object that more than half of
@@ -6379,8 +6404,15 @@ fn claude_input(input: &str) -> (usize, bool) {
                 let (first, second) = line.as_bytes().split_at(line.len() / 2);
                 let mut sent = driver.harness_output(first);
                 sent.extend(driver.harness_output(&[second, b"\n"].concat()));
-                if outlined(&line) || whole != line && unlimited(&whole).is_none() {
+                if outlined(&line) {
                     drove.long_line(input, &whole, &sent);
+                } else if whole != line
+                    && let Ok(message) = extensions::json::object(whole.as_bytes(), usize::MAX)
+                    && message.repeated().is_some()
+                {
+                    let read = extensions::json::Layout::Compact;
+                    let read = extensions::json::text(&without_replaced(message), read);
+                    drove.long_line(input, &read, &sent);
                 }
                 sent
             }

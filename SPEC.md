@@ -1823,8 +1823,8 @@ it, and stay commands.
   error that says so in its place.
 - Where Claude Code writes half of a surrogate pair, which UTF-8 can't hold, the
   client gets U+FFFD in its place. A tool call that the client then allows gets
-  it too. Where that makes two names in one object the same, a question is
-  answered as no.
+  it too. Where that makes two names in one object the same, `ap` handles the
+  line as one that nests more than 64 arrays and objects deep.
 - `_ap/agents` answers with `agents`, an array with an object for each agent
   in your store, sorted by name, whose fields are `name` and `harness`, the
   harness that its `AGENT` names.

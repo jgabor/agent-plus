@@ -76,8 +76,8 @@ use crate::session::{
     update,
 };
 use acp::{
-    AvailableCommand, Content, Cost, Error, Id, Message, Notification, OptionKind, PlanEntry,
-    PlanStatus, Priority, Request, SessionUpdate, StopReason, ToolCall, ToolCallUpdate,
+    AvailableCommand, Content, Cost, Error, Id, MAX_MESSAGE, Message, Notification, OptionKind,
+    PlanEntry, PlanStatus, Priority, Request, SessionUpdate, StopReason, ToolCall, ToolCallUpdate,
     ToolContent, ToolKind, ToolStatus, TurnUsage, UsageUpdate, Value,
 };
 use extensions::json;
@@ -564,8 +564,11 @@ impl Claude {
         let line = whole_pairs(line);
         let message = match self.lines.read(&line) {
             Ok(Some(message)) => message,
-            // Names that differed only in such halves are now the same.
-            Ok(None) if matches!(line, Cow::Owned(_)) => {
+            // JSON whose names differed only in such halves, and are now the
+            // same.
+            Ok(None)
+                if matches!(line, Cow::Owned(_)) && json::object(&line, MAX_MESSAGE).is_ok() =>
+            {
                 let outline = self.lines.outline(&line).end();
                 return self.long_line(&outline);
             }

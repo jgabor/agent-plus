@@ -219,7 +219,7 @@ fn a_question_of_claude_codes_that_is_too_long_or_too_deep_is_denied_and_its_tur
 
 // spec(Messages): Where Claude Code writes half of a surrogate pair, which UTF-8 can't hold, the client gets U+FFFD in its place.
 // spec(Messages): A tool call that the client then allows gets it too.
-// spec(Messages): Where that makes two names in one object the same, a question is answered as no.
+// spec(Messages): Where that makes two names in one object the same, `ap` handles the line as one that nests more than 64 arrays and objects deep.
 #[test]
 fn a_question_of_claude_codes_with_half_of_a_surrogate_pair_is_answered_and_its_turn_ends() {
     let sent = golden("halves");
@@ -261,6 +261,28 @@ fn a_question_of_claude_codes_with_half_of_a_surrogate_pair_is_answered_and_its_
             Err("API Error \u{fffd}".to_owned())
         ]
     );
+
+    // The names in the start of the third call are the same, and so are those
+    // beside the fourth's result.
+    assert_eq!(
+        calls(&sent),
+        [
+            ("toolu_1".to_owned(), ToolStatus::Pending, Some(0)),
+            ("toolu_1".to_owned(), ToolStatus::Completed, Some(1)),
+            ("toolu_3".to_owned(), ToolStatus::Failed, Some(1)),
+            ("toolu_4".to_owned(), ToolStatus::Pending, Some(0)),
+            ("toolu_4".to_owned(), ToolStatus::Completed, None),
+        ]
+    );
+
+    // A line that isn't JSON gets no answer, with such a half or without.
+    for broken in [r"\ud83d", r#""\ud83d","#, "x"] {
+        let line = format!(
+            r#"{{"type":"control_request","request_id":"r","request":{{"subtype":"can_use_tool"}},"x":{broken}}}"#
+        );
+        let sent = Claude::new().0.harness_output((line + "\n").as_bytes());
+        assert_eq!(sent, [], "{broken}");
+    }
 }
 
 // spec(ap acp across harnesses): The same goes for such a line that nests more than 64 arrays and objects deep.

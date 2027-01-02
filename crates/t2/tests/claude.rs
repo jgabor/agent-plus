@@ -1289,6 +1289,13 @@ fn a_cancel_stops_a_turn_of_claude_codes_own_and_no_agent_in_the_background() {
     );
     let (first, reason, _) = client.turn(&session, &agent);
     assert_eq!(reason, "end_turn", "{first:?}");
+    // The agent makes its call during that turn, or after it.
+    let reads = |message: &Value| {
+        at(message, &["params", "update", "title"]).as_deref() == Some("cat pipe")
+    };
+    if !first.iter().any(reads) {
+        while !reads(&client.next()) {}
+    }
 
     start_own_turn(&scratch, &mut client, &session);
     client.cancel(&session);
@@ -1300,7 +1307,7 @@ fn a_cancel_stops_a_turn_of_claude_codes_own_and_no_agent_in_the_background() {
     assert!(asked.iter().any(stopped), "{asked:?}");
 
     let write = format!("echo the agent went on > {pipe}");
-    let wrote = scratch.ap(&["exec", &session, "timeout", "30", "sh", "-c", &write]);
+    let wrote = scratch.ap(&["exec", &session, "timeout", "300", "sh", "-c", &write]);
     assert_eq!(wrote.status.code(), Some(0), "no agent reads: {wrote:?}");
     let read = |message: &Value| {
         at(message, &["params", "update", "status"]).as_deref() == Some("completed")

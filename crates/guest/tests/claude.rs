@@ -538,6 +538,7 @@ fn a_cancel_with_no_prompt_open_stops_only_a_turn_of_claude_codes_own() {
 #[test]
 fn each_cancel_asks_claude_code_to_spare_the_agents_in_the_background() {
     for name in ["turns", "stops", "own_turns", "own_turn_cancels"] {
+        golden(name);
         let sent = to_claude(name);
         let interrupts = interrupts(&sent);
         assert!(!interrupts.is_empty(), "{name}");

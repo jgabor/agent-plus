@@ -1262,13 +1262,47 @@ fn another_name_of_a_protected_entry_is_protected_beside_it() {
     assert_eq!(guest.remove(UNLINK, 1, b"AGENTF~2"), 0);
 }
 
+/// A guest of an `rw` share at `root`, whose server takes the filesystem there
+/// for one of the type `magic`, if there is one, because mounting one takes
+/// root.
+fn guest_on(root: &Path, magic: Option<u32>) -> Guest {
+    let directory = OwnedFd::from(File::open(root).unwrap());
+    Guest::made(move || {
+        share::serve_as(move |_| magic);
+        Server::new(vec![Root::new(directory, Mode::ReadWrite)]).unwrap()
+    })
+}
+
+/// Makes the entry `name` in the directory `dir` in each way there is. If
+/// `refused`, each fails and makes nothing, and otherwise each works.
+fn make_each_way(guest: &mut Guest, root: &Path, dir: &str, name: &[u8], refused: bool) {
+    let path = root.join(dir).join(OsStr::from_bytes(name));
+    let parent = guest.walk(dir).unwrap();
+    let hello = guest.walk("hello.txt").unwrap();
+    let check = |step: &str, error: i32| {
+        assert_eq!(error, if refused { EPERM } else { 0 }, "{step} {path:?}");
+        let made = path.symlink_metadata().is_ok();
+        assert_eq!(made, !refused, "{step} {path:?}");
+        let _ = fs::remove_file(&path).or_else(|_| fs::remove_dir(&path));
+    };
+    let error = |made: Result<u64, i32>| made.err().unwrap_or(0);
+    let created = guest.create(parent, name, 0).map(|(node, handle)| {
+        guest.release(handle);
+        node
+    });
+    check("create", error(created));
+    check("mkdir", error(guest.mkdir(parent, name)));
+    check("symlink", error(guest.symlink(parent, name, b"/x")));
+    check("link", error(guest.link(hello, parent, name)));
+    fs::write(root.join("own"), b"agent").unwrap();
+    check("rename", guest.rename(1, b"own", parent, name, 0));
+}
+
 // spec(SHARE): An entry named `Agentfile` or `Agentfile.lock` can't be created, changed, removed, or renamed, so an agent can't change what a later build does.
 // spec(SHARE): On vfat, a new name counts as the short name that vfat could give it, such as `co nfig`, which opens as `config` too when vfat is mounted with `nonumtail`.
 // spec(SHARE): On vfat, `İ`, `ı`, and each run of bytes that aren't UTF-8 count as an `i` in a new name, because in some of vfat's character sets a name with one of them opens with an `i` too.
 #[test]
 fn a_name_that_vfat_could_open_as_a_protected_one_is_not_made_there() {
-    // Mounting vfat takes root, so the server takes the filesystem beneath
-    // its first share for vfat.
     for vfat in [true, false] {
         let tree = Tree::new(&format!("shortened-{vfat}"));
         let root = &tree.root;
@@ -1276,13 +1310,8 @@ fn a_name_that_vfat_could_open_as_a_protected_one_is_not_made_there() {
             fs::create_dir_all(root.join(dir)).unwrap();
         }
         fs::write(root.join("headed/HEAD"), b"host").unwrap();
-        let directory = OwnedFd::from(File::open(root).unwrap());
-        let mut guest = Guest::made(move || {
-            share::serve_as(move |_| vfat.then_some(VFAT));
-            Server::new(vec![Root::new(directory, Mode::ReadWrite)]).unwrap()
-        });
+        let mut guest = guest_on(root, vfat.then_some(VFAT));
         let refused = |error: i32| if vfat { error } else { 0 };
-        let error = |made: Result<u64, i32>| made.err().unwrap_or(0);
         let git = guest.walk(".git").unwrap();
         for (dir, name) in [
             (".git", &b"co nfig"[..]),
@@ -1319,31 +1348,7 @@ fn a_name_that_vfat_could_open_as_a_protected_one_is_not_made_there() {
             if !vfat && str::from_utf8(name).is_err() {
                 continue;
             }
-            let path = root.join(dir).join(OsStr::from_bytes(name));
-            let parent = guest.walk(dir).unwrap();
-            let gone = |step: &str| {
-                assert_eq!(path.symlink_metadata().is_err(), vfat, "{step} {path:?}");
-                let _ = fs::remove_file(&path).or_else(|_| fs::remove_dir(&path));
-            };
-            let created = guest.create(parent, name, 0).map(|(node, handle)| {
-                guest.release(handle);
-                node
-            });
-            assert_eq!(error(created), refused(EPERM), "{path:?}");
-            gone("create");
-            assert_eq!(error(guest.mkdir(parent, name)), refused(EPERM), "{path:?}");
-            gone("mkdir");
-            let linked = guest.symlink(parent, name, b"/x");
-            assert_eq!(error(linked), refused(EPERM), "{path:?}");
-            gone("symlink");
-            let hello = guest.walk("hello.txt").unwrap();
-            let linked = guest.link(hello, parent, name);
-            assert_eq!(error(linked), refused(EPERM), "{path:?}");
-            gone("link");
-            fs::write(root.join("own"), b"agent").unwrap();
-            let renamed = guest.rename(1, b"own", parent, name, 0);
-            assert_eq!(renamed, refused(EPERM), "{path:?}");
-            gone("rename");
+            make_each_way(&mut guest, root, dir, name, vfat);
         }
         // No directory of the agent's becomes one that holds git directories.
         let moved = guest.rename(1, b"staged", git, b"mod ules", 0);
@@ -1362,6 +1367,53 @@ fn a_name_that_vfat_could_open_as_a_protected_one_is_not_made_there() {
         fs::write(root.join(".git/con fig"), b"host").unwrap();
         guest.overwrite(".git/con fig", b"agent").unwrap();
         assert_eq!(guest.rename(1, b"hello.txt", git, b"con fig", 0), 0);
+    }
+}
+
+// spec(SHARE): On a drive mounted as `msdos`, a new name counts as the entry that it is cut to, such as `agentfilxyz`, which makes `Agentfile` there.
+// spec(SHARE): It also counts as one that differs from that only in the dot at its start, such as `git` for `.git`, because with `dotsOK=yes` the two can open as one.
+#[test]
+fn a_name_that_msdos_cuts_to_a_protected_one_is_not_made_there() {
+    for msdos in [true, false] {
+        let tree = Tree::new(&format!("cut-{msdos}"));
+        let root = &tree.root;
+        for dir in [".git", "bare/objects", "bare/refs", "headed", "staged"] {
+            fs::create_dir_all(root.join(dir)).unwrap();
+        }
+        fs::write(root.join("headed/HEAD"), b"host").unwrap();
+        let mut guest = guest_on(root, msdos.then_some(MSDOS));
+        for (dir, name) in [
+            ("staged", "agentfilxyz"),
+            ("staged", "AGENTFIL"),
+            ("staged", "Agentfile..txt"),
+            ("staged", "agentfil.location"),
+            ("staged", ".agentfile"),
+            ("staged", ".git..x"),
+            ("staged", "git"),
+            (".git", "config..x"),
+            (".git", "config.work"),
+            (".git", "commondi"),
+            (".git", "gitdir..x"),
+            (".git", ".hooks"),
+            // With what is beside it, each completes a bare repository.
+            ("bare", "head..x"),
+            ("headed", "commondiary"),
+        ] {
+            make_each_way(&mut guest, root, dir, name.as_bytes(), msdos);
+        }
+        // No directory of the agent's becomes one that holds git directories.
+        let git = guest.walk(".git").unwrap();
+        for name in [&b"modules..x"[..], b"worktree"] {
+            let moved = guest.rename(1, b"staged", git, name, 0);
+            assert_eq!(moved, if msdos { EPERM } else { 0 });
+            if !msdos {
+                assert_eq!(guest.rename(git, name, 1, b"staged", 0), 0);
+            }
+        }
+        // msdos keeps each of these apart, even one that vfat doesn't.
+        for name in ["co nfig", "config.txt", "commond", "Agentfile.txt"] {
+            make_each_way(&mut guest, root, ".git", name.as_bytes(), false);
+        }
     }
 }
 
